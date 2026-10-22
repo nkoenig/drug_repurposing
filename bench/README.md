@@ -14,6 +14,7 @@ a number. Design and the findings that shaped it are in `docs/decisions.md`
 | `cases/` | the hand-written anchor cases |
 | `bench/extract/matrix_extract.py` | one-off Parquet→CSV extract of the MATRIX baseline arm |
 | `bench/extract/benchmark_entries.py` | one-off generator for the MATRIX-derived set and its cases |
+| `bench/extract/paralog_redundancy_flister2024.py` | one-off extract of the AbbVie 36K paralog screen into the TSV Layer 1 reads (`D-023`) |
 | `crates/bench/` | `dr-bench` — scoring, metrics, baseline arms |
 | `data/benchmark/` | bulk downloads and extracts (gitignored, ~4.1 GB) |
 

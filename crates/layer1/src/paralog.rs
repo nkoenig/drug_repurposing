@@ -131,6 +131,13 @@ pub enum RedundancyEvidence {
     /// No redundancy library was supplied.
     #[default]
     NotLoaded,
+    /// The pair is in a screen, but no context could have detected buffering —
+    /// the genes were not expressed there. Distinct from `PairNotCovered`: the
+    /// experiment exists and says nothing, rather than not existing.
+    NotInformative {
+        /// Why the assay could not speak, with the expression values.
+        reason: String,
+    },
     /// A library was consulted; it does not cover this pair.
     PairNotCovered {
         /// What was consulted, so the gap is attributable.
@@ -289,6 +296,9 @@ pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
             score: Confidence::new(score.clamp(0.0, 1.0)).expect("clamped"),
             summary: summary.clone(),
             provenance: provenance.clone(),
+        },
+        RedundancyEvidence::NotInformative { reason } => DimensionStatus::Unscored {
+            reason: reason.clone(),
         },
         RedundancyEvidence::PairNotCovered { dataset, pairs } => DimensionStatus::Unscored {
             reason: format!(

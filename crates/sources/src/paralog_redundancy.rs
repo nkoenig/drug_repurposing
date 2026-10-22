@@ -46,7 +46,7 @@
 use crate::hgnc::HgncDoc;
 use chrono::{DateTime, Utc};
 use dr_core::ids::Pmid;
-use dr_core::provenance::Provenance;
+use dr_core::provenance::{DbSource, Provenance};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -64,6 +64,45 @@ pub enum RedundancyTier {
     InferredFromSingleKnockouts,
 }
 
+/// One cell line's measurement of a pair, with the expression that decides
+/// whether the measurement means anything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextScore {
+    /// Cell line the screen was run in.
+    pub context: String,
+    /// Negative means the double knockout is worse than expected from the
+    /// singles, i.e. the paralogs were buffering each other.
+    pub score: f64,
+    /// Expression of each gene in this line, when the dataset reports it.
+    pub expr_a: Option<f64>,
+    pub expr_b: Option<f64>,
+}
+
+impl ContextScore {
+    /// Could this context have detected buffering at all? Knocking out two
+    /// genes that are not transcribed cannot reveal that one covers for the
+    /// other, so a null result from such a context is an absence of
+    /// information, not evidence of independence.
+    pub fn is_informative(&self, floor: f64) -> bool {
+        match (self.expr_a, self.expr_b) {
+            // A dataset that reports no expression is taken at face value;
+            // the gate can only apply where the data exists to apply it.
+            (None, _) | (_, None) => true,
+            (Some(a), Some(b)) => a >= floor && b >= floor,
+        }
+    }
+}
+
+/// Expression floor for [`ContextScore::is_informative`].
+///
+/// These tables report expression on a log2 scale, so 1.0 is roughly 1 TPM —
+/// the conventional "is this gene on at all" line. It is a judgement call, and
+/// the evidence that it is the right neighbourhood is the anchors themselves:
+/// in NCI-H1299, CDKL5 is 0.33 and CDKL2 0.68 (neither on), while ADSS1 is 4.25
+/// and ADSS2 5.13 (both clearly on). Any floor between about 1 and 3 separates
+/// those two cases identically.
+pub const EXPRESSION_FLOOR: f64 = 1.0;
+
 /// One paralog pair's redundancy evidence from one dataset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RedundancyRecord {
@@ -71,7 +110,7 @@ pub struct RedundancyRecord {
     pub gene_b: String,
     /// Raw per-cell-line scores, kept so the summary can cite them rather than
     /// asserting a single number with no spread.
-    pub per_context: Vec<(String, f64)>,
+    pub per_context: Vec<ContextScore>,
     pub tier: RedundancyTier,
     pub provenance: Provenance,
     /// Dataset label for the summary string, e.g. "Dede 2020 enCas12a".
@@ -83,9 +122,9 @@ impl RedundancyRecord {
     /// appears in one cell line and not others is still buffering somewhere;
     /// the summary reports how many contexts showed it.
     pub fn strongest(&self) -> Option<f64> {
-        self.per_context
-            .iter()
-            .map(|(_, v)| *v)
+        self.informative(EXPRESSION_FLOOR)
+            .into_iter()
+            .map(|c| c.score)
             .fold(None, |acc: Option<f64>, v| {
                 Some(match acc {
                     Some(a) if a <= v => a,
@@ -94,12 +133,22 @@ impl RedundancyRecord {
             })
     }
 
-    /// Contexts at or below the published synthetic-lethal threshold.
-    pub fn contexts_below(&self, threshold: f64) -> Vec<&str> {
+    /// Contexts where both genes were expressed enough for the assay to say
+    /// anything.
+    pub fn informative(&self, floor: f64) -> Vec<&ContextScore> {
         self.per_context
             .iter()
-            .filter(|(_, v)| *v <= threshold)
-            .map(|(c, _)| c.as_str())
+            .filter(|c| c.is_informative(floor))
+            .collect()
+    }
+
+    /// Informative contexts at or below the dataset's synthetic-lethal
+    /// threshold.
+    pub fn contexts_below(&self, threshold: f64) -> Vec<&str> {
+        self.informative(EXPRESSION_FLOOR)
+            .into_iter()
+            .filter(|c| c.score <= threshold)
+            .map(|c| c.context.as_str())
             .collect()
     }
 }
@@ -245,7 +294,14 @@ impl ParalogRedundancyLibrary {
                     reason: format!("zdLFC {raw:?} is not a number"),
                 })?;
                 if let Some(ctx) = contexts.get(i) {
-                    per_context.push((ctx.clone(), value));
+                    // Dede 2020 Table S2 reports no expression, so the gate
+                    // cannot apply and these contexts count as informative.
+                    per_context.push(ContextScore {
+                        context: ctx.clone(),
+                        score: value,
+                        expr_a: None,
+                        expr_b: None,
+                    });
                 }
             }
             if per_context.is_empty() {
@@ -268,6 +324,80 @@ impl ParalogRedundancyLibrary {
                 .push(rec);
         }
 
+        if records.is_empty() {
+            return Err(RedundancyError::Empty { path: display });
+        }
+        Ok(Self { records })
+    }
+
+    /// Parse the AbbVie 36K paralog enCas12a screen, as emitted by
+    /// `bench/extract/paralog_redundancy_flister2024.py`.
+    ///
+    /// Flister et al., bioRxiv `10.1101/2024.07.16.603642` (2024), Supplemental
+    /// Table S2. This is the screen `ARCHITECTURE.md` §3.1b names, and unlike
+    /// Dede 2020 it **does** contain both anchor pairs (`D-023`).
+    ///
+    /// Columns: `pair gene_a gene_b context diff_z expr_a expr_b`, `#` comments
+    /// skipped. `expr_*` may be empty when the source had `#N/A`.
+    pub fn load_flister_2024_gi(path: impl AsRef<Path>) -> Result<Self, RedundancyError> {
+        let path = path.as_ref();
+        let display = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|source| RedundancyError::Io {
+            path: display.clone(),
+            source,
+        })?;
+
+        let mut records: BTreeMap<(String, String), Vec<RedundancyRecord>> = BTreeMap::new();
+        let mut header_seen = false;
+        for (idx, line) in text.lines().enumerate() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            if !header_seen {
+                header_seen = true;
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 5 {
+                return Err(RedundancyError::Malformed {
+                    path: display,
+                    line: idx + 1,
+                    reason: format!("expected at least 5 columns, found {}", f.len()),
+                });
+            }
+            let parse_opt = |s: &str| -> Option<f64> { s.trim().parse().ok() };
+            let score: f64 = f[4]
+                .trim()
+                .parse()
+                .map_err(|_| RedundancyError::Malformed {
+                    path: display.clone(),
+                    line: idx + 1,
+                    reason: format!("diff_z {:?} is not a number", f[4]),
+                })?;
+            let rec = RedundancyRecord {
+                gene_a: f[1].trim().to_ascii_uppercase(),
+                gene_b: f[2].trim().to_ascii_uppercase(),
+                per_context: vec![ContextScore {
+                    context: f[3].trim().to_string(),
+                    score,
+                    expr_a: f.get(5).and_then(|s| parse_opt(s)),
+                    expr_b: f.get(6).and_then(|s| parse_opt(s)),
+                }],
+                tier: RedundancyTier::MeasuredDoubleKnockout,
+                // A preprint has no PMID. Citing the DOI as a database
+                // accession is honest; inventing a PMID would not be.
+                provenance: Provenance::database(
+                    DbSource::Other("bioRxiv".into()),
+                    "10.1101/2024.07.16.603642 Table S2",
+                    Utc::now(),
+                ),
+                dataset: "AbbVie 36K paralog enCas12a screen (Flister 2024)".into(),
+            };
+            records
+                .entry(pair_key(&rec.gene_a, &rec.gene_b))
+                .or_default()
+                .push(rec);
+        }
         if records.is_empty() {
             return Err(RedundancyError::Empty { path: display });
         }
@@ -322,29 +452,89 @@ impl ParalogRedundancyLibrary {
     }
 }
 
+/// What a screen says about a pair, once expression has been taken into account.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RedundancyReading {
+    /// The screen measured this pair in at least one context where both genes
+    /// were expressed.
+    Measured {
+        score: f64,
+        summary: String,
+        provenance: Provenance,
+    },
+    /// The pair is in the library, but in every context one or both genes were
+    /// below the expression floor. The assay could not have detected buffering,
+    /// so it reports nothing — **not** that the paralogs are independent.
+    NotInformative { reason: String },
+}
+
 /// Map a pair's screen result onto the `[0,1]` confidence dimension 7 consumes,
 /// with the sentence that will appear in the report.
 ///
 /// The mapping is deliberately coarse and monotone in the measured quantity.
-/// Anything finer would be inventing precision the screen does not have: zdLFC
-/// is a z-score whose scale depends on the screen's own control distribution,
-/// so treating -6 as "twice as buffered" as -3 would not be meaningful.
-pub fn score_from_records(records: &[RedundancyRecord]) -> Option<(f64, String, Provenance)> {
-    let rec = records
+/// Anything finer would be inventing precision the screen does not have: these
+/// are z-scores against each screen's own control distribution, so treating -6
+/// as "twice as buffered" as -3 would not be meaningful.
+///
+/// **Expression gates everything.** A context where neither gene is
+/// transcribed cannot show that one covers for the other, and its near-zero
+/// score is exactly what an unexpressed pair produces. Scoring that as "no
+/// buffering" would have retired this project's central hypothesis on the
+/// strength of an experiment incapable of testing it — CDKL5 sits at 0.33 and
+/// CDKL2 at 0.68 in NCI-H1299 (`D-023`).
+pub fn score_from_records(records: &[RedundancyRecord]) -> Option<RedundancyReading> {
+    if records.is_empty() {
+        return None;
+    }
+    // Prefer a record with something informative to say.
+    let informative: Vec<&RedundancyRecord> = records
         .iter()
+        .filter(|r| !r.informative(EXPRESSION_FLOOR).is_empty())
+        .collect();
+
+    if informative.is_empty() {
+        let r = &records[0];
+        let detail = r
+            .per_context
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}: {}={} {}={}",
+                    c.context,
+                    r.gene_a,
+                    c.expr_a.map(|v| format!("{v:.2}")).unwrap_or("?".into()),
+                    r.gene_b,
+                    c.expr_b.map(|v| format!("{v:.2}")).unwrap_or("?".into()),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Some(RedundancyReading::NotInformative {
+            reason: format!(
+                "{} screened this pair, but in every context at least one gene falls \
+                 below the expression floor ({EXPRESSION_FLOOR:.1}), so the assay could \
+                 not have detected buffering — this is no information, not a negative \
+                 result [{detail}]",
+                r.dataset
+            ),
+        });
+    }
+
+    let rec = informative
+        .into_iter()
         .min_by(|x, y| match (x.strongest(), y.strongest()) {
             (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
             _ => std::cmp::Ordering::Equal,
         })?;
     let strongest = rec.strongest()?;
     let sl_contexts = rec.contexts_below(SYNTHETIC_LETHAL_ZDLFC);
-    let total = rec.per_context.len();
+    let total = rec.informative(EXPRESSION_FLOOR).len();
 
     let (score, verdict) = if !sl_contexts.is_empty() {
         (
             0.95,
             format!(
-                "synthetic lethal in {}/{} context(s) ({})",
+                "synthetic lethal in {}/{} informative context(s) ({})",
                 sl_contexts.len(),
                 total,
                 sl_contexts.join(", ")
@@ -353,22 +543,26 @@ pub fn score_from_records(records: &[RedundancyRecord]) -> Option<(f64, String, 
     } else if strongest <= -1.5 {
         (
             0.60,
-            format!("sub-threshold buffering in {total} context(s)"),
+            format!("sub-threshold buffering in {total} informative context(s)"),
         )
     } else if strongest <= -0.5 {
-        (0.35, format!("weak buffering in {total} context(s)"))
+        (
+            0.35,
+            format!("weak buffering in {total} informative context(s)"),
+        )
     } else {
-        // Screened, and it does not buffer. A measurement, not a gap.
+        // Screened, both genes expressed, and it does not buffer. A
+        // measurement, not a gap.
         (
             0.05,
-            format!("screened in {total} context(s), no buffering detected"),
+            format!("screened in {total} informative context(s), no buffering detected"),
         )
     };
 
-    Some((
+    Some(RedundancyReading::Measured {
         score,
-        format!(
-            "{} ({}): {}; strongest zdLFC = {:.3} [{}]",
+        summary: format!(
+            "{} ({}): {}; strongest = {:.3} [{}]",
             rec.dataset,
             match rec.tier {
                 RedundancyTier::MeasuredDoubleKnockout => "measured double knockout",
@@ -376,14 +570,14 @@ pub fn score_from_records(records: &[RedundancyRecord]) -> Option<(f64, String, 
             },
             verdict,
             strongest,
-            rec.per_context
+            rec.informative(EXPRESSION_FLOOR)
                 .iter()
-                .map(|(c, v)| format!("{c}={v:.3}"))
+                .map(|c| format!("{}={:.3}", c.context, c.score))
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
-        rec.provenance.clone(),
-    ))
+        provenance: rec.provenance.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -401,6 +595,14 @@ mod tests {
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(body.as_bytes()).unwrap();
         (dir, path)
+    }
+
+    /// Unwrap a `Measured` reading, failing loudly on anything else.
+    fn measured(records: &[RedundancyRecord]) -> (f64, String) {
+        match score_from_records(records).expect("a record exists") {
+            RedundancyReading::Measured { score, summary, .. } => (score, summary),
+            other => panic!("expected a measurement, got {other:?}"),
+        }
     }
 
     const FIXTURE: &str = "\tA549\tHT29\tOVCAR8\n\
@@ -428,12 +630,11 @@ mod tests {
         let (dir, path) = write_fixture("screened", FIXTURE);
         let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
 
-        let (score, summary, _) = score_from_records(lib.lookup("ABL1", "ABL2").unwrap()).unwrap();
+        let (score, summary) = measured(lib.lookup("ABL1", "ABL2").unwrap());
         assert!(score < 0.1, "non-buffering pair scored {score}");
         assert!(summary.contains("no buffering detected"), "{summary}");
 
-        let (score, summary, _) =
-            score_from_records(lib.lookup("RPP25", "RPP25L").unwrap()).unwrap();
+        let (score, summary) = measured(lib.lookup("RPP25", "RPP25L").unwrap());
         assert!(score > 0.9, "synthetic lethal pair scored {score}");
         assert!(summary.contains("synthetic lethal in 3/3"), "{summary}");
 
@@ -451,7 +652,7 @@ mod tests {
             "\tA549\tHT29\tOVCAR8\nONE_HIT\t-4.500\t0.100\t0.050\n",
         );
         let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
-        let (score, summary, _) = score_from_records(lib.lookup("ONE", "HIT").unwrap()).unwrap();
+        let (score, summary) = measured(lib.lookup("ONE", "HIT").unwrap());
         assert!(score > 0.9);
         assert!(summary.contains("1/3"), "{summary}");
         let _ = std::fs::remove_dir_all(dir);
@@ -473,10 +674,10 @@ mod tests {
         // A file path is not a citation. The claim has to travel with its PMID.
         let (dir, path) = write_fixture("provenance", FIXTURE);
         let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
-        let (_, _, prov) = score_from_records(lib.lookup("RPP25", "RPP25L").unwrap()).unwrap();
+        let reading = score_from_records(lib.lookup("RPP25", "RPP25L").unwrap()).unwrap();
         assert!(
-            format!("{:?}", prov).contains("33059726"),
-            "provenance must carry the Dede 2020 PMID: {prov:?}"
+            format!("{reading:?}").contains("33059726"),
+            "provenance must carry the Dede 2020 PMID: {reading:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -433,7 +433,48 @@ This is not a defect in the loader. Dede et al. selected candidate pairs for ess
 
 §3.1b updated to state the real coverage and to mark the genome-scale dataset as sought but unverified.
 
-**Reverses if:** a genome-scale paralog screen covering CDKL5/CDKL2 becomes obtainable — in which case it loads through the same `ParalogRedundancyLibrary::merge` path and this entry's conclusion flips. That is the single highest-value acquisition for Phase 2 and is tracked as `OQ-8`.
+**Reverses if:** a genome-scale paralog screen covering CDKL5/CDKL2 becomes obtainable — in which case it loads through the same `ParalogRedundancyLibrary::merge` path and this entry's conclusion flips.
+
+> **Reversed the same day by `D-023`.** The screen was obtained through a browser. Both anchor pairs are in it, and **this entry's correction to `ARCHITECTURE.md` was itself wrong**: the AbbVie attribution and the 36,648 figure were both right, and the only true statement here is that Dede 2020 is a different, smaller screen. See `D-023`.
+
+---
+
+## D-023 — The AbbVie 36K paralog screen, obtained; CDKL5/CDKL2 is screened but the assay could not see it
+
+**Decided 2026-10-22,** hours after `D-022`, which this reverses in part.
+
+`D-022` concluded that no obtainable screen covered the anchors, and "corrected" `ARCHITECTURE.md` §3.1b for mis-attributing a 36,648-pair screen to AbbVie. **That correction was wrong.** The paper is Flister, Verduzco, Petiwala, Ghekas, Shi, Lu and Dezso, *"Mapping Genetic Interactions of All Paralogs in the Human Genome"*, bioRxiv `10.1101/2024.07.16.603642` — AbbVie authors, and Supplemental Table S1 is literally named `36K_paralog_enCas12_library`. §3.1b was right on every point. What `D-022` actually established is narrower: Dede 2020 is a different, smaller screen, and automated retrieval had failed. The lesson is that "I could not fetch it" is not evidence about what exists, and I wrote it up as though it were.
+
+Retrieved by driving a browser to the supplementary-material page, which served the link that `curl` could not reach: a 59 MB zip of eight tables.
+
+**Extracted** by `bench/extract/paralog_redundancy_flister2024.py` into a TSV Layer 1 reads: **35,108 pairs**, 34,545 with expression for both genes. `ParalogRedundancyLibrary::load_flister_2024_gi`, selected by file extension. Both anchor pairs are present.
+
+### The expression gate, which is the real result
+
+Table S2 carries one cell line (NCI-H1299) *with* the expression of both genes; Table S5 carries ~20 lines *without*. S2 was the right choice, and the anchors show why:
+
+| pair | diff_z | expression | reading |
+|---|---|---|---|
+| ADSS1 / ADSS2 | **−1.134** | 4.25, 5.13 — both on | a real measurement: weak buffering |
+| CDKL2 / CDKL5 | −0.711 | 0.68, **0.33** — neither on | **no information** |
+| CDKL1 / CDKL5 | −1.531 | 2.15, **0.33** | **no information**, despite looking like buffering |
+
+A double knockout of two genes that are not transcribed cannot reveal that one covers for the other. The near-zero score for CDKL2/CDKL5 is exactly what an unexpressed pair produces in a fitness screen. **Scoring it as "measured, no buffering" would have retired this project's central hypothesis on the strength of an experiment incapable of testing it** — and `D-022`'s scoring bands would have done precisely that, landing CDKL1/CDKL5 at 0.60 "sub-threshold buffering" from a gene sitting at 0.33.
+
+So `RedundancyEvidence` gains a fourth state, `NotInformative`, and `ContextScore::is_informative` gates on `EXPRESSION_FLOOR = 1.0` (log2 scale, ≈1 TPM). The floor is a judgement call; the evidence it is in the right neighbourhood is that any value between about 1 and 3 separates the two anchors identically. A dataset reporting no expression at all (Dede 2020) is taken at face value, because a gate can only apply where the data exists to apply it.
+
+This is `D-017`'s tissue-relevance problem reappearing one layer down, and in its more dangerous direction. `D-017` withholds cancer-line L1000 data from Slot 2 because it might assert something false about neurons. Here the same cancer-line bias threatened to assert a **negative** about neurons — and a negative is harder to notice, because it looks like diligence.
+
+### Where this leaves Phase 2's success criterion
+
+| anchor | dimension 7 | effect |
+|---|---|---|
+| ADSS1 → ADSS2 | **scored 0.35**, measured double knockout, diff_z −1.134 | 5/7 dimensions, composite 0.778 |
+| CDKL5 → CDKL2 | `Unscored`, assay uninformative | unchanged at 5/7, composite 0.615 |
+
+Half met. ADSS1's paralog now carries experimental redundancy evidence rather than only cited evidence. **CDKL5's does not, and no existing screen can supply it**, because the published screens are fitness assays in cancer lines and CDKL5 is a neuronal gene that those lines do not express. That is not a gap in coverage to be closed by finding another file; it is the wrong assay for the question. The honest next step is the one the architecture already has a mechanism for — `proposed_screens` — now with a concrete and well-specified ask (`OQ-9`).
+
+**Reverses if:** a paralog double-knockout screen is run in a neuronal model. Nothing else changes the CDKL5 answer.
 
 ---
 
@@ -443,7 +484,8 @@ This is not a defect in the loader. Dede et al. selected candidate pairs for ess
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
 - **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.
 - **Scaling the labeled set past the two anchors (OQ-4).** **Resolved 2026-10-22 in `D-019`** — ClinVar supplies a real, cited variant per disease, so neither hand-curation nor dropping Layer 1a was needed. `bench/labeled_set_matrix.yaml` holds 32 entries (16 runnable), with specificity measurable for the first time. What remains open is narrower and is tracked as **OQ-5** below.
-- **A paralog screen that covers the anchors (OQ-8).** Opened by `D-022`, and the highest-value acquisition for Phase 2. Dimension 7 is built and works; it has no data for CDKL5/CDKL2 or ADSS1/ADSS2 because the obtainable experimental screen covers 403 cancer-essentiality-selected pairs. Three routes, in order of preference: (1) obtain the genome-scale paralog map (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) — publisher and preprint server both refused automated retrieval, so this likely needs a human with a browser; (2) DepMap, which `ARCHITECTURE.md` also names and which is registration-gated but bulk-downloadable — note it gives single-knockout dependency, so a pair-level buffering signal from it is **inferred**, tier `InferredFromSingleKnockouts`, never promoted; (3) accept that the anchors need a bespoke assay, which is a real answer and arguably what `proposed_screens` is for. Until one lands, Phase 2's success criterion cannot be met regardless of how much else is built.
+- **~~A paralog screen that covers the anchors (OQ-8).~~ Resolved 2026-10-22 in `D-023`** — the AbbVie 36K screen was obtained; both anchors are in it. What replaces it is `OQ-9`. Original text: opened by `D-022`, and the highest-value acquisition for Phase 2. Dimension 7 is built and works; it has no data for CDKL5/CDKL2 or ADSS1/ADSS2 because the obtainable experimental screen covers 403 cancer-essentiality-selected pairs. Three routes, in order of preference: (1) obtain the genome-scale paralog map (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) — publisher and preprint server both refused automated retrieval, so this likely needs a human with a browser; (2) DepMap, which `ARCHITECTURE.md` also names and which is registration-gated but bulk-downloadable — note it gives single-knockout dependency, so a pair-level buffering signal from it is **inferred**, tier `InferredFromSingleKnockouts`, never promoted; (3) accept that the anchors need a bespoke assay, which is a real answer and arguably what `proposed_screens` is for. Until one lands, Phase 2's success criterion cannot be met regardless of how much else is built.
+- **A paralog redundancy assay in a neuronal model (OQ-9).** Opened by `D-023`, and it replaces `OQ-8` rather than extending it. Every published paralog double-knockout screen is a proliferation assay in cancer lines; CDKL5 is not expressed in any of them, so no amount of further data collection answers whether CDKL2 buffers CDKL5. The ask is now specific enough to cost: a combinatorial CDKL5×CDKL2 knockout in a neuronal model — the Rarebase NGN2 glutamatergic line `D-017` already uses for isoform resolution is the obvious candidate — with a readout that is not proliferation, since these genes do not control it. This is `proposed_screens` doing its job. Until it exists, dimension 7 for CDKL5 stays honestly `Unscored` and Phase 2's success criterion stays half met.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

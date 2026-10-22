@@ -6,6 +6,32 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-22 (session 8b) — the AbbVie 36K paralog screen, obtained in a browser; and a correction I had written with confidence and no evidence
+
+**Got the dataset.** `curl` and automated fetches were blocked (HTTP 403/429); the bioRxiv supplementary page loaded first try in a browser and served the link. 59 MB zip, eight supplemental tables. Flister MJ, Verduzco D, Petiwala S, Ghekas C, Shi X, Lu C, Dezso Z, *"Mapping Genetic Interactions of All Paralogs in the Human Genome"*, bioRxiv `10.1101/2024.07.16.603642`. Extracted to 35,108 pairs via `bench/extract/paralog_redundancy_flister2024.py`; loads through `ParalogRedundancyLibrary::load_flister_2024_gi`. **Both anchor pairs are in it.**
+
+**I had to withdraw a correction.** `D-022`, written earlier the same day, "corrected" `ARCHITECTURE.md` §3.1b for attributing a 36,648-pair screen to AbbVie. The paper's authors are AbbVie and its Table S1 is named `36K_paralog_enCas12_library`. §3.1b was right in every particular. What I actually had was a failed download, and I wrote it up as a fact about the literature. Recorded in `D-023`, and the general form is in `CLAUDE.md`: *"I could not fetch it" is not evidence about what exists.*
+
+**The finding, and it is the important part of this session.** The screen covers CDKL5/CDKL2 — and cannot say anything about it.
+
+| pair | diff_z | expression (NCI-H1299) | reading |
+|---|---|---|---|
+| ADSS1 / ADSS2 | −1.134 | 4.25, 5.13 — both on | **measured**: weak buffering, dimension 7 = 0.35 |
+| CDKL2 / CDKL5 | −0.711 | 0.68, **0.33** — neither on | **no information** |
+| CDKL1 / CDKL5 | −1.531 | 2.15, **0.33** | **no information**, despite looking like buffering |
+
+A fitness screen cannot show that one gene covers for another when neither is transcribed. The near-zero CDKL2/CDKL5 score is what an unexpressed pair always produces. **Scoring it as "measured, no buffering" would have retired this project's central hypothesis on the strength of an experiment incapable of testing it** — and the scoring bands as written in `D-022` would have done exactly that, putting CDKL1/CDKL5 at 0.60 "sub-threshold buffering" off a gene sitting at 0.33. `RedundancyEvidence` gained a fourth state, `NotInformative`, and `ContextScore::is_informative` gates on `EXPRESSION_FLOOR = 1.0`. Pinned by `a_buffering_looking_score_is_still_suppressed_when_the_gene_is_off`.
+
+This is `D-017`'s tissue-relevance problem one layer down and pointing the other way. `D-017` withholds cancer-line L1000 from Slot 2 because it might assert something false *for* a drug. Here the same bias threatened to assert a false *negative* about the mechanism — harder to catch, because a negative reads as rigour.
+
+**Phase 2's success criterion: half met, and the other half is not a data problem.** ADSS1 → ADSS2 now carries measured double-knockout evidence (5/7 dimensions, composite 0.778). CDKL5 → CDKL2 is unchanged at 5/7 / 0.615 and still rests on `PMID:38326557` for its two strongest dimensions. No existing screen fixes that: every published paralog double-knockout screen is a proliferation assay in cancer lines, and CDKL5 is a neuronal gene none of them express. The ask is now specific enough to cost — a CDKL5×CDKL2 knockout in a neuronal model, plausibly the Rarebase NGN2 line `D-017` already uses, with a readout that is not proliferation. Tracked as `OQ-9`; `OQ-8` is resolved.
+
+**Not verified.** The expression floor of 1.0 is a judgement call on a log2 scale; the evidence it is in the right neighbourhood is that anything between ~1 and ~3 separates the two anchors identically. Table S5's ~20 additional cell lines are **not** loaded, because that table carries no expression columns and loading it would reintroduce exactly the ungated nulls this session removed. One interpretable context beats twenty ambiguous ones.
+
+Workspace **186 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-22 (session 8) — Phase 1 gaps closed; Phase 2 dimension 7 built; the anchors turn out not to be in any obtainable screen
 
 **Snapshot tests, finally** (`D-021`). `ARCHITECTURE.md` §8 has asked since v0.2 for an answer to "did this refactor change what we emit for CDKL5?" and nothing could answer it. Three offline, deterministic files: the variant gate across all 72 consequence × zygosity × inheritance combinations; the seven-dimension paralog scorer; Slot 4 including the `D-020` case. Fixtures carry fixed dates so snapshots do not churn, and values are chosen to avoid degenerate results — a single-tissue expression fixture gives cosine 1.00 by construction and tests nothing. Three gate invariants are asserted as well as snapshotted, because a snapshot needs a human to read it.
@@ -285,7 +311,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Generated set, live (2026-10-22) | **16 of 16 runnable entries ran, 0 failed, 0 emissions.** Recall 0% — every scored positive is an ERT / gene-therapy / symptomatic indication unreachable by the paralog route, which `D-007` assigns to the formulary baseline. Measures that the harness works at breadth, not that the science does |
 | Safety slot cleared untested compounds (`D-020`) | **fixed 2026-10-22.** An underivable hazard list made Slot 4 report a pass having searched for nothing — sevoflurane came back "Low risk" for malignant hyperthermia. Now fails closed. No benchmark result changed; the anchors are unchanged |
 | Paralog scoring dimension 7 | **built 2026-10-22** (`D-022`) — real CRISPR double-knockout data loads via `dr --redundancy`. 403 pairs, `PMID:33059726` |
-| A screen covering the anchors (OQ-8) | **open, and blocking Phase 2's success criterion.** No obtainable screen contains CDKL5/CDKL2 or ADSS1/ADSS2. Genome-scale map unverified (HTTP 403/429) |
+| A screen covering the anchors (OQ-8) | **resolved 2026-10-22** (`D-023`) — AbbVie 36K screen obtained via browser; 35,108 pairs, both anchors present |
+| Paralog assay in a neuronal model (OQ-9) | **open, and it is an experiment, not a download.** Every published paralog screen is a proliferation assay in cancer lines; CDKL5 is expressed in none of them |
+| Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |

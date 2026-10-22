@@ -12,8 +12,18 @@
 
 use chrono::Utc;
 use dr_sources::paralog_redundancy::{
-    ParalogRedundancyLibrary, RedundancyTier, SYNTHETIC_LETHAL_ZDLFC, score_from_records,
+    ParalogRedundancyLibrary, RedundancyReading, RedundancyTier, SYNTHETIC_LETHAL_ZDLFC,
+    score_from_records,
 };
+
+/// Dede 2020 reports no expression, so every context is informative and every
+/// lookup here is a measurement.
+fn measured(records: &[dr_sources::paralog_redundancy::RedundancyRecord]) -> (f64, String) {
+    match score_from_records(records).expect("a record exists") {
+        RedundancyReading::Measured { score, summary, .. } => (score, summary),
+        other => panic!("expected a measurement, got {other:?}"),
+    }
+}
 
 fn library() -> ParalogRedundancyLibrary {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,14 +51,11 @@ fn a_real_synthetic_lethal_pair_scores_high_and_cites_its_contexts() {
     assert!(recs[0].strongest().unwrap() < SYNTHETIC_LETHAL_ZDLFC);
     assert_eq!(recs[0].contexts_below(SYNTHETIC_LETHAL_ZDLFC).len(), 3);
 
-    let (score, summary, prov) = score_from_records(recs).unwrap();
+    let (score, summary) = measured(recs);
     assert!(score > 0.9, "scored {score}");
     assert!(summary.contains("synthetic lethal in 3/3"), "{summary}");
-    assert!(
-        summary.contains("CNOT") || summary.contains("A549"),
-        "{summary}"
-    );
-    assert!(format!("{prov:?}").contains("33059726"));
+    assert!(summary.contains("A549"), "{summary}");
+    assert!(format!("{:?}", recs[0].provenance).contains("33059726"));
 }
 
 #[test]
@@ -57,7 +64,7 @@ fn a_real_screened_pair_that_does_not_buffer_is_a_measurement_not_a_gap() {
     // expected. That is a finding about ABL1/ABL2, and it must not be
     // reported the same way as a pair nobody screened.
     let lib = library();
-    let (score, summary, _) = score_from_records(lib.lookup("ABL1", "ABL2").unwrap()).unwrap();
+    let (score, summary) = measured(lib.lookup("ABL1", "ABL2").unwrap());
     assert!(score < 0.1, "scored {score}");
     assert!(summary.contains("no buffering detected"), "{summary}");
 }

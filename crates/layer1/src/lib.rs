@@ -465,11 +465,18 @@ pub async fn run_live_with_redundancy(
                 .lookup_with_aliases(&disease_gene.query_symbols(), &paralog_gene.query_symbols())
                 .and_then(dr_sources::paralog_redundancy::score_from_records)
             {
-                Some((score, summary, provenance)) => RedundancyEvidence::Measured {
+                Some(dr_sources::paralog_redundancy::RedundancyReading::Measured {
+                    score,
+                    summary,
+                    provenance,
+                }) => RedundancyEvidence::Measured {
                     score,
                     summary,
                     provenance,
                 },
+                Some(dr_sources::paralog_redundancy::RedundancyReading::NotInformative {
+                    reason,
+                }) => RedundancyEvidence::NotInformative { reason },
                 None => RedundancyEvidence::PairNotCovered {
                     dataset: lib.dataset_label(),
                     pairs: lib.len(),

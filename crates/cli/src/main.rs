@@ -58,10 +58,15 @@ fn load_redundancy(
     path: Option<&Path>,
 ) -> Result<Option<dr_sources::paralog_redundancy::ParalogRedundancyLibrary>> {
     let Some(path) = path else { return Ok(None) };
-    let lib = dr_sources::paralog_redundancy::ParalogRedundancyLibrary::load_dede_2020_zdlfc(
-        path,
-        Utc::now(),
-    )
+    // Two formats, picked by extension: the Flister 2024 TSV emitted by
+    // bench/extract/paralog_redundancy_flister2024.py, or Dede 2020's raw
+    // Additional file 3.
+    use dr_sources::paralog_redundancy::ParalogRedundancyLibrary as Lib;
+    let lib = if path.extension().and_then(|e| e.to_str()) == Some("tsv") {
+        Lib::load_flister_2024_gi(path)
+    } else {
+        Lib::load_dede_2020_zdlfc(path, Utc::now())
+    }
     .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
     eprintln!(
         "redundancy: {} paralog pairs loaded from {}",
