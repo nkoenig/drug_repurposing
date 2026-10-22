@@ -1,0 +1,37 @@
+x_type,x_name,relation,y_type,y_name
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Elevated serum creatine kinase
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Steppage gait
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Calf muscle hypertrophy
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Increased connective tissue
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Infantile onset
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Distal muscle weakness
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Foot dorsiflexor weakness
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Autosomal dominant inheritance
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Facial palsy
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Muscle fiber splitting
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Distal amyotrophy
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Myopathy
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Autosomal recessive inheritance
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Rimmed vacuoles
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Mildly elevated creatine kinase
+disease,"myopathy, distal",disease_phenotype_positive,effect/phenotype,Hyporeflexia of lower limbs
+gene/protein,ADSS1,disease_protein,disease,"myopathy, distal"
+disease,distal myopathy,disease_disease,disease,"myopathy, distal"
+effect/phenotype,Elevated serum creatine kinase,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Steppage gait,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Calf muscle hypertrophy,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Increased connective tissue,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Infantile onset,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Distal muscle weakness,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Foot dorsiflexor weakness,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Autosomal dominant inheritance,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Facial palsy,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Muscle fiber splitting,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Distal amyotrophy,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Myopathy,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Autosomal recessive inheritance,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Rimmed vacuoles,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Mildly elevated creatine kinase,disease_phenotype_positive,disease,"myopathy, distal"
+effect/phenotype,Hyporeflexia of lower limbs,disease_phenotype_positive,disease,"myopathy, distal"
+disease,"myopathy, distal",disease_protein,gene/protein,ADSS1
+disease,"myopathy, distal",disease_disease,disease,distal myopathy

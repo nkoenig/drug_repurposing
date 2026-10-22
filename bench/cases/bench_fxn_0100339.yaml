@@ -1,0 +1,42 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 95: Disease-causing germline mutation(s) (loss of function) in
+#           HGNC:3951 Ensembl:ENSG00000165060 UniProt:Q16595
+# variant   ClinVar VariationID 263606 (RCV002310848|RCV003324738|RCV003999024)
+#           Pathogenic/Likely pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as frameshift (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_fxn_0100339
+disease_name: "Friedreich ataxia"
+disease_id: MONDO:0100339
+gene_symbol: FXN
+variant_hgvs: "NM_000144.5(FXN):c.11_12del (p.Leu4fs)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+  - Muscle_Skeletal
+phenotypes_hpo:
+  - HP:0002650 # Scoliosis
+  - HP:0002839 # Urinary bladder sphincter dysfunction
+  - HP:0003115 # Abnormal EKG
+  - HP:0003390 # Sensory axonal neuropathy
+  - HP:0003394 # Muscle spasm
+  - HP:0007010 # Poor fine motor coordination
+  - HP:0010873 # Cervical spinal cord atrophy
+  - HP:0012079 # Abnormality of central motor conduction
+  - HP:0012452 # Restless legs
+  - HP:0030183 # Impaired visually enhanced vestibulo-ocular reflex
+  - HP:0000365 # Hearing impairment
+  - HP:0003431 # Decreased motor nerve conduction velocity
+current_medications_rxnorm: []

@@ -1,0 +1,19 @@
+# Normalized case definition: ADSS1 Distal Myopathy (OMIM 617030, anchor case 2)
+# Autosomal recessive loss-of-function in ADSS1 (pre-2021 symbol: ADSSL1), the muscle-specific
+# isozyme of adenylosuccinate synthetase (EC 6.3.4.4).
+case_id: adss1
+disease_name: ADSS1 myopathy
+disease_id: OMIM:617030
+gene_symbol: ADSS1
+variant_hgvs: "NM_152328.5:c.919del (p.Ile307Serfs*25)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: compound_heterozygous
+sex: null
+target_tissues:
+  - Muscle_Skeletal
+  - Heart_Left_Ventricle
+phenotypes_hpo:
+  - HP:0003198 # Myopathy
+  - HP:0002460 # Distal muscle weakness
+  - HP:0003202 # Skeletal muscle atrophy
+current_medications_rxnorm: []

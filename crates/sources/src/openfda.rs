@@ -1,0 +1,348 @@
+//! OpenFDA SPL Drug Label client (`https://api.fda.gov/drug/label.json`).
+//!
+//! Used by Layer 3's label-based direction check (`ARCHITECTURE.md` §5):
+//!
+//! - Regulatory drug labels (`boxed_warning`, `contraindications`,
+//!   `warnings_and_precautions`, `warnings`, `adverse_reactions`) establish
+//!   causal drug-induced phenotypes by regulation (the upstream corpus of
+//!   OnSIDES), whereas raw FAERS spontaneous reports confound a drug's own
+//!   indications with adverse reactions.
+//! - Crucially, this module **never** searches `indications_and_usage` when
+//!   checking whether a drug *causes* a phenotype, preventing the classic
+//!   pharmacovigilance trap where an anti-epileptic's indication text mentions
+//!   "seizures" and gets falsely vetoed.
+
+use crate::cache::CacheKey;
+use crate::http::{FetchError, Fetcher};
+use dr_core::provenance::{DbSource, Provenance};
+use serde::{Deserialize, Serialize};
+
+pub const API_ROOT: &str = "https://api.fda.gov/drug/label.json";
+
+#[derive(Debug, thiserror::Error)]
+pub enum OpenFdaError {
+    #[error("HTTP error querying OpenFDA: {0}")]
+    Http(#[from] FetchError),
+    #[error("malformed OpenFDA JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenFdaBlock {
+    #[serde(default)]
+    pub generic_name: Vec<String>,
+    #[serde(default)]
+    pub brand_name: Vec<String>,
+    #[serde(default)]
+    pub substance_name: Vec<String>,
+    #[serde(default)]
+    pub rxcui: Vec<String>,
+}
+
+/// One FDA SPL drug label record from `/drug/label.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenFdaLabel {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub set_id: Option<String>,
+    #[serde(default)]
+    pub openfda: OpenFdaBlock,
+    #[serde(default)]
+    pub boxed_warning: Vec<String>,
+    #[serde(default)]
+    pub contraindications: Vec<String>,
+    #[serde(default)]
+    pub warnings_and_precautions: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub adverse_reactions: Vec<String>,
+    #[serde(default)]
+    pub indications_and_usage: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct OpenFdaEnvelope {
+    #[serde(default)]
+    results: Vec<OpenFdaLabel>,
+}
+
+/// Which regulatory label section matched a hazard keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelSection {
+    BoxedWarning,
+    Contraindications,
+    WarningsAndPrecautions,
+    AdverseReactions,
+}
+
+impl LabelSection {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BoxedWarning => "boxed_warning",
+            Self::Contraindications => "contraindications",
+            Self::WarningsAndPrecautions => "warnings_and_precautions",
+            Self::AdverseReactions => "adverse_reactions",
+        }
+    }
+}
+
+/// A match of a phenotype/hazard keyword inside a warning or adverse-reaction section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelWarningMatch {
+    pub section: LabelSection,
+    pub keyword: String,
+    pub excerpt: String,
+}
+
+impl OpenFdaLabel {
+    /// Primary generic or substance name for display.
+    pub fn primary_name(&self) -> &str {
+        self.openfda
+            .generic_name
+            .first()
+            .or_else(|| self.openfda.substance_name.first())
+            .map(String::as_str)
+            .unwrap_or("unknown")
+    }
+
+    /// True if this label is for a single-ingredient product rather than a fixed-dose combination.
+    pub fn is_single_ingredient(&self) -> bool {
+        self.openfda.substance_name.len() <= 1
+            && !self.primary_name().to_ascii_uppercase().contains(" AND ")
+    }
+
+    /// Scan `boxed_warning`, `contraindications`, `warnings_and_precautions` / `warnings`
+    /// (and optionally `adverse_reactions` if `include_adverse_reactions` is true) for any
+    /// of the case-insensitive `keywords`.
+    ///
+    /// Deliberately **never** scans `indications_and_usage`.
+    pub fn find_warning_matches(
+        &self,
+        keywords: &[&str],
+        include_adverse_reactions: bool,
+    ) -> Vec<LabelWarningMatch> {
+        let mut out = Vec::new();
+        let mut sections: Vec<(LabelSection, &[String])> = vec![
+            (LabelSection::BoxedWarning, &self.boxed_warning),
+            (LabelSection::Contraindications, &self.contraindications),
+            (
+                LabelSection::WarningsAndPrecautions,
+                &self.warnings_and_precautions,
+            ),
+            (LabelSection::WarningsAndPrecautions, &self.warnings),
+        ];
+        if include_adverse_reactions {
+            sections.push((LabelSection::AdverseReactions, &self.adverse_reactions));
+        }
+
+        for (section, paragraphs) in sections {
+            for para in paragraphs {
+                let lower = para.to_ascii_lowercase();
+                for &kw in keywords {
+                    let kw_lower = kw.to_ascii_lowercase();
+                    if !kw_lower.is_empty()
+                        && let Some(pos) = lower.find(&kw_lower)
+                    {
+                        let excerpt = excerpt_around(para, pos, kw.len(), 140);
+                        out.push(LabelWarningMatch {
+                            section,
+                            keyword: kw.to_string(),
+                            excerpt,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn excerpt_around(text: &str, byte_pos: usize, match_len: usize, radius: usize) -> String {
+    let start = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .rfind(|&i| i <= byte_pos.saturating_sub(radius))
+        .unwrap_or(0);
+    let target_end = byte_pos.saturating_add(match_len).saturating_add(radius);
+    let end = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .find(|&i| i >= target_end)
+        .unwrap_or(text.len());
+    text[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Normalize a compound name for OpenFDA lookup (strip salts/punctuation and uppercase).
+pub fn normalize_drug_name(raw: &str) -> String {
+    let before_comma = raw.split(',').next().unwrap_or(raw).trim();
+    let upper = before_comma.to_ascii_uppercase();
+    for suffix in [
+        " HYDROCHLORIDE",
+        " HCL",
+        " SODIUM",
+        " POTASSIUM",
+        " SULFATE",
+        " MALEATE",
+    ] {
+        if let Some(stripped) = upper.strip_suffix(suffix) {
+            return stripped.trim().to_string();
+        }
+    }
+    upper
+}
+
+pub mod urls {
+    use super::{API_ROOT, normalize_drug_name};
+
+    pub fn label_by_generic_name(compound: &str, limit: usize) -> String {
+        let norm = normalize_drug_name(compound);
+        let q = format!("openfda.generic_name:\"{norm}\"");
+        format!(
+            "{API_ROOT}?search={}&limit={limit}",
+            urlencoding::encode(&q)
+        )
+    }
+}
+
+/// Parse an OpenFDA `/drug/label.json` response, preferring single-ingredient
+/// SPL records over combination products when multiple records are returned.
+pub fn parse_best_label(body: &str) -> Result<Option<OpenFdaLabel>, OpenFdaError> {
+    let env: OpenFdaEnvelope = serde_json::from_str(body)?;
+    if env.results.is_empty() {
+        return Ok(None);
+    }
+    if let Some(single) = env.results.iter().find(|r| r.is_single_ingredient()) {
+        return Ok(Some(single.clone()));
+    }
+    Ok(env.results.into_iter().next())
+}
+
+/// Fetch and cache the best single-ingredient OpenFDA SPL label for `compound`.
+///
+/// If OpenFDA returns HTTP 404 (`"No matches found!"` — common for experimental
+/// tool compounds or drugs approved only outside the US such as imeglimin), we
+/// cache `{"results":[]}` under today's `CacheKey` so repeat runs stay offline
+/// and return `Ok(None)`.
+pub async fn fetch_drug_label(
+    fetcher: &Fetcher,
+    compound: &str,
+) -> Result<Option<(OpenFdaLabel, Provenance)>, OpenFdaError> {
+    let url = urls::label_by_generic_name(compound, 3);
+    let key = CacheKey::today(DbSource::OpenFda, &url);
+    let resp = match fetcher.get(&key).await {
+        Ok(r) => r,
+        Err(FetchError::Status { status: 404, .. }) => fetcher
+            .cache()
+            .put(&key, r#"{"results":[]}"#)
+            .map_err(FetchError::Cache)?,
+        Err(e) => return Err(OpenFdaError::Http(e)),
+    };
+    let parsed = parse_best_label(&resp.body)?;
+    Ok(parsed.map(|lbl| (lbl, resp.provenance)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::Cache;
+
+    const SAMPLE_MULTI_LABEL: &str = r#"{
+      "results": [
+        {
+          "id": "combo-1",
+          "openfda": {
+            "generic_name": ["SITAGLIPTIN AND METFORMIN HYDROCHLORIDE"],
+            "substance_name": ["SITAGLIPTIN", "METFORMIN HYDROCHLORIDE"]
+          },
+          "boxed_warning": ["WARNING: LACTIC ACIDOSIS"]
+        },
+        {
+          "id": "single-1",
+          "set_id": "set-metformin",
+          "openfda": {
+            "generic_name": ["METFORMIN HYDROCHLORIDE"],
+            "substance_name": ["METFORMIN HYDROCHLORIDE"]
+          },
+          "boxed_warning": ["WARNING: LACTIC ACIDOSIS"],
+          "contraindications": ["Severe renal impairment (eGFR below 30 mL/min/1.73 m2)."],
+          "indications_and_usage": ["Indicated for type 2 diabetes mellitus and myopathy test word."]
+        }
+      ]
+    }"#;
+
+    const CLOZAPINE_LABEL: &str = r#"{
+      "results": [{
+        "id": "cloz-1",
+        "openfda": {
+          "generic_name": ["CLOZAPINE"],
+          "substance_name": ["CLOZAPINE"]
+        },
+        "boxed_warning": [
+          "WARNING: SEVERE NEUTROPENIA; ORTHOSTATIC HYPOTENSION, BRADYCARDIA, AND SYNCOPE; SEIZURE; MYOCARDITIS"
+        ]
+      }]
+    }"#;
+
+    #[test]
+    fn normalizes_salts_and_prefers_single_ingredient_label() {
+        assert_eq!(normalize_drug_name("Metformin, HCl"), "METFORMIN");
+        assert_eq!(normalize_drug_name("ALLOPURINOL SODIUM"), "ALLOPURINOL");
+        assert_eq!(
+            urls::label_by_generic_name("Allopurinol", 3),
+            "https://api.fda.gov/drug/label.json?search=openfda.generic_name%3A%22ALLOPURINOL%22&limit=3"
+        );
+
+        let lbl = parse_best_label(SAMPLE_MULTI_LABEL).unwrap().unwrap();
+        assert_eq!(lbl.id, "single-1");
+        assert!(lbl.is_single_ingredient());
+        assert_eq!(lbl.primary_name(), "METFORMIN HYDROCHLORIDE");
+
+        // `indications_and_usage` contains "myopathy test word", which must NEVER be matched!
+        let matches = lbl.find_warning_matches(&["myopathy"], true);
+        assert!(matches.is_empty());
+
+        let la_matches = lbl.find_warning_matches(&["lactic acidosis"], false);
+        assert_eq!(la_matches.len(), 1);
+        assert_eq!(la_matches[0].section, LabelSection::BoxedWarning);
+        assert_eq!(la_matches[0].section.as_str(), "boxed_warning");
+    }
+
+    #[test]
+    fn detects_clozapine_seizure_boxed_warning_and_handles_empty_results() {
+        let lbl = parse_best_label(CLOZAPINE_LABEL).unwrap().unwrap();
+        let hits = lbl.find_warning_matches(&["seizure", "epilepsy"], false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].section, LabelSection::BoxedWarning);
+        assert!(hits[0].excerpt.contains("SEIZURE"));
+
+        assert!(parse_best_label(r#"{"results":[]}"#).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_drug_label_reads_from_cache() {
+        let dir = std::env::temp_dir().join(format!("dr-openfda-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+        let url = urls::label_by_generic_name("Clozapine", 3);
+        cache
+            .put(&CacheKey::today(DbSource::OpenFda, &url), CLOZAPINE_LABEL)
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let (lbl, prov) = fetch_drug_label(&fetcher, "Clozapine")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lbl.primary_name(), "CLOZAPINE");
+        assert!(prov.citation().contains("openfda"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

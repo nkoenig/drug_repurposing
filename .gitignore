@@ -1,0 +1,27 @@
+/target
+**/*.rs.bk
+
+# Cached external API responses. Re-fetchable by design: the cache key is
+# (source, query, date), so a re-run reproduces them with their original query
+# dates. ~120 MB and growing.
+/.dr-cache/
+
+# Bulk benchmark downloads (MATRIX scores are ~3.6 GB); re-fetchable, never
+# committed. bench/README.md has the curl commands.
+/data/benchmark/
+
+# Source documents: clinical correspondence, the N=1 study write-up, slide
+# decks, email threads. Unpublished material about an identifiable patient.
+# It stays on the machine it was shared on — not in a hosted repository, not
+# even a private one. The code never reads these; they are background for
+# humans. ARCHITECTURE.md and docs/ carry everything the pipeline depends on.
+/data/
+
+# TxGNN: a completed evaluation pinned to Python 3.10 / torch 1.13 / DGL 0.9.1
+# (CLAUDE.md). The scripts and the result CSVs the benchmark cites are
+# committed; the environment, the dataset and the vendored upstream checkout
+# are not — 5.9 GB, all reconstructible via txgnn/setup.sh and get_checkpoint.py.
+/txgnn/env/
+/txgnn/data/
+/txgnn/TxGNN/
+/txgnn/model_ckpt/

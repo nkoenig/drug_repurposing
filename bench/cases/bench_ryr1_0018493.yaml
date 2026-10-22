@@ -1,0 +1,39 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 423: Disease-causing germline mutation(s) in
+#           HGNC:10483 Ensembl:ENSG00000196218 UniProt:P21817
+# variant   ClinVar VariationID 224998 (RCV000210710|RCV000521927|RCV000695241|RCV000763426|RCV000995628|RCV002259320|RCV005025343|RCV005859342)
+#           Pathogenic, 3-star: reviewed by expert panel
+#           classified as canonical splice site
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_ryr1_0018493
+disease_name: "Malignant hyperthermia of anesthesia"
+disease_id: MONDO:0018493
+gene_symbol: RYR1
+variant_hgvs: "NM_000540.3(RYR1):c.10347+1G>A"
+consequence: canonical_splice_loss
+zygosity: heterozygous
+target_tissues:
+  - Muscle_Skeletal
+phenotypes_hpo:
+  - HP:0001942 # Metabolic acidosis
+  - HP:0001945 # Fever
+  - HP:0002047 # Malignant hyperthermia
+  - HP:0002789 # Tachypnea
+  - HP:0002905 # Hyperphosphatemia
+  - HP:0003552 # Muscle stiffness
+  - HP:0004755 # Supraventricular tachycardia
+  - HP:0004756 # Ventricular tachycardia
+  - HP:0011964 # Intermittent painful muscle spasms
+  - HP:0012416 # Hypercapnia
+  - HP:0031320 # Cardiomyocyte mitochondrial proliferation
+  - HP:0001722 # High-output congestive heart failure
+current_medications_rxnorm: []

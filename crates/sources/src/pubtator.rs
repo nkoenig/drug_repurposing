@@ -1,0 +1,712 @@
+//! PubTator 3 client.
+//!
+//! Why this source leads Engine L: its extracted relations are *typed and
+//! directional*. Most literature tooling gives you co-occurrence; PubTator
+//! distinguishes STIMULATE from INHIBIT from CAUSE.
+//!
+//! # The limit that shapes the design
+//!
+//! The relations endpoint returns `publications` as a **count, not a list of
+//! PMIDs**. Verified against the live API on 2026-10-17: a relation object is
+//! `{type, source, target, publications}` where `publications` is a number.
+//!
+//! So a relation can establish *that* a directional claim is supported and by
+//! roughly how much, but it cannot supply a citation. It is therefore a
+//! [`dr_core::Provenance::Database`] claim and never a `Primary` one, and it
+//! cannot on its own fill slot 2 of the candidate contract. Reaching a citation
+//! requires a follow-up search for the supporting papers. [`Relation`] has no
+//! method that produces a `Primary` provenance; that is deliberate.
+
+use dr_core::evidence::Direction;
+use dr_core::gene::GeneRef;
+use dr_core::ids::{Accession, IdError};
+use dr_core::provenance::DbSource;
+use dr_core::{ClaimType, Provenance};
+use serde::{Deserialize, Serialize};
+
+pub const API_ROOT: &str = "https://www.ncbi.nlm.nih.gov/research/pubtator3-api";
+
+#[derive(Debug, thiserror::Error)]
+pub enum PubTatorError {
+    #[error("malformed JSON from PubTator: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("entity handle {0:?} is not of the form @BIOTYPE_NAME")]
+    MalformedHandle(String),
+    #[error("entity is not an NCBI gene (db={db:?}), cannot become a GeneRef")]
+    NotAnNcbiGene { db: String },
+    #[error("bad accession: {0}")]
+    Accession(#[from] IdError),
+}
+
+/// A PubTator entity handle, e.g. `@GENE_CDKL2`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityId(String);
+
+impl EntityId {
+    pub fn parse(raw: impl Into<String>) -> Result<Self, PubTatorError> {
+        let raw = raw.into();
+        if !raw.starts_with('@') || !raw[1..].contains('_') {
+            return Err(PubTatorError::MalformedHandle(raw));
+        }
+        Ok(Self(raw))
+    }
+
+    /// Build the handle for a gene symbol, e.g. `gene("CDKL2")` -> `@GENE_CDKL2`.
+    pub fn gene(symbol: &str) -> Self {
+        Self(format!("@GENE_{}", symbol.to_ascii_uppercase()))
+    }
+
+    pub fn chemical(name: &str) -> Self {
+        Self(format!("@CHEMICAL_{}", name.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The biotype segment, e.g. `GENE`.
+    pub fn biotype(&self) -> &str {
+        let rest = &self.0[1..];
+        rest.split_once('_').map(|(b, _)| b).unwrap_or(rest)
+    }
+}
+
+/// One hit from `/entity/autocomplete/`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct EntityHit {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub biotype: String,
+    pub db_id: String,
+    pub db: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub r#match: String,
+}
+
+impl EntityHit {
+    /// Bridge to the core gene type.
+    ///
+    /// Only succeeds for NCBI gene entities, because invariant 3 requires an
+    /// accession and a PubTator name alone is a symbol, not identity.
+    pub fn to_gene_ref(&self) -> Result<GeneRef, PubTatorError> {
+        if self.db != "ncbi_gene" {
+            return Err(PubTatorError::NotAnNcbiGene {
+                db: self.db.clone(),
+            });
+        }
+        let id: u32 = self
+            .db_id
+            .parse()
+            .map_err(|_| PubTatorError::NotAnNcbiGene {
+                db: self.db.clone(),
+            })?;
+        Ok(GeneRef::new(Accession::ncbi_gene(id)?, &self.name))
+    }
+}
+
+/// PubTator's relation vocabulary.
+///
+/// Unknown values are preserved rather than dropped: the vocabulary can grow,
+/// and silently discarding a relation type would look like absence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum RelationType {
+    Associate,
+    Cause,
+    Compare,
+    Cotreat,
+    DrugInteract,
+    Inhibit,
+    Interact,
+    NegativeCorrelate,
+    PositiveCorrelate,
+    Prevent,
+    Stimulate,
+    Treat,
+    Other(String),
+}
+
+impl From<String> for RelationType {
+    fn from(s: String) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "associate" => Self::Associate,
+            "cause" => Self::Cause,
+            "compare" => Self::Compare,
+            "cotreat" => Self::Cotreat,
+            "drug_interact" => Self::DrugInteract,
+            "inhibit" => Self::Inhibit,
+            "interact" => Self::Interact,
+            "negative_correlate" => Self::NegativeCorrelate,
+            "positive_correlate" => Self::PositiveCorrelate,
+            "prevent" => Self::Prevent,
+            "stimulate" => Self::Stimulate,
+            "treat" => Self::Treat,
+            _ => Self::Other(s),
+        }
+    }
+}
+
+impl From<RelationType> for String {
+    fn from(r: RelationType) -> String {
+        match r {
+            RelationType::Associate => "associate".into(),
+            RelationType::Cause => "cause".into(),
+            RelationType::Compare => "compare".into(),
+            RelationType::Cotreat => "cotreat".into(),
+            RelationType::DrugInteract => "drug_interact".into(),
+            RelationType::Interact => "interact".into(),
+            RelationType::Inhibit => "inhibit".into(),
+            RelationType::NegativeCorrelate => "negative_correlate".into(),
+            RelationType::PositiveCorrelate => "positive_correlate".into(),
+            RelationType::Prevent => "prevent".into(),
+            RelationType::Stimulate => "stimulate".into(),
+            RelationType::Treat => "treat".into(),
+            RelationType::Other(s) => s,
+        }
+    }
+}
+
+impl RelationType {
+    /// Which way this relation pushes, when it implies a direction at all.
+    ///
+    /// `Associate` and `Interact` deliberately return `None`: an undirected
+    /// association is the exact failure mode that put clozapine at #1 for
+    /// epilepsy. Direction has to be asserted, not assumed.
+    pub fn direction(&self) -> Option<Direction> {
+        match self {
+            Self::Stimulate | Self::PositiveCorrelate => Some(Direction::Up),
+            Self::Inhibit | Self::NegativeCorrelate => Some(Direction::Down),
+            _ => None,
+        }
+    }
+
+    pub fn claim_type(&self) -> ClaimType {
+        match self {
+            Self::Stimulate | Self::Inhibit | Self::PositiveCorrelate | Self::NegativeCorrelate => {
+                ClaimType::RegulatesExpressionOf
+            }
+            Self::Cause => ClaimType::CausesPhenotype,
+            Self::Treat | Self::Prevent => ClaimType::TreatsPhenotype,
+            other => ClaimType::Other(String::from(other.clone())),
+        }
+    }
+}
+
+/// One object from `/relations`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Relation {
+    #[serde(rename = "type")]
+    pub relation: RelationType,
+    pub source: String,
+    pub target: String,
+    /// **A count of supporting publications, not their identifiers.**
+    ///
+    /// The relations endpoint does not return PMIDs. Treat this as strength of
+    /// support, never as a citation.
+    pub publications: u32,
+}
+
+impl Relation {
+    pub fn direction(&self) -> Option<Direction> {
+        self.relation.direction()
+    }
+
+    pub fn claim_type(&self) -> ClaimType {
+        self.relation.claim_type()
+    }
+
+    /// Provenance for this relation: a dated database read.
+    ///
+    /// There is deliberately no `to_primary` here. A relation carries a support
+    /// count, not a citation, so promoting it to a cited claim requires
+    /// actually retrieving the papers.
+    pub fn provenance(
+        &self,
+        query_url: &str,
+        queried: chrono::DateTime<chrono::Utc>,
+    ) -> Provenance {
+        Provenance::database(DbSource::PubTator, query_url, queried)
+    }
+
+    /// Whether this relation alone could fill slot 2. It cannot.
+    pub fn can_fill_compound_to_target_slot(&self) -> bool {
+        false
+    }
+
+    /// Whichever endpoint of `(source, target)` is not `queried`.
+    ///
+    /// In PubTator `/relations?e1=@GENE_X`, `@GENE_X` appears as `target` when
+    /// a chemical acts on the gene and as `source` when the gene acts on
+    /// something else. If both endpoints match (self-relation), returns `target`.
+    pub fn other_endpoint<'a>(&'a self, queried: &EntityId) -> &'a str {
+        if self.source.eq_ignore_ascii_case(queried.as_str()) {
+            &self.target
+        } else {
+            &self.source
+        }
+    }
+}
+
+/// Page of results from `/search/` — Step 2 of Engine L.
+///
+/// Unlike `/relations`, which returns only a publication count (D-013),
+/// `/search/` returns the actual supporting articles with real [`Pmid`]s and
+/// highlighted sentences.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SearchResponse {
+    pub results: Vec<SearchHit>,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub page_size: u32,
+    #[serde(default)]
+    pub current: u32,
+    #[serde(default)]
+    pub total_pages: u32,
+}
+
+fn null_to_default<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
+/// One cited article returned by `/search/`.
+///
+/// `pmid` deserializes directly into [`dr_core::Pmid`], so a zero or missing
+/// PMID fails deserialization rather than entering the pipeline.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SearchHit {
+    pub pmid: dr_core::Pmid,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub title: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub journal: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub doi: Option<String>,
+    /// Highlighted sentence(s) containing PubTator's inline entity tags, e.g.
+    /// `@<m>CHEMICAL_Metformin</m> @CHEMICAL_MESH:D008687 @@@metformin@@@`.
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub text_hl: String,
+}
+
+impl SearchHit {
+    /// Construct [`Provenance::Primary`] bound to this paper's PMID.
+    ///
+    /// This is the bridge that [`Relation`] deliberately lacks: only after
+    /// retrieving the actual paper via `/search/` do we hold a verified [`dr_core::Pmid`].
+    pub fn primary_provenance(&self, locus: Option<String>) -> Provenance {
+        Provenance::primary(self.pmid, locus)
+    }
+
+    /// Strip PubTator's inline `@<m>...</m> @ID @@@surface@@@` markup down to
+    /// readable prose (`surface`).
+    pub fn clean_snippet(&self) -> String {
+        clean_pubtator_markup(&self.text_hl)
+    }
+
+    /// Extract `(surface_symbol, Accession::NcbiGene)` pairs embedded by
+    /// PubTator in `text_hl`, e.g. `@<m>GENE_ADSS2</m> @GENE_159 @@@ADSS@@@`
+    /// -> `("ADSS", NcbiGene(159))`.
+    ///
+    /// Useful for Layer 3 isoform checking: even when a paper's text writes
+    /// `"ADSS"`, PubTator often tags the specific NCBI Gene ID alongside it.
+    pub fn mentioned_ncbi_genes(&self) -> Vec<(String, Accession)> {
+        extract_ncbi_genes(&self.text_hl)
+    }
+}
+
+/// Convert PubTator inline markup (`@<m>TAG</m> @ID @@@text@@@` or
+/// `@TAG @ID @@@text@@@`) into plain `text`.
+fn clean_pubtator_markup(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(at_idx) = rest.find('@') {
+        // Check whether this `@` starts an annotation span ending in `@@@...@@@`.
+        let after_at = &rest[at_idx..];
+        if let Some(open_triple) = after_at.find("@@@") {
+            let prefix = &after_at[..open_triple];
+            // A valid tag prefix before `@@@` only contains `@` tokens and spaces,
+            // not sentence punctuation or long prose.
+            let looks_like_tag = !prefix.is_empty()
+                && prefix.len() < 120
+                && prefix.split_whitespace().all(|tok| tok.starts_with('@'));
+            if looks_like_tag {
+                let after_open = &after_at[open_triple + 3..];
+                if let Some(close_triple) = after_open.find("@@@") {
+                    out.push_str(&rest[..at_idx]);
+                    out.push_str(&after_open[..close_triple]);
+                    rest = &after_open[close_triple + 3..];
+                    continue;
+                }
+            }
+        }
+        // Not a well-formed annotation; emit the `@` and advance.
+        out.push_str(&rest[..=at_idx]);
+        rest = &rest[at_idx + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract `(@GENE_<number> ... @@@<surface>@@@)` mentions from `text_hl`.
+fn extract_ncbi_genes(input: &str) -> Vec<(String, Accession)> {
+    let mut out = Vec::new();
+    let mut rest = input;
+    while let Some(pos) = rest.find("@GENE_") {
+        let after = &rest[pos + "@GENE_".len()..];
+        let digits_len = after.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits_len > 0 {
+            if let Ok(id) = after[..digits_len].parse::<u32>() {
+                if let Ok(acc) = Accession::ncbi_gene(id) {
+                    let after_id = &after[digits_len..];
+                    if let Some(open) = after_id.find("@@@") {
+                        // Ensure no other `@GENE_` intervened before `@@@`.
+                        if !after_id[..open].contains("@GENE_") {
+                            let surface_part = &after_id[open + 3..];
+                            if let Some(close) = surface_part.find("@@@") {
+                                let surface = surface_part[..close].to_string();
+                                let pair = (surface, acc);
+                                if !out.contains(&pair) {
+                                    out.push(pair);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+/// URL construction. Kept separate from transport so it is testable offline.
+pub mod urls {
+    use super::{API_ROOT, EntityId, Relation};
+
+    pub fn autocomplete(query: &str, limit: u32) -> String {
+        format!(
+            "{API_ROOT}/entity/autocomplete/?query={}&limit={limit}",
+            urlencoding::encode(query)
+        )
+    }
+
+    /// Relations where `e1` is one endpoint. `relation_type` and `e2` narrow it.
+    pub fn relations(e1: &EntityId, relation_type: Option<&str>, e2: Option<&EntityId>) -> String {
+        let mut u = format!(
+            "{API_ROOT}/relations?e1={}",
+            urlencoding::encode(e1.as_str())
+        );
+        if let Some(t) = relation_type {
+            u.push_str(&format!("&type={}", urlencoding::encode(t)));
+        }
+        if let Some(e) = e2 {
+            u.push_str(&format!("&e2={}", urlencoding::encode(e.as_str())));
+        }
+        u
+    }
+
+    /// Free-text or structured-syntax search returning cited [`super::SearchHit`]s.
+    pub fn search(text: &str, page: Option<u32>) -> String {
+        let mut u = format!("{API_ROOT}/search/?text={}", urlencoding::encode(text));
+        if let Some(p) = page {
+            u.push_str(&format!("&page={p}"));
+        }
+        u
+    }
+
+    /// Step-2 URL that resolves a [`Relation`]'s publication count into actual
+    /// [`super::SearchHit`] citations.
+    pub fn search_relation(rel: &Relation, page: Option<u32>) -> String {
+        let rel_type = String::from(rel.relation.clone());
+        let expr = format!("relations:{rel_type}|{}|{}", rel.source, rel.target);
+        search(&expr, page)
+    }
+
+    /// Search for papers supporting a relation between `e1` and `e2`.
+    /// When `relation_type` is `None`, queries `ANY`.
+    pub fn search_pair(
+        e1: &EntityId,
+        e2: &EntityId,
+        relation_type: Option<&str>,
+        page: Option<u32>,
+    ) -> String {
+        let kind = relation_type.unwrap_or("ANY");
+        let expr = format!("relations:{kind}|{}|{}", e1.as_str(), e2.as_str());
+        search(&expr, page)
+    }
+}
+
+/// Parse an autocomplete response body.
+pub fn parse_entities(body: &str) -> Result<Vec<EntityHit>, PubTatorError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+/// Parse a relations response body.
+pub fn parse_relations(body: &str) -> Result<Vec<Relation>, PubTatorError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+/// Parse a `/search/` response body into cited [`SearchHit`]s.
+pub fn parse_search(body: &str) -> Result<SearchResponse, PubTatorError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::EvidenceTier;
+    use dr_core::ids::{Accession, Pmid};
+
+    /// Transcribed from the live API on 2026-10-17 (field names and values
+    /// verified against `/entity/autocomplete/?query=CDKL2`).
+    const AUTOCOMPLETE: &str = r#"[
+      {"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene",
+       "name":"CDKL2","description":"All Species","match":"Matched on name <m>CDKL2</m>"}
+    ]"#;
+
+    /// Transcribed from the live API on 2026-10-17 (`/relations?e1=@GENE_CDKL2`).
+    const RELATIONS: &str = r#"[
+      {"type":"associate","source":"@GENE_CDKL2","target":"@GENE_CD4","publications":24}
+    ]"#;
+
+    /// Transcribed from the live API on 2026-10-18
+    /// (`/search/?text=relations:positive_correlate|@CHEMICAL_Metformin|@GENE_ADSS`).
+    const SEARCH_CHENG_2022: &str = r#"{
+      "results": [{
+        "_id": "36058289",
+        "pmid": 36058289,
+        "title": "Metformin alleviates long-term high-fructose diet-induced skeletal muscle insulin resistance in rats by regulating purine nucleotide cycle.",
+        "journal": "Eur J Pharmacol",
+        "authors": ["Cheng J", "Xu L", "Yu Q", "Lin G", "Ma X", "Li M", "Guan F", "Liu Y", "Huang X", "Xie J", "Chen J", "Su Z", "Li Y"],
+        "date": "2022-10-15T00:00:00Z",
+        "doi": "10.1016/j.ejphar.2022.175234",
+        "text_hl": "Therefore, we proposed a novel mechanism that @<m>CHEMICAL_Metformin</m> @CHEMICAL_MESH:D008687 @@@metformin@@@ activated @GENE_PRKAA2 @GENE_78975 @@@AMPK@@@ via increasing @CHEMICAL_Adenosine_Monophosphate @CHEMICAL_MESH:D000249 @@@AMP@@@ by regulating the expression of @GENE_AMPD1 @GENE_25028 @@@AMPD1@@@ and @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in PNC pathway."
+      }],
+      "page_size": 10,
+      "current": 1,
+      "count": 1,
+      "total_pages": 1
+    }"#;
+
+    /// Transcribed from the live API on 2026-10-18
+    /// (`/search/?text=relations:ANY|@GENE_CDKL5|@GENE_CDKL2`).
+    const SEARCH_SILVESTRE_2024: &str = r#"{
+      "results": [{
+        "_id": "38326557",
+        "pmid": 38326557,
+        "title": "Cell type-specific expression, regulation and compensation of CDKL5 activity in mouse brain.",
+        "journal": "Mol Psychiatry",
+        "authors": ["Silvestre M", "Dempster K", "Mihaylov SR", "Claxton S", "Ultanir SK"],
+        "date": "2024-02-08T00:00:00Z",
+        "doi": "10.1038/s41380-024-02434-7",
+        "text_hl": "We then generated @<m>GENE_CDKL5</m> @GENE_382253 @@@Cdkl5@@@/@<m>GENE_CDKL2</m> @GENE_53886 @@@Cdkl2@@@ dual knockout @SPECIES_10090 @@@mice@@@ to directly test if @<m>GENE_CDKL2</m> @GENE_53886 @@@CDKL2@@@ phosphorylates EB2 in vivo and found that @<m>GENE_CDKL2</m> @GENE_53886 @@@CDKL2@@@ phosphorylates @<m>GENE_CDKL5</m> @GENE_382253 @@@CDKL5@@@ substrates in the brain. "
+      }],
+      "page_size": 10,
+      "current": 1,
+      "count": 1,
+      "total_pages": 1
+    }"#;
+
+    #[test]
+    fn autocomplete_parses_and_bridges_to_a_gene_ref() {
+        let hits = parse_entities(AUTOCOMPLETE).unwrap();
+        assert_eq!(hits.len(), 1);
+        let g = hits[0].to_gene_ref().unwrap();
+        assert_eq!(g.symbol(), "CDKL2");
+        assert_eq!(g.accession(), &Accession::NcbiGene(8999));
+    }
+
+    #[test]
+    fn a_non_gene_entity_cannot_become_a_gene_ref() {
+        let body = r#"[{"_id":"@VARIANT_rs6821144","biotype":"variant","db_id":"rs6821144",
+                        "db":"litvar","name":"rs6821144","description":"CDKL2 (human)"}]"#;
+        let hits = parse_entities(body).unwrap();
+        assert!(matches!(
+            hits[0].to_gene_ref(),
+            Err(PubTatorError::NotAnNcbiGene { .. })
+        ));
+    }
+
+    #[test]
+    fn relations_parse_with_publications_as_a_count() {
+        let rels = parse_relations(RELATIONS).unwrap();
+        assert_eq!(rels[0].publications, 24);
+        assert_eq!(rels[0].relation, RelationType::Associate);
+    }
+
+    #[test]
+    fn a_relation_can_never_fill_slot_two() {
+        let rels = parse_relations(RELATIONS).unwrap();
+        assert!(!rels[0].can_fill_compound_to_target_slot());
+        let p = rels[0].provenance("https://example.invalid", chrono::Utc::now());
+        assert_eq!(p.tier(), EvidenceTier::Database);
+    }
+
+    #[test]
+    fn other_endpoint_returns_the_partner_entity() {
+        let rel = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        };
+        assert_eq!(
+            rel.other_endpoint(&EntityId::gene("ADSS")),
+            "@CHEMICAL_Metformin"
+        );
+        assert_eq!(
+            rel.other_endpoint(&EntityId::parse("@CHEMICAL_Metformin").unwrap()),
+            "@GENE_ADSS"
+        );
+    }
+
+    #[test]
+    fn search_resolves_metformin_adss_relation_to_cheng_2022_pmid() {
+        let resp = parse_search(SEARCH_CHENG_2022).unwrap();
+        assert_eq!(resp.count, 1);
+        let hit = &resp.results[0];
+        assert_eq!(hit.pmid, Pmid::new(36058289).unwrap());
+        assert_eq!(hit.primary_provenance(None).tier(), EvidenceTier::Primary);
+        assert_eq!(
+            hit.clean_snippet(),
+            "Therefore, we proposed a novel mechanism that metformin activated AMPK via increasing AMP by regulating the expression of AMPD1 and ADSS in PNC pathway."
+        );
+        let genes = hit.mentioned_ncbi_genes();
+        assert_eq!(
+            genes,
+            vec![
+                ("AMPK".into(), Accession::NcbiGene(78975)),
+                ("AMPD1".into(), Accession::NcbiGene(25028)),
+                ("ADSS".into(), Accession::NcbiGene(289276)),
+            ]
+        );
+    }
+
+    #[test]
+    fn search_resolves_cdkl5_cdkl2_relation_to_silvestre_2024_pmid() {
+        let resp = parse_search(SEARCH_SILVESTRE_2024).unwrap();
+        let hit = &resp.results[0];
+        assert_eq!(hit.pmid, Pmid::new(38326557).unwrap());
+        assert!(
+            hit.clean_snippet()
+                .contains("CDKL2 phosphorylates CDKL5 substrates in the brain.")
+        );
+    }
+
+    #[test]
+    fn search_rejects_a_zero_pmid_at_parse_time() {
+        let bad = r#"{"results":[{"pmid":0,"title":"fabricated"}]}"#;
+        assert!(parse_search(bad).is_err());
+    }
+
+    #[test]
+    fn search_relation_url_encodes_pipes_and_at_signs() {
+        let rel = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        };
+        let u = urls::search_relation(&rel, None);
+        assert!(
+            u.contains("relations%3Apositive_correlate%7C%40CHEMICAL_Metformin%7C%40GENE_ADSS"),
+            "got {u}"
+        );
+    }
+
+    #[test]
+    fn undirected_relations_report_no_direction() {
+        // The clozapine failure mode: association is not direction.
+        assert_eq!(RelationType::Associate.direction(), None);
+        assert_eq!(RelationType::Interact.direction(), None);
+        assert_eq!(RelationType::Stimulate.direction(), Some(Direction::Up));
+        assert_eq!(RelationType::Inhibit.direction(), Some(Direction::Down));
+        assert_eq!(
+            RelationType::PositiveCorrelate.direction(),
+            Some(Direction::Up)
+        );
+    }
+
+    #[test]
+    fn unknown_relation_types_are_preserved_not_dropped() {
+        let body = r#"[{"type":"brand_new_thing","source":"@GENE_A","target":"@GENE_B","publications":1}]"#;
+        let rels = parse_relations(body).unwrap();
+        assert_eq!(
+            rels[0].relation,
+            RelationType::Other("brand_new_thing".into())
+        );
+        assert_eq!(rels[0].direction(), None);
+    }
+
+    #[test]
+    fn entity_handles_round_trip() {
+        assert_eq!(EntityId::gene("cdkl2").as_str(), "@GENE_CDKL2");
+        assert_eq!(EntityId::gene("CDKL2").biotype(), "GENE");
+        assert!(EntityId::parse("GENE_CDKL2").is_err(), "needs the @");
+        assert!(EntityId::parse("@GENECDKL2").is_err(), "needs the _");
+        assert!(EntityId::parse("@GENE_CDKL2").is_ok());
+    }
+
+    #[test]
+    fn urls_encode_the_at_sign() {
+        let u = urls::relations(&EntityId::gene("CDKL2"), Some("stimulate"), None);
+        assert!(u.contains("e1=%40GENE_CDKL2"), "got {u}");
+        assert!(u.contains("type=stimulate"), "got {u}");
+        assert!(!u.contains("e2="));
+    }
+
+    #[test]
+    fn claim_types_map_regulation_and_causation_apart() {
+        assert_eq!(
+            RelationType::Stimulate.claim_type(),
+            ClaimType::RegulatesExpressionOf
+        );
+        assert_eq!(RelationType::Cause.claim_type(), ClaimType::CausesPhenotype);
+        assert_eq!(RelationType::Treat.claim_type(), ClaimType::TreatsPhenotype);
+        assert_eq!(
+            RelationType::Associate.claim_type(),
+            ClaimType::Other("associate".into())
+        );
+
+        let all = [
+            "associate",
+            "cause",
+            "compare",
+            "cotreat",
+            "drug_interact",
+            "inhibit",
+            "interact",
+            "negative_correlate",
+            "positive_correlate",
+            "prevent",
+            "stimulate",
+            "treat",
+            "custom_rel",
+        ];
+        for s in all {
+            let rt = RelationType::from(s.to_string());
+            assert_eq!(String::from(rt), s);
+        }
+
+        let chem = EntityId::chemical("Metformin");
+        assert_eq!(chem.as_str(), "@CHEMICAL_metformin");
+        let u2 = urls::relations(
+            &EntityId::gene("ADSS"),
+            Some("positive_correlate"),
+            Some(&chem),
+        );
+        assert!(u2.contains("e2=%40CHEMICAL_metformin"));
+    }
+}

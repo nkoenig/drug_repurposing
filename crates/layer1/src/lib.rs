@@ -1,0 +1,941 @@
+//! Layer 1 — Target Selection (`ARCHITECTURE.md` §2 & §3).
+//!
+//! Answers: **"Which gene should we perturb, and in which direction?"**
+//!
+//! Output is a ranked list of [`TargetCandidate`]s (each carrying a Slot-1
+//! [`dr_core::Evidence`] record, a 7-dimension [`ParalogDimensions`] breakdown,
+//! and a [`CeilingAssessment`]) — or an explicit [`Layer1Verdict::Abstained`]
+//! when no safe, mechanistically valid target exists.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+pub mod case;
+pub mod ceiling;
+pub mod paralog;
+
+pub use case::{
+    BiologicalSex, CaseError, CaseInput, MolecularConsequence, VariantAssessment, Zygosity,
+};
+pub use ceiling::{CeilingAssessment, CeilingFlag, evaluate_ceiling};
+pub use paralog::{DimensionStatus, ParalogDimensions, ParalogScoringInput, score_paralog};
+
+use dr_core::ids::EvidenceId;
+use dr_core::provenance::DbSource;
+use dr_core::{ClaimType, Confidence, Direction, Evidence, GeneRef, Provenance};
+use dr_sources::cache::CacheKey;
+use dr_sources::ensembl::{self, ParalogHomology};
+use dr_sources::gtex::{self, TissueExpression};
+use dr_sources::hgnc::{self, HgncDoc};
+use dr_sources::http::{FetchError, Fetcher};
+use dr_sources::opentargets::{self, TargetProfile};
+use dr_sources::pubtator::{self, EntityId, Relation, SearchHit};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Layer1Error {
+    #[error(transparent)]
+    Case(#[from] CaseError),
+    #[error(transparent)]
+    Fetch(#[from] FetchError),
+    #[error(transparent)]
+    Hgnc(#[from] hgnc::HgncError),
+    #[error(transparent)]
+    Ensembl(#[from] ensembl::EnsemblError),
+    #[error(transparent)]
+    Gtex(#[from] gtex::GtexError),
+    #[error(transparent)]
+    OpenTargets(#[from] opentargets::OpenTargetsError),
+    #[error(transparent)]
+    PubTator(#[from] pubtator::PubTatorError),
+    #[error(transparent)]
+    Id(#[from] dr_core::ids::IdError),
+    #[error("HGNC could not resolve symbol {symbol:?} (tried current and prev_symbol)")]
+    UnresolvedDiseaseGene { symbol: String },
+}
+
+/// Mechanistic role of a Layer 1 target recommendation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetRole {
+    CompensatingParalog,
+    DiseaseGeneResidualAllele,
+    DiseaseGeneDirectInhibition,
+}
+
+/// One target gene recommended by Layer 1 to pass into Layer 2.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetCandidate {
+    pub target: GeneRef,
+    pub role: TargetRole,
+    pub direction: Direction,
+    pub composite_score: f64,
+    pub scored_dimensions: usize,
+    pub rationale: String,
+    /// Slot-1 evidence record (`TargetJustification`) ready for [`dr_core::CandidateBuilder`].
+    pub slot1_evidence: Evidence,
+    pub ceiling: CeilingAssessment,
+    pub dimensions: Option<ParalogDimensions>,
+}
+
+/// A paralog evaluated by Layer 1 and dropped before Layer 2 due to its upregulation ceiling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DroppedParalog {
+    pub target: GeneRef,
+    pub reason: String,
+    pub ceiling: CeilingAssessment,
+}
+
+/// Layer 1's conclusion for a case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Layer1Verdict {
+    Targets {
+        candidates: Vec<TargetCandidate>,
+        dropped: Vec<DroppedParalog>,
+    },
+    Abstained {
+        reason: String,
+        dropped: Vec<DroppedParalog>,
+        would_change_this: Vec<String>,
+    },
+}
+
+/// Full structured report produced by Layer 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer1Report {
+    pub case: CaseInput,
+    pub disease_gene: GeneRef,
+    pub variant_assessment: VariantAssessment,
+    pub verdict: Layer1Verdict,
+}
+
+/// Pre-fetched bundle for one candidate paralog, used by [`evaluate_case`] so
+/// the entire scoring, ceiling-gating, and ranking pipeline is deterministically
+/// testable offline.
+#[derive(Debug, Clone)]
+pub struct ParalogBundle {
+    pub gene: GeneRef,
+    pub homology: ParalogHomology,
+    pub homology_provenance: Provenance,
+    pub hgnc: Option<(HgncDoc, Provenance)>,
+    pub gtex: Option<(Vec<TissueExpression>, Provenance)>,
+    pub opentargets: Option<(TargetProfile, Provenance)>,
+    pub pubtator_relations: Vec<Relation>,
+    pub pubtator_relations_provenance: Option<Provenance>,
+    pub co_citations: Vec<SearchHit>,
+    pub co_citations_provenance: Option<Provenance>,
+    pub foldseek_tm_score: Option<(f64, Provenance)>,
+    pub crispr_buffering_score: Option<(f64, String, Provenance)>,
+}
+
+/// Pure, deterministic Layer 1 evaluation over pre-fetched inputs.
+pub fn evaluate_case(
+    case: &CaseInput,
+    disease_gene: GeneRef,
+    disease_hgnc: &HgncDoc,
+    disease_hgnc_provenance: &Provenance,
+    disease_gtex: &[TissueExpression],
+    disease_ot: Option<&TargetProfile>,
+    paralogs: Vec<ParalogBundle>,
+) -> Layer1Report {
+    let variant_assessment = VariantAssessment::evaluate(case, disease_hgnc.is_x_linked());
+    let mut candidates = Vec::new();
+    let mut dropped = Vec::new();
+
+    // 1. If a functional/hypomorphic allele of the disease gene remains in affected cells,
+    //    include direct upregulation of the disease gene itself.
+    if variant_assessment.direct_upregulation_permitted {
+        let base_score = if case.consequence == MolecularConsequence::HypomorphicMissense {
+            0.75
+        } else {
+            0.55
+        };
+        let rationale = format!(
+            "Direct upregulation of {} ({:?} retains an active wild-type or hypomorphic allele in affected cells)",
+            disease_gene, case.consequence
+        );
+        let slot1 = Evidence {
+            id: EvidenceId::new(format!("slot1-direct-{}", disease_gene.symbol())).unwrap(),
+            claim: ClaimType::RegulatesExpressionOf,
+            subject: disease_gene.symbol().to_string(),
+            object: case.disease_name.clone(),
+            provenance: disease_hgnc_provenance.clone(),
+            confidence: Confidence::new(base_score).unwrap(),
+            statement: rationale.clone(),
+        };
+        candidates.push(TargetCandidate {
+            target: disease_gene.clone(),
+            role: TargetRole::DiseaseGeneResidualAllele,
+            direction: Direction::Up,
+            composite_score: base_score,
+            scored_dimensions: 0,
+            rationale,
+            slot1_evidence: slot1,
+            ceiling: CeilingAssessment {
+                risk_tier: dr_core::RiskTier::Low,
+                flags: vec![],
+            },
+            dimensions: None,
+        });
+    }
+
+    // 2. If paralog upregulation is permitted, score and ceiling-gate each paralog.
+    if variant_assessment.paralog_upregulation_permitted {
+        for b in paralogs {
+            let ot_pair = b.opentargets.as_ref().map(|(t, p)| (t, p));
+            let ceiling = evaluate_ceiling(
+                ot_pair,
+                &b.pubtator_relations,
+                b.pubtator_relations_provenance.as_ref(),
+            );
+            if ceiling.blocks_target() {
+                let reason = ceiling
+                    .flags
+                    .iter()
+                    .map(|f| f.summary.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                dropped.push(DroppedParalog {
+                    target: b.gene,
+                    reason: format!("Blocked by prohibitive upregulation ceiling: {reason}"),
+                    ceiling,
+                });
+                continue;
+            }
+
+            let co_cit_arg = b
+                .co_citations_provenance
+                .as_ref()
+                .map(|p| (b.co_citations.as_slice(), p));
+
+            let dims = score_paralog(&ParalogScoringInput {
+                homology: (&b.homology, &b.homology_provenance),
+                disease_hgnc: Some(disease_hgnc),
+                paralog_hgnc: b.hgnc.as_ref().map(|(h, p)| (h, p)),
+                target_tissues: &case.target_tissues,
+                disease_gtex,
+                paralog_gtex: b.gtex.as_ref().map(|(g, p)| (g.as_slice(), p)),
+                disease_ot,
+                paralog_ot: b.opentargets.as_ref().map(|(t, p)| (t, p)),
+                co_citations: co_cit_arg,
+                foldseek_tm_score: b.foldseek_tm_score,
+                crispr_buffering_score: b.crispr_buffering_score,
+            });
+
+            let score = dims.composite_score();
+            let scored_count = dims.scored_count();
+            // Prefer Primary provenance from a published compensation study when present,
+            // otherwise use the Ensembl Compara homology Database provenance.
+            let slot1_prov = paralog::best_compensation_hit(&b.co_citations)
+                .map(|h| h.primary_provenance(None))
+                .unwrap_or_else(|| b.homology_provenance.clone());
+            let claim = if !b.co_citations.is_empty() {
+                ClaimType::FunctionallyRedundantWith
+            } else {
+                ClaimType::ParalogOf
+            };
+
+            let ceiling_note = if ceiling.flags.is_empty() {
+                "ceiling: low".to_string()
+            } else {
+                format!(
+                    "ceiling: {:?} ({})",
+                    ceiling.risk_tier,
+                    ceiling
+                        .flags
+                        .iter()
+                        .map(|f| f.summary.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            };
+            let rationale = format!(
+                "Compensating paralog {} for {} ({scored_count}/7 dimensions scored, composite {:.2}; {ceiling_note})",
+                b.gene, disease_gene, score
+            );
+            let slot1 = Evidence {
+                id: EvidenceId::new(format!("slot1-paralog-{}", b.gene.symbol())).unwrap(),
+                claim,
+                subject: b.gene.symbol().to_string(),
+                object: disease_gene.symbol().to_string(),
+                provenance: slot1_prov,
+                confidence: Confidence::new(score).unwrap(),
+                statement: rationale.clone(),
+            };
+
+            candidates.push(TargetCandidate {
+                target: b.gene,
+                role: TargetRole::CompensatingParalog,
+                direction: Direction::Up,
+                composite_score: score,
+                scored_dimensions: scored_count,
+                rationale,
+                slot1_evidence: slot1,
+                ceiling,
+                dimensions: Some(dims),
+            });
+        }
+    }
+
+    // Sort descending by composite_score, breaking ties deterministically by symbol.
+    candidates.sort_by(|a, b| {
+        b.composite_score
+            .partial_cmp(&a.composite_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.target.symbol().cmp(b.target.symbol()))
+    });
+
+    let verdict = if !candidates.is_empty() {
+        Layer1Verdict::Targets {
+            candidates,
+            dropped,
+        }
+    } else if !variant_assessment.paralog_upregulation_permitted {
+        Layer1Verdict::Abstained {
+            reason: variant_assessment.rationale.clone(),
+            dropped,
+            would_change_this: vec![
+                "Route to allele-specific knockdown/inhibition or Engine P downstream pathway modulation".into(),
+            ],
+        }
+    } else {
+        Layer1Verdict::Abstained {
+            reason: format!(
+                "No druggable human paralog survived Layer 1 for {} ({} dropped by ceiling)",
+                disease_gene,
+                dropped.len()
+            ),
+            dropped,
+            would_change_this: vec![
+                "Route to Engine P (downstream pathway repair) or Engine K (symptomatic formulary baseline)".into(),
+            ],
+        }
+    };
+
+    Layer1Report {
+        case: case.clone(),
+        disease_gene,
+        variant_assessment,
+        verdict,
+    }
+}
+
+/// Execute the full Layer 1 pipeline against live external APIs (cached via `fetcher`).
+pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Report, Layer1Error> {
+    case.validate()?;
+
+    // 1. Resolve the disease gene via HGNC (current symbol first, then prev_symbol per D-008).
+    let (disease_hgnc, disease_hgnc_prov) =
+        fetch_hgnc_by_symbol(fetcher, &case.gene_symbol).await?;
+    let disease_gene = disease_hgnc.to_gene_ref()?;
+
+    // 2. If variant consequence blocks upregulation before any paralog lookup is needed,
+    //    we can still evaluate cleanly if there is no Ensembl ID.
+    let Some(disease_ens) = disease_hgnc.ensembl_gene_id.as_deref() else {
+        return Ok(evaluate_case(
+            case,
+            disease_gene,
+            &disease_hgnc,
+            &disease_hgnc_prov,
+            &[],
+            None,
+            vec![],
+        ));
+    };
+
+    let disease_gtex = fetch_gtex_expression(fetcher, disease_ens)
+        .await?
+        .map(|(v, _)| v)
+        .unwrap_or_default();
+    let disease_ot = fetch_opentargets(fetcher, disease_ens)
+        .await?
+        .map(|(t, _)| t);
+
+    // 3. Fetch Ensembl Compara human paralogs.
+    let hom_url = ensembl::urls::paralogues_by_id(disease_ens);
+    let hom_resp = fetcher
+        .get(&CacheKey::today(DbSource::Ensembl, &hom_url))
+        .await?;
+    let homologies = ensembl::parse_paralogues(&hom_resp.body)?;
+
+    let mut bundles = Vec::new();
+    for hom in homologies {
+        let paralog_ens = &hom.target.id;
+        let hgnc_pair = fetch_hgnc_by_ensembl(fetcher, paralog_ens).await?;
+        let paralog_gene = match &hgnc_pair {
+            Some((doc, _)) => doc.to_gene_ref()?,
+            None => GeneRef::new(
+                dr_core::Accession::ensembl(paralog_ens.clone())?,
+                paralog_ens,
+            ),
+        };
+
+        let gtex_pair = fetch_gtex_expression(fetcher, paralog_ens).await?;
+        let ot_pair = fetch_opentargets(fetcher, paralog_ens).await?;
+
+        // PubTator relations on the paralog (for ceiling check).
+        // Per D-008, if the current HGNC symbol yields 0 relations in PubTator 3
+        // and the paralog has a recorded prev_symbol (e.g. ADSS2 -> ADSS), also
+        // check the pre-rename symbol handle.
+        let mut paralog_pt_entity = EntityId::gene(paralog_gene.symbol());
+        let pt_rel_url = pubtator::urls::relations(&paralog_pt_entity, None, None);
+        let mut pt_rel_resp = fetcher
+            .get(&CacheKey::today(DbSource::PubTator, &pt_rel_url))
+            .await?;
+        let mut pt_rels = pubtator::parse_relations(&pt_rel_resp.body)?;
+        if pt_rels.is_empty()
+            && let Some((doc, _)) = &hgnc_pair
+            && let Some(prev) = doc.prev_symbol.first()
+        {
+            let prev_entity = EntityId::gene(prev);
+            let prev_url = pubtator::urls::relations(&prev_entity, None, None);
+            let prev_resp = fetcher
+                .get(&CacheKey::today(DbSource::PubTator, &prev_url))
+                .await?;
+            let prev_rels = pubtator::parse_relations(&prev_resp.body)?;
+            if !prev_rels.is_empty() {
+                paralog_pt_entity = prev_entity;
+                pt_rel_resp = prev_resp;
+                pt_rels = prev_rels;
+            }
+        }
+
+        // PubTator Step-2 co-citations between disease gene and paralog.
+        let search_url = pubtator::urls::search_pair(
+            &EntityId::gene(disease_gene.symbol()),
+            &EntityId::gene(paralog_gene.symbol()),
+            None,
+            None,
+        );
+        let mut search_resp = fetcher
+            .get(&CacheKey::today(DbSource::PubTator, &search_url))
+            .await?;
+        let mut co_citations = pubtator::parse_search(&search_resp.body)?.results;
+        if co_citations.is_empty()
+            && let Some((doc, _)) = &hgnc_pair
+            && let Some(paralog_prev) = doc.prev_symbol.first()
+        {
+            let disease_pt_entity = disease_hgnc
+                .prev_symbol
+                .first()
+                .map(|s| EntityId::gene(s))
+                .unwrap_or_else(|| EntityId::gene(disease_gene.symbol()));
+            let prev_search_url = pubtator::urls::search(
+                &format!(
+                    "{} AND {}",
+                    disease_pt_entity.as_str(),
+                    EntityId::gene(paralog_prev).as_str()
+                ),
+                None,
+            );
+            let prev_search_resp = fetcher
+                .get(&CacheKey::today(DbSource::PubTator, &prev_search_url))
+                .await?;
+            co_citations = pubtator::parse_search(&prev_search_resp.body)?.results;
+            search_resp = prev_search_resp;
+        }
+
+        bundles.push(ParalogBundle {
+            gene: paralog_gene,
+            homology: hom,
+            homology_provenance: hom_resp.provenance.clone(),
+            hgnc: hgnc_pair,
+            gtex: gtex_pair,
+            opentargets: ot_pair,
+            pubtator_relations: pt_rels,
+            pubtator_relations_provenance: Some(pt_rel_resp.provenance),
+            co_citations,
+            co_citations_provenance: Some(search_resp.provenance),
+            foldseek_tm_score: None,
+            crispr_buffering_score: None,
+        });
+    }
+
+    Ok(evaluate_case(
+        case,
+        disease_gene,
+        &disease_hgnc,
+        &disease_hgnc_prov,
+        &disease_gtex,
+        disease_ot.as_ref(),
+        bundles,
+    ))
+}
+
+async fn fetch_hgnc_by_symbol(
+    fetcher: &Fetcher,
+    symbol: &str,
+) -> Result<(HgncDoc, Provenance), Layer1Error> {
+    let url = hgnc::urls::fetch_symbol(symbol);
+    let resp = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await?;
+    let docs = hgnc::parse_fetch(&resp.body)?;
+    if let Some(doc) = docs.into_iter().next() {
+        return Ok((doc, resp.provenance));
+    }
+
+    // D-008: try prev_symbol before concluding the symbol does not exist.
+    let prev_url = hgnc::urls::fetch_prev_symbol(symbol);
+    let prev_resp = fetcher
+        .get(&CacheKey::today(DbSource::Hgnc, &prev_url))
+        .await?;
+    let prev_docs = hgnc::parse_fetch(&prev_resp.body)?;
+    if let Some(doc) = prev_docs.into_iter().next() {
+        return Ok((doc, prev_resp.provenance));
+    }
+
+    Err(Layer1Error::UnresolvedDiseaseGene {
+        symbol: symbol.to_string(),
+    })
+}
+
+async fn fetch_hgnc_by_ensembl(
+    fetcher: &Fetcher,
+    ensembl_id: &str,
+) -> Result<Option<(HgncDoc, Provenance)>, Layer1Error> {
+    let url = hgnc::urls::fetch_ensembl(ensembl_id);
+    let resp = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await?;
+    let docs = hgnc::parse_fetch(&resp.body)?;
+    Ok(docs.into_iter().next().map(|d| (d, resp.provenance)))
+}
+
+async fn fetch_gtex_expression(
+    fetcher: &Fetcher,
+    ensembl_id: &str,
+) -> Result<Option<(Vec<TissueExpression>, Provenance)>, Layer1Error> {
+    let ref_url = gtex::urls::reference_gene(ensembl_id);
+    let ref_resp = fetcher
+        .get(&CacheKey::today(DbSource::Gtex, &ref_url))
+        .await?;
+    let refs = gtex::parse_reference_genes(&ref_resp.body)?;
+    let Some(first) = refs.first() else {
+        return Ok(None);
+    };
+
+    let expr_url = gtex::urls::median_gene_expression(&first.gencode_id);
+    let expr_resp = fetcher
+        .get(&CacheKey::today(DbSource::Gtex, &expr_url))
+        .await?;
+    let expr = gtex::parse_median_expression(&expr_resp.body)?;
+    Ok(Some((expr, expr_resp.provenance)))
+}
+
+async fn fetch_opentargets(
+    fetcher: &Fetcher,
+    ensembl_id: &str,
+) -> Result<Option<(TargetProfile, Provenance)>, Layer1Error> {
+    let key_str = opentargets::cache_query_key(ensembl_id);
+    let body = opentargets::target_query_body(ensembl_id);
+    let resp = fetcher
+        .post_json(
+            &CacheKey::today(DbSource::OpenTargets, key_str),
+            opentargets::GRAPHQL_ENDPOINT,
+            &body,
+        )
+        .await?;
+    let profile = opentargets::parse_target_profile(&resp.body)?;
+    Ok(profile.map(|p| (p, resp.provenance)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use dr_core::ids::{Accession, Pmid};
+    use dr_sources::cache::Cache;
+    use dr_sources::ensembl::HomologyMember;
+    use dr_sources::opentargets::{SafetyEffect, SafetyLiability};
+    use dr_sources::pubtator::RelationType;
+
+    fn sample_prov(source: DbSource) -> Provenance {
+        Provenance::database(source, "test", Utc::now())
+    }
+
+    fn cdkl5_case() -> CaseInput {
+        CaseInput {
+            case_id: "cdkl5_n1".into(),
+            disease_name: "CDKL5 deficiency disorder".into(),
+            disease_id: Some("MONDO:0010396".into()),
+            gene_symbol: "CDKL5".into(),
+            variant_hgvs: Some("10kb_del_exon1".into()),
+            consequence: MolecularConsequence::DeletionNoTranscript,
+            zygosity: Zygosity::Heterozygous,
+            sex: Some(BiologicalSex::Female),
+            target_tissues: vec!["Brain_Cortex".into()],
+            phenotypes_hpo: vec!["HP:0001250".into()],
+            current_medications_rxnorm: vec![],
+        }
+    }
+
+    fn cdkl5_hgnc() -> HgncDoc {
+        HgncDoc {
+            hgnc_id: "HGNC:11411".into(),
+            symbol: "CDKL5".into(),
+            name: "cyclin dependent kinase like 5".into(),
+            prev_symbol: vec!["STK9".into()],
+            alias_symbol: vec![],
+            ensembl_gene_id: Some("ENSG00000008086".into()),
+            entrez_id: Some("6792".into()),
+            uniprot_ids: vec!["O76039".into()],
+            location: Some("Xp22.13".into()),
+            enzyme_id: vec!["2.7.11.1".into()],
+            gene_group: vec!["CDKL kinase family".into()],
+            gene_group_id: vec![1800],
+        }
+    }
+
+    fn cdkl2_bundle() -> ParalogBundle {
+        let p = sample_prov(DbSource::Ensembl);
+        ParalogBundle {
+            gene: GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2"),
+            homology: ParalogHomology {
+                homology_type: "other_paralog".into(),
+                taxonomy_level: "Opisthokonta".into(),
+                source: HomologyMember {
+                    id: "ENSG00000008086".into(),
+                    protein_id: "ENSP1".into(),
+                    species: "homo_sapiens".into(),
+                    taxon_id: 9606,
+                    perc_id: 20.31,
+                    perc_pos: 32.08,
+                },
+                target: HomologyMember {
+                    id: "ENSG00000138769".into(),
+                    protein_id: "ENSP2".into(),
+                    species: "homo_sapiens".into(),
+                    taxon_id: 9606,
+                    perc_id: 46.70,
+                    perc_pos: 65.10,
+                },
+            },
+            homology_provenance: p.clone(),
+            hgnc: Some((
+                HgncDoc {
+                    hgnc_id: "HGNC:1782".into(),
+                    symbol: "CDKL2".into(),
+                    name: "cyclin dependent kinase like 2".into(),
+                    prev_symbol: vec![],
+                    alias_symbol: vec![],
+                    ensembl_gene_id: Some("ENSG00000138769".into()),
+                    entrez_id: Some("8999".into()),
+                    uniprot_ids: vec!["Q92772".into()],
+                    location: Some("4q21.1".into()),
+                    enzyme_id: vec!["2.7.11.1".into()],
+                    gene_group: vec!["CDKL kinase family".into()],
+                    gene_group_id: vec![1800],
+                },
+                p.clone(),
+            )),
+            gtex: Some((
+                vec![TissueExpression {
+                    median: 3.4,
+                    tissue_site_detail_id: "Brain_Cortex".into(),
+                    ontology_id: "UBERON:0001870".into(),
+                    gencode_id: "ENSG00000138769.10".into(),
+                    gene_symbol: "CDKL2".into(),
+                    unit: "TPM".into(),
+                }],
+                p.clone(),
+            )),
+            opentargets: None,
+            pubtator_relations: vec![Relation {
+                relation: RelationType::Stimulate,
+                source: "@DISEASE_Neoplasm_Metastasis".into(),
+                target: "@GENE_CDKL2".into(),
+                publications: 1,
+            }],
+            pubtator_relations_provenance: Some(sample_prov(DbSource::PubTator)),
+            co_citations: vec![SearchHit {
+                pmid: Pmid::new(38326557).unwrap(),
+                title: "Cell type-specific expression, regulation and compensation of CDKL5 activity in mouse brain.".into(),
+                journal: "Mol Psychiatry".into(),
+                authors: vec!["Silvestre M".into()],
+                date: Some("2024-02-08T00:00:00Z".into()),
+                doi: None,
+                text_hl: "CDKL2 phosphorylates CDKL5 substrates in the brain.".into(),
+            }],
+            co_citations_provenance: Some(sample_prov(DbSource::PubTator)),
+            foldseek_tm_score: None,
+            crispr_buffering_score: None,
+        }
+    }
+
+    #[test]
+    fn evaluates_cdkl5_case_and_ranks_cdkl2_with_slot1_primary_evidence() {
+        let case = cdkl5_case();
+        let d_hgnc = cdkl5_hgnc();
+        let d_gene = d_hgnc.to_gene_ref().unwrap();
+        let p = sample_prov(DbSource::Hgnc);
+
+        let mut weaker = cdkl2_bundle();
+        weaker.gene = GeneRef::new(Accession::ncbi_gene(8814).unwrap(), "CDKL1");
+        weaker.homology.target.perc_id = 34.0;
+        weaker.co_citations.clear();
+        weaker.pubtator_relations.clear();
+
+        let report = evaluate_case(
+            &case,
+            d_gene,
+            &d_hgnc,
+            &p,
+            &[],
+            None,
+            vec![weaker, cdkl2_bundle()],
+        );
+
+        match &report.verdict {
+            Layer1Verdict::Targets {
+                candidates,
+                dropped,
+            } => {
+                assert!(dropped.is_empty());
+                assert_eq!(candidates.len(), 2);
+                assert_eq!(candidates[0].target.symbol(), "CDKL2");
+                assert_eq!(
+                    candidates[0].slot1_evidence.tier(),
+                    dr_core::EvidenceTier::Primary
+                );
+                assert_eq!(candidates[0].ceiling.risk_tier, dr_core::RiskTier::Moderate);
+            }
+            other => panic!("expected Targets, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn drops_paralog_with_prohibitive_ceiling_and_abstains_when_none_survive() {
+        let case = cdkl5_case();
+        let d_hgnc = cdkl5_hgnc();
+        let d_gene = d_hgnc.to_gene_ref().unwrap();
+        let p = sample_prov(DbSource::Hgnc);
+
+        let mut blocked = cdkl2_bundle();
+        blocked.opentargets = Some((
+            TargetProfile {
+                id: "ENSG00000138769".into(),
+                approved_symbol: "CDKL2".into(),
+                safety_liabilities: vec![SafetyLiability {
+                    event: Some("Malignant carcinogenicity".into()),
+                    event_id: None,
+                    effects: vec![SafetyEffect {
+                        direction: Some("Activation".into()),
+                        dosing: None,
+                    }],
+                    biosamples: vec![],
+                }],
+                hallmarks: None,
+                mouse_phenotypes: vec![],
+            },
+            sample_prov(DbSource::OpenTargets),
+        ));
+
+        let report = evaluate_case(&case, d_gene, &d_hgnc, &p, &[], None, vec![blocked]);
+        match report.verdict {
+            Layer1Verdict::Abstained { dropped, .. } => {
+                assert_eq!(dropped.len(), 1);
+                assert_eq!(dropped[0].target.symbol(), "CDKL2");
+            }
+            other => panic!("expected Abstained, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn includes_direct_disease_gene_upregulation_for_hypomorphic_missense_and_abstains_for_dominant_negative()
+     {
+        let mut case = cdkl5_case();
+        case.consequence = MolecularConsequence::HypomorphicMissense;
+        let d_hgnc = cdkl5_hgnc();
+        let d_gene = d_hgnc.to_gene_ref().unwrap();
+        let p = sample_prov(DbSource::Hgnc);
+
+        let report = evaluate_case(&case, d_gene.clone(), &d_hgnc, &p, &[], None, vec![]);
+        match report.verdict {
+            Layer1Verdict::Targets { candidates, .. } => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].role, TargetRole::DiseaseGeneResidualAllele);
+            }
+            other => panic!("expected direct disease-gene target, got {other:?}"),
+        }
+
+        case.consequence = MolecularConsequence::DominantNegative;
+        let dn_report = evaluate_case(&case, d_gene, &d_hgnc, &p, &[], None, vec![cdkl2_bundle()]);
+        assert!(matches!(dn_report.verdict, Layer1Verdict::Abstained { .. }));
+    }
+
+    #[tokio::test]
+    async fn run_live_executes_against_cached_responses_including_prev_symbol_fallback() {
+        let root = std::env::temp_dir().join(format!("dr-layer1-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(&root);
+
+        // Pre-populate the cache for a case using pre-2021 symbol `ADSS` -> resolves via prev_symbol to `ADSS2`.
+        let sym_url = hgnc::urls::fetch_symbol("ADSS");
+        cache
+            .put(
+                &CacheKey::today(DbSource::Hgnc, &sym_url),
+                r#"{"response":{"numFound":0,"docs":[]}}"#,
+            )
+            .unwrap();
+        let prev_url = hgnc::urls::fetch_prev_symbol("ADSS");
+        cache
+            .put(
+                &CacheKey::today(DbSource::Hgnc, &prev_url),
+                r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:292","symbol":"ADSS2","prev_symbol":["ADSS"],"ensembl_gene_id":"ENSG00000035687","entrez_id":"159","enzyme_id":["6.3.4.4"]}]}}"#,
+            )
+            .unwrap();
+
+        // GTEx for ADSS2
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Gtex,
+                    gtex::urls::reference_gene("ENSG00000035687"),
+                ),
+                r#"{"data":[{"gencodeId":"ENSG00000035687.13","geneSymbol":"ADSS2"}]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Gtex,
+                    gtex::urls::median_gene_expression("ENSG00000035687.13"),
+                ),
+                r#"{"data":[{"median":15.2,"tissueSiteDetailId":"Muscle_Skeletal","ontologyId":"UBERON:0001134","gencodeId":"ENSG00000035687.13","geneSymbol":"ADSS2","unit":"TPM"}]}"#,
+            )
+            .unwrap();
+
+        // Open Targets for ADSS2
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenTargets,
+                    opentargets::cache_query_key("ENSG00000035687"),
+                ),
+                r#"{"data":{"target":{"id":"ENSG00000035687","approvedSymbol":"ADSS2","safetyLiabilities":[],"hallmarks":{"cancerHallmarks":[]},"mousePhenotypes":[]}}}"#,
+            )
+            .unwrap();
+
+        // Ensembl Compara paralogues for ADSS2 -> ADSS1 (ENSG00000185100)
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Ensembl,
+                    ensembl::urls::paralogues_by_id("ENSG00000035687"),
+                ),
+                r#"{"data":[{"homologies":[{"type":"within_species_paralog","taxonomy_level":"Vertebrata","source":{"id":"ENSG00000035687","perc_id":75.44,"perc_pos":86.62,"species":"homo_sapiens","taxon_id":9606},"target":{"id":"ENSG00000185100","perc_id":75.27,"perc_pos":86.43,"species":"homo_sapiens","taxon_id":9606}}]}]}"#,
+            )
+            .unwrap();
+
+        // Paralog (ADSS1) HGNC, GTEx, Open Targets, PubTator
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Hgnc,
+                    hgnc::urls::fetch_ensembl("ENSG00000185100"),
+                ),
+                r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:293","symbol":"ADSS1","prev_symbol":["ADSSL1"],"ensembl_gene_id":"ENSG00000185100","entrez_id":"122622","enzyme_id":["6.3.4.4"]}]}}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Gtex,
+                    gtex::urls::reference_gene("ENSG00000185100"),
+                ),
+                r#"{"data":[]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenTargets,
+                    opentargets::cache_query_key("ENSG00000185100"),
+                ),
+                r#"{"data":{"target":null}}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene("ADSS1"), None, None),
+                ),
+                "[]",
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene("ADSSL1"), None, None),
+                ),
+                r#"[{"type":"associate","source":"@GENE_ADSSL1","target":"@DISEASE_Myopathy","publications":5}]"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search_pair(
+                        &EntityId::gene("ADSS2"),
+                        &EntityId::gene("ADSS1"),
+                        None,
+                        None,
+                    ),
+                ),
+                r#"{"results":[],"count":0,"page_size":10,"current":1,"total_pages":0}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search("@GENE_ADSS AND @GENE_ADSSL1", None),
+                ),
+                r#"{"results":[{"pmid":41346369,"title":"Vertebrates have two ADSS genes","journal":null,"authors":null,"text_hl":null}],"count":1,"page_size":10,"current":1,"total_pages":1}"#,
+            )
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let mut case = cdkl5_case();
+        case.gene_symbol = "ADSS".into();
+        case.consequence = MolecularConsequence::NonsenseOrFrameshiftWithNmd;
+        case.zygosity = Zygosity::Homozygous;
+        case.target_tissues = vec!["Muscle_Skeletal".into()];
+
+        let report = run_live(&fetcher, &case).await.unwrap();
+        assert_eq!(report.disease_gene.symbol(), "ADSS2");
+        match report.verdict {
+            Layer1Verdict::Targets { candidates, .. } => {
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].target.symbol(), "ADSS1");
+            }
+            other => panic!("expected Targets, got {other:?}"),
+        }
+
+        // Also test unresolved symbol error path.
+        cache_empty_symbol(&fetcher, "NOT_A_GENE");
+        case.gene_symbol = "NOT_A_GENE".into();
+        assert!(matches!(
+            run_live(&fetcher, &case).await,
+            Err(Layer1Error::UnresolvedDiseaseGene { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn cache_empty_symbol(fetcher: &Fetcher, sym: &str) {
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol(sym)),
+                r#"{"response":{"numFound":0,"docs":[]}}"#,
+            )
+            .unwrap();
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_prev_symbol(sym)),
+                r#"{"response":{"numFound":0,"docs":[]}}"#,
+            )
+            .unwrap();
+    }
+}

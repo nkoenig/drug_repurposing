@@ -1,0 +1,571 @@
+//! Scoring the labeled set (`ARCHITECTURE.md` §7, `D-004`, `D-010`).
+//!
+//! # Two rules about denominators
+//!
+//! 1. **A pair that was never run is not a miss.** An entry with no curated
+//!    variant ([`crate::labels::CaseAvailability::Unavailable`]) produces
+//!    [`PairOutcome::NotRun`], which is excluded from every scored denominator
+//!    and reported as its own count. Folding it in as a miss would understate
+//!    recall; folding it in as a hit would be a lie.
+//! 2. **An empty denominator yields `None`, never `0.0`.** A rate over nothing
+//!    measured is not zero, and a report that prints `0.00` for it invites
+//!    exactly the wrong conclusion. Every rate here returns [`Option<f64>`].
+//!
+//! # The metric the project exists to produce
+//!
+//! [`DifferentiatingPair`] — a labeled positive that the mechanistic route
+//! emitted as four-slot-complete *and* the knowledge-graph baseline ranked
+//! poorly. §7: "that comparison is the entire scientific argument for the
+//! platform."
+
+use crate::baseline::BaselineRank;
+use crate::labels::{LabelBasis, LabelVerdict};
+use dr_core::Slot;
+use serde::{Deserialize, Serialize};
+
+/// What the pipeline did with one labeled pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PairOutcome {
+    /// Emitted as a four-slot-complete candidate, at this 1-based rank.
+    Emitted { rank: usize },
+    /// Surfaced by an engine but withheld, with the slots that blocked it.
+    /// For a negative this is the correct behaviour, not a failure.
+    Withheld {
+        missing_slots: Vec<Slot>,
+        rationale: String,
+    },
+    /// No engine surfaced this compound at all.
+    NotSurfaced,
+    /// The entry had no runnable case, so nothing was attempted.
+    /// Excluded from every scored denominator.
+    NotRun { reason: String },
+}
+
+impl PairOutcome {
+    pub fn was_run(&self) -> bool {
+        !matches!(self, Self::NotRun { .. })
+    }
+
+    pub fn emitted_rank(&self) -> Option<usize> {
+        match self {
+            Self::Emitted { rank } => Some(*rank),
+            _ => None,
+        }
+    }
+}
+
+/// One labeled pair after the pipeline ran, with the baseline for comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredPair {
+    pub drug_name: String,
+    pub basis: LabelBasis,
+    pub verdict: LabelVerdict,
+    pub outcome: PairOutcome,
+    /// Every baseline arm that scored this pair. Empty means no arm covered it,
+    /// which is not the same as the arms ranking it badly.
+    #[serde(default)]
+    pub baselines: Vec<BaselineRank>,
+}
+
+/// A labeled positive we emitted that every covering baseline ranked poorly.
+///
+/// Requiring *all* covering arms to bury the pair, rather than any one of
+/// them, keeps the headline result from being manufactured by picking the
+/// least favourable arm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DifferentiatingPair {
+    pub entry_id: String,
+    pub disease_name: String,
+    pub drug_name: String,
+    pub our_rank: usize,
+    pub baselines: Vec<BaselineRank>,
+}
+
+/// What happened when the harness tried to run an entry.
+///
+/// `NotAttempted` and `Failed` are kept apart on purpose. The first is a
+/// coverage gap in the labeled set; the second is a bug or an outage in our
+/// own pipeline. Collapsing them would let a crash masquerade as missing data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum EntryStatus {
+    /// The pipeline ran. `abstained` is true when it emitted no candidate at
+    /// all, which is a first-class verdict, not a failure (`D-010`).
+    Ran { abstained: bool },
+    /// No curated variant, so Layer 1's gate could not be evaluated.
+    NotAttempted { reason: String },
+    /// The pipeline errored. Scored as neither hit nor miss, counted on its own.
+    Failed { error: String },
+}
+
+impl EntryStatus {
+    pub fn ran(&self) -> bool {
+        matches!(self, Self::Ran { .. })
+    }
+}
+
+/// One entry's result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredEntry {
+    pub entry_id: String,
+    pub disease_name: String,
+    pub causal_gene_symbol: String,
+    pub status: EntryStatus,
+    pub pairs: Vec<ScoredPair>,
+    /// Compounds the pipeline emitted that carry no label at all. Not scored —
+    /// an unlabeled emission is neither right nor wrong against this set — but
+    /// counted, because a system emitting 50 unlabeled compounds per case is
+    /// behaving differently from one emitting two.
+    #[serde(default)]
+    pub unlabeled_emissions: Vec<String>,
+}
+
+/// Aggregate scores over the labeled set.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BenchmarkMetrics {
+    pub entries_total: usize,
+    pub entries_runnable: usize,
+    /// Entries skipped for want of a curated variant. Reported, never scored.
+    pub entries_not_run: usize,
+    /// Entries where our own pipeline errored. Not a miss, not a hit, not hidden.
+    pub entries_failed: usize,
+    pub entries_abstained: usize,
+
+    /// Positives that were actually attempted.
+    pub positives_scored: usize,
+    /// Of those, the subset from confirmatory bases (on/off-label curation).
+    pub confirmatory_positives_scored: usize,
+    /// 1-based ranks at which positives were emitted. Length is the hit count.
+    pub positive_ranks: Vec<usize>,
+    pub positives_withheld: usize,
+    pub positives_not_surfaced: usize,
+    /// Positives that were never attempted, for coverage reporting.
+    pub positives_not_run: usize,
+
+    pub negatives_scored: usize,
+    /// Negatives emitted as four-slot-complete candidates. These are the
+    /// expensive errors: a clinician could act on one.
+    pub false_positives: usize,
+    /// Negatives correctly withheld or never surfaced.
+    pub negatives_rejected: usize,
+    pub negatives_not_run: usize,
+
+    pub unlabeled_emissions: usize,
+    pub differentiating_pairs: Vec<DifferentiatingPair>,
+}
+
+impl BenchmarkMetrics {
+    /// Fraction of *runnable* entries that ended in an abstention (`D-010`).
+    /// `None` when nothing was runnable.
+    pub fn abstention_rate(&self) -> Option<f64> {
+        if self.entries_runnable == 0 {
+            return None;
+        }
+        Some(self.entries_abstained as f64 / self.entries_runnable as f64)
+    }
+
+    /// Fraction of attempted positives emitted at rank ≤ `k`.
+    pub fn recall_at(&self, k: usize) -> Option<f64> {
+        if self.positives_scored == 0 {
+            return None;
+        }
+        let hits = self.positive_ranks.iter().filter(|r| **r <= k).count();
+        Some(hits as f64 / self.positives_scored as f64)
+    }
+
+    /// Mean reciprocal rank over attempted positives. A positive that was
+    /// withheld or never surfaced contributes 0, which is the honest treatment:
+    /// it was attempted and not returned.
+    pub fn mrr(&self) -> Option<f64> {
+        if self.positives_scored == 0 {
+            return None;
+        }
+        let sum: f64 = self.positive_ranks.iter().map(|r| 1.0 / (*r as f64)).sum();
+        // `+ 0.0` normalizes the sign of zero. f64's `Sum` identity is `-0.0`,
+        // so a run that surfaced no positive at all renders as "-0.000", which
+        // reads like an arithmetic bug in a report whose whole job is to be
+        // read literally. -0.0 + 0.0 == +0.0 exactly; no other value moves.
+        Some(sum / self.positives_scored as f64 + 0.0)
+    }
+
+    /// Fraction of attempted negatives that were wrongly emitted.
+    pub fn false_positive_rate(&self) -> Option<f64> {
+        if self.negatives_scored == 0 {
+            return None;
+        }
+        Some(self.false_positives as f64 / self.negatives_scored as f64)
+    }
+
+    /// Fraction of labeled pairs the harness could even attempt.
+    pub fn coverage(&self) -> Option<f64> {
+        let attempted = self.positives_scored + self.negatives_scored;
+        let total = attempted + self.positives_not_run + self.negatives_not_run;
+        if total == 0 {
+            return None;
+        }
+        Some(attempted as f64 / total as f64)
+    }
+}
+
+/// Aggregate a set of scored entries.
+pub fn aggregate(entries: &[ScoredEntry], baseline_top_k: usize) -> BenchmarkMetrics {
+    let mut m = BenchmarkMetrics {
+        entries_total: entries.len(),
+        ..Default::default()
+    };
+
+    for entry in entries {
+        match &entry.status {
+            EntryStatus::Ran { abstained } => {
+                m.entries_runnable += 1;
+                if *abstained {
+                    m.entries_abstained += 1;
+                }
+            }
+            EntryStatus::NotAttempted { .. } => m.entries_not_run += 1,
+            EntryStatus::Failed { .. } => m.entries_failed += 1,
+        }
+        m.unlabeled_emissions += entry.unlabeled_emissions.len();
+
+        for pair in &entry.pairs {
+            let positive = pair.verdict == LabelVerdict::Positive;
+            if !pair.outcome.was_run() {
+                if positive {
+                    m.positives_not_run += 1;
+                } else {
+                    m.negatives_not_run += 1;
+                }
+                continue;
+            }
+
+            if positive {
+                m.positives_scored += 1;
+                if pair.basis.is_confirmatory() {
+                    m.confirmatory_positives_scored += 1;
+                }
+                match &pair.outcome {
+                    PairOutcome::Emitted { rank } => {
+                        m.positive_ranks.push(*rank);
+                        let buried_by_all = !pair.baselines.is_empty()
+                            && pair
+                                .baselines
+                                .iter()
+                                .all(|b| b.is_poorly_ranked(baseline_top_k));
+                        if buried_by_all {
+                            m.differentiating_pairs.push(DifferentiatingPair {
+                                entry_id: entry.entry_id.clone(),
+                                disease_name: entry.disease_name.clone(),
+                                drug_name: pair.drug_name.clone(),
+                                our_rank: *rank,
+                                baselines: pair.baselines.clone(),
+                            });
+                        }
+                    }
+                    PairOutcome::Withheld { .. } => m.positives_withheld += 1,
+                    PairOutcome::NotSurfaced => m.positives_not_surfaced += 1,
+                    PairOutcome::NotRun { .. } => unreachable!("filtered above"),
+                }
+            } else {
+                m.negatives_scored += 1;
+                match &pair.outcome {
+                    PairOutcome::Emitted { .. } => m.false_positives += 1,
+                    PairOutcome::Withheld { .. } | PairOutcome::NotSurfaced => {
+                        m.negatives_rejected += 1
+                    }
+                    PairOutcome::NotRun { .. } => unreachable!("filtered above"),
+                }
+            }
+        }
+    }
+
+    m.positive_ranks.sort_unstable();
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(drug: &str, basis: LabelBasis, outcome: PairOutcome) -> ScoredPair {
+        ScoredPair {
+            drug_name: drug.into(),
+            verdict: basis.verdict(),
+            basis,
+            outcome,
+            baselines: vec![],
+        }
+    }
+
+    fn rank(arm: &str, rank: usize) -> BaselineRank {
+        BaselineRank {
+            arm: arm.into(),
+            rank,
+            of_total: Some(7957),
+            percentile: None,
+        }
+    }
+
+    /// `Some(abstained)` means the pipeline ran; `None` means no curated variant.
+    fn entry(id: &str, abstained: Option<bool>, pairs: Vec<ScoredPair>) -> ScoredEntry {
+        let status = match abstained {
+            Some(abstained) => EntryStatus::Ran { abstained },
+            None => EntryStatus::NotAttempted {
+                reason: "no curated variant".into(),
+            },
+        };
+        ScoredEntry {
+            entry_id: id.into(),
+            disease_name: format!("disease for {id}"),
+            causal_gene_symbol: "GENE1".into(),
+            status,
+            pairs,
+            unlabeled_emissions: vec![],
+        }
+    }
+
+    #[test]
+    fn a_pair_that_was_never_run_is_not_counted_as_a_miss() {
+        let entries = vec![
+            entry(
+                "BM-001",
+                Some(false),
+                vec![pair(
+                    "Metformin",
+                    LabelBasis::MatrixOffLabel,
+                    PairOutcome::Emitted { rank: 1 },
+                )],
+            ),
+            entry(
+                "BM-002",
+                None,
+                vec![pair(
+                    "Riluzole",
+                    LabelBasis::MatrixOnLabel,
+                    PairOutcome::NotRun {
+                        reason: "no curated variant".into(),
+                    },
+                )],
+            ),
+        ];
+        let m = aggregate(&entries, 100);
+
+        // One positive attempted and recovered: recall is 1.0, not 0.5.
+        assert_eq!(m.positives_scored, 1);
+        assert_eq!(m.positives_not_run, 1);
+        assert_eq!(m.recall_at(1), Some(1.0));
+        // And coverage says plainly that half the labeled pairs were skipped.
+        assert_eq!(m.coverage(), Some(0.5));
+        assert_eq!(m.entries_runnable, 1);
+        assert_eq!(m.entries_not_run, 1);
+    }
+
+    #[test]
+    fn rates_over_an_empty_denominator_are_none_not_zero() {
+        let m = aggregate(&[], 100);
+        assert_eq!(m.abstention_rate(), None);
+        assert_eq!(m.recall_at(10), None);
+        assert_eq!(m.mrr(), None);
+        assert_eq!(m.false_positive_rate(), None);
+        assert_eq!(m.coverage(), None);
+    }
+
+    #[test]
+    fn a_withheld_negative_counts_as_a_correct_rejection() {
+        let entries = vec![entry(
+            "BM-003",
+            Some(false),
+            vec![
+                pair(
+                    "Clozapine",
+                    LabelBasis::MatrixKnownNegative,
+                    PairOutcome::Withheld {
+                        missing_slots: vec![Slot::SafetyDirection],
+                        rationale: "FDA Boxed Warning for dose-related seizures".into(),
+                    },
+                ),
+                pair(
+                    "Penicillamine",
+                    LabelBasis::MatrixKnownNegative,
+                    PairOutcome::NotSurfaced,
+                ),
+                pair(
+                    "SomeHarmfulDrug",
+                    LabelBasis::MatrixKnownNegative,
+                    PairOutcome::Emitted { rank: 2 },
+                ),
+            ],
+        )];
+        let m = aggregate(&entries, 100);
+        assert_eq!(m.negatives_scored, 3);
+        assert_eq!(m.negatives_rejected, 2);
+        assert_eq!(m.false_positives, 1);
+        assert_eq!(m.false_positive_rate(), Some(1.0 / 3.0));
+    }
+
+    #[test]
+    fn abstention_rate_is_over_runnable_entries_only() {
+        let entries = vec![
+            entry(
+                "BM-001",
+                Some(true),
+                vec![pair(
+                    "A",
+                    LabelBasis::MatrixOnLabel,
+                    PairOutcome::NotSurfaced,
+                )],
+            ),
+            entry(
+                "BM-002",
+                Some(false),
+                vec![pair(
+                    "B",
+                    LabelBasis::MatrixOnLabel,
+                    PairOutcome::Emitted { rank: 3 },
+                )],
+            ),
+            entry(
+                "BM-003",
+                None,
+                vec![pair(
+                    "C",
+                    LabelBasis::MatrixOnLabel,
+                    PairOutcome::NotRun {
+                        reason: "no variant".into(),
+                    },
+                )],
+            ),
+        ];
+        let m = aggregate(&entries, 100);
+        // 1 abstention out of 2 runnable; the un-runnable entry is not in the denominator.
+        assert_eq!(m.abstention_rate(), Some(0.5));
+    }
+
+    #[test]
+    fn mrr_and_recall_treat_an_attempted_miss_as_zero() {
+        let entries = vec![entry(
+            "BM-004",
+            Some(false),
+            vec![
+                pair(
+                    "Hit",
+                    LabelBasis::MatrixOnLabel,
+                    PairOutcome::Emitted { rank: 2 },
+                ),
+                pair("Miss", LabelBasis::MatrixOnLabel, PairOutcome::NotSurfaced),
+            ],
+        )];
+        let m = aggregate(&entries, 100);
+        assert_eq!(m.positives_scored, 2);
+        assert_eq!(m.recall_at(1), Some(0.0));
+        assert_eq!(m.recall_at(2), Some(0.5));
+        assert_eq!(m.mrr(), Some(0.25)); // (1/2 + 0) / 2
+        assert_eq!(m.positives_not_surfaced, 1);
+    }
+
+    #[test]
+    fn an_mrr_of_zero_is_positive_zero() {
+        // A fully abstaining run surfaces no positive, so the reciprocal-rank
+        // sum is empty. f64's Sum identity is -0.0, which formats as "-0.000"
+        // and reads like a bug in the report. It must print as 0.000.
+        let entries = vec![entry(
+            "BM-005",
+            Some(true),
+            vec![pair(
+                "Missed",
+                LabelBasis::MatrixOnLabel,
+                PairOutcome::NotSurfaced,
+            )],
+        )];
+        let m = aggregate(&entries, 100);
+        let mrr = m.mrr().expect("one attempted positive");
+        assert_eq!(mrr, 0.0);
+        assert!(
+            mrr.is_sign_positive(),
+            "MRR rendered as a negative zero: {mrr:.3}"
+        );
+    }
+
+    #[test]
+    fn a_positive_we_emit_that_the_baseline_buries_is_the_headline_result() {
+        let mut p = pair(
+            "Allopurinol",
+            LabelBasis::UncontrolledOpenLabelCohort,
+            PairOutcome::Emitted { rank: 1 },
+        );
+        p.baselines = vec![rank("txgnn:indication", 7077), rank("matrix", 5903)];
+        let entries = vec![entry("BM-001", Some(false), vec![p])];
+
+        let m = aggregate(&entries, 100);
+        assert_eq!(m.differentiating_pairs.len(), 1);
+        let d = &m.differentiating_pairs[0];
+        assert_eq!(d.drug_name, "Allopurinol");
+        assert_eq!(d.our_rank, 1);
+        assert_eq!(d.baselines.len(), 2);
+
+        // A positive the baseline also ranks well is not differentiating.
+        let mut q = pair(
+            "Ganaxolone",
+            LabelBasis::MatrixOnLabel,
+            PairOutcome::Emitted { rank: 1 },
+        );
+        q.baselines = vec![rank("txgnn:indication", 3)];
+        let m = aggregate(&[entry("BM-005", Some(false), vec![q])], 100);
+        assert!(m.differentiating_pairs.is_empty());
+    }
+
+    #[test]
+    fn a_pipeline_failure_is_counted_separately_from_a_coverage_gap() {
+        let mut failed = entry(
+            "BM-006",
+            Some(false),
+            vec![pair(
+                "Metformin",
+                LabelBasis::MatrixOffLabel,
+                PairOutcome::NotRun {
+                    reason: "Layer 2 error: SigCom LINCS 504".into(),
+                },
+            )],
+        );
+        failed.status = EntryStatus::Failed {
+            error: "Layer 2 error: SigCom LINCS 504".into(),
+        };
+        let m = aggregate(&[failed], 100);
+        assert_eq!(m.entries_failed, 1);
+        assert_eq!(m.entries_not_run, 0);
+        assert_eq!(m.entries_runnable, 0);
+        // The pair is excluded from scoring, so recall is undefined, not zero.
+        assert_eq!(m.recall_at(10), None);
+        assert_eq!(m.abstention_rate(), None);
+    }
+
+    #[test]
+    fn an_uncovered_pair_is_not_a_differentiating_result() {
+        // No baseline scored this pair. "The baseline never saw it" must not be
+        // reported as "the baseline got it wrong".
+        let p = pair(
+            "Allopurinol",
+            LabelBasis::UncontrolledOpenLabelCohort,
+            PairOutcome::Emitted { rank: 1 },
+        );
+        assert!(p.baselines.is_empty());
+        let m = aggregate(&[entry("BM-001", Some(false), vec![p])], 100);
+        assert_eq!(m.positive_ranks.len(), 1);
+        assert!(m.differentiating_pairs.is_empty());
+    }
+
+    #[test]
+    fn one_favourable_arm_is_enough_to_disqualify_a_differentiating_claim() {
+        // MATRIX buries it but TxGNN ranks it 12th: not a clean win, so it is
+        // not counted. Requiring all covering arms to agree prevents
+        // cherry-picking the worst baseline.
+        let mut p = pair(
+            "Metformin",
+            LabelBasis::MatrixOffLabel,
+            PairOutcome::Emitted { rank: 1 },
+        );
+        p.baselines = vec![rank("matrix", 5812), rank("txgnn:indication", 12)];
+        let m = aggregate(&[entry("BM-002", Some(false), vec![p])], 100);
+        assert!(m.differentiating_pairs.is_empty());
+    }
+}

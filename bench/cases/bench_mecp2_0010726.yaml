@@ -1,0 +1,42 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 778: Disease-causing germline mutation(s) in
+#           HGNC:6990 Ensembl:ENSG00000169057 UniProt:P51608
+# variant   ClinVar VariationID 11819 (RCV000012590|RCV000012591|RCV000081215|RCV000474366|RCV000515413|RCV000624805|RCV001420261|RCV004545726|RCV003984806)
+#           Pathogenic, 3-star: reviewed by expert panel
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_mecp2_0010726
+disease_name: "Rett syndrome"
+disease_id: MONDO:0010726
+gene_symbol: MECP2
+variant_hgvs: "NM_001110792.2(MECP2):c.916C>T (p.Arg306Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: heterozygous
+sex: female
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0001288 # Gait disturbance
+  - HP:0000253 # Progressive microcephaly
+  - HP:0000733 # Abnormal repetitive mannerisms
+  - HP:0001263 # Global developmental delay
+  - HP:0001344 # Absent speech
+  - HP:0002376 # Developmental regression
+  - HP:0002793 # Abnormal pattern of respiration
+  - HP:0007064 # Progressive language deterioration
+  - HP:0012171 # Stereotypical hand wringing
+  - HP:0025430 # High-pitched cry
+  - HP:0001250 # Seizure
+  - HP:0001332 # Dystonia
+current_medications_rxnorm: []

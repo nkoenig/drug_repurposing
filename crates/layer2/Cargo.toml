@@ -1,0 +1,20 @@
+[package]
+name = "dr-layer2"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Layer 2 — Compound Selection: Engine L (Literature), Engine S (Measured Signature), Engine K (KG Prior), Engine P (Pathway)."
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-sources = { path = "../sources" }
+dr-layer1 = { path = "../layer1" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

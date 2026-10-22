@@ -1,0 +1,1559 @@
+Disease: CDKL5 disorder  [name match]  files: cdkl5_node1_idx35_*.csv
+PrimeKG id: 100039.0   graph idx: 35
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank              drug    score
+    1         Clozapine 3.547761
+    2        Ziconotide 3.292044
+    3       Ondansetron 3.196397
+    4         Histrelin 3.094631
+    5        Zonisamide 2.914159
+    6         Yohimbine 2.863670
+    7      Fosphenytoin 2.742644
+    8        Topiramate 2.679308
+    9         Acitretin 2.646057
+   10         Foscarnet 2.636185
+   11        Rufinamide 2.621017
+   12        Dolasetron 2.590161
+   13         Methadone 2.586210
+   14         Isoniazid 2.578325
+   15         Ibutilide 2.554910
+   16        Rifampicin 2.476629
+   17       Ropivacaine 2.461257
+   18        Lacosamide 2.425721
+   19        Artemether 2.395766
+   20       Triptorelin 2.381464
+   21 Methotrimeprazine 2.381421
+   22      Thioridazine 2.365384
+   23      Procainamide 2.356401
+   24         Tolcapone 2.336926
+   25          Morphine 2.324979
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                alpha-Naphthoflavone 1.958197
+    2                                                                                                                        Testosterone 1.956014
+    3                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 1.821856
+    4                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 1.821856
+    5 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 1.821856
+    6                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 1.821856
+    7                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 1.821856
+    8                                                                                                                           INCB13739 1.821856
+    9        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.821856
+   10                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 1.821856
+   11                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.821856
+   12                                                                                                         Cyclohexyl-pentyl-maltoside 1.585901
+   13                                                                                                1-(biphenyl-4-ylmethyl)-1H-imidazole 1.585901
+   14                                                                                                         4-(4-Chlorophenyl)Imidazole 1.585901
+   15                                                                                                                            Cysteine 1.576889
+   16                                                                                                               Ambroxol acefyllinate 1.432299
+   17                                                                         N,4-Dimethyl-N-(1-phenyl-1H-pyrazol-5-yl)benzenesulfonamide 1.413098
+   18                                                                                                                          Casopitant 1.358155
+   19                                                                                                             Fluprednisolone acetate 1.358155
+   20                                                                                                                 Pradefovir mesylate 1.358155
+   21                                                                                                                          Artemether 1.344023
+   22                                                                                                            4,4'-DIPYRIDYL DISULFIDE 1.333430
+   23                                                                                 N,N-DIMETHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.333430
+   24                                                                                     N-METHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.333430
+   25                                                                                             (5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.333430
+
+=== CONTRAINDICATION : top 25 ===
+ rank                drug    score
+    1           Cefprozil 5.809152
+    2          Ceftibuten 4.120267
+    3         Natalizumab 4.087965
+    4         Methimazole 2.835382
+    5     Succinylcholine 2.736390
+    6           Inotersen 2.533432
+    7            Cefepime 2.495440
+    8        Mesoridazine 2.473228
+    9           Primidone 2.430995
+   10           Cefazolin 2.381455
+   11         Gantacurium 2.348437
+   12         Chymopapain 2.340595
+   13           Molindone 2.317222
+   14         Bepotastine 2.304555
+   15           Amlexanox 2.299579
+   16        Griseofulvin 2.265779
+   17         Thiothixene 2.210872
+   18        Levofloxacin 2.166470
+   19        Aripiprazole 2.093563
+   20    Propylthiouracil 2.082714
+   21        Procainamide 2.047509
+   22 Potassium gluconate 2.037220
+   23        Fosphenytoin 2.025939
+   24           Foscarnet 1.965759
+   25           Ibutilide 1.962691
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                     #7077 (11.1%)    #6155 (22.7%)    #5157 (35.2%)
+oxypurinol                      #3617 (54.6%)    #4373 (45.1%)    #2965 (62.7%)
+febuxostat                       #7452 (6.4%)     #7175 (9.8%)     #7749 (2.6%)
+ganaxolone                      #3515 (55.8%)    #1267 (84.1%)    #4617 (42.0%)
+metformin                       #5789 (27.3%)     #7402 (7.0%)    #4724 (40.6%)
+clobazam                          #82 (99.0%)    #1649 (79.3%)     #724 (90.9%)
+cannabidiol                      #652 (91.8%)    #3045 (61.7%)    #1264 (84.1%)
+valproic acid                   #4626 (41.9%)     #382 (95.2%)    #1986 (75.1%)
+vigabatrin                       #148 (98.2%)    #1770 (77.8%)    #6537 (17.9%)
+levetiracetam                   #3022 (62.0%)    #4777 (40.0%)     #7325 (8.0%)
+fenfluramine                    #5802 (27.1%)    #3992 (49.8%)    #4964 (37.6%)
+sertraline                      #2998 (62.3%)    #5708 (28.3%)     #366 (95.4%)
+epigallocatechin                #5626 (29.3%)    #2588 (67.5%)    #4638 (41.7%)
+
+Disease: visual epilepsy  [linked to gene CDKL5]  files: cdkl5_node2_idx2471_*.csv
+PrimeKG id: 1386.0   graph idx: 2471
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank              drug    score
+    1         Clozapine 4.762304
+    2       Ondansetron 4.072336
+    3         Yohimbine 3.996868
+    4     Oxcarbazepine 3.955961
+    5        Ziconotide 3.745244
+    6        Butalbital 3.669828
+    7       Cycloserine 3.618963
+    8     Phenobarbital 3.603546
+    9          Morphine 3.484079
+   10        Zonisamide 3.478787
+   11       Butorphanol 3.284527
+   12      Fosphenytoin 3.284433
+   13        Dolasetron 3.234640
+   14         Primidone 3.182652
+   15     Levetiracetam 3.176526
+   16         Methadone 3.155650
+   17   Cyclobenzaprine 3.024435
+   18         Isoniazid 3.008255
+   19        Lacosamide 2.988864
+   20     Carbamazepine 2.970647
+   21      Thioridazine 2.966202
+   22         Tiagabine 2.956196
+   23         Enflurane 2.917629
+   24 Methotrimeprazine 2.900693
+   25      Carisoprodol 2.895197
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                 drug    score
+    1                         Methsuximide 4.919615
+    2                             Pimozide 4.097324
+    3                            Nilotinib 3.974104
+    4                        Trimethadione 3.875451
+    5                         Ethosuximide 3.811042
+    6                          Methimazole 3.671580
+    7                        Oxcarbazepine 3.647949
+    8                             Zaleplon 3.555947
+    9                           Vigabatrin 3.437685
+   10                             Zolpidem 3.416348
+   11                         Volanesorsen 3.237830
+   12                          Trifarotene 3.219837
+   13                          Mephenytoin 3.197054
+   14                            Tiagabine 3.172306
+   15                            Felbamate 3.149115
+   16                        Levetiracetam 3.124325
+   17                 alpha-Naphthoflavone 3.098989
+   18                          Zucapsaicin 3.095098
+   19                              Quinine 3.082178
+   20                         Fosphenytoin 3.050921
+   21                            Gefitinib 3.008511
+   22          Cyclohexyl-pentyl-maltoside 2.935343
+   23 1-(biphenyl-4-ylmethyl)-1H-imidazole 2.935343
+   24          4-(4-Chlorophenyl)Imidazole 2.935343
+   25                         Lumefantrine 2.879027
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                          Gantacurium 2.621640
+    2                                                                                                                          Chymopapain 2.390770
+    3                                                                                                                  Hydrochlorothiazide 2.300406
+    4                                                                                                                           Nefazodone 2.155729
+    5                                                                                                                        Phenobarbital 2.024781
+    6                                                                                                                             CVT-6883 2.020926
+    7                                                                                                                   Bardoxolone methyl 1.937305
+    8                                                                                                                               Bicine 1.917829
+    9                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 1.899286
+   10                                                                                                                             INCB7839 1.897552
+   11                                                                                                                          Risperidone 1.865856
+   12                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.822961
+   13                                                                                                                             Ketamine 1.789231
+   14                                                                                                                     Chlordiazepoxide 1.767208
+   15                                                                                                                  Ethanesulfonic acid 1.758383
+   16                                                                                                                       Chlorothiazide 1.755253
+   17 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 1.737571
+   18                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 1.737571
+   19                                             5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 1.686981
+   20                                                                                                                         Paliperidone 1.652615
+   21                                                                                                                         Mecamylamine 1.638212
+   22                                              N-{4-METHYL-3-[(3-PYRIMIDIN-4-YLPYRIDIN-2-YL)AMINO]PHENYL}-3-(TRIFLUOROMETHYL)BENZAMIDE 1.637931
+   23                                                                                                                          Varenicline 1.634597
+   24                                                                                                                       Dimenhydrinate 1.630065
+   25                                                                                                              2s,4r-4-Methylglutamate 1.613219
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7288 (8.4%)     #7541 (5.2%)     #7642 (4.0%)
+oxypurinol                      #6589 (17.2%)     #7905 (0.7%)     #7255 (8.8%)
+febuxostat                       #7539 (5.3%)    #5121 (35.7%)     #267 (96.7%)
+ganaxolone                       #602 (92.4%)    #1888 (76.3%)    #2464 (69.0%)
+metformin                        #7375 (7.3%)     #7849 (1.4%)    #5541 (30.4%)
+clobazam                        #6306 (20.8%)     #417 (94.8%)     #438 (94.5%)
+cannabidiol                     #6383 (19.8%)    #1473 (81.5%)     #784 (90.2%)
+valproic acid                   #4243 (46.7%)    #1217 (84.7%)     #324 (95.9%)
+vigabatrin                       #650 (91.8%)       #9 (99.9%)    #5298 (33.4%)
+levetiracetam                     #15 (99.8%)      #16 (99.8%)    #3058 (61.6%)
+fenfluramine                    #6541 (17.8%)     #143 (98.2%)    #3687 (53.7%)
+sertraline                      #1307 (83.6%)    #3133 (60.6%)    #1098 (86.2%)
+epigallocatechin                #4659 (41.5%)    #1831 (77.0%)    #2954 (62.9%)
+
+Disease: partial epilepsy  [linked to gene CDKL5]  files: cdkl5_node3_idx12961_*.csv
+PrimeKG id: 5384.0   graph idx: 12961
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                    drug    score
+    1           Oxcarbazepine 4.877887
+    2           Levetiracetam 4.336662
+    3               Tiagabine 4.097034
+    4              Perampanel 4.008743
+    5            Brivaracetam 3.796038
+    6             Mephenytoin 3.756139
+    7              Ziconotide 3.570404
+    8              Cenobamate 3.275491
+    9              Zonisamide 3.271581
+   10            Fosphenytoin 3.040578
+   11               Nilotinib 2.990862
+   12                Ethotoin 2.977144
+   13               Clozapine 2.960351
+   14               Primidone 2.907233
+   15               Methadone 2.905837
+   16              Dolasetron 2.892752
+   17              Lacosamide 2.865738
+   18             Ondansetron 2.865445
+   19           Phenobarbital 2.848495
+   20            Carisoprodol 2.773945
+   21       Methotrimeprazine 2.745977
+   22               Estazolam 2.727530
+   23            Thioridazine 2.646137
+   24 Eslicarbazepine acetate 2.637478
+   25             Ropivacaine 2.529036
+
+=== OFF-LABEL USE : top 25 ===
+ rank                drug    score
+    1        Methsuximide 4.870474
+    2            Pimozide 4.160003
+    3           Nilotinib 3.958462
+    4        Ethosuximide 3.897500
+    5       Trimethadione 3.867934
+    6       Oxcarbazepine 3.807632
+    7            Zaleplon 3.787791
+    8         Methimazole 3.622232
+    9            Zolpidem 3.596469
+   10          Vigabatrin 3.486925
+   11         Mephenytoin 3.367003
+   12       Levetiracetam 3.337637
+   13           Tiagabine 3.322181
+   14           Gefitinib 3.258619
+   15          Ziconotide 3.093575
+   16     Tranylcypromine 3.091087
+   17       Isocarboxazid 3.070771
+   18        Volanesorsen 3.048563
+   19           Felbamate 3.043105
+   20         Trifarotene 3.037745
+   21             Quinine 3.024972
+   22           Modafinil 3.015990
+   23 Dexchlorpheniramine 2.983741
+   24          Perampanel 2.962279
+   25        Aripiprazole 2.958846
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                     drug    score
+    1                                                                              Gantacurium 2.969157
+    2                                                                              Chymopapain 2.551154
+    3                                                                      Hydrochlorothiazide 2.453914
+    4                                                                                 CVT-6883 2.337573
+    5                                                                         Prochlorperazine 2.257308
+    6                                                                             Mecamylamine 2.234003
+    7                                                                               Nefazodone 2.207418
+    8                                                                              Thiothixene 2.126069
+    9                                                                            Isocarboxazid 2.121193
+   10                                                                            Phenobarbital 2.118701
+   11                                                                              Risperidone 2.112346
+   12                                                                                   Bicine 2.088772
+   13                                                                             Paliperidone 2.065722
+   14                                                                       Bardoxolone methyl 2.051407
+   15                                                                                Molindone 2.039442
+   16                                                                                 INCB7839 2.033789
+   17                                                                           Zuclopenthixol 2.029001
+   18                                                                      Ethanesulfonic acid 2.006609
+   19      2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 1.995593
+   20                                                                             Aripiprazole 1.981141
+   21                                               (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.972157
+   22                                                                           Chlorothiazide 1.904123
+   23                                                                  2s,4r-4-Methylglutamate 1.870780
+   24 5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 1.831873
+   25                                                                              Ziprasidone 1.791334
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7470 (6.1%)     #7619 (4.3%)     #7708 (3.1%)
+oxypurinol                      #6526 (18.0%)     #7892 (0.8%)     #7182 (9.8%)
+febuxostat                       #7572 (4.9%)    #5184 (34.9%)     #369 (95.4%)
+ganaxolone                      #1121 (85.9%)    #1888 (76.3%)    #2258 (71.6%)
+metformin                        #7565 (4.9%)     #7744 (2.7%)    #5109 (35.8%)
+clobazam                        #4598 (42.2%)     #233 (97.1%)     #558 (93.0%)
+cannabidiol                     #3863 (51.5%)     #783 (90.2%)    #1042 (86.9%)
+valproic acid                   #4738 (40.5%)     #520 (93.5%)     #639 (92.0%)
+vigabatrin                       #103 (98.7%)      #10 (99.9%)    #5728 (28.0%)
+levetiracetam                     #2 (100.0%)      #12 (99.9%)    #2690 (66.2%)
+fenfluramine                    #4959 (37.7%)      #53 (99.3%)    #1132 (85.8%)
+sertraline                       #558 (93.0%)    #2901 (63.6%)    #1172 (85.3%)
+epigallocatechin                #5165 (35.1%)    #1912 (76.0%)    #2834 (64.4%)
+
+Disease: partial motor epilepsy  [linked to gene CDKL5]  files: cdkl5_node4_idx14409_*.csv
+PrimeKG id: 6891.0   graph idx: 14409
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank              drug    score
+    1     Oxcarbazepine 3.409815
+    2         Clozapine 3.042147
+    3        Ziconotide 3.006706
+    4        Zonisamide 2.819261
+    5     Levetiracetam 2.818493
+    6       Ondansetron 2.660455
+    7         Tiagabine 2.617486
+    8      Fosphenytoin 2.611449
+    9         Yohimbine 2.510561
+   10         Methadone 2.480840
+   11        Dolasetron 2.453720
+   12     Phenobarbital 2.407086
+   13        Lacosamide 2.352448
+   14 Methotrimeprazine 2.328186
+   15      Thioridazine 2.286237
+   16        Perampanel 2.284642
+   17        Butalbital 2.283414
+   18      Carisoprodol 2.244848
+   19         Primidone 2.215420
+   20          Morphine 2.193643
+   21         Estazolam 2.167907
+   22      Brivaracetam 2.164218
+   23       Mephenytoin 2.159823
+   24         Enflurane 2.135928
+   25       Cycloserine 2.118092
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                 drug    score
+    1                         Methsuximide 3.974403
+    2                             Pimozide 3.303493
+    3                            Nilotinib 3.302045
+    4                         Ethosuximide 3.109793
+    5                        Trimethadione 3.103104
+    6                        Oxcarbazepine 2.992332
+    7                             Zaleplon 2.938484
+    8                          Methimazole 2.891943
+    9                             Zolpidem 2.761934
+   10                           Vigabatrin 2.730434
+   11                         Volanesorsen 2.676219
+   12                          Mephenytoin 2.575391
+   13                 alpha-Naphthoflavone 2.543808
+   14                            Gefitinib 2.538876
+   15                          Zucapsaicin 2.534203
+   16                          Trifarotene 2.527624
+   17                            Felbamate 2.505764
+   18                            Tiagabine 2.501844
+   19                              Quinine 2.467010
+   20                           Ziconotide 2.462653
+   21                         Fosphenytoin 2.453488
+   22                        Levetiracetam 2.451771
+   23          Cyclohexyl-pentyl-maltoside 2.327187
+   24          4-(4-Chlorophenyl)Imidazole 2.327187
+   25 1-(biphenyl-4-ylmethyl)-1H-imidazole 2.327187
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                     drug    score
+    1                                                                              Gantacurium 2.709265
+    2                                                                              Risperidone 2.203605
+    3                                                                      Hydrochlorothiazide 2.110357
+    4                                                                              Ziprasidone 2.017901
+    5                                                                              Chymopapain 1.954617
+    6                                                                                Molindone 1.917275
+    7                                                                             Paliperidone 1.916941
+    8                                                                            Phenobarbital 1.889926
+    9                                                                                 CVT-6883 1.857526
+   10                                                                                 INCB7839 1.782398
+   11                                                                             Mecamylamine 1.733387
+   12                                                                           Chlorothiazide 1.641630
+   13                                                                               Fluoxetine 1.624808
+   14                                               (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.617447
+   15                                                                                   Bicine 1.597442
+   16                                                                              Thiothixene 1.567889
+   17                                                                             Aripiprazole 1.561651
+   18                                                                                Clozapine 1.553567
+   19                                                                  2s,4r-4-Methylglutamate 1.538673
+   20      2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 1.525494
+   21                                                                                Primidone 1.514525
+   22                                                                         Chlordiazepoxide 1.487602
+   23                                                                          Methylphenidate 1.485976
+   24 5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 1.460997
+   25                                                                               Naltrexone 1.452622
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7338 (7.8%)     #7596 (4.5%)     #7604 (4.4%)
+oxypurinol                      #6570 (17.4%)     #7797 (2.0%)     #7560 (5.0%)
+febuxostat                       #7472 (6.1%)    #5046 (36.6%)    #4444 (44.2%)
+ganaxolone                       #699 (91.2%)    #1795 (77.5%)    #2109 (73.5%)
+metformin                        #7418 (6.8%)     #7683 (3.5%)    #4989 (37.3%)
+clobazam                        #5817 (26.9%)     #242 (97.0%)     #933 (88.3%)
+cannabidiol                     #5752 (27.7%)    #1353 (83.0%)     #937 (88.2%)
+valproic acid                   #4584 (42.4%)     #452 (94.3%)     #227 (97.2%)
+vigabatrin                       #468 (94.1%)      #10 (99.9%)    #4656 (41.5%)
+levetiracetam                      #5 (99.9%)      #22 (99.7%)    #3876 (51.3%)
+fenfluramine                    #5925 (25.5%)     #172 (97.9%)    #3428 (56.9%)
+sertraline                      #1061 (86.7%)    #4089 (48.6%)    #1881 (76.4%)
+epigallocatechin                #5017 (37.0%)    #1880 (76.4%)    #2965 (62.7%)
+
+Disease: epilepsy  [linked to gene CDKL5]  files: cdkl5_node5_idx12661_*.csv
+PrimeKG id: 5027.0   graph idx: 12661
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank              drug    score
+    1         Clozapine 2.946401
+    2        Ziconotide 2.831810
+    3     Oxcarbazepine 2.807882
+    4        Zonisamide 2.558846
+    5         Yohimbine 2.456210
+    6       Ondansetron 2.365660
+    7     Levetiracetam 2.322606
+    8      Fosphenytoin 2.264757
+    9         Methadone 2.242858
+   10 Methotrimeprazine 2.194365
+   11        Butalbital 2.193045
+   12        Dolasetron 2.154511
+   13        Lacosamide 2.094900
+   14         Tiagabine 2.073315
+   15      Thioridazine 2.057936
+   16      Carisoprodol 2.025974
+   17     Phenobarbital 1.982074
+   18       Cycloserine 1.977472
+   19         Enflurane 1.936909
+   20         Estazolam 1.931259
+   21          Morphine 1.899041
+   22       Regadenoson 1.888205
+   23        Meperidine 1.867966
+   24        Perampanel 1.828955
+   25   Hyaluronic acid 1.823504
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                drug    score
+    1                                        Methsuximide 4.088481
+    2                                            Pimozide 3.393021
+    3                                           Nilotinib 3.273292
+    4                                       Trimethadione 3.183640
+    5                                        Ethosuximide 3.131324
+    6                                         Trifarotene 2.888191
+    7                                            Zaleplon 2.861529
+    8                                         Methimazole 2.857889
+    9                                       Oxcarbazepine 2.754425
+   10                                            Zolpidem 2.704547
+   11                                        Volanesorsen 2.656202
+   12                                          Vigabatrin 2.639507
+   13                                         Mephenytoin 2.566022
+   14                                alpha-Naphthoflavone 2.546784
+   15                                           Gefitinib 2.532617
+   16                                         Zucapsaicin 2.518550
+   17                                           Felbamate 2.477047
+   18                         4-(4-Chlorophenyl)Imidazole 2.412568
+   19                         Cyclohexyl-pentyl-maltoside 2.412568
+   20                1-(biphenyl-4-ylmethyl)-1H-imidazole 2.412568
+   21                                             Quinine 2.380777
+   22 N,N-DIMETHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 2.371902
+   23             (5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 2.371902
+   24                            4,4'-DIPYRIDYL DISULFIDE 2.371902
+   25     N-METHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 2.371902
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                          Gantacurium 3.260742
+    2                                                                                                                          Chymopapain 2.380620
+    3                                                                                                                             CVT-6883 2.298050
+    4                                                                                                                            Molindone 2.126566
+    5                                                                                                                  Hydrochlorothiazide 2.077561
+    6                                                                                                                             INCB7839 2.000103
+    7                                                                                                                        Phenobarbital 1.976602
+    8                                                                                                                          Thiothixene 1.955721
+    9                                                                                                                     Prochlorperazine 1.953843
+   10                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.945273
+   11                                                                                                                               Bicine 1.939224
+   12                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 1.901597
+   13                                                                                                                   Bardoxolone methyl 1.883376
+   14                                                                                                              2s,4r-4-Methylglutamate 1.881147
+   15                                                                                                                         Paliperidone 1.874494
+   16                                                                                                                         Aripiprazole 1.850601
+   17                                                                                                                         Mecamylamine 1.846825
+   18                                                                                                                  Ethanesulfonic acid 1.806664
+   19                                                                                                                          Risperidone 1.771546
+   20                                             5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 1.762570
+   21                                                                                                                        Carbinoxamine 1.738011
+   22 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 1.718139
+   23                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 1.718139
+   24                                                                                                                        Isocarboxazid 1.666692
+   25                                                                                                                          Domoic Acid 1.659740
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7355 (7.6%)     #7617 (4.3%)     #7683 (3.5%)
+oxypurinol                      #6615 (16.9%)     #7845 (1.4%)     #7257 (8.8%)
+febuxostat                       #7390 (7.1%)    #5567 (30.0%)    #1552 (80.5%)
+ganaxolone                       #576 (92.8%)    #1815 (77.2%)    #2147 (73.0%)
+metformin                        #7318 (8.0%)     #7825 (1.7%)    #5838 (26.6%)
+clobazam                        #5888 (26.0%)     #181 (97.7%)     #809 (89.8%)
+cannabidiol                     #5839 (26.6%)    #1180 (85.2%)    #1176 (85.2%)
+valproic acid                   #5558 (30.2%)     #708 (91.1%)     #835 (89.5%)
+vigabatrin                      #2197 (72.4%)      #12 (99.9%)    #5644 (29.1%)
+levetiracetam                      #7 (99.9%)      #33 (99.6%)    #3804 (52.2%)
+fenfluramine                    #5921 (25.6%)     #219 (97.3%)    #2144 (73.1%)
+sertraline                      #1257 (84.2%)    #3824 (52.0%)     #661 (91.7%)
+epigallocatechin                #5009 (37.1%)    #1713 (78.5%)    #3099 (61.1%)
+
+Disease: colorectal cancer  [linked to gene CDKL5]  files: cdkl5_node6_idx13149_*.csv
+PrimeKG id: 5575.0   graph idx: 13149
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                                           drug    score
+    1                                Minodronic acid 5.610563
+    2                                   Eldecalcitol 4.952840
+    3                                       Oteracil 4.853830
+    4                                       Tibolone 4.643756
+    5       Methoxy polyethylene glycol-epoetin beta 4.181863
+    6        2-(4-CHLORO-PHENYLAMINO)-NICOTINIC ACID 4.173183
+    7                                   Bazedoxifene 4.093896
+    8                                     Omalizumab 4.044196
+    9                                Incadronic acid 3.985888
+   10                                 Erythropoietin 3.943352
+   11                                    Bisphenol A 3.905150
+   12                                  p-Cumylphenol 3.905150
+   13 4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 3.905150
+   14                                    Bisphenol Z 3.905150
+   15                                        PCL-016 3.823174
+   16                         3-Cyclohexyl-L-alanine 3.823174
+   17                                    Dinutuximab 3.800324
+   18                                Dextrothyroxine 3.677734
+   19                                          XL844 3.604925
+   20                         Methyl aminolevulinate 3.501254
+   21                                 Desoximetasone 3.477862
+   22         5,6-Dihydro-Benzo[H]Cinnolin-3-Ylamine 3.443265
+   23                                    Formebolone 3.384652
+   24                                      Belimumab 3.356713
+   25                             Strontium ranelate 3.323996
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                     drug    score
+    1                               Vinflunine 5.072527
+    2                       Interferon alfa-2b 4.941875
+    3                           Erythropoietin 4.884910
+    4                      Brentuximab vedotin 4.565081
+    5 Methoxy polyethylene glycol-epoetin beta 4.528487
+    6                     Ibritumomab tiuxetan 4.317995
+    7                                Lomustine 4.141698
+    8                               Pegaptanib 3.964430
+    9                                Rituximab 3.930843
+   10                              Trabectedin 3.926039
+   11                          Porfimer sodium 3.835921
+   12                             Peginesatide 3.833717
+   13                             Lenalidomide 3.809824
+   14                              Bevasiranib 3.724404
+   15                                   Veglin 3.724404
+   16                                Faricimab 3.724404
+   17                                 Icotinib 3.702765
+   18                              Ixabepilone 3.695562
+   19                             Enzalutamide 3.618196
+   20                                Cisplatin 3.594788
+   21                               Durvalumab 3.593247
+   22                    Peginterferon beta-1a 3.543025
+   23                               Idelalisib 3.505972
+   24                             Atezolizumab 3.497782
+   25                    Gemtuzumab ozogamicin 3.481706
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                            Bleomycin 5.888399
+    2                                                                                                                       Levonorgestrel 5.310172
+    3                                                                                                                         Benzophenone 4.815937
+    4                     (3aS,4R,9bR)-2,2-difluoro-4-(4-hydroxyphenyl)-6-(methoxymethyl)-1,2,3,3a,4,9b-hexahydrocyclopenta[c]chromen-8-ol 4.815937
+    5                                                                                                                                MF101 4.815937
+    6                                                                                                  2-(4-HYDROXY-PHENYL)BENZOFURAN-5-OL 4.815937
+    7                                                                (9aS)-4-bromo-9a-butyl-7-hydroxy-1,2,9,9a-tetrahydro-3H-fluoren-3-one 4.815937
+    8                                                                                  4-(6-HYDROXY-BENZO[D]ISOXAZOL-3-YL)BENZENE-1,3-DIOL 4.815937
+    9                                4-(2-{[4-{[3-(4-Chlorophenyl)Propyl]Sulfanyl}-6-(1-Piperazinyl)-1,3,5-Triazin-2-Yl]Amino}Ethyl)Phenol 4.815937
+   10                                                                                                                              ERB-196 4.815937
+   11                                                                                                                          Chymopapain 4.757994
+   12                                                                                                                          Bisphenol Z 4.691521
+   13                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 4.691521
+   14                                                                                                                        p-Cumylphenol 4.691521
+   15                                                                                                                          Bisphenol A 4.691521
+   16                                                                                                                       Troleandomycin 4.656133
+   17                                                                                                                   Estradiol valerate 4.432592
+   18                                                                                                                         Tamibarotene 4.400040
+   19                                                                                                                Sodium aurothiomalate 4.376542
+   20                                                                                                                         Drospirenone 4.099436
+   21                                                                                                               3-Cyclohexyl-L-alanine 4.091698
+   22                                                                                                                              PCL-016 4.091698
+   23                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 4.081597
+   24                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 4.074778
+   25 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 4.074778
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                     #5651 (29.0%)     #7410 (6.9%)     #7169 (9.9%)
+oxypurinol                       #106 (98.7%)     #140 (98.3%)    #7106 (10.7%)
+febuxostat                      #6268 (21.2%)    #1292 (83.8%)    #2301 (71.1%)
+ganaxolone                      #5853 (26.5%)    #4006 (49.7%)    #2571 (67.7%)
+metformin                        #7481 (6.0%)     #7521 (5.5%)    #1717 (78.4%)
+clobazam                         #7432 (6.6%)    #4046 (49.2%)     #383 (95.2%)
+cannabidiol                     #7079 (11.0%)    #6343 (20.3%)    #2046 (74.3%)
+valproic acid                   #6928 (12.9%)     #7713 (3.1%)    #2346 (70.5%)
+vigabatrin                       #7352 (7.6%)     #7199 (9.5%)    #7131 (10.4%)
+levetiracetam                    #7747 (2.7%)     #7526 (5.4%)     #7201 (9.5%)
+fenfluramine                     #7493 (5.8%)     #7592 (4.6%)     #7802 (2.0%)
+sertraline                      #6009 (24.5%)    #6222 (21.8%)    #1147 (85.6%)
+epigallocatechin                #2572 (67.7%)    #2859 (64.1%)    #1505 (81.1%)
+
+Disease: colorectal carcinoma  [linked to gene CDKL5]  files: cdkl5_node7_idx9131_*.csv
+PrimeKG id: 24331.0   graph idx: 9131
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                                           drug    score
+    1                                Minodronic acid 4.260741
+    2       Methoxy polyethylene glycol-epoetin beta 3.847372
+    3                                       Oteracil 3.839215
+    4                                   Eldecalcitol 3.693166
+    5                                 Erythropoietin 3.674925
+    6                                       Tibolone 3.593956
+    7        2-(4-CHLORO-PHENYLAMINO)-NICOTINIC ACID 3.585440
+    8                         Methyl aminolevulinate 3.398562
+    9 4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 3.324758
+   10                                    Bisphenol Z 3.324758
+   11                                    Bisphenol A 3.324758
+   12                                  p-Cumylphenol 3.324758
+   13                                    Dinutuximab 3.301275
+   14                                Incadronic acid 3.260962
+   15                                   Bazedoxifene 3.237515
+   16                                 Desoximetasone 3.169641
+   17                         3-Cyclohexyl-L-alanine 3.165996
+   18                                        PCL-016 3.165996
+   19                                          XL844 3.143221
+   20                                      Faricimab 3.038874
+   21                                    Bevasiranib 3.038874
+   22                                         Veglin 3.038874
+   23         5,6-Dihydro-Benzo[H]Cinnolin-3-Ylamine 2.988143
+   24                                    Formebolone 2.960316
+   25                                      Belotecan 2.937230
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                     drug    score
+    1                               Vinflunine 4.227326
+    2                       Interferon alfa-2b 4.197926
+    3                           Erythropoietin 4.149967
+    4 Methoxy polyethylene glycol-epoetin beta 3.888017
+    5                      Brentuximab vedotin 3.746609
+    6                     Ibritumomab tiuxetan 3.524170
+    7                                Lomustine 3.505433
+    8                             Lenalidomide 3.278706
+    9                               Pegaptanib 3.277592
+   10                             Flumedroxone 3.267846
+   11                             Peginesatide 3.264314
+   12                                 Icotinib 3.243506
+   13                              Trabectedin 3.208767
+   14                          Porfimer sodium 3.200227
+   15                             Enzalutamide 3.197861
+   16                                Rituximab 3.150535
+   17                    Peginterferon beta-1a 3.042905
+   18                                Faricimab 3.023389
+   19                                   Veglin 3.023389
+   20                              Bevasiranib 3.023389
+   21                             Bendamustine 2.997816
+   22                              Ixabepilone 2.988601
+   23                               Idelalisib 2.976771
+   24                               Siltuximab 2.961639
+   25                               Oxypurinol 2.959621
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                            Bleomycin 5.234294
+    2                                                                                                                       Levonorgestrel 4.897766
+    3                                                                                                                                MF101 4.644104
+    4                                                                                                  2-(4-HYDROXY-PHENYL)BENZOFURAN-5-OL 4.644104
+    5                                4-(2-{[4-{[3-(4-Chlorophenyl)Propyl]Sulfanyl}-6-(1-Piperazinyl)-1,3,5-Triazin-2-Yl]Amino}Ethyl)Phenol 4.644104
+    6                                                                                  4-(6-HYDROXY-BENZO[D]ISOXAZOL-3-YL)BENZENE-1,3-DIOL 4.644104
+    7                                                                (9aS)-4-bromo-9a-butyl-7-hydroxy-1,2,9,9a-tetrahydro-3H-fluoren-3-one 4.644104
+    8                     (3aS,4R,9bR)-2,2-difluoro-4-(4-hydroxyphenyl)-6-(methoxymethyl)-1,2,3,3a,4,9b-hexahydrocyclopenta[c]chromen-8-ol 4.644104
+    9                                                                                                                         Benzophenone 4.644104
+   10                                                                                                                              ERB-196 4.644104
+   11                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 4.518890
+   12                                                                                                                          Bisphenol A 4.518890
+   13                                                                                                                          Bisphenol Z 4.518890
+   14                                                                                                                        p-Cumylphenol 4.518890
+   15                                                                                                                          Chymopapain 4.505764
+   16                                                                                                                   Estradiol valerate 4.409518
+   17                                                                                                                       Troleandomycin 4.257671
+   18                                                                                                                         Drospirenone 4.152343
+   19                                                                                                                         Tamibarotene 3.978576
+   20                                                                                                               3-Cyclohexyl-L-alanine 3.916301
+   21                                                                                                                              PCL-016 3.916301
+   22                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 3.877023
+   23 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 3.870564
+   24                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 3.870564
+   25                                                                                                                   Bardoxolone methyl 3.844945
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                     #5886 (26.0%)     #7379 (7.3%)     #7403 (7.0%)
+oxypurinol                        #59 (99.3%)      #25 (99.7%)    #7036 (11.6%)
+febuxostat                      #6346 (20.3%)    #1481 (81.4%)    #2613 (67.2%)
+ganaxolone                      #5817 (26.9%)    #4722 (40.7%)    #2457 (69.1%)
+metformin                        #7363 (7.5%)     #7497 (5.8%)    #1645 (79.3%)
+clobazam                        #7138 (10.3%)    #3558 (55.3%)     #460 (94.2%)
+cannabidiol                     #6920 (13.0%)    #6362 (20.1%)    #2069 (74.0%)
+valproic acid                   #7139 (10.3%)     #7680 (3.5%)    #3905 (50.9%)
+vigabatrin                       #7282 (8.5%)     #7201 (9.5%)     #7186 (9.7%)
+levetiracetam                    #7684 (3.4%)     #7579 (4.8%)     #7298 (8.3%)
+fenfluramine                     #7523 (5.5%)     #7576 (4.8%)     #7727 (2.9%)
+sertraline                      #6038 (24.1%)    #6393 (19.7%)     #888 (88.9%)
+epigallocatechin                #2728 (65.7%)    #2942 (63.0%)    #1474 (81.5%)
+
+Disease: colorectal neoplasm  [linked to gene CDKL5]  files: cdkl5_node8_idx12925_*.csv
+PrimeKG id: 5335.0   graph idx: 12925
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                                           drug    score
+    1                                Minodronic acid 4.071346
+    2       Methoxy polyethylene glycol-epoetin beta 3.724064
+    3                                 Erythropoietin 3.638687
+    4                                       Oteracil 3.635593
+    5        2-(4-CHLORO-PHENYLAMINO)-NICOTINIC ACID 3.614684
+    6                                   Eldecalcitol 3.513089
+    7                                       Tibolone 3.431740
+    8                                  p-Cumylphenol 3.399912
+    9                                    Bisphenol Z 3.399912
+   10                                    Bisphenol A 3.399912
+   11 4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 3.399912
+   12                                 Desoximetasone 3.229697
+   13                                   Bazedoxifene 3.222247
+   14                                          XL844 3.205416
+   15                         Methyl aminolevulinate 3.162740
+   16                                        PCL-016 3.152468
+   17                         3-Cyclohexyl-L-alanine 3.152468
+   18                                    Bevasiranib 3.102262
+   19                                         Veglin 3.102262
+   20                                      Faricimab 3.102262
+   21         5,6-Dihydro-Benzo[H]Cinnolin-3-Ylamine 3.067006
+   22                                Incadronic acid 2.930924
+   23                                    Formebolone 2.923024
+   24                                   Flumethasone 2.900504
+   25                                    Dinutuximab 2.870676
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                     drug    score
+    1                               Vinflunine 4.140692
+    2                       Interferon alfa-2b 4.138218
+    3                           Erythropoietin 4.041492
+    4 Methoxy polyethylene glycol-epoetin beta 3.812384
+    5                      Brentuximab vedotin 3.717515
+    6                     Ibritumomab tiuxetan 3.483077
+    7                                Lomustine 3.404122
+    8                             Flumedroxone 3.216269
+    9                              Trabectedin 3.199163
+   10                             Lenalidomide 3.172064
+   11                                 Icotinib 3.170331
+   12                               Pegaptanib 3.156785
+   13                             Peginesatide 3.150815
+   14                          Porfimer sodium 3.136831
+   15                                Rituximab 3.135134
+   16                             Enzalutamide 3.119129
+   17                    Peginterferon beta-1a 2.972497
+   18                               Oxypurinol 2.969801
+   19                               Idelalisib 2.929907
+   20                               Siltuximab 2.892080
+   21                                Faricimab 2.877500
+   22                              Bevasiranib 2.877500
+   23                                   Veglin 2.877500
+   24                              Ixabepilone 2.871372
+   25                                Avibactam 2.868552
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                            Bleomycin 5.362939
+    2                                                                                                                       Levonorgestrel 5.008116
+    3                     (3aS,4R,9bR)-2,2-difluoro-4-(4-hydroxyphenyl)-6-(methoxymethyl)-1,2,3,3a,4,9b-hexahydrocyclopenta[c]chromen-8-ol 4.825416
+    4                                4-(2-{[4-{[3-(4-Chlorophenyl)Propyl]Sulfanyl}-6-(1-Piperazinyl)-1,3,5-Triazin-2-Yl]Amino}Ethyl)Phenol 4.825416
+    5                                                                                                                         Benzophenone 4.825416
+    6                                                                                                                                MF101 4.825416
+    7                                                                                                                              ERB-196 4.825416
+    8                                                                                                  2-(4-HYDROXY-PHENYL)BENZOFURAN-5-OL 4.825416
+    9                                                                                  4-(6-HYDROXY-BENZO[D]ISOXAZOL-3-YL)BENZENE-1,3-DIOL 4.825416
+   10                                                                (9aS)-4-bromo-9a-butyl-7-hydroxy-1,2,9,9a-tetrahydro-3H-fluoren-3-one 4.825416
+   11                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 4.692864
+   12                                                                                                                          Bisphenol Z 4.692864
+   13                                                                                                                          Bisphenol A 4.692864
+   14                                                                                                                        p-Cumylphenol 4.692864
+   15                                                                                                                   Estradiol valerate 4.664162
+   16                                                                                                                          Chymopapain 4.549486
+   17                                                                                                                         Drospirenone 4.394412
+   18                                                                                                                       Troleandomycin 4.353010
+   19                                                                                                                         Tamibarotene 4.084083
+   20                                                                                                               3-Cyclohexyl-L-alanine 4.058584
+   21                                                                                                                              PCL-016 4.058584
+   22                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 3.951918
+   23 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 3.951918
+   24                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 3.950179
+   25                                                                                                                   Bardoxolone methyl 3.904248
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                     #5919 (25.6%)     #7396 (7.1%)     #7461 (6.2%)
+oxypurinol                        #46 (99.4%)      #18 (99.8%)    #7070 (11.2%)
+febuxostat                      #6400 (19.6%)    #1365 (82.9%)    #1958 (75.4%)
+ganaxolone                      #5843 (26.6%)    #4851 (39.0%)    #2463 (69.1%)
+metformin                        #7379 (7.3%)     #7510 (5.6%)    #1706 (78.6%)
+clobazam                         #7258 (8.8%)    #3864 (51.5%)     #479 (94.0%)
+cannabidiol                     #6988 (12.2%)    #6386 (19.8%)    #2096 (73.7%)
+valproic acid                   #7119 (10.5%)     #7680 (3.5%)    #3856 (51.6%)
+vigabatrin                       #7341 (7.8%)     #7252 (8.9%)    #7147 (10.2%)
+levetiracetam                    #7671 (3.6%)     #7601 (4.5%)    #7162 (10.0%)
+fenfluramine                     #7542 (5.2%)     #7562 (5.0%)     #7704 (3.2%)
+sertraline                      #6044 (24.1%)    #6436 (19.1%)     #902 (88.7%)
+epigallocatechin                #2776 (65.1%)    #2948 (63.0%)    #1466 (81.6%)
+
+Disease: ovarian serous adenocarcinoma  [linked to gene CDKL5]  files: cdkl5_node9_idx12821_*.csv
+PrimeKG id: 5211.0   graph idx: 12821
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                                     drug    score
+    1                             Atezolizumab 3.104660
+    2                               Durvalumab 3.095510
+    3                               Rilonacept 2.562611
+    4                                Clomifene 2.558167
+    5                              Pegvisomant 2.446068
+    6                               Epalrestat 2.414247
+    7                           Gluconolactone 2.410185
+    8                              Ramucirumab 2.363925
+    9                 Lutetium Lu 177 dotatate 2.316629
+   10                       Estradiol valerate 2.123590
+   11                            Levothyroxine 2.122582
+   12                      Estradiol cypionate 2.102327
+   13                                 Axitinib 2.090374
+   14                                Avibactam 2.085776
+   15                               Quinestrol 2.055174
+   16                               Vinflunine 1.982025
+   17                    Peginterferon beta-1a 1.963998
+   18                              Canakinumab 1.934968
+   19                               Forodesine 1.922073
+   20                    Moxetumomab Pasudotox 1.901412
+   21                                Sunitinib 1.890579
+   22                                  ROX-888 1.888045
+   23                             Liothyronine 1.875653
+   24 Methoxy polyethylene glycol-epoetin beta 1.825469
+   25                                Faricimab 1.806734
+
+=== OFF-LABEL USE : top 25 ===
+ rank                              drug    score
+    1                      Bendamustine 2.519157
+    2                      Procarbazine 2.488129
+    3                       Anastrozole 2.432635
+    4                       Vinorelbine 2.253359
+    5                       Vinblastine 1.907513
+    6                         Melphalan 1.757820
+    7                         Etoposide 1.749799
+    8                         Tamoxifen 1.690164
+    9                      Methotrexate 1.687945
+   10                      Flumedroxone 1.666700
+   11                    Mercaptopurine 1.555412
+   12                         Lomustine 1.522251
+   13                      Lenalidomide 1.516891
+   14                         Letrozole 1.491913
+   15                         Gefitinib 1.439842
+   16                      Fluorouracil 1.403163
+   17                      Temsirolimus 1.380868
+   18                        Epirubicin 1.366510
+   19                        Cytarabine 1.349024
+   20                        Colchicine 1.326866
+   21                        Everolimus 1.313677
+   22 5-(2-hydroxyethyl)nonane-1,9-diol 1.282481
+   23                 Megestrol acetate 1.266234
+   24                       Doxorubicin 1.246066
+   25                        Bexarotene 1.242206
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                          Chymopapain 2.762268
+    2                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 2.207364
+    3                                                                                                                      p-Coumaric acid 2.089169
+    4                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 2.008386
+    5                                                                                                                          Bisphenol Z 2.008386
+    6                                                                                                                        p-Cumylphenol 2.008386
+    7                                                                                                                          Bisphenol A 2.008386
+    8                                                                                                                   Bardoxolone methyl 1.983995
+    9                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 1.966947
+   10 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 1.966947
+   11                                                                                                                         Fostamatinib 1.917846
+   12                                                                                                                            Cefprozil 1.898226
+   13                                                                                                                          Gantacurium 1.896122
+   14                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.887681
+   15                                                                                                                    S-Acetyl-Cysteine 1.885039
+   16                                                                                                                         Desmoteplase 1.810206
+   17                                                                                                                 S,R-Warfarin alcohol 1.807612
+   18                                                                                                                           Iodipamide 1.782891
+   19                                                                                                                 R,S-Warfarin alcohol 1.769875
+   20                                              N-{4-METHYL-3-[(3-PYRIMIDIN-4-YLPYRIDIN-2-YL)AMINO]PHENYL}-3-(TRIFLUOROMETHYL)BENZAMIDE 1.728196
+   21                                                                                                                   Triphosphoric acid 1.714435
+   22                                                                                                              Cordycepin Triphosphate 1.714435
+   23                                                                                                                              PCL-016 1.713984
+   24                                                                                                               3-Cyclohexyl-L-alanine 1.713984
+   25                                                                                                                                XL844 1.703835
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7195 (9.6%)     #7615 (4.3%)     #7820 (1.7%)
+oxypurinol                      #6080 (23.6%)      #55 (99.3%)    #3902 (51.0%)
+febuxostat                      #5987 (24.8%)    #3994 (49.8%)    #6877 (13.6%)
+ganaxolone                      #4764 (40.1%)    #4265 (46.4%)    #3454 (56.6%)
+metformin                       #6302 (20.8%)     #7702 (3.2%)    #4309 (45.9%)
+clobazam                        #1359 (82.9%)    #3327 (58.2%)    #3424 (57.0%)
+cannabidiol                     #6244 (21.5%)    #6504 (18.3%)    #4379 (45.0%)
+valproic acid                    #7710 (3.1%)     #7418 (6.8%)    #6721 (15.5%)
+vigabatrin                       #7302 (8.2%)    #6480 (18.6%)     #7704 (3.2%)
+levetiracetam                   #7067 (11.2%)     #7363 (7.5%)     #7746 (2.7%)
+fenfluramine                     #7440 (6.5%)     #7529 (5.4%)    #6951 (12.7%)
+sertraline                      #3015 (62.1%)    #6641 (16.6%)     #276 (96.5%)
+epigallocatechin                #4329 (45.6%)    #2958 (62.8%)    #2360 (70.4%)
+
+Disease: metastatic melanoma  [linked to gene CDKL5]  files: cdkl5_node10_idx12804_*.csv
+PrimeKG id: 5191.0   graph idx: 12804
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                  drug    score
+    1   Brentuximab vedotin 3.614755
+    2 Gemtuzumab ozogamicin 3.078515
+    3            Enasidenib 3.035444
+    4            Ivosidenib 2.974803
+    5           Quizartinib 2.939641
+    6             Glasdegib 2.866393
+    7          Tamibarotene 2.792637
+    8          Zanubrutinib 2.596185
+    9            Ixekizumab 2.453100
+   10            Venetoclax 2.434478
+   11           Aldesleukin 2.384186
+   12          Obinutuzumab 2.350747
+   13         Acalabrutinib 2.276386
+   14            Idelalisib 2.203148
+   15           Midostaurin 2.196410
+   16          Gilteritinib 2.176600
+   17             Duvelisib 2.143531
+   18             Rituximab 1.977102
+   19            Bexarotene 1.942953
+   20            Ofatumumab 1.941135
+   21              Icotinib 1.916237
+   22             Stibophen 1.835463
+   23            Cenobamate 1.828789
+   24             Lomustine 1.803644
+   25             Ceritinib 1.801353
+
+=== OFF-LABEL USE : top 25 ===
+ rank               drug    score
+    1          Gefitinib 2.196407
+    2        Anastrozole 1.683534
+    3       Tamibarotene 1.658662
+    4         Bexarotene 1.643235
+    5        Vinorelbine 1.629011
+    6           Icotinib 1.618873
+    7         Lorlatinib 1.507017
+    8       Fluocinonide 1.438502
+    9       Flumethasone 1.376686
+   10         Lanreotide 1.359177
+   11      Levothyroxine 1.347529
+   12          Ceritinib 1.338973
+   13         Crizotinib 1.307910
+   14          Miglustat 1.283127
+   15          Erlotinib 1.253041
+   16          Tretinoin 1.240152
+   17         Venetoclax 1.202347
+   18         Everolimus 1.191712
+   19       Liothyronine 1.188834
+   20 Taliglucerase alfa 1.161737
+   21       Imiglucerase 1.161737
+   22        Alglucerase 1.161737
+   23           Iodamide 1.161441
+   24         Colchicine 1.151396
+   25         Sivelestat 1.149575
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                             drug    score
+    1                                                                                               Estradiol valerate 4.910234
+    2                                                                                                   Levonorgestrel 4.837352
+    3                                                                                                    p-Cumylphenol 4.619388
+    4                                                                   4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 4.619388
+    5                                                                                                      Bisphenol Z 4.619388
+    6                                                                                                      Bisphenol A 4.619388
+    7                                                                                                        Bleomycin 4.515540
+    8                                                              4-(6-HYDROXY-BENZO[D]ISOXAZOL-3-YL)BENZENE-1,3-DIOL 4.411485
+    9                                                                                                     Benzophenone 4.411485
+   10                                                                                                            MF101 4.411485
+   11                                                                                                          ERB-196 4.411485
+   12                                                                              2-(4-HYDROXY-PHENYL)BENZOFURAN-5-OL 4.411485
+   13            4-(2-{[4-{[3-(4-Chlorophenyl)Propyl]Sulfanyl}-6-(1-Piperazinyl)-1,3,5-Triazin-2-Yl]Amino}Ethyl)Phenol 4.411485
+   14                                            (9aS)-4-bromo-9a-butyl-7-hydroxy-1,2,9,9a-tetrahydro-3H-fluoren-3-one 4.411485
+   15 (3aS,4R,9bR)-2,2-difluoro-4-(4-hydroxyphenyl)-6-(methoxymethyl)-1,2,3,3a,4,9b-hexahydrocyclopenta[c]chromen-8-ol 4.411485
+   16                                                                                                      Chymopapain 4.256418
+   17                                                                                                     Drospirenone 4.136271
+   18                                                                                              Estradiol cypionate 4.123529
+   19                              2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 3.939852
+   20                                                                                      Medroxyprogesterone acetate 3.930439
+   21                                                                                                          PCL-016 3.895103
+   22                                                                                           3-Cyclohexyl-L-alanine 3.895103
+   23                                                                                                S-Acetyl-Cysteine 3.885240
+   24                                                                                                     Progesterone 3.870711
+   25                                                                                                     Fostamatinib 3.866534
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7437 (6.5%)     #7866 (1.2%)     #7809 (1.9%)
+oxypurinol                      #3712 (53.4%)    #1307 (83.6%)    #6491 (18.4%)
+febuxostat                      #7154 (10.1%)    #5035 (36.7%)     #519 (93.5%)
+ganaxolone                      #3198 (59.8%)    #3447 (56.7%)    #2714 (65.9%)
+metformin                        #7765 (2.4%)     #7593 (4.6%)     #994 (87.5%)
+clobazam                        #6460 (18.8%)     #105 (98.7%)    #1170 (85.3%)
+cannabidiol                     #6232 (21.7%)    #2102 (73.6%)    #3130 (60.7%)
+valproic acid                    #7463 (6.2%)    #6769 (14.9%)    #6319 (20.6%)
+vigabatrin                      #6551 (17.7%)    #2913 (63.4%)     #7628 (4.1%)
+levetiracetam                   #5626 (29.3%)    #5896 (25.9%)     #7350 (7.6%)
+fenfluramine                     #7194 (9.6%)    #4448 (44.1%)     #7480 (6.0%)
+sertraline                      #4890 (38.6%)    #6338 (20.4%)     #684 (91.4%)
+epigallocatechin                #2522 (68.3%)    #2901 (63.6%)    #1550 (80.5%)
+
+Disease: West syndrome  [linked to gene CDKL5]  files: cdkl5_node11_idx5600_*.csv
+PrimeKG id: 18097.0   graph idx: 5600
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank          drug    score
+    1     Histrelin 6.043350
+    2     Nilotinib 5.782638
+    3     Tretinoin 5.305936
+    4     Nafarelin 5.080018
+    5 Oxcarbazepine 4.378405
+    6     Dasatinib 4.368658
+    7    Vigabatrin 4.239947
+    8    Carbetocin 4.238651
+    9     Diazoxide 3.962042
+   10      Tramadol 3.905338
+   11   Piperaquine 3.897734
+   12     Celecoxib 3.843254
+   13  Lumefantrine 3.804653
+   14    Ziconotide 3.674735
+   15     Gefitinib 3.660511
+   16    Zonisamide 3.633309
+   17   Ropivacaine 3.611134
+   18   Rifapentine 3.602393
+   19     Foscarnet 3.511620
+   20    Prilocaine 3.474954
+   21    Artemether 3.461375
+   22     Ibutilide 3.444499
+   23   Tafenoquine 3.421167
+   24     Inotersen 3.383624
+   25  Fosphenytoin 3.380387
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                        Testosterone 3.545274
+    2                                                                                                                       Sulfapyridine 1.773975
+    3                                                                                                                         Piperaquine 1.682693
+    4                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 1.655018
+    5                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 1.655018
+    6 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 1.655018
+    7                                                                                                                           INCB13739 1.655018
+    8                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 1.655018
+    9                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 1.655018
+   10        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.655018
+   11                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.655018
+   12                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 1.655018
+   13                                                                                                                         Trifarotene 1.639265
+   14                                                                                                                            Icotinib 1.634726
+   15                                                                                                                alpha-Naphthoflavone 1.634074
+   16                                                                                                                          Artemether 1.622397
+   17                                                                                                                          Lorlatinib 1.461466
+   18                                                                                                                        Enrofloxacin 1.419459
+   19                                                                                                                        Orbifloxacin 1.382402
+   20                                                                                                                       Prulifloxacin 1.377917
+   21                                                                                                                            Cysteine 1.376280
+   22                                                                                                                          Colchicine 1.373446
+   23                                                                                                                        Sitafloxacin 1.366983
+   24                                                                                                                  Interferon alfa-2c 1.360326
+   25                                                                                                                        Pazufloxacin 1.357248
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                          Chymopapain 3.851908
+    2                                                                                                                            Cefprozil 3.794630
+    3                                                                                                                   Bardoxolone methyl 3.409679
+    4                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 3.208038
+    5                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 2.802979
+    6                                                                                                                          Bisphenol A 2.802979
+    7                                                                                                                        p-Cumylphenol 2.802979
+    8                                                                                                                          Bisphenol Z 2.802979
+    9                                              N-{4-METHYL-3-[(3-PYRIMIDIN-4-YLPYRIDIN-2-YL)AMINO]PHENYL}-3-(TRIFLUOROMETHYL)BENZAMIDE 2.649974
+   10                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 2.622906
+   11 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 2.622906
+   12                                                                                                                             CVT-6883 2.613751
+   13                                                                                                                         Fostamatinib 2.598940
+   14                                                                                                                            Amlexanox 2.596558
+   15                                             5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 2.592727
+   16                                                                                                                   Triphosphoric acid 2.585268
+   17                                                                                                              Cordycepin Triphosphate 2.585268
+   18                                                                                                                               Bicine 2.584060
+   19                                                                                                                    S-Acetyl-Cysteine 2.544173
+   20                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 2.523472
+   21                                                                                                                  Ethanesulfonic acid 2.514357
+   22                               5-[(Z)-(5-Chloro-2-oxo-1,2-dihydro-3H-indol-3-ylidene)methyl]-N,2,4-trimethyl-1H-pyrrole-3-carboxamide 2.502877
+   23                                                                                                                                XL844 2.453547
+   24                                                                                                            4-phospho-L-threonic acid 2.372587
+   25                                                                                                                          Natalizumab 2.351303
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7377 (7.3%)    #6984 (12.2%)     #7701 (3.2%)
+oxypurinol                       #451 (94.3%)      #60 (99.3%)    #2990 (62.4%)
+febuxostat                       #7610 (4.4%)     #7603 (4.5%)     #943 (88.2%)
+ganaxolone                      #3347 (57.9%)    #2871 (63.9%)    #2844 (64.3%)
+metformin                        #7438 (6.5%)     #7782 (2.2%)    #3858 (51.5%)
+clobazam                         #279 (96.5%)     #698 (91.2%)    #1126 (85.9%)
+cannabidiol                      #774 (90.3%)    #2461 (69.1%)    #2782 (65.0%)
+valproic acid                   #3812 (52.1%)    #6035 (24.2%)    #5536 (30.4%)
+vigabatrin                         #7 (99.9%)    #2462 (69.1%)     #7504 (5.7%)
+levetiracetam                     #43 (99.5%)     #7178 (9.8%)     #7518 (5.5%)
+fenfluramine                    #3649 (54.2%)    #6731 (15.4%)    #5022 (36.9%)
+sertraline                      #2050 (74.2%)    #5095 (36.0%)     #361 (95.5%)
+epigallocatechin                #5925 (25.5%)    #2357 (70.4%)    #2060 (74.1%)
+
+Disease: developmental and epileptic encephalopathy  [linked to gene CDKL5]  files: cdkl5_node12_idx637_*.csv
+PrimeKG id: 10632_33369_33371_10472_14477_32598_1039... (87 merged ids)   graph idx: 637
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank          drug    score
+    1     Histrelin 6.046844
+    2     Nilotinib 6.029129
+    3   Piperaquine 5.050192
+    4     Tretinoin 4.985501
+    5     Dasatinib 4.854506
+    6     Nafarelin 4.761267
+    7   Tafenoquine 4.426484
+    8    Vigabatrin 4.406527
+    9     Gefitinib 4.295823
+   10    Lorlatinib 4.291792
+   11    Crizotinib 4.115568
+   12     Ceritinib 4.093081
+   13    Carbetocin 4.050440
+   14 Oxcarbazepine 4.045642
+   15     Ponatinib 3.979744
+   16  Tamibarotene 3.944713
+   17     Alectinib 3.861603
+   18      Icotinib 3.850673
+   19     Celecoxib 3.830487
+   20     Diazoxide 3.562222
+   21  Lumefantrine 3.551832
+   22    Brigatinib 3.540806
+   23    Cenobamate 3.423171
+   24    Perampanel 3.389959
+   25   Mephenytoin 3.287115
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                        Testosterone 3.826392
+    2                                                                                                                         Trifarotene 2.755041
+    3                                                                                                                            Icotinib 2.745645
+    4                                                                                                                         Piperaquine 2.592270
+    5                                                                                                                          Colchicine 2.562796
+    6                                                                                                                          Lorlatinib 2.443062
+    7                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 2.423124
+    8                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 2.423124
+    9                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 2.423124
+   10                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 2.423124
+   11                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 2.423124
+   12        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 2.423124
+   13                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 2.423124
+   14 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 2.423124
+   15                                                                                                                           INCB13739 2.423124
+   16                                                                                                                        Methsuximide 2.421455
+   17                                                                                              5,6-Dihydro-Benzo[H]Cinnolin-3-Ylamine 2.412195
+   18                                                                                                                         Tesamorelin 2.366564
+   19                                                                                                                      Desoximetasone 2.202624
+   20                                                                                                                alpha-Naphthoflavone 2.196316
+   21                                                                                                                           Nilotinib 2.185691
+   22                                                                                                                           Tretinoin 2.175917
+   23                                                                                                                        Flumethasone 2.169525
+   24                                                                                                                          Prednisone 2.168892
+   25                                                                                                                          Eprotirome 2.162827
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                            Cefprozil 4.416915
+    2                                                                                                                          Chymopapain 3.554332
+    3                                                                                                                           Ceftibuten 3.452171
+    4                                                                                                                          Thiothixene 3.080633
+    5                                                                                                                   Bardoxolone methyl 2.955737
+    6                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 2.880553
+    7                                                                                                                            Amlexanox 2.865186
+    8                                                                                                                          Natalizumab 2.759660
+    9                                                                                                                             CVT-6883 2.698323
+   10                                                                                                                            Molindone 2.596426
+   11                                                                                                                         Mesoridazine 2.555958
+   12                                                                                                                  Hydrochlorothiazide 2.533773
+   13                                                                                                                            Primidone 2.525251
+   14                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 2.428010
+   15                                                                                                                          Gantacurium 2.401501
+   16                                                                                       4-HYDROXY-N'-(4-ISOPROPYLBENZYL)BENZOHYDRAZIDE 2.388577
+   17                                                                                                                          Bisphenol A 2.388577
+   18                                                                                                                          Bisphenol Z 2.388577
+   19                                                                                                                        p-Cumylphenol 2.388577
+   20                                                                                                                     Prochlorperazine 2.378485
+   21                                             5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 2.370063
+   22                                                                                                                         Paliperidone 2.366820
+   23 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 2.288320
+   24                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 2.288320
+   25                                                                                                                    S-Acetyl-Cysteine 2.279650
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7558 (5.0%)    #6774 (14.9%)    #6957 (12.6%)
+oxypurinol                      #1064 (86.6%)     #554 (93.1%)    #5146 (35.3%)
+febuxostat                       #7671 (3.6%)     #7379 (7.3%)    #5454 (31.5%)
+ganaxolone                      #1823 (77.1%)    #2567 (67.8%)    #3249 (59.2%)
+metformin                        #7548 (5.2%)     #7666 (3.7%)    #3698 (53.5%)
+clobazam                          #67 (99.2%)     #430 (94.6%)     #641 (92.0%)
+cannabidiol                      #131 (98.4%)    #1944 (75.6%)    #2143 (73.1%)
+valproic acid                   #6189 (22.2%)    #5895 (25.9%)    #3165 (60.2%)
+vigabatrin                         #8 (99.9%)    #1189 (85.1%)    #6605 (17.0%)
+levetiracetam                     #32 (99.6%)    #6243 (21.6%)     #7235 (9.1%)
+fenfluramine                    #4661 (41.4%)    #5538 (30.4%)    #5385 (32.3%)
+sertraline                      #1809 (77.3%)    #4226 (46.9%)     #517 (93.5%)
+epigallocatechin                #5293 (33.5%)    #1684 (78.8%)    #2352 (70.5%)
+
+Disease: Rett syndrome  [linked to gene CDKL5]  files: cdkl5_node13_idx713_*.csv
+PrimeKG id: 10726.0   graph idx: 713
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank          drug    score
+    1     Histrelin 5.037287
+    2     Nilotinib 4.625869
+    3     Nafarelin 4.485241
+    4     Tretinoin 4.304497
+    5     Dasatinib 3.402652
+    6    Vigabatrin 3.222517
+    7    Zonisamide 2.999480
+    8    Carbetocin 2.998226
+    9    Ziconotide 2.978236
+   10     Foscarnet 2.945815
+   11      Tramadol 2.841570
+   12   Rifapentine 2.829659
+   13     Clozapine 2.811769
+   14  Fosphenytoin 2.794773
+   15     Ibutilide 2.727417
+   16    Artemether 2.693974
+   17   Piperaquine 2.663271
+   18     Inotersen 2.642545
+   19   Ropivacaine 2.640966
+   20   Ticlopidine 2.615974
+   21 Oxcarbazepine 2.612169
+   22     Diazoxide 2.611057
+   23   Triptorelin 2.610954
+   24     Celecoxib 2.592327
+   25   Ondansetron 2.571334
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                        Testosterone 3.065961
+    2                                                                                                                alpha-Naphthoflavone 1.810734
+    3                                                                                                                            Cysteine 1.787554
+    4 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 1.757164
+    5                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.757164
+    6                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 1.757164
+    7                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 1.757164
+    8        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.757164
+    9                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 1.757164
+   10                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 1.757164
+   11                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 1.757164
+   12                                                                                                                           INCB13739 1.757164
+   13                                                                                                                          Rufinamide 1.555235
+   14                                                                                                                          Prednisone 1.509497
+   15                                                                                                         4-(4-Chlorophenyl)Imidazole 1.442900
+   16                                                                                                1-(biphenyl-4-ylmethyl)-1H-imidazole 1.442900
+   17                                                                                                         Cyclohexyl-pentyl-maltoside 1.442900
+   18                                                                                                                          Coenzyme M 1.388140
+   19                                                                                                                       Sulfapyridine 1.368723
+   20                                                                                                                          Artemether 1.366236
+   21                                                                                                                      Acetylcysteine 1.362261
+   22                                                                                                                           Tretinoin 1.306904
+   23                                                                                     N-METHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.301889
+   24                                                                                                            4,4'-DIPYRIDYL DISULFIDE 1.301889
+   25                                                                                 N,N-DIMETHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.301889
+
+=== CONTRAINDICATION : top 25 ===
+ rank                drug    score
+    1           Cefprozil 6.023908
+    2          Ceftibuten 4.321288
+    3         Natalizumab 4.206206
+    4         Methimazole 3.077649
+    5           Inotersen 2.894241
+    6     Succinylcholine 2.871524
+    7        Mesoridazine 2.713665
+    8           Primidone 2.640653
+    9            Cefepime 2.542927
+   10           Molindone 2.513827
+   11         Chymopapain 2.458908
+   12         Gantacurium 2.414111
+   13         Thiothixene 2.402417
+   14           Amlexanox 2.334559
+   15        Griseofulvin 2.333436
+   16           Cefazolin 2.328357
+   17        Levofloxacin 2.300360
+   18    Propylthiouracil 2.285444
+   19         Bepotastine 2.281783
+   20        Aripiprazole 2.256146
+   21        Procainamide 2.183229
+   22        Fosphenytoin 2.177426
+   23           Foscarnet 2.123046
+   24 Potassium gluconate 2.113386
+   25           Ibutilide 2.105323
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7220 (9.3%)    #6356 (20.1%)    #5507 (30.8%)
+oxypurinol                       #602 (92.4%)    #1179 (85.2%)    #3154 (60.4%)
+febuxostat                       #7584 (4.7%)     #7461 (6.2%)     #7747 (2.7%)
+ganaxolone                      #3691 (53.6%)    #1385 (82.6%)    #4514 (43.3%)
+metformin                        #7254 (8.8%)     #7404 (7.0%)    #4331 (45.6%)
+clobazam                         #395 (95.0%)     #402 (95.0%)     #723 (90.9%)
+cannabidiol                      #623 (92.2%)    #1789 (77.5%)    #1205 (84.9%)
+valproic acid                   #1506 (81.1%)     #918 (88.5%)    #1769 (77.8%)
+vigabatrin                         #6 (99.9%)    #2358 (70.4%)    #6455 (18.9%)
+levetiracetam                    #100 (98.8%)    #6503 (18.3%)     #7287 (8.4%)
+fenfluramine                    #3689 (53.7%)    #5319 (33.2%)    #4625 (41.9%)
+sertraline                      #3302 (58.5%)    #5800 (27.1%)     #349 (95.6%)
+epigallocatechin                #5480 (31.1%)    #2471 (69.0%)    #4627 (41.9%)
+
+Disease: atypical Rett syndrome  [linked to gene CDKL5]  files: cdkl5_node14_idx5286_*.csv
+PrimeKG id: 17746.0   graph idx: 5286
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank          drug    score
+    1     Histrelin 5.121036
+    2     Nilotinib 4.740314
+    3     Nafarelin 4.523752
+    4     Tretinoin 4.362982
+    5     Dasatinib 3.522224
+    6    Vigabatrin 3.313682
+    7    Carbetocin 3.070076
+    8    Zonisamide 2.965223
+    9    Ziconotide 2.938884
+   10     Foscarnet 2.906775
+   11   Piperaquine 2.842316
+   12   Rifapentine 2.816293
+   13      Tramadol 2.814411
+   14  Fosphenytoin 2.767295
+   15 Oxcarbazepine 2.708913
+   16     Clozapine 2.684149
+   17     Ibutilide 2.683914
+   18    Artemether 2.678935
+   19     Celecoxib 2.675460
+   20     Diazoxide 2.663744
+   21     Inotersen 2.608972
+   22   Ropivacaine 2.597303
+   23   Ticlopidine 2.591255
+   24   Triptorelin 2.575551
+   25  Lumefantrine 2.552305
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                        Testosterone 3.151906
+    2                                                                                                                alpha-Naphthoflavone 1.836917
+    3                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 1.806897
+    4        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.806897
+    5                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.806897
+    6                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 1.806897
+    7                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 1.806897
+    8                                                                                                                           INCB13739 1.806897
+    9                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 1.806897
+   10 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 1.806897
+   11                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 1.806897
+   12                                                                                                                            Cysteine 1.782963
+   13                                                                                                                          Prednisone 1.572361
+   14                                                                                                                          Rufinamide 1.557926
+   15                                                                                                         4-(4-Chlorophenyl)Imidazole 1.474833
+   16                                                                                                         Cyclohexyl-pentyl-maltoside 1.474833
+   17                                                                                                1-(biphenyl-4-ylmethyl)-1H-imidazole 1.474833
+   18                                                                                                                          Coenzyme M 1.424379
+   19                                                                                                                           Tretinoin 1.407193
+   20                                                                                                                       Sulfapyridine 1.399231
+   21                                                                                                                          Artemether 1.397835
+   22                                                                                                                      Acetylcysteine 1.391115
+   23                                                                                     N-METHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.360144
+   24                                                                                 N,N-DIMETHYL(5-(PYRIDIN-3-YL)FURAN-2-YL)METHANAMINE 1.360144
+   25                                                                                                            4,4'-DIPYRIDYL DISULFIDE 1.360144
+
+=== CONTRAINDICATION : top 25 ===
+ rank                drug    score
+    1           Cefprozil 6.053006
+    2          Ceftibuten 4.347743
+    3         Natalizumab 4.226660
+    4         Methimazole 3.090370
+    5           Inotersen 2.905535
+    6     Succinylcholine 2.892253
+    7        Mesoridazine 2.734996
+    8           Primidone 2.641955
+    9            Cefepime 2.558506
+   10           Molindone 2.530637
+   11         Chymopapain 2.467363
+   12         Gantacurium 2.428375
+   13         Thiothixene 2.412743
+   14        Griseofulvin 2.349322
+   15           Cefazolin 2.340934
+   16           Amlexanox 2.336692
+   17        Levofloxacin 2.307451
+   18    Propylthiouracil 2.295822
+   19         Bepotastine 2.292396
+   20        Aripiprazole 2.256974
+   21        Procainamide 2.194513
+   22        Fosphenytoin 2.189872
+   23           Foscarnet 2.135728
+   24 Potassium gluconate 2.119160
+   25           Ibutilide 2.113887
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                      #7252 (8.9%)    #6314 (20.7%)    #5520 (30.6%)
+oxypurinol                       #614 (92.3%)    #1016 (87.2%)    #3174 (60.1%)
+febuxostat                       #7594 (4.6%)     #7459 (6.3%)     #7749 (2.6%)
+ganaxolone                      #3629 (54.4%)    #1469 (81.6%)    #4516 (43.3%)
+metformin                        #7269 (8.7%)     #7419 (6.8%)    #4369 (45.1%)
+clobazam                         #330 (95.9%)     #356 (95.5%)     #732 (90.8%)
+cannabidiol                      #524 (93.4%)    #1790 (77.5%)    #1206 (84.9%)
+valproic acid                   #1785 (77.6%)    #1186 (85.1%)    #1866 (76.6%)
+vigabatrin                         #6 (99.9%)    #1825 (77.1%)    #6500 (18.3%)
+levetiracetam                     #85 (98.9%)    #6496 (18.4%)     #7308 (8.2%)
+fenfluramine                    #3802 (52.2%)    #5379 (32.4%)    #4676 (41.2%)
+sertraline                      #3231 (59.4%)    #5638 (29.2%)     #337 (95.8%)
+epigallocatechin                #5474 (31.2%)    #1942 (75.6%)    #4630 (41.8%)
+
+Disease: Angelman syndrome  [linked to gene CDKL5]  files: cdkl5_node15_idx14601_*.csv
+PrimeKG id: 7113.0   graph idx: 14601
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank                 drug    score
+    1            Yohimbine 3.158919
+    2            Clozapine 2.766037
+    3      Cyclobenzaprine 2.429612
+    4          Cycloserine 2.421916
+    5           Ziconotide 2.407670
+    6 Ethynodiol diacetate 2.350522
+    7            Acitretin 2.333957
+    8        Difluprednate 2.324885
+    9       Levocetirizine 2.319047
+   10          Ondansetron 2.247516
+   11           Antipyrine 2.239115
+   12             Morphine 2.226728
+   13            Isoniazid 2.218657
+   14           Rifampicin 2.185123
+   15            Dienogest 2.178145
+   16          Triptorelin 2.086679
+   17        Isometheptene 2.033125
+   18        Sulfapyridine 1.999451
+   19          Ropivacaine 1.998780
+   20          Misoprostol 1.942594
+   21           Nandrolone 1.901502
+   22       Cyclopentolate 1.892218
+   23           Zonisamide 1.881010
+   24           Lacosamide 1.846691
+   25           Prilocaine 1.841459
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                        Methsuximide 2.104926
+    2                                                                                                                          Clemastine 2.067969
+    3                                                                                                                          Pramocaine 2.066913
+    4                                                                                                                          Ciclopirox 2.051658
+    5                                                                                                                alpha-Naphthoflavone 2.039725
+    6                                                                                                                 Dexchlorpheniramine 1.996615
+    7                                                                                                                           Amlexanox 1.891066
+    8                                                                                                                         Dicyclomine 1.881240
+    9                                                                                                                       Carbinoxamine 1.878733
+   10                                                                                                                  Dexbrompheniramine 1.863569
+   11                                                                                                       6-hydroxyuridine-5'-phosphate 1.841104
+   12                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 1.831486
+   13                                                                                                                           INCB13739 1.831486
+   14                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.831486
+   15 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 1.831486
+   16                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 1.831486
+   17        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 1.831486
+   18                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 1.831486
+   19                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 1.831486
+   20                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 1.831486
+   21                                                          4-{[(2S)-3-(tert-butylamino)-2-hydroxypropyl]oxy}-3H-indole-2-carbonitrile 1.788282
+   22                                                                                                                         Homatropine 1.737430
+   23                                                                                                                       Pentoxyverine 1.720552
+   24                                                                                                                              PX-478 1.719946
+   25                                                                                                         4-(4-Chlorophenyl)Imidazole 1.714471
+
+=== CONTRAINDICATION : top 25 ===
+ rank                                                                                                                                 drug    score
+    1                                                                                                                            Cefprozil 3.832266
+    2                                                                                                                          Gantacurium 2.834600
+    3                                                                                                                          Chymopapain 2.606797
+    4                                                                                                                          Natalizumab 2.157123
+    5                                                                                                                   Bardoxolone methyl 2.010400
+    6                                                                                                                             CVT-6883 1.985402
+    7                                                  2,8-bis[oxido(oxo)vanadio]-1,1,1,3,5,5,7,7,9,9,9-undecaoxopentavanadoxane-2,8-diium 1.948557
+    8                                                                                                                          Bepotastine 1.924927
+    9                                                                                           (2E)-3-(2-OCT-1-YN-1-YLPHENYL)ACRYLIC ACID 1.832267
+   10                                                                                                                         Fostamatinib 1.829823
+   11                                                                                                                        Phenobarbital 1.793615
+   12                                                                                                                       Chlorcyclizine 1.788770
+   13                                                                                                                          Domoic Acid 1.779489
+   14                                                                                                                  Ethanesulfonic acid 1.735349
+   15                                                                                                                         Desmoteplase 1.725013
+   16                                                                                                                               Bicine 1.716284
+   17                                                                                                                      p-Coumaric acid 1.705329
+   18 1-[5-Methyl-2-(trifluoromethyl)furan-3-yl]-3-[5-[2-[[6-(1H-1,2,4-triazol-5-ylamino)pyrimidin-4-yl]amino]ethyl]-1,3-thiazol-2-yl]urea 1.687064
+   19                                          3-[3-chloro-5-(5-{[(1S)-1-phenylethyl]amino}isoxazolo[5,4-c]pyridin-3-yl)phenyl]propan-1-ol 1.687064
+   20                                                                                                                        Carbinoxamine 1.668851
+   21                                                                                                              2s,4r-4-Methylglutamate 1.634116
+   22                                                                                                                          Pentolinium 1.630763
+   23                                                                                                                             INCB7839 1.625840
+   24                                                                                                                         Triprolidine 1.619438
+   25                                             5-[(2-methyl-5-{[3-(trifluoromethyl)phenyl]carbamoyl}phenyl)amino]pyridine-3-carboxamide 1.559275
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+allopurinol                     #6671 (16.2%)     #7383 (7.2%)     #7808 (1.9%)
+oxypurinol                      #4075 (48.8%)     #7700 (3.2%)    #4820 (39.4%)
+febuxostat                       #7308 (8.2%)    #4880 (38.7%)    #6161 (22.6%)
+ganaxolone                      #4358 (45.2%)    #2523 (68.3%)    #2903 (63.5%)
+metformin                       #6250 (21.5%)     #7888 (0.9%)    #4050 (49.1%)
+clobazam                        #6160 (22.6%)    #5311 (33.3%)     #936 (88.2%)
+cannabidiol                     #6454 (18.9%)    #4326 (45.6%)    #1510 (81.0%)
+valproic acid                   #6039 (24.1%)    #3224 (59.5%)    #5026 (36.8%)
+vigabatrin                      #6370 (20.0%)     #644 (91.9%)     #7527 (5.4%)
+levetiracetam                   #6850 (13.9%)     #451 (94.3%)    #7144 (10.2%)
+fenfluramine                    #6780 (14.8%)      #33 (99.6%)    #3820 (52.0%)
+sertraline                      #1746 (78.1%)    #4967 (37.6%)     #106 (98.7%)
+epigallocatechin                #5584 (29.8%)    #2642 (66.8%)    #3918 (50.8%)

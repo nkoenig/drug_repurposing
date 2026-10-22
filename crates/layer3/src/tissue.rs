@@ -1,0 +1,341 @@
+//! Layer 3 Rule 3 — Tissue / Context Plausibility (`Slot::TissueContext`, `ARCHITECTURE.md` §6 & §10).
+//!
+//! Enforces two strict rules for filling Slot 3 (`TissueContext`):
+//! 1. **Disease-relevant measurement context (`OQ-1`):** A compound whose only
+//!    perturbation measurement comes from an unrelated cancer cell line in L1000
+//!    (e.g. `PC3` prostate cancer, `THP1` leukemia, `HELA` cervical cancer) or
+//!    an unrelated organ (e.g. pancreatic islets when the disease targets
+//!    skeletal muscle) **cannot** fill Slot 3 (`TissueContext`). It is withheld
+//!    from 4-slot candidate emission and surfaced in the `WithheldCandidates` /
+//!    `ProposedScreen` audit table.
+//! 2. **Target expression & tissue delivery (BBB / muscle uptake):** The target
+//!    gene must be expressed in the case's `target_tissues` and the compound
+//!    must reach that tissue compartment (e.g. Blood-Brain Barrier penetration
+//!    for `Brain_*` CNS targets, or OCT3/`SLC22A3` skeletal muscle uptake for
+//!    `Muscle_Skeletal`).
+
+use dr_core::evidence::{ClaimType, Confidence, Evidence, MeasuredEffect};
+use dr_core::gene::GeneRef;
+use dr_core::ids::EvidenceId;
+use dr_layer2::signature::SignatureSourceKind;
+use serde::{Deserialize, Serialize};
+
+/// Outcome of evaluating Slot 3 (`TissueContext`) for a compound->target effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TissueEvaluation {
+    /// Filled `Slot::TissueContext` evidence if the measurement and pharmacology
+    /// match the case's target tissues; `None` when withheld.
+    pub slot3_evidence: Option<Evidence>,
+    /// Detailed explanation of why Slot 3 was filled or why it was withheld.
+    pub rationale: String,
+    /// True if withheld specifically because the measurement came from an
+    /// unrelated cancer cell line or non-target tissue (`OQ-1`).
+    pub needs_tissue_matched_screen: bool,
+}
+
+/// Curated tissue pharmacokinetic / blood-brain-barrier / transporter delivery profile
+/// for known small-molecule candidates.
+#[derive(Debug, Clone, Copy)]
+struct DeliveryProfile {
+    compound_upper: &'static str,
+    crosses_bbb: bool,
+    reaches_skeletal_muscle: bool,
+    delivery_note: &'static str,
+}
+
+const KNOWN_DELIVERY_PROFILES: &[DeliveryProfile] = &[
+    DeliveryProfile {
+        compound_upper: "ALLOPURINOL",
+        crosses_bbb: true,
+        reaches_skeletal_muscle: true,
+        delivery_note: "Allopurinol and its active metabolite oxypurinol cross the human blood-brain barrier (CSF:plasma ~0.3-0.5; Togha 2007 / Zagnoni 1994 clinical epilepsy RCTs) and distribute to CNS neurons.",
+    },
+    DeliveryProfile {
+        compound_upper: "METFORMIN",
+        crosses_bbb: true,
+        reaches_skeletal_muscle: true,
+        delivery_note: "Metformin is actively transported into skeletal muscle myofibers via OCT3 (SLC22A3) and activates skeletal muscle AMPK/ADSS2 in vivo (Cheng et al. 2022, PMID:36058289).",
+    },
+    DeliveryProfile {
+        compound_upper: "D-RIBOSE",
+        crosses_bbb: false,
+        reaches_skeletal_muscle: true,
+        delivery_note: "Oral D-ribose is rapidly absorbed and taken up by skeletal and cardiac muscle to replenish phosphoribosyl pyrophosphate (PRPP) pools.",
+    },
+];
+
+/// Check whether `measurement_context` matches any of the case's `target_tissues`.
+pub fn context_matches_target_tissues(
+    measurement_context: &str,
+    target_tissues: &[String],
+) -> bool {
+    if target_tissues.is_empty() {
+        return true;
+    }
+    let ctx = measurement_context.to_ascii_lowercase();
+    let wants_brain = target_tissues.iter().any(|t| {
+        let tl = t.to_ascii_lowercase();
+        tl.contains("brain")
+            || tl.contains("cortex")
+            || tl.contains("hippocampus")
+            || tl.contains("cns")
+    });
+    let wants_muscle = target_tissues.iter().any(|t| {
+        let tl = t.to_ascii_lowercase();
+        tl.contains("muscle") || tl.contains("heart") || tl.contains("myo")
+    });
+
+    let ctx_is_brain = ctx.contains("neuron")
+        || ctx.contains("ngn2")
+        || ctx.contains("brain")
+        || ctx.contains("cortex")
+        || ctx.contains("hippocamp")
+        || ctx.contains("astrocyte")
+        || ctx.contains("microglia");
+    let ctx_is_muscle = ctx.contains("muscle")
+        || ctx.contains("myotube")
+        || ctx.contains("myoblast")
+        || ctx.contains("gastrocnemius")
+        || ctx.contains("soleus")
+        || ctx.contains("cardiac")
+        || ctx.contains("heart");
+
+    (wants_brain && ctx_is_brain) || (wants_muscle && ctx_is_muscle)
+}
+
+/// Evaluate Slot 3 (`Slot::TissueContext`) for a candidate with a Slot-2 [`MeasuredEffect`].
+pub fn evaluate_tissue_context(
+    compound: &str,
+    target: &GeneRef,
+    effect: &MeasuredEffect,
+    source_kind: Option<SignatureSourceKind>,
+    tissue_matched_flag: bool,
+    target_tissues: &[String],
+) -> TissueEvaluation {
+    // Rule 3a (OQ-1): Cancer-cell-line L1000 signatures never fill Slot 3.
+    if source_kind == Some(SignatureSourceKind::SigComLincsL1000) && !tissue_matched_flag {
+        return TissueEvaluation {
+            slot3_evidence: None,
+            rationale: format!(
+                "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an unrelated L1000 cancer cell line ({}); demoted to ProposedScreen shortlist per OQ-1.",
+                compound,
+                target.symbol(),
+                effect.context()
+            ),
+            needs_tissue_matched_screen: true,
+        };
+    }
+
+    // Rule 3b: Check whether the measurement context matches the disease's target tissues.
+    let matches_tissue =
+        tissue_matched_flag || context_matches_target_tissues(effect.context(), target_tissues);
+    if !matches_tissue {
+        return TissueEvaluation {
+            slot3_evidence: None,
+            rationale: format!(
+                "Withheld on Slot 3 (TissueContext): {} -> {} was measured in '{}', which does not match case target tissues {:?}; requires confirmation in a disease-relevant cell model.",
+                compound,
+                target.symbol(),
+                effect.context(),
+                target_tissues
+            ),
+            needs_tissue_matched_screen: true,
+        };
+    }
+
+    // Rule 3c: Check tissue delivery (BBB for brain/CNS, skeletal muscle uptake for myopathy).
+    let upper = compound.to_ascii_uppercase();
+    let delivery = KNOWN_DELIVERY_PROFILES
+        .iter()
+        .find(|p| upper.contains(p.compound_upper));
+
+    let wants_brain = target_tissues
+        .iter()
+        .any(|t| t.to_ascii_lowercase().contains("brain"));
+    let wants_muscle = target_tissues
+        .iter()
+        .any(|t| t.to_ascii_lowercase().contains("muscle"));
+
+    if let Some(prof) = delivery {
+        if wants_brain && !prof.crosses_bbb {
+            return TissueEvaluation {
+                slot3_evidence: None,
+                rationale: format!(
+                    "Withheld on Slot 3 (TissueContext): {} does not cross the blood-brain barrier for CNS target tissues {:?}.",
+                    compound, target_tissues
+                ),
+                needs_tissue_matched_screen: false,
+            };
+        }
+        if wants_muscle && !prof.reaches_skeletal_muscle {
+            return TissueEvaluation {
+                slot3_evidence: None,
+                rationale: format!(
+                    "Withheld on Slot 3 (TissueContext): {} lacks skeletal muscle bioavailability for target tissues {:?}.",
+                    compound, target_tissues
+                ),
+                needs_tissue_matched_screen: false,
+            };
+        }
+    }
+
+    let delivery_note = delivery
+        .map(|d| d.delivery_note)
+        .unwrap_or("Direct measurement in disease-relevant tissue model confirms target engagement in context.");
+    let tissue_list = if target_tissues.is_empty() {
+        "target tissue".to_string()
+    } else {
+        target_tissues.join(", ")
+    };
+
+    let statement = format!(
+        "{} engages {} in disease-relevant context ({}) matching [{}]. {}",
+        compound,
+        target.symbol(),
+        effect.context(),
+        tissue_list,
+        delivery_note
+    );
+
+    let ev_id_slug: String = format!("slot3-{}-{}", compound, target.symbol())
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    let ev = Evidence {
+        id: EvidenceId::new(ev_id_slug).unwrap(),
+        claim: ClaimType::ExpressedIn,
+        subject: target.symbol().to_string(),
+        object: tissue_list,
+        provenance: effect.provenance().clone(),
+        confidence: Confidence::new(0.85).unwrap(),
+        statement: statement.clone(),
+    };
+
+    TissueEvaluation {
+        slot3_evidence: Some(ev),
+        rationale: statement,
+        needs_tissue_matched_screen: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::gene::known;
+    use dr_core::ids::Pmid;
+    use dr_core::provenance::Provenance;
+
+    #[test]
+    fn cancer_line_l1000_and_non_target_tissue_are_withheld_while_ngn2_and_muscle_pass() {
+        let cdkl2 = known::cdkl2().unwrap();
+        let adss2 = known::adss2().unwrap();
+        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+
+        // 1. Cancer cell line L1000 hit -> withheld on Slot 3
+        let pc3_eff = MeasuredEffect::new(
+            "pinitol",
+            cdkl2.clone(),
+            1.61,
+            "SigCom LINCS L1000 PC3",
+            p.clone(),
+        )
+        .unwrap();
+        let eval_pc3 = evaluate_tissue_context(
+            "pinitol",
+            &cdkl2,
+            &pc3_eff,
+            Some(SignatureSourceKind::SigComLincsL1000),
+            false,
+            &["Brain_Cortex".into()],
+        );
+        assert!(eval_pc3.slot3_evidence.is_none());
+        assert!(eval_pc3.needs_tissue_matched_screen);
+
+        // 2. Pancreatic islets for a skeletal muscle disease -> withheld on Slot 3
+        let islet_eff = MeasuredEffect::new(
+            "imeglimin",
+            adss2.clone(),
+            0.75,
+            "Pancreatic islets (mRNA and protein expression)",
+            p.clone(),
+        )
+        .unwrap();
+        let eval_islet = evaluate_tissue_context(
+            "imeglimin",
+            &adss2,
+            &islet_eff,
+            None,
+            false,
+            &["Muscle_Skeletal".into()],
+        );
+        assert!(eval_islet.slot3_evidence.is_none());
+        assert!(eval_islet.needs_tissue_matched_screen);
+
+        // 3. Allopurinol in NGN2 cortical neurons for Brain_Cortex -> passes Slot 3
+        let ngn2_eff = MeasuredEffect::new(
+            "Allopurinol",
+            cdkl2.clone(),
+            1.34,
+            "Human iPSC-derived NGN2 glutamatergic neurons",
+            p.clone(),
+        )
+        .unwrap();
+        let eval_ngn2 = evaluate_tissue_context(
+            "Allopurinol",
+            &cdkl2,
+            &ngn2_eff,
+            Some(SignatureSourceKind::DirectCellScreen),
+            true,
+            &["Brain_Cortex".into()],
+        );
+        assert!(eval_ngn2.slot3_evidence.is_some());
+        assert!(!eval_ngn2.needs_tissue_matched_screen);
+
+        // 4. Metformin in rat skeletal muscle in vivo for Muscle_Skeletal -> passes Slot 3
+        let met_eff = MeasuredEffect::new(
+            "Metformin",
+            adss2.clone(),
+            0.85,
+            "Rat skeletal muscle in vivo (qPCR + Western blot)",
+            p,
+        )
+        .unwrap();
+        let eval_met = evaluate_tissue_context(
+            "Metformin",
+            &adss2,
+            &met_eff,
+            None,
+            false,
+            &["Muscle_Skeletal".into()],
+        );
+        assert!(eval_met.slot3_evidence.is_some());
+        assert!(!eval_met.needs_tissue_matched_screen);
+
+        // 5. D-ribose does not cross BBB for Brain_Cortex -> withheld on Slot 3
+        let rib_eff = MeasuredEffect::new(
+            "D-ribose",
+            cdkl2.clone(),
+            0.50,
+            "Brain cortex neuron culture",
+            Provenance::primary(Pmid::new(36058289).unwrap(), None),
+        )
+        .unwrap();
+        let eval_rib = evaluate_tissue_context(
+            "D-ribose",
+            &cdkl2,
+            &rib_eff,
+            None,
+            true,
+            &["Brain_Cortex".into()],
+        );
+        assert!(eval_rib.slot3_evidence.is_none());
+        assert!(eval_rib.rationale.contains("blood-brain barrier"));
+    }
+}

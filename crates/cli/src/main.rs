@@ -1,0 +1,2542 @@
+//! `dr` — command line entry point.
+//!
+//! Every stage is runnable standalone and can dump a tidy CSV. That is the
+//! stated mitigation for not having notebooks (see `CLAUDE.md`).
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use clap::{Parser, Subcommand, ValueEnum};
+use dr_bench::labels::LabeledSet;
+use dr_bench::metrics::{EntryStatus, PairOutcome};
+use dr_bench::{Baselines, BenchmarkReport, EntryRun};
+use dr_core::evidence::Direction;
+use dr_core::provenance::DbSource;
+use dr_layer1::{
+    BiologicalSex, CaseInput, DimensionStatus, Layer1Report, Layer1Verdict, MolecularConsequence,
+    Zygosity,
+};
+use dr_layer2::{Layer2Config, Layer2Report, TargetCompoundReport};
+use dr_layer3::Layer3Report;
+use dr_sources::Fetcher;
+use dr_sources::cache::{Cache, CacheKey};
+use dr_sources::hgnc;
+use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
+use dr_sources::pubtator::{self, EntityId};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser, Debug)]
+#[command(name = "dr", about = "Rare-disease drug repurposing platform", version)]
+struct Cli {
+    /// Where cached query responses live. Every entry is keyed by source,
+    /// date and query, so a case stays reproducible.
+    #[arg(long, default_value = "./.dr-cache", global = true)]
+    cache: PathBuf,
+
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = Format::Table, global = true)]
+    format: Format,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum Format {
+    Table,
+    Csv,
+    Json,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Layer 1 — Target selection (case normalization, 7-dimension paralog scoring, ceiling).
+    Layer1 {
+        #[command(subcommand)]
+        what: Layer1Cmd,
+    },
+    /// Layer 2 — Compound selection across Engine L, Engine S, Engine P, and Engine K.
+    Layer2 {
+        #[command(subcommand)]
+        what: Layer2Cmd,
+    },
+    /// Layer 3 — Adversarial verification, four-slot contract assembly, and DrugMechDB paths.
+    Layer3 {
+        #[command(subcommand)]
+        what: Layer3Cmd,
+    },
+    /// Query PubTator 3 (Engine L building block).
+    Pubtator {
+        #[command(subcommand)]
+        what: PubTatorCmd,
+    },
+    /// Benchmark harness — score the pipeline against the labeled set.
+    Bench {
+        #[command(subcommand)]
+        what: BenchCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BenchCmd {
+    /// Score the labeled set. Without `--live`, entries are reported as not
+    /// attempted rather than as misses.
+    Run {
+        /// Path to the labeled set YAML.
+        #[arg(long, default_value = "bench/labeled_set.yaml")]
+        labeled_set: PathBuf,
+        /// Tidy CSV extract of the MATRIX baseline arm. Absent means the arm
+        /// is reported as absent, not as unfavourable.
+        #[arg(long)]
+        matrix_baseline: Option<PathBuf>,
+        /// Actually run Layer 1 -> 3 against live sources for each runnable entry.
+        #[arg(long)]
+        live: bool,
+        /// Rank cutoff for "the baseline ranked this poorly".
+        #[arg(long, default_value_t = dr_bench::DEFAULT_BASELINE_TOP_K)]
+        baseline_top_k: usize,
+        /// Maximum number of top Layer 1 targets to feed into Layer 2.
+        #[arg(long, default_value_t = 2)]
+        max_targets: usize,
+        /// SigCom LINCS signatures to resolve per target (`0` skips live SigCom).
+        #[arg(long, default_value_t = 3)]
+        sigcom_limit: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum Layer3Cmd {
+    /// Run Layer 1 -> Layer 2 -> Layer 3 end-to-end from a case YAML file.
+    Run {
+        /// Path to the case YAML file (e.g. `cases/cdkl5_n1.yaml` or `cases/adss1.yaml`).
+        case_file: PathBuf,
+        /// Maximum number of top Layer 1 targets to feed into Layer 2.
+        #[arg(long, default_value_t = 2)]
+        max_targets: usize,
+        /// Number of SigCom LINCS L1000 chemical signatures to resolve per target (`0` skips live SigCom).
+        #[arg(long, default_value_t = 3)]
+        sigcom_limit: usize,
+    },
+    /// Standalone regulatory label & PubTator direction check for one drug against a disease.
+    Direction {
+        /// Drug / compound name (e.g. `Clozapine`, `Penicillamine`, `Allopurinol`, `Metformin`).
+        compound: String,
+        /// Target gene symbol (default `TARGET`).
+        #[arg(long, default_value = "TARGET")]
+        target: String,
+        /// Disease name or phenotype description (e.g. `"CDKL5 epilepsy"` or `"ADSS1 myopathy"`).
+        #[arg(long, default_value = "epilepsy seizure disorder")]
+        disease: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum Layer2Cmd {
+    /// Run Layer 1 -> Layer 2 (Engines L, S, P, K) end-to-end from a case YAML file.
+    Run {
+        /// Path to the case YAML file (e.g. `cases/cdkl5_n1.yaml` or `cases/adss1.yaml`).
+        case_file: PathBuf,
+        /// Maximum number of top Layer 1 targets to feed into Engine L and Engine S.
+        #[arg(long, default_value_t = 2)]
+        max_targets: usize,
+        /// Number of SigCom LINCS L1000 chemical signatures to resolve per target (`0` skips live SigCom).
+        #[arg(long, default_value_t = 3)]
+        sigcom_limit: usize,
+    },
+    /// Run Layer 2 (Engine L + Engine S) standalone for a single target gene symbol.
+    Target {
+        /// Target gene symbol (e.g. `CDKL2`, `ADSS2`, `CDKL5`).
+        symbol: String,
+        /// Desired perturbation direction (`up` or `down`).
+        #[arg(long, value_enum, default_value_t = CliDirection::Up)]
+        direction: CliDirection,
+        /// Target GTEx tissue substring(s), repeatable (e.g. `--tissue Brain_Cortex`).
+        #[arg(long = "tissue")]
+        tissues: Vec<String>,
+        /// Number of SigCom LINCS L1000 chemical signatures to resolve (`0` skips live SigCom).
+        #[arg(long, default_value_t = 3)]
+        sigcom_limit: usize,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliDirection {
+    Up,
+    Down,
+}
+
+impl From<CliDirection> for Direction {
+    fn from(d: CliDirection) -> Self {
+        match d {
+            CliDirection::Up => Self::Up,
+            CliDirection::Down => Self::Down,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum Layer1Cmd {
+    /// Run Layer 1 from a normalized case YAML file (e.g. `cases/cdkl5_n1.yaml`).
+    Run {
+        /// Path to the case YAML file.
+        case_file: PathBuf,
+    },
+    /// Run Layer 1 ad-hoc for a single gene without writing a YAML file first.
+    Gene {
+        /// Disease gene symbol (current or historical, e.g. `CDKL5`, `ADSS1`, `ADSSL1`).
+        symbol: String,
+        /// Variant molecular consequence.
+        #[arg(long, value_enum, default_value_t = CliConsequence::NonsenseOrFrameshiftWithNmd)]
+        consequence: CliConsequence,
+        /// Variant zygosity.
+        #[arg(long, value_enum, default_value_t = CliZygosity::Homozygous)]
+        zygosity: CliZygosity,
+        /// Biological sex (relevant for X-linked mosaicism in heterozygous females).
+        #[arg(long, value_enum)]
+        sex: Option<CliSex>,
+        /// Target GTEx tissue substring(s), repeatable (e.g. `--tissue Brain_Cortex`).
+        #[arg(long = "tissue")]
+        tissues: Vec<String>,
+        /// Optional disease name for the report header.
+        #[arg(long)]
+        disease: Option<String>,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliConsequence {
+    NonsenseOrFrameshiftWithNmd,
+    DeletionNoTranscript,
+    CanonicalSpliceLoss,
+    HypomorphicMissense,
+    DominantNegative,
+    GainOfFunction,
+}
+
+impl From<CliConsequence> for MolecularConsequence {
+    fn from(c: CliConsequence) -> Self {
+        match c {
+            CliConsequence::NonsenseOrFrameshiftWithNmd => Self::NonsenseOrFrameshiftWithNmd,
+            CliConsequence::DeletionNoTranscript => Self::DeletionNoTranscript,
+            CliConsequence::CanonicalSpliceLoss => Self::CanonicalSpliceLoss,
+            CliConsequence::HypomorphicMissense => Self::HypomorphicMissense,
+            CliConsequence::DominantNegative => Self::DominantNegative,
+            CliConsequence::GainOfFunction => Self::GainOfFunction,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliZygosity {
+    Heterozygous,
+    Homozygous,
+    CompoundHeterozygous,
+    Hemizygous,
+}
+
+impl From<CliZygosity> for Zygosity {
+    fn from(z: CliZygosity) -> Self {
+        match z {
+            CliZygosity::Heterozygous => Self::Heterozygous,
+            CliZygosity::Homozygous => Self::Homozygous,
+            CliZygosity::CompoundHeterozygous => Self::CompoundHeterozygous,
+            CliZygosity::Hemizygous => Self::Hemizygous,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliSex {
+    Female,
+    Male,
+}
+
+impl From<CliSex> for BiologicalSex {
+    fn from(s: CliSex) -> Self {
+        match s {
+            CliSex::Female => Self::Female,
+            CliSex::Male => Self::Male,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum PubTatorCmd {
+    /// Resolve a name to PubTator entities (and, for genes, to an accession).
+    Entity {
+        /// Gene symbol or other name, e.g. CDKL2
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+    },
+    /// Typed, directional relations for an entity.
+    ///
+    /// When the gene matches a known rename in `dr_core::gene::known` (e.g.
+    /// `ADSS2` -> `ADSS2`, `ADSS`), queries all historical symbols by default
+    /// (D-008). Pass `--exact-symbol` to query only the literal string given.
+    Relations {
+        /// Gene symbol, e.g. CDKL2 or ADSS2
+        gene: String,
+        /// Narrow to one relation type, e.g. stimulate, positive_correlate
+        #[arg(long)]
+        r#type: Option<String>,
+        /// Do not expand historical HGNC symbols (D-008).
+        #[arg(long)]
+        exact_symbol: bool,
+    },
+    /// Step-2 search: resolve a relation or entity pair into cited papers (PMIDs).
+    ///
+    /// Either provide `--e1` and `--e2` (e.g. `--e1 @CHEMICAL_Metformin --e2 @GENE_ADSS`)
+    /// or provide a raw query string as `query`.
+    Search {
+        /// Free-text or structured query (e.g. `relations:ANY|@GENE_CDKL5|@GENE_CDKL2`).
+        /// Optional when `--e1` and `--e2` are given.
+        query: Option<String>,
+        /// First entity handle (e.g. `@CHEMICAL_Metformin` or `@GENE_CDKL5`).
+        #[arg(long)]
+        e1: Option<String>,
+        /// Second entity handle (e.g. `@GENE_ADSS` or `@GENE_CDKL2`).
+        #[arg(long)]
+        e2: Option<String>,
+        /// Optional relation type filter when using `--e1` and `--e2` (defaults to `ANY`).
+        #[arg(long)]
+        r#type: Option<String>,
+        /// Page number (1-indexed).
+        #[arg(long)]
+        page: Option<u32>,
+    },
+}
+
+/// Expand a gene symbol through `dr_core::gene::known` if it has recorded
+/// rename history (D-008).
+fn symbols_for_query(gene: &str, exact_symbol: bool) -> Vec<String> {
+    if exact_symbol {
+        return vec![gene.to_string()];
+    }
+    let known_genes = [
+        dr_core::gene::known::adss2(),
+        dr_core::gene::known::adss1(),
+        dr_core::gene::known::cdkl2(),
+        dr_core::gene::known::cdkl5(),
+    ];
+    for g in known_genes.into_iter().flatten() {
+        if g.matches_symbol(gene) {
+            return g.query_symbols().into_iter().map(String::from).collect();
+        }
+    }
+    vec![gene.to_string()]
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let mut out = std::io::stdout();
+    execute(cli, &mut out).await
+}
+
+async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
+    let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
+
+    match cli.command {
+        Command::Layer1 { what } => {
+            let case = match what {
+                Layer1Cmd::Run { case_file } => CaseInput::from_yaml_file(&case_file)
+                    .with_context(|| format!("loading case {}", case_file.display()))?,
+                Layer1Cmd::Gene {
+                    symbol,
+                    consequence,
+                    zygosity,
+                    sex,
+                    tissues,
+                    disease,
+                } => CaseInput {
+                    case_id: format!("adhoc-{}", symbol.to_ascii_lowercase()),
+                    disease_name: disease.unwrap_or_else(|| format!("{symbol}-related disorder")),
+                    disease_id: None,
+                    gene_symbol: symbol,
+                    variant_hgvs: None,
+                    consequence: consequence.into(),
+                    zygosity: zygosity.into(),
+                    sex: sex.map(Into::into),
+                    target_tissues: tissues,
+                    phenotypes_hpo: vec![],
+                    current_medications_rxnorm: vec![],
+                },
+            };
+
+            let report = dr_layer1::run_live(&fetcher, &case).await?;
+            render_layer1(&report, cli.format, out)?;
+        }
+
+        Command::Layer2 { what } => match what {
+            Layer2Cmd::Run {
+                case_file,
+                max_targets,
+                sigcom_limit,
+            } => {
+                let case = CaseInput::from_yaml_file(&case_file)
+                    .with_context(|| format!("loading case {}", case_file.display()))?;
+                let config = Layer2Config {
+                    max_targets,
+                    sigcom_limit,
+                    ..Layer2Config::default()
+                };
+                let (_l1, l2) =
+                    dr_layer2::run_live_case(&fetcher, Path::new("."), &case, &config).await?;
+                render_layer2(&l2, cli.format, out)?;
+            }
+            Layer2Cmd::Target {
+                symbol,
+                direction,
+                tissues,
+                sigcom_limit,
+            } => {
+                let target = resolve_gene_for_cli(&fetcher, &symbol).await?;
+                let l1000_path = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
+                let l1000_index = if l1000_path.exists() {
+                    L1000Index::from_gzip_path(l1000_path)?
+                } else {
+                    L1000Index::default()
+                };
+                let screens = dr_layer2::signature::ScreenLibrary::builtin();
+                let rep = dr_layer2::run_for_target(
+                    &fetcher,
+                    &target,
+                    direction.into(),
+                    &tissues,
+                    None,
+                    &l1000_index,
+                    &screens,
+                    sigcom_limit,
+                )
+                .await?;
+                render_target_compound_report(&rep, cli.format, out)?;
+            }
+        },
+
+        Command::Layer3 { what } => match what {
+            Layer3Cmd::Run {
+                case_file,
+                max_targets,
+                sigcom_limit,
+            } => {
+                let case = CaseInput::from_yaml_file(&case_file)
+                    .with_context(|| format!("loading case {}", case_file.display()))?;
+                let config = Layer2Config {
+                    max_targets,
+                    sigcom_limit,
+                    ..Layer2Config::default()
+                };
+                let (_l1, _l2, l3) =
+                    dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config).await?;
+                render_layer3(&l3, cli.format, out)?;
+            }
+            Layer3Cmd::Direction {
+                compound,
+                target,
+                disease,
+            } => {
+                let synthetic_case = CaseInput {
+                    case_id: "adhoc-direction".into(),
+                    disease_name: disease.clone(),
+                    disease_id: None,
+                    gene_symbol: target.clone(),
+                    variant_hgvs: None,
+                    consequence: MolecularConsequence::DeletionNoTranscript,
+                    zygosity: Zygosity::Heterozygous,
+                    sex: None,
+                    target_tissues: vec![],
+                    phenotypes_hpo: vec![],
+                    current_medications_rxnorm: vec![],
+                };
+                let kws = dr_layer3::direction::derive_phenotype_hazard_keywords(&synthetic_case);
+                if kws.is_empty() {
+                    // The synthetic case carries no tissue and no HPO terms, so
+                    // only a disease *name* in the seizure or myopathy family
+                    // derives keywords. Everything else tests nothing, and the
+                    // verdict below will correctly refuse to clear the compound
+                    // — but say why, rather than letting it look like a finding.
+                    eprintln!(
+                        "warning: no phenotype hazard keywords derive from --disease {disease:?}. \
+                         derive_phenotype_hazard_keywords covers the seizure and myopathy families \
+                         only; Slot 4 is reported unfilled rather than passed. Run a full case \
+                         (`dr layer3 run <case.yaml>`) to evaluate the direction check properly."
+                    );
+                }
+                let onsides = dr_layer3::direction::OnSidesLibrary::builtin();
+                let verdict = dr_layer3::direction::run_direction_check(
+                    &fetcher, &compound, &target, None, &kws, &onsides,
+                )
+                .await?;
+                render_safety_verdict(&compound, &target, &disease, &verdict, cli.format, out)?;
+            }
+        },
+
+        Command::Pubtator { what } => match what {
+            PubTatorCmd::Entity { query, limit } => {
+                let url = pubtator::urls::autocomplete(&query, limit);
+                let resp = fetch(&fetcher, &url).await?;
+                let hits = pubtator::parse_entities(&resp).context("parsing entities")?;
+                render_entities(&hits, cli.format, out)?;
+            }
+
+            PubTatorCmd::Relations {
+                gene,
+                r#type,
+                exact_symbol,
+            } => {
+                let symbols = symbols_for_query(&gene, exact_symbol);
+                if symbols.len() > 1 {
+                    eprintln!(
+                        "(D-008 symbol history expansion for {gene}: querying {:?})",
+                        symbols
+                    );
+                }
+
+                let mut rels = Vec::new();
+                for sym in &symbols {
+                    let e1 = EntityId::gene(sym);
+                    let url = pubtator::urls::relations(&e1, r#type.as_deref(), None);
+                    let resp = fetch(&fetcher, &url).await?;
+                    let mut parsed =
+                        pubtator::parse_relations(&resp).context("parsing relations")?;
+                    rels.append(&mut parsed);
+                }
+                render_relations(&rels, cli.format, out)?;
+            }
+
+            PubTatorCmd::Search {
+                query,
+                e1,
+                e2,
+                r#type,
+                page,
+            } => {
+                let url = match (query, e1, e2) {
+                    (None, Some(raw1), Some(raw2)) => {
+                        let id1 = EntityId::parse(raw1).context("parsing --e1")?;
+                        let id2 = EntityId::parse(raw2).context("parsing --e2")?;
+                        pubtator::urls::search_pair(&id1, &id2, r#type.as_deref(), page)
+                    }
+                    (Some(q), None, None) => pubtator::urls::search(&q, page),
+                    _ => anyhow::bail!(
+                        "provide either a positional <QUERY> or both `--e1 <ENTITY>` and `--e2 <ENTITY>`"
+                    ),
+                };
+
+                let resp = fetch(&fetcher, &url).await?;
+                let parsed = pubtator::parse_search(&resp).context("parsing search response")?;
+                render_search(&parsed, cli.format, out)?;
+            }
+        },
+        Command::Bench { what } => match what {
+            BenchCmd::Run {
+                labeled_set,
+                matrix_baseline,
+                live,
+                baseline_top_k,
+                max_targets,
+                sigcom_limit,
+            } => {
+                let set = LabeledSet::from_yaml_file(&labeled_set)
+                    .with_context(|| format!("loading labeled set {}", labeled_set.display()))?;
+                let baselines =
+                    Baselines::load_for(&set, Path::new("."), matrix_baseline.as_deref())
+                        .context("loading baseline arms")?;
+
+                // Reports are produced first and scored second, so scoring
+                // stays deterministic and offline.
+                let mut reports: Vec<(String, Result<Layer3Report, String>)> = Vec::new();
+                if live {
+                    let config = Layer2Config {
+                        max_targets,
+                        sigcom_limit,
+                        ..Layer2Config::default()
+                    };
+                    for entry in set.runnable() {
+                        let case_path = entry
+                            .case
+                            .case_path()
+                            .expect("runnable entries carry a case path");
+                        let outcome = match CaseInput::from_yaml_file(case_path) {
+                            Ok(case) => {
+                                dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config)
+                                    .await
+                                    .map(|(_l1, _l2, l3)| l3)
+                                    .map_err(|e| e.to_string())
+                            }
+                            Err(e) => Err(format!("loading case {}: {e}", case_path.display())),
+                        };
+                        reports.push((entry.entry_id.clone(), outcome));
+                    }
+                }
+
+                let runs: std::collections::BTreeMap<String, EntryRun<'_>> = reports
+                    .iter()
+                    .map(|(id, outcome)| {
+                        let run = match outcome {
+                            Ok(report) => EntryRun::Ran(report),
+                            Err(error) => EntryRun::Failed {
+                                error: error.clone(),
+                            },
+                        };
+                        (id.clone(), run)
+                    })
+                    .collect();
+
+                let report = dr_bench::score_all(&set, &runs, &baselines, baseline_top_k);
+                render_bench(&report, cli.format, out)?;
+            }
+        },
+    }
+    Ok(())
+}
+
+fn render_entities(
+    hits: &[pubtator::EntityHit],
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(hits)?)?,
+        Format::Csv => {
+            writeln!(out, "id,biotype,db,db_id,name,accession")?;
+            for h in hits {
+                let acc = h
+                    .to_gene_ref()
+                    .map(|g| g.accession().to_string())
+                    .unwrap_or_else(|_| "-".into());
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{}",
+                    h.id, h.biotype, h.db, h.db_id, h.name, acc
+                )?;
+            }
+        }
+        Format::Table => {
+            for h in hits {
+                let acc = h
+                    .to_gene_ref()
+                    .map(|g| g.accession().to_string())
+                    .unwrap_or_else(|_| "(not a gene)".into());
+                writeln!(out, "{:<24} {:<10} {:<28} {}", h.id, h.biotype, acc, h.name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render_relations(
+    rels: &[pubtator::Relation],
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(rels)?)?,
+        Format::Csv => {
+            writeln!(out, "relation,source,target,publications,direction")?;
+            for r in rels {
+                writeln!(
+                    out,
+                    "{},{},{},{},{}",
+                    String::from(r.relation.clone()),
+                    r.source,
+                    r.target,
+                    r.publications,
+                    r.direction()
+                        .map(|d| format!("{d:?}"))
+                        .unwrap_or_else(|| "none".into())
+                )?;
+            }
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "{:<20} {:<30} {:<24} {:>6}  DIR",
+                "RELATION", "SOURCE", "TARGET", "PUBS"
+            )?;
+            for r in rels {
+                writeln!(
+                    out,
+                    "{:<20} {:<30} {:<24} {:>6}  {}",
+                    String::from(r.relation.clone()),
+                    r.source,
+                    r.target,
+                    r.publications,
+                    r.direction()
+                        .map(|d| format!("{d:?}"))
+                        .unwrap_or_else(|| "-".into())
+                )?;
+            }
+            eprintln!(
+                "\nnote: `publications` is a COUNT, not citations. These are \
+                 Database-tier claims and cannot fill the compound->target slot. \
+                 Run `dr pubtator search --e1 <SOURCE> --e2 <TARGET>` for PMIDs."
+            );
+        }
+    }
+    Ok(())
+}
+
+fn render_search(
+    parsed: &pubtator::SearchResponse,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(parsed)?)?,
+        Format::Csv => {
+            writeln!(out, "pmid,date,journal,doi,genes,title,snippet")?;
+            for h in &parsed.results {
+                let genes = h
+                    .mentioned_ncbi_genes()
+                    .into_iter()
+                    .map(|(sym, acc)| format!("{sym}={acc}"))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                writeln!(
+                    out,
+                    "{},{},{},{},{},{:?},{:?}",
+                    h.pmid,
+                    h.date.as_deref().unwrap_or("-"),
+                    h.journal,
+                    h.doi.as_deref().unwrap_or("-"),
+                    genes,
+                    h.title,
+                    h.clean_snippet()
+                )?;
+            }
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "total hits: {} (page {}/{})\n",
+                parsed.count, parsed.current, parsed.total_pages
+            )?;
+            for h in &parsed.results {
+                let genes = h
+                    .mentioned_ncbi_genes()
+                    .into_iter()
+                    .map(|(sym, acc)| format!("{sym} [{acc}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "{}  {} ({})",
+                    h.pmid,
+                    h.journal,
+                    h.date.as_deref().unwrap_or("n.d.")
+                )?;
+                writeln!(out, "  title:   {}", h.title)?;
+                if !genes.is_empty() {
+                    writeln!(out, "  genes:   {genes}")?;
+                }
+                let snippet = h.clean_snippet();
+                if !snippet.is_empty() {
+                    writeln!(out, "  snippet: {snippet}")?;
+                }
+                writeln!(out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
+        Format::Csv => {
+            writeln!(
+                out,
+                "rank,target_symbol,target_accession,role,direction,composite_score,scored_dimensions,ceiling_risk,slot1_tier,slot1_citation"
+            )?;
+            if let Layer1Verdict::Targets { candidates, .. } = &report.verdict {
+                for (i, c) in candidates.iter().enumerate() {
+                    writeln!(
+                        out,
+                        "{},{},{},{:?},{:?},{:.4},{},{:?},{:?},{:?}",
+                        i + 1,
+                        c.target.symbol(),
+                        c.target.accession(),
+                        c.role,
+                        c.direction,
+                        c.composite_score,
+                        c.scored_dimensions,
+                        c.ceiling.risk_tier,
+                        c.slot1_evidence.tier(),
+                        c.slot1_evidence.provenance.citation()
+                    )?;
+                }
+            }
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "=== Layer 1 Target Selection: {} ({}) ===",
+                report.case.disease_name, report.case.case_id
+            )?;
+            writeln!(
+                out,
+                "Disease gene: {} (aliases: {:?})",
+                report.disease_gene,
+                report.disease_gene.prior_symbols()
+            )?;
+            writeln!(
+                out,
+                "Variant gate: {:?} | X-linked: {} (mosaic: {}) | Endogenous adaptation (Falcucci 2025): {}",
+                report.variant_assessment.consequence,
+                report.variant_assessment.is_x_linked,
+                report.variant_assessment.x_linked_mosaic,
+                report.variant_assessment.endogenous_adaptation_plausible
+            )?;
+            writeln!(
+                out,
+                "Gate rationale: {}\n",
+                report.variant_assessment.rationale
+            )?;
+
+            match &report.verdict {
+                Layer1Verdict::Targets {
+                    candidates,
+                    dropped,
+                } => {
+                    writeln!(
+                        out,
+                        "{:<4} {:<26} {:<24} {:<6} {:>7} {:>6}  {:<10}  SLOT-1 EVIDENCE",
+                        "RANK", "TARGET", "ROLE", "DIR", "SCORE", "DIMS", "CEILING"
+                    )?;
+                    for (i, c) in candidates.iter().enumerate() {
+                        writeln!(
+                            out,
+                            "#{:<3} {:<26} {:<24} {:<6} {:>7.3} {:>4}/7  {:<10}  {:?} ({})",
+                            i + 1,
+                            c.target.to_string(),
+                            format!("{:?}", c.role),
+                            format!("{:?}", c.direction),
+                            c.composite_score,
+                            c.scored_dimensions,
+                            format!("{:?}", c.ceiling.risk_tier),
+                            c.slot1_evidence.tier(),
+                            c.slot1_evidence.provenance.citation()
+                        )?;
+                        if let Some(dims) = &c.dimensions {
+                            for (name, status) in dims.as_array() {
+                                match status {
+                                    DimensionStatus::Scored { score, summary, .. } => {
+                                        writeln!(
+                                            out,
+                                            "       + {:<28} {:>5.2}  {}",
+                                            name,
+                                            score.get(),
+                                            summary
+                                        )?;
+                                    }
+                                    DimensionStatus::Unscored { reason } => {
+                                        writeln!(
+                                            out,
+                                            "       - {:<28}  ---   unscored: {}",
+                                            name, reason
+                                        )?;
+                                    }
+                                }
+                            }
+                        }
+                        for flag in &c.ceiling.flags {
+                            writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
+                        }
+                    }
+                    if !dropped.is_empty() {
+                        writeln!(out, "\nDropped by ceiling:")?;
+                        for d in dropped {
+                            writeln!(out, "  x {}: {}", d.target, d.reason)?;
+                        }
+                    }
+                }
+                Layer1Verdict::Abstained {
+                    reason,
+                    dropped,
+                    would_change_this,
+                } => {
+                    writeln!(out, "VERDICT: ABSTAINED")?;
+                    writeln!(out, "  reason: {reason}")?;
+                    for d in dropped {
+                        writeln!(out, "  dropped {}: {}", d.target, d.reason)?;
+                    }
+                    for w in would_change_this {
+                        writeln!(out, "  next:   {w}")?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_gene_for_cli(fetcher: &Fetcher, symbol: &str) -> Result<dr_core::GeneRef> {
+    let url = hgnc::urls::fetch_symbol(symbol);
+    let resp = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await?;
+    let docs = hgnc::parse_fetch(&resp.body)?;
+    if let Some(doc) = docs.into_iter().next() {
+        return Ok(doc.to_gene_ref()?);
+    }
+    let prev_url = hgnc::urls::fetch_prev_symbol(symbol);
+    let prev_resp = fetcher
+        .get(&CacheKey::today(DbSource::Hgnc, &prev_url))
+        .await?;
+    let prev_docs = hgnc::parse_fetch(&prev_resp.body)?;
+    if let Some(doc) = prev_docs.into_iter().next() {
+        return Ok(doc.to_gene_ref()?);
+    }
+    anyhow::bail!("could not resolve gene symbol {symbol:?} in HGNC")
+}
+
+fn render_target_compound_report(
+    rep: &TargetCompoundReport,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match format {
+        Format::Json => {
+            writeln!(out, "{}", serde_json::to_string_pretty(rep)?)?;
+        }
+        Format::Csv => {
+            writeln!(
+                out,
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+            )?;
+            write_target_compound_csv_rows(rep, out)?;
+        }
+        Format::Table => {
+            write_target_compound_table(rep, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn render_layer2(report: &Layer2Report, format: Format, out: &mut dyn Write) -> Result<()> {
+    match format {
+        Format::Json => {
+            writeln!(out, "{}", serde_json::to_string_pretty(report)?)?;
+        }
+        Format::Csv => {
+            writeln!(
+                out,
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+            )?;
+            for tr in &report.target_reports {
+                write_target_compound_csv_rows(tr, out)?;
+            }
+            if let Some(pr) = &report.pathway_report {
+                for d in &pr.drug_candidates {
+                    writeln!(
+                        out,
+                        "{},-,Up,EngineP,{},,,,n/a,true,{},{}",
+                        d.pathway_node_symbol,
+                        csv_escape(&d.compound),
+                        csv_escape(&format!(
+                            "{} ({}, stage={})",
+                            d.mechanism_of_action, d.action_type, d.max_clinical_stage
+                        )),
+                        csv_escape(&d.provenance.citation())
+                    )?;
+                }
+            }
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "=== Layer 2 Compound Selection: {} ({}) ===",
+                report.disease_name, report.case_id
+            )?;
+            writeln!(out, "Disease gene: {}", report.disease_gene)?;
+            for tr in &report.target_reports {
+                writeln!(out)?;
+                write_target_compound_table(tr, out)?;
+            }
+            if let Some(pr) = &report.pathway_report {
+                writeln!(
+                    out,
+                    "\n--- Engine P (Pathway / Downstream for {} [{}]) ---",
+                    pr.seed_symbol, pr.seed_ensembl_id
+                )?;
+                if !pr.pathways.is_empty() {
+                    let p_names: Vec<String> = pr
+                        .pathways
+                        .iter()
+                        .map(|p| format!("{} ({})", p.pathway, p.pathway_id))
+                        .collect();
+                    writeln!(out, "Reactome pathways: {}", p_names.join("; "))?;
+                }
+                for d in pr.drug_candidates.iter().take(10) {
+                    writeln!(
+                        out,
+                        "  [Engine P] {:<22} -> {:<8} | {:<10} | {} ({})",
+                        d.compound,
+                        d.pathway_node_symbol,
+                        d.max_clinical_stage,
+                        d.mechanism_of_action,
+                        d.chembl_id
+                    )?;
+                }
+            }
+            if let Some(kg) = &report.kg_prior_report {
+                writeln!(
+                    out,
+                    "\n--- Engine K (Demoted KG Prior — TxGNN; barred from Slot 2) ---"
+                )?;
+                writeln!(
+                    out,
+                    "Total scored: {} | Promiscuous hubs flagged: {} | Identical-score collapsed: {}",
+                    kg.total_drugs_scored,
+                    kg.promiscuous_hubs_flagged,
+                    kg.collapsed_embeddings_flagged
+                )?;
+                for row in &kg.top_indications {
+                    writeln!(
+                        out,
+                        "  [Formulary prior]      #{:<5} {:<20} ({}) score={:.3} ({:.1}%ile)",
+                        row.rank, row.drug, row.drug_id, row.score, row.percentile
+                    )?;
+                }
+                for row in &kg.audited_compounds {
+                    writeln!(
+                        out,
+                        "  [Anchor audit]         #{:<5} {:<20} ({}) score={:.3} ({:.1}%ile)",
+                        row.rank, row.drug, row.drug_id, row.score, row.percentile
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_target_compound_csv_rows(
+    tr: &TargetCompoundReport,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    for lh in &tr.literature_hits {
+        let (lfc, fc, padj, ctx, prov) = match &lh.measured_effect {
+            Some(eff) => (
+                format!("{:.3}", eff.log2_fold_change()),
+                format!("{:.2}", eff.fold_change()),
+                eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
+                eff.context().to_string(),
+                eff.provenance().citation(),
+            ),
+            None => {
+                let first_pmid = lh
+                    .papers
+                    .first()
+                    .map(|p| p.pmid.to_string())
+                    .unwrap_or_default();
+                (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    lh.isoform_note.clone(),
+                    first_pmid,
+                )
+            }
+        };
+        writeln!(
+            out,
+            "{},{},{:?},EngineL,{},{},{},{},n/a,{},{},{}",
+            tr.target.symbol(),
+            tr.target.accession(),
+            tr.direction,
+            csv_escape(&lh.compound),
+            lfc,
+            fc,
+            padj,
+            lh.isoform_resolved,
+            csv_escape(&ctx),
+            csv_escape(&prov)
+        )?;
+    }
+    for sh in &tr.signature_report.hits {
+        let eff = &sh.effect;
+        let tier_str = eff
+            .l1000_tier()
+            .map(|t| format!("{t:?}"))
+            .unwrap_or_else(|| "direct_rnaseq".into());
+        writeln!(
+            out,
+            "{},{},{:?},EngineS,{},{:.3},{:.2},{},{},true,{},{}",
+            tr.target.symbol(),
+            tr.target.accession(),
+            tr.direction,
+            csv_escape(&sh.compound),
+            eff.log2_fold_change(),
+            eff.fold_change(),
+            eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
+            tier_str,
+            csv_escape(eff.context()),
+            csv_escape(&eff.provenance().citation())
+        )?;
+    }
+    Ok(())
+}
+
+fn write_target_compound_table(
+    tr: &TargetCompoundReport,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "--- Target: {} ({:?}) | L1000 tier: {:?} (matched {:?}) | Slot-2 ready effects: {} ---",
+        tr.target,
+        tr.direction,
+        tr.signature_report.l1000_tier,
+        tr.signature_report.l1000_matched_symbol,
+        tr.slot2_effects.len()
+    )?;
+    if tr.literature_hits.is_empty() {
+        writeln!(
+            out,
+            "  [Engine L] No directional chemical->gene relations in PubTator 3"
+        )?;
+    } else {
+        for lh in &tr.literature_hits {
+            let pmids: Vec<String> = lh.papers.iter().map(|p| p.pmid.to_string()).collect();
+            let slot2_tag = match &lh.measured_effect {
+                Some(eff) => format!(
+                    "SLOT-2 READY ({:.2}x, log2FC={:+.2}, context: {})",
+                    eff.fold_change(),
+                    eff.log2_fold_change(),
+                    eff.context()
+                ),
+                None => format!(
+                    "relation {:?} via {} (isoform_resolved={}: {})",
+                    lh.relation_type, lh.matched_gene_symbol, lh.isoform_resolved, lh.isoform_note
+                ),
+            };
+            writeln!(
+                out,
+                "  [Engine L] {:<22} | {} paper(s) [{}] | {}",
+                lh.compound,
+                lh.papers.len(),
+                pmids.join(", "),
+                slot2_tag
+            )?;
+        }
+    }
+
+    if tr.signature_report.hits.is_empty() {
+        writeln!(out, "  [Engine S] No measured perturbation hits returned")?;
+    } else {
+        for sh in &tr.signature_report.hits {
+            let eff = &sh.effect;
+            writeln!(
+                out,
+                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {:+.2} log2FC ({:.2}x) | {}",
+                sh.compound,
+                sh.source_kind,
+                sh.tissue_matched,
+                eff.log2_fold_change(),
+                eff.fold_change(),
+                eff.context()
+            )?;
+        }
+    }
+
+    if let Some(prop) = &tr.signature_report.proposed_screen {
+        writeln!(
+            out,
+            "  [Proposed Screen] Model: {} | Readout: {}",
+            prop.recommended_cell_model, prop.recommended_readout
+        )?;
+        writeln!(out, "                    Why:   {}", prop.rationale)?;
+    }
+    Ok(())
+}
+
+fn render_safety_verdict(
+    compound: &str,
+    target: &str,
+    disease: &str,
+    verdict: &dr_core::SafetyVerdict,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(verdict)?)?,
+        Format::Csv => {
+            writeln!(
+                out,
+                "compound,target,disease,direction_check_passed,risk_tier,flags"
+            )?;
+            writeln!(
+                out,
+                "{},{},{},{},{:?},{}",
+                csv_escape(compound),
+                csv_escape(target),
+                csv_escape(disease),
+                verdict.direction_check_passed,
+                verdict.risk,
+                csv_escape(&verdict.flags.join(" | "))
+            )?;
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "=== Layer 3 Direction & Safety Check: {} -> {} ({}) ===",
+                compound, target, disease
+            )?;
+            writeln!(
+                out,
+                "Direction check passed: {} | Risk tier: {:?}",
+                verdict.direction_check_passed, verdict.risk
+            )?;
+            for f in &verdict.flags {
+                writeln!(out, "  ! {f}")?;
+            }
+            for s in &verdict.supporting {
+                writeln!(out, "  + [{}] {}", s.provenance.citation(), s.statement)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Render a rate that may be undefined.
+///
+/// A rate over an empty denominator prints `n/a`, never `0.00`. "Nothing was
+/// measured" and "measured, and it was zero" must not look the same.
+fn pct(v: Option<f64>) -> String {
+    match v {
+        Some(v) => format!("{:.1}%", v * 100.0),
+        None => "n/a".to_string(),
+    }
+}
+
+fn outcome_label(outcome: &PairOutcome) -> String {
+    match outcome {
+        PairOutcome::Emitted { rank } => format!("EMITTED #{rank}"),
+        PairOutcome::Withheld { missing_slots, .. } => {
+            let slots: Vec<String> = missing_slots.iter().map(|s| s.to_string()).collect();
+            format!("WITHHELD [{}]", slots.join("; "))
+        }
+        PairOutcome::NotSurfaced => "NOT SURFACED".to_string(),
+        PairOutcome::NotRun { .. } => "NOT RUN".to_string(),
+    }
+}
+
+fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
+        Format::Csv => {
+            writeln!(
+                out,
+                "entry_id,disease,gene,entry_status,drug,verdict,basis,outcome,our_rank,baseline_arms,detail"
+            )?;
+            for e in &report.entries {
+                let status = match &e.status {
+                    EntryStatus::Ran { abstained } => {
+                        if *abstained {
+                            "ran:abstained".to_string()
+                        } else {
+                            "ran".to_string()
+                        }
+                    }
+                    EntryStatus::NotAttempted { .. } => "not_attempted".to_string(),
+                    EntryStatus::Failed { .. } => "failed".to_string(),
+                };
+                // An entry with no labels still gets a row. Emitting only
+                // labeled pairs would make a declared-unscorable entry vanish
+                // from the CSV, which is the silent-omission failure mode this
+                // project keeps tripping over.
+                if e.pairs.is_empty() {
+                    let detail = match &e.status {
+                        EntryStatus::NotAttempted { reason } => reason.clone(),
+                        EntryStatus::Failed { error } => error.clone(),
+                        EntryStatus::Ran { .. } => "no labels".to_string(),
+                    };
+                    writeln!(
+                        out,
+                        "{},{},{},{},,,,NO LABELS,,,{}",
+                        csv_escape(&e.entry_id),
+                        csv_escape(&e.disease_name),
+                        csv_escape(&e.causal_gene_symbol),
+                        status,
+                        csv_escape(&detail),
+                    )?;
+                }
+                for p in &e.pairs {
+                    let arms: Vec<String> = p
+                        .baselines
+                        .iter()
+                        .map(|b| match b.of_total {
+                            Some(t) => format!("{}#{}/{}", b.arm, b.rank, t),
+                            None => format!("{}#{}", b.arm, b.rank),
+                        })
+                        .collect();
+                    let detail = match &p.outcome {
+                        PairOutcome::Withheld { rationale, .. } => rationale.clone(),
+                        PairOutcome::NotRun { reason } => reason.clone(),
+                        _ => String::new(),
+                    };
+                    writeln!(
+                        out,
+                        "{},{},{},{},{},{:?},{:?},{},{},{},{}",
+                        csv_escape(&e.entry_id),
+                        csv_escape(&e.disease_name),
+                        csv_escape(&e.causal_gene_symbol),
+                        status,
+                        csv_escape(&p.drug_name),
+                        p.verdict,
+                        p.basis,
+                        csv_escape(&outcome_label(&p.outcome)),
+                        p.outcome
+                            .emitted_rank()
+                            .map(|r| r.to_string())
+                            .unwrap_or_default(),
+                        csv_escape(&arms.join(" | ")),
+                        csv_escape(&detail),
+                    )?;
+                }
+            }
+        }
+        Format::Table => {
+            let m = &report.metrics;
+            writeln!(out, "LABELED SET  {}", report.labeled_set.trim())?;
+            writeln!(
+                out,
+                "BASELINE     arms: {} | poorly-ranked cutoff: top {}",
+                if report.baseline_arms.is_empty() {
+                    "none loaded (comparisons absent, not unfavourable)".to_string()
+                } else {
+                    report.baseline_arms.join(", ")
+                },
+                report.baseline_top_k
+            )?;
+            writeln!(out)?;
+
+            for e in &report.entries {
+                let status = match &e.status {
+                    EntryStatus::Ran { abstained: true } => {
+                        "ran, ABSTAINED (a first-class verdict)".to_string()
+                    }
+                    EntryStatus::Ran { abstained: false } => "ran".to_string(),
+                    EntryStatus::NotAttempted { reason } => {
+                        format!("NOT ATTEMPTED — {}", reason.trim())
+                    }
+                    EntryStatus::Failed { error } => format!("FAILED — {error}"),
+                };
+                writeln!(
+                    out,
+                    "{}  {} [{}]\n    status: {}",
+                    e.entry_id, e.disease_name, e.causal_gene_symbol, status
+                )?;
+                if e.pairs.is_empty() {
+                    writeln!(out, "    (no labels: contributes behaviour, not scores)")?;
+                }
+                for p in &e.pairs {
+                    let arms: Vec<String> = p
+                        .baselines
+                        .iter()
+                        .map(|b| match b.of_total {
+                            Some(t) => format!("{} #{}/{}", b.arm, b.rank, t),
+                            None => format!("{} #{}", b.arm, b.rank),
+                        })
+                        .collect();
+                    writeln!(
+                        out,
+                        "    {:<16} {:?} / {:?}\n        ours: {:<28} baseline: {}",
+                        p.drug_name,
+                        p.verdict,
+                        p.basis,
+                        outcome_label(&p.outcome),
+                        if arms.is_empty() {
+                            "not covered".to_string()
+                        } else {
+                            arms.join(", ")
+                        }
+                    )?;
+                }
+                if !e.unlabeled_emissions.is_empty() {
+                    writeln!(
+                        out,
+                        "    unlabeled emissions ({}): {}",
+                        e.unlabeled_emissions.len(),
+                        e.unlabeled_emissions.join(", ")
+                    )?;
+                }
+                writeln!(out)?;
+            }
+
+            writeln!(out, "METRICS")?;
+            writeln!(
+                out,
+                "  entries         {} total | {} ran | {} not attempted | {} failed",
+                m.entries_total, m.entries_runnable, m.entries_not_run, m.entries_failed
+            )?;
+            writeln!(
+                out,
+                "  abstention      {} of {} ran = {}",
+                m.entries_abstained,
+                m.entries_runnable,
+                pct(m.abstention_rate())
+            )?;
+            writeln!(
+                out,
+                "  positives       {} scored ({} confirmatory) | {} recovered | {} withheld | {} not surfaced | {} not run",
+                m.positives_scored,
+                m.confirmatory_positives_scored,
+                m.positive_ranks.len(),
+                m.positives_withheld,
+                m.positives_not_surfaced,
+                m.positives_not_run
+            )?;
+            writeln!(
+                out,
+                "  recall          @1 {} | @5 {} | @10 {} | MRR {}",
+                pct(m.recall_at(1)),
+                pct(m.recall_at(5)),
+                pct(m.recall_at(10)),
+                m.mrr()
+                    .map(|v| format!("{v:.3}"))
+                    .unwrap_or_else(|| "n/a".into())
+            )?;
+            writeln!(
+                out,
+                "  negatives       {} scored | {} rejected | {} false positives = {}",
+                m.negatives_scored,
+                m.negatives_rejected,
+                m.false_positives,
+                pct(m.false_positive_rate())
+            )?;
+            writeln!(
+                out,
+                "  coverage        {} of labeled pairs attempted",
+                pct(m.coverage())
+            )?;
+            writeln!(out, "  unlabeled       {} emissions", m.unlabeled_emissions)?;
+
+            writeln!(out)?;
+            if m.differentiating_pairs.is_empty() {
+                writeln!(
+                    out,
+                    "DIFFERENTIATING PAIRS  none (a positive we emit that every covering baseline buries)"
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "DIFFERENTIATING PAIRS  {} — emitted by us, buried by every covering baseline",
+                    m.differentiating_pairs.len()
+                )?;
+                for d in &m.differentiating_pairs {
+                    let arms: Vec<String> = d
+                        .baselines
+                        .iter()
+                        .map(|b| match b.of_total {
+                            Some(t) => format!("{} #{}/{}", b.arm, b.rank, t),
+                            None => format!("{} #{}", b.arm, b.rank),
+                        })
+                        .collect();
+                    writeln!(
+                        out,
+                        "  {} {} -> {} (ours #{}) vs {}",
+                        d.entry_id,
+                        d.disease_name,
+                        d.drug_name,
+                        d.our_rank,
+                        arms.join(", ")
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> Result<()> {
+    match format {
+        Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
+        Format::Csv => {
+            writeln!(
+                out,
+                "status,compound,target_symbol,target_accession,source_engine,fold_change,log2_fc,risk_tier,direction_check_passed,rests_on_inference,missing_slots_or_path,rationale_or_counter_evidence"
+            )?;
+            for vc in &report.emitted_candidates {
+                let c = &vc.candidate;
+                let eff = c.compound_to_target();
+                let ce_summary = vc
+                    .counter_evidence
+                    .items
+                    .iter()
+                    .map(|i| i.summary.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                writeln!(
+                    out,
+                    "EMITTED,{},{},{},{},{:.2},{:.3},{:?},{},{},{},{}",
+                    csv_escape(c.compound()),
+                    c.target().symbol(),
+                    c.target().accession(),
+                    csv_escape(&vc.source_engine),
+                    eff.fold_change(),
+                    eff.log2_fold_change(),
+                    c.safety().risk,
+                    c.safety().direction_check_passed,
+                    vc.rests_on_inference,
+                    csv_escape(&vc.mechanism_path.summary_chain),
+                    csv_escape(&ce_summary)
+                )?;
+            }
+            for wc in &report.withheld_candidates {
+                let slots: Vec<String> = wc.missing_slots.iter().map(|s| s.to_string()).collect();
+                writeln!(
+                    out,
+                    "WITHHELD,{},{},{},{},,,{},{},,{},{}",
+                    csv_escape(&wc.compound),
+                    wc.target.symbol(),
+                    wc.target.accession(),
+                    csv_escape(&wc.source_engine),
+                    csv_escape(&wc.build_error),
+                    wc.direction_check_passed,
+                    csv_escape(&slots.join("; ")),
+                    csv_escape(&wc.rationale)
+                )?;
+            }
+        }
+        Format::Table => {
+            writeln!(
+                out,
+                "=== Layer 3 Verification & Four-Slot Contract: {} ({}) ===",
+                report.case.disease_name, report.case.case_id
+            )?;
+            writeln!(
+                out,
+                "Disease gene: {} | Phenotype hazard keywords: {:?}\n",
+                report.disease_gene, report.hazard_keywords
+            )?;
+
+            writeln!(
+                out,
+                "--- EMITTED FOUR-SLOT CANDIDATES ({}) ---",
+                report.emitted_candidates.len()
+            )?;
+            if report.emitted_candidates.is_empty() {
+                writeln!(
+                    out,
+                    "  (No candidates satisfied all 4 slots of the evidence contract)"
+                )?;
+            }
+            for (idx, vc) in report.emitted_candidates.iter().enumerate() {
+                let c = &vc.candidate;
+                let eff = c.compound_to_target();
+                writeln!(
+                    out,
+                    "#{:<2} {} -> {} [{}] | {:.2}x (log2FC={:+.2}) | Risk: {:?} | Inferred: {} | Via: {}",
+                    idx + 1,
+                    c.compound(),
+                    c.target().symbol(),
+                    c.target().accession(),
+                    eff.fold_change(),
+                    eff.log2_fold_change(),
+                    c.safety().risk,
+                    vc.rests_on_inference,
+                    vc.source_engine
+                )?;
+                writeln!(
+                    out,
+                    "    Slot 1 (TargetJustification): {} [{}]",
+                    c.target_justification().statement,
+                    c.target_justification().provenance.citation()
+                )?;
+                writeln!(
+                    out,
+                    "    Slot 2 (CompoundToTarget):    {:.2}x in {} [{}] (Isoform: {})",
+                    eff.fold_change(),
+                    eff.context(),
+                    eff.provenance().citation(),
+                    vc.isoform_resolution.summary()
+                )?;
+                writeln!(
+                    out,
+                    "    Slot 3 (TissueContext):       {} [{}]",
+                    c.tissue_context().statement,
+                    c.tissue_context().provenance.citation()
+                )?;
+                writeln!(
+                    out,
+                    "    Slot 4 (SafetyDirection):     direction_check_passed={}, risk={:?}",
+                    c.safety().direction_check_passed,
+                    c.safety().risk
+                )?;
+                for flag in &c.safety().flags {
+                    writeln!(out, "      ! safety flag: {flag}")?;
+                }
+                writeln!(
+                    out,
+                    "    DrugMechDB Path ({}):\n      {}",
+                    vc.mechanism_path.path_id, vc.mechanism_path.summary_chain
+                )?;
+                for tag in &vc.source_tags {
+                    writeln!(
+                        out,
+                        "    Source Tag: {:<28} -> {:?} ({})",
+                        tag.slot_or_role, tag.source_type, tag.citation
+                    )?;
+                }
+                for ce in &vc.counter_evidence.items {
+                    writeln!(
+                        out,
+                        "    Counter-Evidence [{:?} | {:?}]: {}",
+                        ce.severity, ce.source_type, ce.summary
+                    )?;
+                    if let Some(cw) = &ce.contrasts_with {
+                        writeln!(out, "      contrasts_with: {cw}")?;
+                    }
+                }
+                writeln!(out)?;
+            }
+
+            writeln!(
+                out,
+                "--- WITHHELD / REJECTED CANDIDATES ({}) ---",
+                report.withheld_candidates.len()
+            )?;
+            for wc in &report.withheld_candidates {
+                writeln!(
+                    out,
+                    "  x {:<24} -> {:<8} | {:<30} | dir_ok={} | {}",
+                    wc.compound,
+                    wc.target.symbol(),
+                    wc.source_engine,
+                    wc.direction_check_passed,
+                    wc.build_error
+                )?;
+                writeln!(out, "      why: {}", wc.rationale)?;
+                for ce in &wc.counter_evidence.items {
+                    writeln!(
+                        out,
+                        "      counter-evidence [{:?} | {:?}]: {}",
+                        ce.severity, ce.source_type, ce.summary
+                    )?;
+                    if let Some(cw) = &ce.contrasts_with {
+                        writeln!(out, "      contrasts_with: {cw}")?;
+                    }
+                }
+            }
+
+            if !report.proposed_screens.is_empty() {
+                writeln!(
+                    out,
+                    "\n--- PROPOSED WET-LAB SCREENS ({}) ---",
+                    report.proposed_screens.len()
+                )?;
+                for ps in &report.proposed_screens {
+                    writeln!(
+                        out,
+                        "  * Target: {} ({:?}) | Cell model: {} | Readout: {}",
+                        ps.target, ps.direction, ps.recommended_cell_model, ps.recommended_readout
+                    )?;
+                    writeln!(out, "    Rationale: {}", ps.rationale)?;
+                    if !ps.shortlist_compounds.is_empty() {
+                        writeln!(
+                            out,
+                            "    Shortlist compounds: {}",
+                            ps.shortlist_compounds.join(", ")
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+async fn fetch(fetcher: &Fetcher, url: &str) -> Result<String> {
+    let key = CacheKey::new(DbSource::PubTator, url, Utc::now().date_naive());
+    let resp = fetcher
+        .get(&key)
+        .await
+        .with_context(|| format!("fetching {url}"))?;
+    if resp.from_cache {
+        eprintln!(
+            "(served from cache: {})",
+            fetcher.cache().path_for(&key).display()
+        );
+    }
+    Ok(resp.body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::ids::{Accession, Pmid};
+    use dr_core::{Confidence, Direction, GeneRef, Provenance, RiskTier};
+    use dr_layer1::{
+        CeilingAssessment, CeilingFlag, DroppedParalog, ParalogDimensions, TargetCandidate,
+        TargetRole, VariantAssessment,
+    };
+    use dr_sources::ensembl;
+    use dr_sources::gtex;
+    use dr_sources::hgnc;
+    use dr_sources::opentargets;
+
+    #[test]
+    fn cli_enums_map_cleanly_and_symbol_expansion_works() {
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::NonsenseOrFrameshiftWithNmd),
+            MolecularConsequence::NonsenseOrFrameshiftWithNmd
+        );
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::DeletionNoTranscript),
+            MolecularConsequence::DeletionNoTranscript
+        );
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::CanonicalSpliceLoss),
+            MolecularConsequence::CanonicalSpliceLoss
+        );
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::HypomorphicMissense),
+            MolecularConsequence::HypomorphicMissense
+        );
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::DominantNegative),
+            MolecularConsequence::DominantNegative
+        );
+        assert_eq!(
+            MolecularConsequence::from(CliConsequence::GainOfFunction),
+            MolecularConsequence::GainOfFunction
+        );
+
+        assert_eq!(
+            Zygosity::from(CliZygosity::Heterozygous),
+            Zygosity::Heterozygous
+        );
+        assert_eq!(
+            Zygosity::from(CliZygosity::Homozygous),
+            Zygosity::Homozygous
+        );
+        assert_eq!(
+            Zygosity::from(CliZygosity::CompoundHeterozygous),
+            Zygosity::CompoundHeterozygous
+        );
+        assert_eq!(
+            Zygosity::from(CliZygosity::Hemizygous),
+            Zygosity::Hemizygous
+        );
+        assert_eq!(BiologicalSex::from(CliSex::Female), BiologicalSex::Female);
+        assert_eq!(BiologicalSex::from(CliSex::Male), BiologicalSex::Male);
+
+        assert_eq!(symbols_for_query("ADSS2", false), vec!["ADSS2", "ADSS"]);
+        assert_eq!(symbols_for_query("ADSS2", true), vec!["ADSS2"]);
+        assert_eq!(symbols_for_query("UNKNOWN_XYZ", false), vec!["UNKNOWN_XYZ"]);
+    }
+
+    #[test]
+    fn renderers_format_table_csv_and_json_cleanly() {
+        let hits = vec![
+            pubtator::EntityHit {
+                id: "@GENE_CDKL2".into(),
+                biotype: "gene".into(),
+                db_id: "8999".into(),
+                db: "ncbi_gene".into(),
+                name: "CDKL2".into(),
+                description: String::new(),
+                r#match: String::new(),
+            },
+            pubtator::EntityHit {
+                id: "@VARIANT_rs1".into(),
+                biotype: "variant".into(),
+                db_id: "rs1".into(),
+                db: "litvar".into(),
+                name: "rs1".into(),
+                description: String::new(),
+                r#match: String::new(),
+            },
+        ];
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_entities(&hits, fmt, &mut buf).unwrap();
+            assert!(!buf.is_empty());
+        }
+
+        let rels = vec![pubtator::Relation {
+            relation: pubtator::RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        }];
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_relations(&rels, fmt, &mut buf).unwrap();
+            assert!(!buf.is_empty());
+        }
+
+        let search = pubtator::SearchResponse {
+            results: vec![pubtator::SearchHit {
+                pmid: Pmid::new(36058289).unwrap(),
+                title: "Metformin study".into(),
+                journal: "Eur J Pharmacol".into(),
+                authors: vec![],
+                date: Some("2022-10-15".into()),
+                doi: Some("10.1016/test".into()),
+                text_hl: "regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in muscle.".into(),
+            }],
+            count: 1,
+            page_size: 10,
+            current: 1,
+            total_pages: 1,
+        };
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_search(&search, fmt, &mut buf).unwrap();
+            assert!(!buf.is_empty());
+        }
+    }
+
+    #[test]
+    fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
+        let p = Provenance::primary(Pmid::new(38326557).unwrap(), None);
+        let scored = DimensionStatus::Scored {
+            score: Confidence::new(0.8).unwrap(),
+            summary: "ok".into(),
+            provenance: p.clone(),
+        };
+        let unscored = DimensionStatus::Unscored {
+            reason: "not run".into(),
+        };
+        let dims = ParalogDimensions {
+            sequence_similarity: scored.clone(),
+            structural_similarity: unscored.clone(),
+            substrate_overlap: scored.clone(),
+            expression_overlap: scored.clone(),
+            knockout_phenotype_overlap: unscored.clone(),
+            published_compensation: scored.clone(),
+            functional_redundancy: unscored,
+        };
+        let case = CaseInput {
+            case_id: "c1".into(),
+            disease_name: "CDKL5 disorder".into(),
+            disease_id: None,
+            gene_symbol: "CDKL5".into(),
+            variant_hgvs: None,
+            consequence: MolecularConsequence::DeletionNoTranscript,
+            zygosity: Zygosity::Heterozygous,
+            sex: Some(BiologicalSex::Female),
+            target_tissues: vec!["Brain_Cortex".into()],
+            phenotypes_hpo: vec![],
+            current_medications_rxnorm: vec![],
+        };
+        let va = VariantAssessment::evaluate(&case, true);
+        let g_cdkl2 = GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2");
+        let report = Layer1Report {
+            case: case.clone(),
+            disease_gene: GeneRef::new(Accession::ncbi_gene(6792).unwrap(), "CDKL5"),
+            variant_assessment: va.clone(),
+            verdict: Layer1Verdict::Targets {
+                candidates: vec![TargetCandidate {
+                    target: g_cdkl2.clone(),
+                    role: TargetRole::CompensatingParalog,
+                    direction: Direction::Up,
+                    composite_score: 0.8,
+                    scored_dimensions: 4,
+                    rationale: "good paralog".into(),
+                    slot1_evidence: dr_core::Evidence {
+                        id: dr_core::EvidenceId::new("ev-1").unwrap(),
+                        claim: dr_core::ClaimType::FunctionallyRedundantWith,
+                        subject: "CDKL2".into(),
+                        object: "CDKL5".into(),
+                        provenance: p.clone(),
+                        confidence: Confidence::new(0.8).unwrap(),
+                        statement: "good paralog".into(),
+                    },
+                    ceiling: CeilingAssessment {
+                        risk_tier: RiskTier::Moderate,
+                        flags: vec![CeilingFlag {
+                            summary: "EMT flag".into(),
+                            tier: RiskTier::Moderate,
+                            provenance: p.clone(),
+                        }],
+                    },
+                    dimensions: Some(dims),
+                }],
+                dropped: vec![DroppedParalog {
+                    target: g_cdkl2.clone(),
+                    reason: "blocked".into(),
+                    ceiling: CeilingAssessment {
+                        risk_tier: RiskTier::Prohibitive,
+                        flags: vec![],
+                    },
+                }],
+            },
+        };
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_layer1(&report, fmt, &mut buf).unwrap();
+            assert!(!buf.is_empty());
+        }
+
+        let abstained = Layer1Report {
+            case,
+            disease_gene: g_cdkl2.clone(),
+            variant_assessment: va,
+            verdict: Layer1Verdict::Abstained {
+                reason: "none".into(),
+                dropped: vec![DroppedParalog {
+                    target: g_cdkl2,
+                    reason: "blocked".into(),
+                    ceiling: CeilingAssessment {
+                        risk_tier: RiskTier::Prohibitive,
+                        flags: vec![],
+                    },
+                }],
+                would_change_this: vec!["run Engine P".into()],
+            },
+        };
+        let mut buf = Vec::new();
+        render_layer1(&abstained, Format::Table, &mut buf).unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("ABSTAINED"));
+    }
+
+    #[tokio::test]
+    async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
+        let root = std::env::temp_dir().join(format!("dr-cli-exec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(&root);
+
+        // Seed PubTator cache entries
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::autocomplete("CDKL2", 10),
+                ),
+                r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene("ADSS2"), None, None),
+                ),
+                "[]",
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene("ADSS"), None, None),
+                ),
+                "[]",
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search_pair(
+                        &EntityId::parse("@CHEMICAL_Metformin").unwrap(),
+                        &EntityId::gene("ADSS"),
+                        None,
+                        None,
+                    ),
+                ),
+                r#"{"results":[],"count":0,"page_size":10,"current":1,"total_pages":0}"#,
+            )
+            .unwrap();
+
+        // Seed Layer 1 cache entries for CDKL2
+        cache
+            .put(
+                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL2")),
+                r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:1782","symbol":"CDKL2","ensembl_gene_id":"ENSG00000138769","entrez_id":"8999"}]}}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Gtex,
+                    gtex::urls::reference_gene("ENSG00000138769"),
+                ),
+                r#"{"data":[]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenTargets,
+                    opentargets::cache_query_key("ENSG00000138769"),
+                ),
+                r#"{"data":{"target":null}}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::Ensembl,
+                    ensembl::urls::paralogues_by_id("ENSG00000138769"),
+                ),
+                r#"{"data":[]}"#,
+            )
+            .unwrap();
+
+        let mut out = Vec::new();
+        execute(
+            Cli::parse_from([
+                "dr",
+                "--cache",
+                root.to_str().unwrap(),
+                "pubtator",
+                "entity",
+                "CDKL2",
+            ]),
+            &mut out,
+        )
+        .await
+        .unwrap();
+
+        execute(
+            Cli::parse_from([
+                "dr",
+                "--cache",
+                root.to_str().unwrap(),
+                "pubtator",
+                "relations",
+                "ADSS2",
+            ]),
+            &mut out,
+        )
+        .await
+        .unwrap();
+
+        execute(
+            Cli::parse_from([
+                "dr",
+                "--cache",
+                root.to_str().unwrap(),
+                "pubtator",
+                "search",
+                "--e1",
+                "@CHEMICAL_Metformin",
+                "--e2",
+                "@GENE_ADSS",
+            ]),
+            &mut out,
+        )
+        .await
+        .unwrap();
+
+        execute(
+            Cli::parse_from([
+                "dr",
+                "--cache",
+                root.to_str().unwrap(),
+                "layer1",
+                "gene",
+                "CDKL2",
+            ]),
+            &mut out,
+        )
+        .await
+        .unwrap();
+
+        let yaml_path = root.join("case.yaml");
+        std::fs::write(
+            &yaml_path,
+            "case_id: t\ndisease_name: d\ngene_symbol: CDKL2\nconsequence: hypomorphic_missense\nzygosity: heterozygous\n",
+        )
+        .unwrap();
+        execute(
+            Cli::parse_from([
+                "dr",
+                "--cache",
+                root.to_str().unwrap(),
+                "layer1",
+                "run",
+                yaml_path.to_str().unwrap(),
+            ]),
+            &mut out,
+        )
+        .await
+        .unwrap();
+
+        // Seed PubTator relations and Open Targets pathway_drugs for CDKL2 Layer 2 run
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene("CDKL2"), None, None),
+                ),
+                "[]",
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenTargets,
+                    opentargets::pathway_cache_query_key("ENSG00000138769"),
+                ),
+                r#"{"data":{"target":{"id":"ENSG00000138769","approvedSymbol":"CDKL2","pathways":[{"pathwayId":"R-HSA-1","pathway":"Kinase signaling","topLevelTerm":"Signal Transduction"}],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":0,"rows":[]}}}}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenTargets,
+                    opentargets::pathway_cache_query_key("ENSG00000158125"),
+                ),
+                r#"{"data":{"target":{"id":"ENSG00000158125","approvedSymbol":"XDH","pathways":[],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":1,"rows":[{"id":"r1","maxClinicalStage":"APPROVAL","drug":{"id":"CHEMBL1467","name":"ALLOPURINOL","drugType":"Small molecule","maximumClinicalStage":"APPROVAL","mechanismsOfAction":{"rows":[{"actionType":"INHIBITOR","mechanismOfAction":"XDH inhibitor"}]}}}]}}}}"#,
+            )
+            .unwrap();
+
+        for fmt in ["table", "csv", "json"] {
+            execute(
+                Cli::parse_from([
+                    "dr",
+                    "--cache",
+                    root.to_str().unwrap(),
+                    "--format",
+                    fmt,
+                    "layer2",
+                    "target",
+                    "CDKL2",
+                    "--direction",
+                    "up",
+                    "--sigcom-limit",
+                    "0",
+                ]),
+                &mut out,
+            )
+            .await
+            .unwrap();
+
+            execute(
+                Cli::parse_from([
+                    "dr",
+                    "--cache",
+                    root.to_str().unwrap(),
+                    "--format",
+                    fmt,
+                    "layer2",
+                    "run",
+                    yaml_path.to_str().unwrap(),
+                    "--sigcom-limit",
+                    "0",
+                ]),
+                &mut out,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Seed OpenFDA and PubTator chemical relations for Layer 3 direction & run
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::OpenFda,
+                    dr_sources::openfda::urls::label_by_generic_name("ALLOPURINOL", 3),
+                ),
+                r#"{"results":[]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(
+                        &EntityId::chemical("ALLOPURINOL"),
+                        Some("CAUSE"),
+                        None,
+                    ),
+                ),
+                "[]",
+            )
+            .unwrap();
+
+        for fmt in ["table", "csv", "json"] {
+            execute(
+                Cli::parse_from([
+                    "dr",
+                    "--cache",
+                    root.to_str().unwrap(),
+                    "--format",
+                    fmt,
+                    "layer3",
+                    "direction",
+                    "ALLOPURINOL",
+                    "--disease",
+                    "CDKL5 deficiency disorder",
+                    "--target",
+                    "CDKL2",
+                ]),
+                &mut out,
+            )
+            .await
+            .unwrap();
+
+            execute(
+                Cli::parse_from([
+                    "dr",
+                    "--cache",
+                    root.to_str().unwrap(),
+                    "--format",
+                    fmt,
+                    "layer3",
+                    "run",
+                    yaml_path.to_str().unwrap(),
+                    "--sigcom-limit",
+                    "0",
+                ]),
+                &mut out,
+            )
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
+        assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn render_layer2_formats_all_engines_across_table_csv_and_json() {
+        use dr_core::evidence::MeasuredEffect;
+        use dr_core::provenance::L1000Tier;
+        use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
+        use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
+        use dr_layer2::pathway::{PathwayDrugCandidate, PathwayNode, PathwayReport};
+        use dr_layer2::signature::{
+            ProposedScreen, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
+        };
+        use dr_sources::opentargets::PathwayEntry;
+
+        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+        let g_adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
+        let eff = MeasuredEffect::new(
+            "Metformin",
+            g_adss2.clone(),
+            2.12,
+            "C57BL/6J mouse gastrocnemius, RT-qPCR",
+            p.clone(),
+        )
+        .unwrap()
+        .with_padj(0.01);
+
+        let tr = TargetCompoundReport {
+            target: g_adss2.clone(),
+            direction: Direction::Up,
+            slot1_justification: None,
+            literature_hits: vec![
+                LiteratureCompoundHit {
+                    compound: "Metformin, HCl".into(),
+                    chemical_entity_id: "@CHEMICAL_Metformin".into(),
+                    target: g_adss2.clone(),
+                    direction: Direction::Up,
+                    matched_gene_symbol: "ADSS".into(),
+                    relation_type: pubtator::RelationType::PositiveCorrelate,
+                    papers: vec![CitedLiteraturePaper {
+                        pmid: Pmid::new(36058289).unwrap(),
+                        title: "Metformin study".into(),
+                        journal: "Eur J Pharmacol".into(),
+                        date: Some("2022-10-15".into()),
+                        snippet: "snippet".into(),
+                        mentioned_ncbi_genes: vec![],
+                        provenance: p.clone(),
+                    }],
+                    isoform_resolved: true,
+                    isoform_note: "curated".into(),
+                    measured_effect: Some(eff.clone()),
+                },
+                LiteratureCompoundHit {
+                    compound: "OtherCompound".into(),
+                    chemical_entity_id: "@CHEMICAL_Other".into(),
+                    target: g_adss2.clone(),
+                    direction: Direction::Up,
+                    matched_gene_symbol: "ADSS".into(),
+                    relation_type: pubtator::RelationType::PositiveCorrelate,
+                    papers: vec![],
+                    isoform_resolved: false,
+                    isoform_note: "unresolved".into(),
+                    measured_effect: None,
+                },
+            ],
+            signature_report: TargetSignatureReport {
+                target: g_adss2.clone(),
+                direction: Direction::Up,
+                l1000_tier: L1000Tier::Bing,
+                l1000_matched_symbol: Some("ADSS".into()),
+                l1000_queried: true,
+                hits: vec![SignatureCompoundHit {
+                    compound: "pinitol".into(),
+                    source_kind: SignatureSourceKind::SigComLincsL1000,
+                    cell_line_or_model: "PC3".into(),
+                    dose: Some("1 uM".into()),
+                    timepoint: Some("24 h".into()),
+                    tissue_matched: false,
+                    effect: eff.clone(),
+                }],
+                proposed_screen: Some(ProposedScreen {
+                    target: g_adss2.clone(),
+                    direction: Direction::Up,
+                    recommended_cell_model: "Myotubes".into(),
+                    recommended_readout: "qPCR".into(),
+                    rationale: "confirm in muscle".into(),
+                    shortlist_compounds: vec!["pinitol".into()],
+                }),
+            },
+            slot2_effects: vec![eff],
+        };
+
+        let kg_row = KgPriorRow {
+            rank: 1,
+            drug_id: "DB001".into(),
+            drug: "TestDrug".into(),
+            score: 1.5,
+            percentile: 99.9,
+            promiscuous_hub: false,
+            collapsed_embedding: false,
+            adjusted_score: 1.5,
+        };
+
+        let report = Layer2Report {
+            case_id: "adss1-test".into(),
+            disease_name: "ADSS1 myopathy".into(),
+            disease_gene: GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1"),
+            target_reports: vec![tr],
+            pathway_report: Some(PathwayReport {
+                seed_symbol: "ADSS1".into(),
+                seed_ensembl_id: "ENSG00000185100".into(),
+                pathways: vec![PathwayEntry {
+                    pathway_id: "R-HSA-73817".into(),
+                    pathway: "Purine biosynthesis".into(),
+                    top_level_term: Some("Metabolism".into()),
+                }],
+                inspected_nodes: vec![PathwayNode {
+                    ensembl_id: "ENSG00000116748".into(),
+                    symbol: "AMPD1".into(),
+                    interaction_score: None,
+                    relationship: "cycle partner".into(),
+                }],
+                drug_candidates: vec![PathwayDrugCandidate {
+                    compound: "D-ribose, oral".into(),
+                    chembl_id: "DB001".into(),
+                    max_clinical_stage: "APPROVAL".into(),
+                    action_type: "SUBSTRATE".into(),
+                    mechanism_of_action: "Purine pool substrate".into(),
+                    pathway_node_symbol: "AMPD1".into(),
+                    pathway_node_ensembl: "ENSG00000116748".into(),
+                    node_relationship: "cycle partner".into(),
+                    provenance: p,
+                }],
+            }),
+            kg_prior_report: Some(KgPriorReport {
+                total_drugs_scored: 10,
+                promiscuous_hubs_flagged: 1,
+                collapsed_embeddings_flagged: 0,
+                top_indications: vec![kg_row.clone()],
+                top_contraindications: vec![],
+                audited_compounds: vec![kg_row],
+            }),
+        };
+
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_layer2(&report, fmt, &mut buf).unwrap();
+            let text = String::from_utf8(buf).unwrap();
+            assert!(text.contains("Metformin"));
+            assert!(text.contains("D-ribose"));
+        }
+    }
+
+    #[test]
+    fn render_bench_formats_the_real_labeled_set_across_table_csv_and_json() {
+        use dr_bench::Baselines;
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let set = LabeledSet::from_yaml_file(root.join("bench/labeled_set.yaml"))
+            .expect("the committed labeled set loads");
+        // No MATRIX extract: the data directory is gitignored, so the arm is
+        // absent here. That is exactly the case the renderer must not dress up.
+        let baselines =
+            Baselines::load_for(&set, &root, None).expect("TxGNN arms load from txgnn/");
+        let report = dr_bench::score_all(&set, &Default::default(), &baselines, 100);
+
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_bench(&report, fmt, &mut buf).unwrap();
+            let text = String::from_utf8(buf).unwrap();
+            assert!(text.contains("BM-001"), "{fmt:?} names the entries");
+            assert!(text.contains("Allopurinol"), "{fmt:?} names the labels");
+            assert!(
+                text.contains("txgnn:indication"),
+                "{fmt:?} names the baseline arm it used"
+            );
+        }
+
+        // The table must say "n/a" rather than print 0.0% for a rate nothing
+        // was measured over, and must not claim a MATRIX comparison it lacks.
+        let mut buf = Vec::new();
+        render_bench(&report, Format::Table, &mut buf).unwrap();
+        let table = String::from_utf8(buf).unwrap();
+        assert!(table.contains("n/a"), "undefined rates render as n/a");
+        assert!(table.contains("NOT ATTEMPTED"));
+        assert!(
+            table.contains("no labels: contributes behaviour, not scores"),
+            "the unscorable ADSS1 entry is called out"
+        );
+        assert!(!table.contains("matrix #"), "no MATRIX arm was loaded");
+    }
+
+    #[test]
+    fn render_bench_reports_an_undefined_rate_as_n_a_not_zero() {
+        // Guards the distinction directly: pct(None) and pct(Some(0.0)) must
+        // never render the same, or a reader concludes we measured and failed.
+        assert_eq!(pct(None), "n/a");
+        assert_eq!(pct(Some(0.0)), "0.0%");
+        assert_eq!(pct(Some(1.0)), "100.0%");
+    }
+
+    #[test]
+    fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
+        use dr_core::evidence::MeasuredEffect;
+        use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict, Slot};
+        use dr_layer2::signature::ProposedScreen;
+        use dr_layer3::counter_evidence::{
+            CounterEvidenceItem, CounterEvidenceReport, CounterEvidenceSeverity, SourceType,
+            TaggedSource,
+        };
+        use dr_layer3::isoform::{IsoformMethod, IsoformResolution};
+        use dr_layer3::{VerifiedCandidate, WithheldCandidate, build_drugmech_path};
+
+        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+        let adss1 = GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1");
+        let adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
+        let s1 = Evidence {
+            id: EvidenceId::new("s1").unwrap(),
+            claim: ClaimType::ParalogOf,
+            subject: "ADSS2".into(),
+            object: "ADSS1".into(),
+            provenance: p.clone(),
+            confidence: Confidence::new(0.84).unwrap(),
+            statement: "ADSS2 paralog".into(),
+        };
+        let eff = MeasuredEffect::new(
+            "Metformin",
+            adss2.clone(),
+            0.85,
+            "Rat skeletal muscle in vivo",
+            p.clone(),
+        )
+        .unwrap();
+        let s3 = Evidence {
+            id: EvidenceId::new("s3").unwrap(),
+            claim: ClaimType::ExpressedIn,
+            subject: "ADSS2".into(),
+            object: "Muscle_Skeletal".into(),
+            provenance: p.clone(),
+            confidence: Confidence::new(0.85).unwrap(),
+            statement: "Muscle delivery verified".into(),
+        };
+        let safety = SafetyVerdict {
+            direction_check_passed: true,
+            risk: RiskTier::Low,
+            supporting: vec![s3.clone()],
+            flags: vec!["caution lactic acidosis".into()],
+        };
+        let cand = CandidateBuilder::new("Metformin", adss2.clone())
+            .target_justification(s1)
+            .compound_to_target(eff)
+            .tissue_context(s3)
+            .safety(safety)
+            .build()
+            .unwrap();
+        let case = CaseInput {
+            case_id: "adss1".into(),
+            disease_name: "ADSS1 myopathy".into(),
+            disease_id: None,
+            gene_symbol: "ADSS1".into(),
+            variant_hgvs: None,
+            consequence: MolecularConsequence::HypomorphicMissense,
+            zygosity: Zygosity::CompoundHeterozygous,
+            sex: None,
+            target_tissues: vec!["Muscle_Skeletal".into()],
+            phenotypes_hpo: vec!["myopathy".into()],
+            current_medications_rxnorm: vec![],
+        };
+        let path = build_drugmech_path(&case, &adss1, &cand);
+        let ce = CounterEvidenceReport {
+            items: vec![CounterEvidenceItem {
+                compound: "Metformin".into(),
+                target_symbol: "ADSS2".into(),
+                source_type: SourceType::PeerReviewed,
+                severity: CounterEvidenceSeverity::WeakensMechanisticClaim,
+                summary: "test counter-evidence".into(),
+                contrasts_with: Some("Allopurinol".into()),
+                provenance: p,
+            }],
+        };
+
+        let report = Layer3Report {
+            case,
+            disease_gene: adss1,
+            hazard_keywords: vec!["myopathy".into()],
+            emitted_candidates: vec![VerifiedCandidate {
+                candidate: cand,
+                source_engine: "EngineL".into(),
+                isoform_resolution: IsoformResolution::Resolved {
+                    accession: Accession::ncbi_gene(159).unwrap(),
+                    symbol: "ADSS2".into(),
+                    method: IsoformMethod::AntibodyImmunogenVerified,
+                    note: "ABclonal A6516 -> P30520".into(),
+                },
+                mechanism_path: path,
+                counter_evidence: ce.clone(),
+                source_tags: vec![TaggedSource {
+                    slot_or_role: "Slot 2".into(),
+                    source_type: SourceType::PeerReviewed,
+                    citation: "PMID:36058289".into(),
+                    is_inferred: false,
+                }],
+                rests_on_inference: false,
+            }],
+            withheld_candidates: vec![WithheldCandidate {
+                compound: "OXYPURINOL".into(),
+                target: adss2.clone(),
+                source_engine: "EngineP".into(),
+                isoform_resolution: IsoformResolution::Unresolved {
+                    symbol_queried: "ADSS".into(),
+                    reason: "pathway".into(),
+                },
+                missing_slots: vec![Slot::CompoundToTarget],
+                direction_check_passed: true,
+                build_error: "missing slots".into(),
+                rationale: "no measured effect".into(),
+                counter_evidence: ce,
+            }],
+            proposed_screens: vec![ProposedScreen {
+                target: adss2,
+                direction: Direction::Up,
+                recommended_cell_model: "Myotubes".into(),
+                recommended_readout: "qPCR".into(),
+                rationale: "confirm in muscle".into(),
+                shortlist_compounds: vec!["sirolimus".into()],
+            }],
+        };
+
+        for fmt in [Format::Table, Format::Csv, Format::Json] {
+            let mut buf = Vec::new();
+            render_layer3(&report, fmt, &mut buf).unwrap();
+            let text = String::from_utf8(buf).unwrap();
+            assert!(text.contains("Metformin"));
+            assert!(text.contains("OXYPURINOL"));
+        }
+    }
+}

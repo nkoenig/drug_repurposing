@@ -1,0 +1,107 @@
+# External data sources
+
+Access status as verified on 2026-10-09 unless noted. "Verified" means a call actually succeeded, not that documentation claims it works. Record a query date with every retrieval; several of these change under you.
+
+## Layer 1 — target selection
+
+| Source | Used for | Access | Status |
+|---|---|---|---|
+| Ensembl Compara | paralog candidates | REST, open | not yet exercised |
+| HGNC | gene families, **symbol history** | REST, open | not yet exercised |
+| PANTHER | gene families | REST, open | not yet exercised |
+| UniProt | canonical accessions, domains | REST, open | not yet exercised |
+| InterPro / Pfam | domain composition | REST, open | not yet exercised |
+| AlphaFold DB + Foldseek | structural similarity | bulk + local binary | binary, not vendored |
+| GTEx | expression (real TPM, not categorical labels) | REST/bulk, open | **v0.1 substituted HPA categorical labels here — do not repeat** |
+| Human Protein Atlas | expression | REST, open | categorical only; not a substitute for GTEx |
+| Allen Brain Atlas | CNS expression windows | API, open | not yet exercised |
+| MGI / IMPC | knockout phenotypes | REST/bulk, open | not yet exercised |
+| DepMap | paralog dependency | bulk, registration | not yet exercised |
+| AbbVie enAsCas12a paralog screen | **functional redundancy**, all 36,648 human paralog pairs | bioRxiv supplement | the strongest redundancy signal available; sequence identity is a weak proxy |
+| UCD paralog-buffering / protein-compensation sets | redundancy, protein level | web download | De Kegel/Ryan; Venkatesh 2024 |
+| Open Targets safety liabilities | upregulation ceiling | bulk Parquet / MCP server | curated from ToxCast, AOP-Wiki, literature |
+
+**No knowledge graph has paralog edges.** Monarch has orthologs only; PrimeKG, RTX-KG2 and ROBOKOP have neither. This layer is ours to build.
+
+## Layer 2 — target to compound
+
+### Literature (Engine L)
+
+| Source | Why it matters | Access |
+|---|---|---|
+| **PubTator 3** | relations are *typed and directional* — STIMULATE, INHIBIT, POSITIVE_CORRELATE, NEGATIVE_CORRELATE, CAUSE, TREAT. The only free resource where directional chemical→gene expression claims are pre-extracted. >1B annotations, weekly refresh | REST + bulk FTP, open |
+| Europe PMC annotations | sentence-level evidence | REST, open, no auth |
+| LitSense | finds the single supporting sentence | REST + `pylitsense` |
+| PaperQA2 | citations bound to passages; Crossref/Semantic Scholar/Unpaywall metadata including **retraction checks** | Python, Apache 2.0 — sidecar only |
+
+### Measured signature (Engine S)
+
+**L1000 measurement tiers.** Three, not two. `pr_is_lm=1` marks the 978 directly measured landmarks; `pr_is_bing=1` marks the larger "best inferred" set the Broad considers well supported; neither flag set means the value is weakly imputed. Both columns live in `GSE92742_Broad_LINCS_gene_info.txt.gz` on GEO. `tahoe_check/landmark_check.sh` reads them. **Resolved 2026-10-17:** CDKL2 `lm=0,bing=1`; ADSS2 `lm=0,bing=1` (filed under pre-2021 symbol `ADSS`, gene 159); XDH `lm=0,bing=1`; CDKL5 `lm=0,bing=0`. 978/12,328 landmarks, parse verified. `ADSSL1`/`ADSS1` absent from the L1000 gene space.
+
+| Source | Query shape | Access |
+|---|---|---|
+| SigCom LINCS | accepts a single gene; returns mimickers and reversers | REST, documented API |
+| Drug Gene Budger | single-gene up/down regulators — its entire function | web + API |
+| L2S2 | 33,621 compounds, 7,508 CRISPR KOs, 248 lines | web; no documented API |
+| **Tahoe-100M** | measured full-transcriptome scRNA-seq | HuggingFace, open |
+
+**Tahoe-100M, verified in detail.** 50 cancer cell lines. `drug_metadata` has **379 rows** — note the dataset card advertises ~1,100 perturbations, so that figure likely counts drug×concentration; do not quote 1,100 as a compound count. **Allopurinol is present** (`targets=XDH`, human-approved, PubChem CID 135401907). Metformin unconfirmed. `pseudobulk_differential_expression` is 4.09B rows of DESeq2-shaped output: `gene_name, baseMean, log2FoldChange, lfcSE, stat, pvalue, padj, plate, n_cells_trt, n_cells_ctrl, Cell_ID_Cellosaur, Cell_ID_DepMap, drug, concentration, concentration_unit, Cell_Name_Vevo`.
+
+Because Tahoe is full-transcriptome, CDKL2 and ADSS2 are covered there regardless of L1000 landmark status — the two questions are independent.
+
+### Knowledge-graph prior (Engine K, demoted)
+
+| Source | Notes |
+|---|---|
+| Every Cure `matrix-scores` | 39,508,102 drug×disease rows, ~1,800 drugs × ~22,000 MONDO diseases, CC-BY, ~quarterly. Their own card says scores reflect "biological plausibility, not repurposing potential" |
+| Every Cure `indications-list` | 2,780 curated pairs incl. ~700 off-label — the seed validation set |
+| local TxGNN | ablations and explanation paths only; `txgnn/`, pinned env |
+
+Two mandatory corrections before any Engine K output is used: a **promiscuity filter** (nafarelin, histrelin, nilotinib, tretinoin and pimozide rank top-100 for both a distal myopathy and an infantile encephalopathy) and **degree normalization** (sparse nodes float; oxypurinol outranks allopurinol by thousands of places for no biological reason; the identical-score block at 2.888651 is the degenerate case).
+
+## Layer 3 — verification
+
+| Source | Use | Note |
+|---|---|---|
+| **OnSIDES** | does this drug *cause* the phenotype? | >3.6M label-derived pairs from 47,211 labels. **Prefer over FAERS** — label text is causal by regulation, FAERS is co-occurrence |
+| Open Targets pharmacovigilance | secondary direction signal | their own warning: a drug's indications routinely appear among its significant FAERS ADRs, so a naive veto discards correct candidates |
+| DrugCentral | contraindications, age/sex-stratified AEs | cleaner direction check than raw FAERS |
+
+## Benchmark
+
+All four Every Cure files are CC-BY and ungated on HuggingFace. Verified 2026-10-22; see `D-018`.
+
+| Set | Role | Status |
+|---|---|---|
+| `everycure/indications-list` | **positives** — 2,780 curated pairs (2,034 on-label / 634 diseases; 746 off-label / 377 diseases), MONDO-coded | downloaded, 105 KB |
+| `everycure/matrix-scores` | **the baseline arm and both label families** — 39,508,102 rows, 24,371 diseases × 3,432 drugs. **Two row populations, see below** | downloaded, 11 shards, 3.6 GB |
+| `everycure/drug-list` | drug id → name / DrugBank. Join key is `scores.source_ec_id` → `drug-list.id` (`EC:` ids), **not** `scores.source` (CHEBI) | downloaded, 2.5 MB |
+| `everycure/disease-list` | MONDO metadata: `Orphanet:` xrefs, `speciality_*` flags, `is_cancer_or_benign_tumor`. **No gene column** — the gene comes from Orphanet | downloaded, 6.2 MB |
+| Orphanet `en_product6` | **disease → causal gene**, with HGNC / Ensembl / SwissProt ids and a validating PMID. Distinguishes `(loss of function)` from `(gain of function)` associations — 5,421 / 1,222 / 214 | downloaded, 22 MB (`D-019`) |
+| Orphanet `en_product4` | HPO annotations per disorder → `phenotypes_hpo` and the brain / skeletal-muscle tissue assignment | downloaded, 48 MB (`D-019`) |
+| Orphanet `en_product9_ages` | inheritance mode → zygosity and sex | downloaded, 6.9 MB (`D-019`) |
+| ClinVar `variant_summary.txt.gz` | **the variant per gene** — pathogenic, GRCh38, with HGVS name, review status and VariationID. Resolves `OQ-4`(b) without hand-curation | downloaded, 456 MB (`D-019`) |
+| ~~ORDON~~ | **unusable as a negative set.** Real and downloadable (Zenodo `20694608`, md5 `e3370694421bb5dd2c2dea218bc662c7`), and the 793 diseases / 5,000 pairs figures are right — but it is **disease×disease** with no drug axis, keyed on `ORPHA_` codes. Cannot label a drug×disease pair | checked, rejected |
+| Rare NMD set | positives, 7 neuromuscular disorders. Dryad (`10.5061/dryad.573n5tbpx`) blocks scripted download; a working mirror is `github.com/fotais/simpathic-computational-drug-repurposing`. 33 indications, **UMLS CUIs only** — needs a crosswalk | located, not ingested |
+| RareAgent (230 diseases × 74 drugs) | positives from registered trials | **no data release**; arXiv:2510.05764 ships neither code nor data |
+| DrugMechDB | mechanism-path format for output schema | in use (`D-017`) |
+
+**Three traps in `matrix-scores`, all measured.**
+
+1. **`rank_drug` vs `rank_disease`.** `rank_drug` ranks drugs within a disease (1..1,748 for our anchors); `rank_disease` ranks diseases within a drug (1,363..18,925). The baseline arm needs the former. Reading the latter would make every baseline look buried and every result look differentiating.
+2. **`source` vs `source_ec_id`.** Scored rows join to `drug-list.id` on `source_ec_id` (`EC:` ids). `source` is a CHEBI CURIE and joins to `drug-list.translator_id`. Using one key for the other's population silently returns zero rows.
+3. **Two row populations** (`D-019`). **39,444,648 scored rows** carry `rank_drug`, `source_ec_id` and the `ec_indications_list_*` labels (1,132 on-label / 493 off-label, 651 diseases). **63,454 label-only rows** carry *neither* `rank_drug` nor `source_ec_id` and hold **all** 25,046 `is_known_positive` and **all** 38,408 `is_known_negative` flags. The two label families are mutually exclusive — when one is set the other is NULL. So the known-negatives have no drug name and no MATRIX rank; they resolve to a name only through `drug-list.translator_id` (27,175 of 38,408, 71%, across 1,435 diseases) and **can never carry a baseline rank**. Counting labels without splitting these populations overstates the usable set by an order of magnitude.
+
+The anchor diseases have **zero** `is_known_negative` rows, so specificity cannot be measured on them at all; the generated set (`D-019`) exists to fix that.
+
+Without negatives, predictions correlate with training frequency at ρ≈0.61 and models just rank hub drugs (KG-Bench).
+
+## Network reality
+
+The cloud sandbox used for analysis reaches **package registries and GitHub only**. `clue.io`, `maayanlab.cloud`, NCBI FTP, the LINCS S3 bucket and `huggingface.co` all fail from its shell; HuggingFace is reachable only through the web-fetch path, which renders pages rather than downloading Parquet. The HF datasets-server `/rows` endpoint works for small configs; `/filter` and `/search` fail on the 4.09B-row table.
+
+Practical consequence: **anything needing bulk download runs on a workstation, not in the sandbox.** Scripts in `tahoe_check/` are written for that.
+
+**Updated 2026-10-22:** the current workstation session reaches `huggingface.co`, `zenodo.org`, `orphadata.com` and every API Layers 1–3 use. HuggingFace rate-limits hard — `HTTP 429` with `retry-after` — so bulk shards must be fetched sequentially with backoff, and `duckdb` `httpfs` remote scans of the 39.5M-row table get cut off partway. Download once, query locally.
+
+Registration needed: clue.io full API (free account, API key) for authoritative landmark lookup — though the GEO file answers the same question without an account.

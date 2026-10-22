@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 1496: Disease-causing germline mutation(s) in
+#           HGNC:10914 Ensembl:ENSG00000140199 UniProt:Q9UHW9
+# variant   ClinVar VariationID 436730 (RCV000499636|RCV000790219|RCV001357809|RCV004752923|RCV005010437|RCV005869528)
+#           Pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as canonical splice site
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_slc12a6_0000902
+disease_name: "Agenesis of the corpus callosum with peripheral neuropathy"
+disease_id: MONDO:0000902
+gene_symbol: SLC12A6
+variant_hgvs: "NM_001365088.1(SLC12A6):c.2436+1del"
+consequence: canonical_splice_loss
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0000252 # Microcephaly
+  - HP:0000262 # Turricephaly
+  - HP:0000486 # Strabismus
+  - HP:0000545 # Myopia
+  - HP:0000639 # Nystagmus
+  - HP:0001249 # Intellectual disability
+  - HP:0001250 # Seizure
+  - HP:0001263 # Global developmental delay
+  - HP:0001274 # Agenesis of corpus callosum
+  - HP:0001363 # Craniosynostosis
+  - HP:0002353 # EEG abnormality
+  - HP:0002410 # Aqueductal stenosis
+current_medications_rxnorm: []

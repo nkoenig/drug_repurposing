@@ -1,0 +1,273 @@
+# Architecture v0.2 — An Evidence-First Repurposing Platform for Rare Monogenic Disease
+
+*Canonical copy: `ARCHITECTURE.md` in this repo. Mirrored to the `drug_repurposing` Claude project.*
+*v0.2, created 2026-10-09, last revised 2026-10-17. Supersedes v0.1 (2026-09-18) without discarding it. Author: Nate + Claude.*
+
+**Scope decisions locked for this version** (from the 2026-10-09 review): internal research tool, no external deliverable yet. Literature + measured-signature engines built first. Every Cure MATRIX consumed as data, not as a framework. A measurable benchmark with negatives from day one.
+
+## Status as of 2026-10-17
+
+**Settled.** TxGNN evaluated on both anchor cases and the result recorded (section 1). Architecture restructured into the two-layer form (section 2). Stack decided: Rust with two Python boundaries (section 8).
+
+**Verified but not yet acted on.** Tahoe-100M carries allopurinol in its compound panel, and its `pseudobulk_differential_expression` table has the exact schema the tissue-relevance test needs — `gene_name, baseMean, log2FoldChange, padj, drug, concentration, Cell_Name_Vevo`, 4.09B rows across 50 cancer lines. Probe scripts are in `tahoe_check/`.
+
+**Open and blocking nothing yet.** The tissue-relevance test (open question 1) and the L1000 measurement-tier lookup for CDKL2/ADSS2 have scripts written but no results. Neither blocks Phase 1 scaffolding.
+
+**Not started.** No Rust code exists. The cargo workspace in section 8 is a plan, not a layout on disk.
+
+## The whole thing, explained like you're five
+
+Imagine a kid whose body has a broken instruction. One page in their recipe book is smudged, so one thing never gets made right, and that makes them sick. Inventing a brand-new medicine takes longer than that kid can wait. But there is already a big cabinet full of pills that doctors know are safe, because other people have been taking them for years. Maybe one of those pills helps, even though nobody made it for this kid.
+
+Our program looks through that cabinet. The old plan had six detectives all searching at once. The new plan noticed something: searching the cabinet is really **two different jobs**, and we were doing them in one messy step.
+
+**Job one: which page should we shout at?** The smudged page is broken, so shouting at it does nothing. But the recipe book has *twin pages* — relatives of the broken one that know some of the same tricks. So we ask: is there a twin that could do the job? Is it even on duty in the right part of the body? And here is the careful part — shouting too loud at any page can make a *different* kind of sick, so we check the ceiling before we pick. Sometimes the answer is "no good twin," and that's a real answer, not a failure. Then we look further down the chain for something else to fix.
+
+**Job two: which pill shouts at that page?** This is where we learned something surprising. Twice now, we found the right pill — and *both times* it did not come from searching big lists. One came from a real experiment where someone put pills on real brain cells and measured what happened. The other came from one specific paper that somebody read carefully. The big-list searching gave us junk both times. So the new plan does the two things that actually worked *first*, and saves the list-searching for later.
+
+**Then a grumpy detective tries to knock everything down.** He asks mean questions on purpose. *Are these really the same twin, or two kids with the same nickname?* — that mix-up almost ruined one of our answers. *Does this pill actually CAUSE the problem we're treating?* — the computer once suggested a pill that gives people seizures, for a seizure disease, because it only saw that the two words appear together a lot.
+
+**Nothing leaves the room without four stickers.** Why this page. Which pill moves it, with a real number and where that number came from. Does it reach the right body part. Is it safe to push this direction. Three stickers out of four is not "pretty good" — it means the pill waits. Other people have tried this with only one sticker, and they were right about five to eleven times out of a hundred.
+
+**And we grade ourselves on puzzles we already know the answers to** — including trick questions where the right answer is "none of these" — so we find out we're wrong *before* we tell a family something. The hardest rule is not fooling ourselves when a result looks good.
+
+**One last thing: we're building it with a toolbox where the blocks only fit the right holes.** If someone tries to write down a guess and label it a fact, the toolbox refuses to snap together. The mistakes we already made become mistakes the thing cannot make.
+
+## 1. What changed from v0.1, and why
+
+v0.1 was right about the big things — evidence records as the atomic unit, multiple hypothesis engines, a Skeptic pass, deterministic ranking. Three things have changed since, and together they justify a restructure rather than an edit.
+
+**The TxGNN runs settled a question we were guessing at.** Allopurinol ranks #7,077/7,957 on the CDKL5 node and metformin #7,408/7,957 on the ADSS1 node — bottom decile on two structurally different nodes. The CDKL5 node is fragmented and carries no gene edge; the ADSS1 node is about as clean as PrimeKG offers (one node, real gene edge, 16 HPO phenotypes). The miss survives both, so it is structural, not a coverage accident. Engine E is demoted from "broad prior that might surface mechanistic candidates" to "symptomatic formulary baseline plus a genuinely useful safety signal" (succinylcholine at #4 contraindication for a myopathy is a correct and clinically actionable call). It never proposes a mechanistic lead.
+
+**Both real leads were found by a measured screen or a specific paper — not by database mining.** CDKL2 → allopurinol came from the Rarebase high-throughput screen in NGN2 glutamatergic neurons (2.53-fold, q = 0.059, viability 108%). ADSS2 → metformin came from Cheng et al. 2022 plus the ABclonal A6516 immunogen check that resolved "ADSS" to ADSS2/P30520. In both cases Stage 4's five-tier database search returned cytotoxic noise. This is the single most important empirical fact we have about our own method, and v0.1's build order contradicts it.
+
+**The paralog-upregulation strategy is no longer unoccupied.** Falcucci et al., *Nature* 2025 (639:8054) demonstrated transcriptional adaptation in human cells — a premature termination codon in *DMD* triggers NMD of the mutant message and upregulates utrophin 1.5–2×, abolished by UPF1/SMG6 knockdown. Max Planck holds ERC Proof-of-Concept grant 101248503 (Sep 2025 – Feb 2027) building ASO-based paralog upregulation for DMD and LMNA laminopathies. And Nusrat & Wehrens (*Rare Dis Orphan Drugs J* 2026;5:27) explicitly call for "systematic searches for adapting genes." Separately, the CDKL5→CDKL2 hypothesis has direct published support we should be citing: *Mol Psychiatry* 2024;29:1844–56 (Crick), showing 15–20% residual EB2 pS222 in Cdkl5-KO brain, CDKL2 and ICK phosphorylating the same substrate, confirmed in double-KO mice.
+
+The positioning line changes accordingly. Not "nobody is doing paralog compensation" — people now are. Rather: **the strategy exists, the four data layers it needs all exist separately, and nobody has joined them into a tool.** That is a better and more defensible claim, and it is one a working system can make true.
+
+## 2. The core restructure: separate target selection from compound selection
+
+v0.1 treated paralog compensation as an end-to-end engine: gene → paralog → drug. The evidence says it is two different problems with different failure modes, and collapsing them is what produced the weak Stage 4 output.
+
+```
+  INPUT                LAYER 1                 LAYER 2              LAYER 3          LAYER 4
+  gene + variant   →   TARGET SELECTION   →    TARGET → COMPOUND →  VERIFICATION →   RANK
+  + clinical           "which gene, and        "what raises/lowers  "is this real,   + evidence
+    context             which direction?"       it, measurably?"     and safe?"        trace
+```
+
+**Layer 1 answers: what should we perturb, and which way?** Output is a small ranked set of (gene, direction, rationale) tuples — typically 1–5 per case. The disease gene itself when a functional allele remains; paralogs when it does not; downstream pathway nodes when neither is tractable. Paralog scoring lives *here*, as a target-selection heuristic. Its job is to tell us that CDKL2 is worth screening for, not to find allopurinol.
+
+**Layer 2 answers: what approved compound moves that gene, in that direction, with a measurement behind it?** This is where the system has actually succeeded twice, and where v0.1 was thinnest. Two engines, both of which must produce a citable measurement.
+
+The gain from the split is that Layer 1 can abstain loudly. "No druggable paralog; the useful target is downstream" is a clean, informative output that v0.1's chained design could only express as a failure.
+
+## 3. Layer 1 — Target selection
+
+### 1a. Case normalization and variant characterization
+
+Thin, as in v0.1: gene → HGNC/Ensembl/UniProt, variant → HGVS, disease → MONDO/Orphanet/OMIM, phenotypes → HPO, current meds → RxNorm. No VCF ingestion; if we ever want it, delegate to Exomiser rather than building variant prioritization.
+
+The one part that must be real is **molecular consequence**, because it gates everything downstream. Nonsense/frameshift/deletion with NMD → paralog and direct-upregulation routes both open, and the Falcucci transcriptional-adaptation result means a PTC case may *already* have partial paralog upregulation running, which is measurable and worth knowing before we try to add more. Missense with residual activity → direct upregulation preferred. Dominant-negative or hypermorphic → paralog upregulation is contraindicated; route to pathway and symptomatic engines only. Source these from VEP, AlphaMissense, SpliceAI by lookup.
+
+Worked example: the N=1 patient is a 10kB deletion of CDKL5 exon 1, heterozygous, de novo. No functional allele to upregulate in the affected cells, no PTC to trigger adaptation — a clean paralog case, and the architecture should be able to say so from the variant alone.
+
+### 1b. Paralog candidate scoring
+
+Keep the six dimensions, but with two changes. **Actually run them** — v0.1's own ADSS1 writeup flags that human BLASTP was never executed, Foldseek was never run, and GTEx was substituted with HPA categorical labels. A dimension scored by proxy should report as unscored, not as moderate confidence.
+
+And **add functional-redundancy evidence as a seventh dimension**, because it is the only experimental measure of whether two paralogs actually buffer each other: the AbbVie enAsCas12a double-knockout screen covering all 36,648 human paralog pairs, the UCD paralog-buffering and protein-compensation datasets (De Kegel/Ryan; Venkatesh 2024), and DepMap. Sequence identity is a weak proxy for functional substitution; a CRISPR double-knockout is not.
+
+No knowledge graph will help here — Monarch has orthologs but no paralog edges, and PrimeKG, RTX-KG2 and ROBOKOP have none either. This layer is ours to build from PANTHER families plus Ensembl Compara, annotated with the redundancy datasets above.
+
+### 1c. The upregulation ceiling
+
+Specific to this strategy and easy to under-weight: we are deliberately pushing a gene *up*, so the oncogenic/toxicity ceiling is a gating constraint, not a late safety note. CDKL2's EMT role in breast cancer and ADSS2's carcinogenic threshold are both already flagged in the source docs. Open Targets' curated target safety liabilities are the systematic source. A paralog that cannot be safely raised is not a target, and Layer 1 should drop it before Layer 2 spends anything on it.
+
+## 4. Layer 2 — Target to compound
+
+### Engine L — Literature, with directional relations
+
+This is the engine that would have found Cheng 2022 unprompted, and it is first because it has the best track record on our own cases.
+
+**PubTator 3** is the backbone: >1B annotations over ~36M abstracts and 6M full texts, weekly refresh, bulk-downloadable, and — the part that matters — its extracted relations are *typed and directional*. The vocabulary includes STIMULATE, INHIBIT, POSITIVE_CORRELATE, NEGATIVE_CORRELATE, CAUSE, TREAT across chemical/gene, chemical/disease and gene/disease pairs. The API's own worked example is "what chemicals reduce expression of JAK1?", which is our query shape inverted. **PaperQA2** (Apache 2.0, in-text citations bound to passages, Crossref/Semantic Scholar/Unpaywall metadata including retraction checks) supplies the citable narrative layer, run as a Python sidecar behind a JSON contract (section 8). **LitSense** finds the single supporting sentence when we need one.
+
+Pipeline: PubTator relations for structured candidate claims → LitSense/Europe PMC for sentence-level evidence → PaperQA2 for the cited write-up. Every claim arrives as an evidence record with a PMID; an agent cannot assert without one.
+
+**First test, before building anything else on top:** give it `CDKL2` and `ADSS2` cold and see whether it returns Khanal/Silvestre 2024 and Cheng 2022 without being told they exist. If it does not, the engine is not working and we should know that in week one rather than month three.
+
+### Engine S — Measured signature
+
+Two sub-modes, and the distinction between measured and imputed is load-bearing.
+
+**Targeted upregulation query.** SigCom LINCS accepts a single gene and returns mimickers and reversers, with a documented API; Drug Gene Budger does exactly this query as its entire function; L2S2 covers 33,621 small molecules and 7,508 CRISPR KOs across 248 cell lines. All are L1000-derived.
+
+**The landmark check is mandatory and goes first.** L1000 directly measures 978 landmark genes and infers the rest. Before trusting any z-score for CDKL2 or ADSS2, check membership. If the target is inferred, the record is tier-flagged as inference and needs confirmation from a direct-measurement source. This is precisely why the ADSS1 LINCS search returned actinomycin D and ixazomib — we were reading imputed values on a non-landmark gene and seeing cytotoxic noise.
+
+**L1000 has three measurement tiers, not two.** The `pr_is_lm` flag marks the 978 directly measured landmarks, but `pr_is_bing` marks the larger "best inferred" set — genes whose imputation the Broad considers well supported. `lm=0, bing=1` is materially different from `lm=0, bing=0`: the first is usable with tier-flagging, the second is noise. Engine S records which of the three a target falls into and that value travels with the evidence record. Both flags are columns in GEO's `GSE92742_Broad_LINCS_gene_info.txt.gz`; `tahoe_check/landmark_check.sh` reads them.
+
+**Measured confirmation sources.** Tahoe-100M (100M cells, ~1,200 compounds × 50 lines, full transcriptome, real scRNA-seq, open via Arc Virtual Cell Atlas) is the largest measured option — with the real caveat that every line is a cancer line, which is poor tissue relevance for neuronal and muscle phenotypes. scPerturb and GEO fill gaps. And the Rarebase NGN2 glutamatergic-neuron screen is the model of what we actually want: right cell type, measured, with viability. Where a target survives to this stage and no measured source covers it, **the correct output is a proposed screen, not a lower-confidence prediction.**
+
+### Engine K — Knowledge-graph prior (demoted, retained)
+
+Pull Every Cure's published scores rather than running our own: `everycure/matrix-scores` on Hugging Face, 39,508,102 drug×disease rows, ~1,800 drugs × ~22,000 MONDO diseases, CC-BY, refreshed roughly quarterly. One download, no Kedro/Spark/Neo4j dependency. Keep the local TxGNN install for ablations and explanation paths, but MATRIX is the production prior.
+
+Its output is restricted to two uses: the symptomatic formulary baseline ("this is an epilepsy, here is what the formulary offers") and the contraindication signal. It is barred from proposing a mechanistic candidate. Note that Every Cure's own dataset card says the scores reflect "biological plausibility, not repurposing potential" — they agree with this framing.
+
+Before any Engine K output is used, two cheap corrections, both of which our runs show are needed:
+
+- **Promiscuity filter.** Score 20–30 deliberately unrelated diseases, compute each drug's median rank, persist a "universal top-k" list, down-weight accordingly. Our two runs already expose the set: nafarelin, histrelin, nilotinib, tretinoin and pimozide rank top-100 for both a distal myopathy and an infantile epileptic encephalopathy. An afternoon of work.
+- **Degree normalization.** Sparse nodes float, dense nodes anchor. Oxypurinol outranks allopurinol by thousands of places for no biological reason — oxypurinol is sparsely connected in PrimeKG, allopurinol is firmly anchored to gout biology. The identical-score block at 2.888651 (nine 11β-HSD1 compounds collapsed to one embedding) is the degenerate case.
+
+### Engine P — Pathway / downstream
+
+Repair the consequence rather than the gene: NMDAR/GluN2B and EB2 phosphorylation for CDKL5, the purine nucleotide cycle for ADSS1. Worth building because the ADSS1 run surfaced a near-miss the pipeline should have made deliberately — D-ribose at #3,557 was historically given for AMPD1 deficiency, the *other* enzyme in the same cycle. A pathway-aware engine would reach AMPD1 as a comparator disease on purpose. Sources: Reactome, WikiPathways, Open Targets, ChEMBL/DrugCentral.
+
+## 5. Layer 3 — Verification
+
+The adversarial pass, with concrete rules rather than a general instruction to be skeptical. Each of these derives from an error already visible in our own documents.
+
+**Isoform identity resolution.** Generalize the ADSS fix. Any time a source names a gene that has paralogs without specifying which, the claim is unresolved until the isoform is pinned — via the antibody's immunogen and UniProt accession (ABclonal A6516 → residues 1–280 of NP_001117.2 → P30520 → ADSS2), the primer sequence, or the accession in the methods. Unresolved isoform claims do not enter ranking. **Gene symbol history counts as isoform ambiguity.** HGNC renamed ADSS to ADSS2 and ADSSL1 to ADSS1; a pre-2021 source using the old spelling will silently fail to match a modern symbol lookup, and the failure looks like absence rather than error. Resolution is by stable accession (UniProt, Ensembl, NCBI Gene ID), never by symbol string. This single check is the difference between the metformin lead being real and being noise.
+
+**Direction check.** Does this drug *cause* the phenotype we are trying to treat? Use **OnSIDES** (>3.6M medication–adverse-event pairs NLP-extracted from 47,211 labels, free, Tatonetti lab) rather than FAERS, because label text is causal by regulation whereas FAERS is co-occurrence. Open Targets warns explicitly that a drug's own indications routinely appear among its significant FAERS ADRs, so a naive veto rule discards correct candidates. Clozapine at #1 for epilepsy, penicillamine #3 and statins ~#400 for myopathy are the cases this catches.
+
+**Stated vs. inferred.** The tier travels with the claim into the score and can never be silently promoted. "Metformin upregulates ADSS2 in rat skeletal muscle, qPCR + Western + IHC, Cheng 2022" and "AMPK activation plausibly regulates the PNC" are not the same claim and must not merge.
+
+**Counter-evidence search.** Actively look for contradiction before ranking, not after. The oxypurinol case is the template: Dr. Frame's letter calls it a potent XO inhibitor; Sekine et al. 2023 (*JBC*) found it measurably *less* effective than allopurinol standalone, because re-oxidation weakens oxypurinol binding and allopurinol itself is required to re-form the tight complex. A system that surfaced only the first source would be actively misleading.
+
+**Source-type tagging.** Expert correspondence, marketing material, preprint and peer-reviewed publication are different tiers. The oxypurinol document mixes all of them and is careful about it manually; the system must do it structurally.
+
+## 6. The evidence contract
+
+One rule, and it is the spine of the whole design:
+
+> **A candidate is not emitted unless all four slots are filled, each with a source.**
+>
+> 1. **Target justification** — why this gene, this direction (paralog redundancy evidence, residual-allele status, or pathway position)
+> 2. **Compound → target** — a measured or published effect with an effect size and a citation, isoform-resolved
+> 3. **Tissue/context plausibility** — expressed in the right tissue, at the right developmental window, reachable by the drug (BBB for CNS)
+> 4. **Safety direction** — label-based check passed, upregulation ceiling assessed, patient-specific interactions screened
+
+An empty slot blocks emission; it does not lower a score. The failure mode this prevents is the one the field already demonstrated: the *npj Genomic Medicine* 2017 study (76 diseases, CMap + causal reasoning + a 310-compound fibroblast screen — the closest published prior art to our pipeline, and it included five explicit paralog-rescue designs citing SMN2/SMA) reported validation rates of 5% for CMap, 11% for the knowledge base, 9% for the screen. That is what filling only slot 2 produces. Their SLC39A14 case is also a useful warning: a predicted paralog rescue that on inspection would likely have *worsened* manganese depletion.
+
+Every record carries subject, object, claim type, value/effect size, source (PMID or database + accession + query date), evidence tier, confidence, and the stated-vs-inferred flag. Every external query is cached with its result and timestamp so a case is auditable months later.
+
+Output schema should follow **DrugMechDB** path format rather than a flat ranked list. Our product is a mechanism path — gene → paralog → compound → tissue → phenotype — and DrugMechDB is the only free labeled data in that shape (PathMOA extends it to 1,346 paths but sits behind IEEE DataPort).
+
+## 7. The benchmark harness
+
+A first-class component from day one, not a Phase 3 item — this follows directly from choosing measurable validation.
+
+**Positives.** Every Cure's `indications-list`: 2,780 manually curated drug–disease pairs including ~700 off-label, MONDO-coded, CC-BY. Filter to Orphanet-tagged MONDO terms with a known causal gene to get the first 20–50. Supplement with the rare neuromuscular disorder set on Dryad (7 NMDs with a known-indications ground-truth file) and RareAgent's 100,000 Genomes Project construction (230 diseases × 74 drugs, positives from registered trials).
+
+**Negatives.** ~~ORDON — 793 diseases, 5,000 maximally-distant pairs derived from the Orphanet Rare Disease Ontology — is the only principled rare-disease negative set I found.~~ **Corrected 2026-10-22 (`D-018`):** ORDON is real and its counts here are right, but it is a **disease×disease** network with no drug axis (`d1_disease_id, d1_disease_label, d2_disease_id, d2_disease_label, unique_key`, keyed on `ORPHA_` codes) and cannot label a drug×disease pair. Negatives come from MATRIX's own `is_known_negative` instead — 38,408 rows, same identifier space as the positives, already in the `D-003` download. The underlying point stands: KG-Bench showed that without negatives, predictions correlate with training frequency at ρ = 0.61 and models simply rank hub drugs.
+
+**Baseline arm.** MATRIX scores for the same pairs, free with the download. The differentiating result we want is specifically: *pairs that the mechanistic route recovers and MATRIX ranks poorly.* That comparison is the entire scientific argument for the platform, and it costs one download plus a join.
+
+**Measured 2026-10-22, and it raises the bar (`D-018`):** MATRIX is a much stronger baseline than TxGNN on the CDKL5 anchor. It ranks allopurinol **#56 of 1,748** drugs for `MONDO:0100039` — inside the top 3.2% — where TxGNN ranks it #7,077 of 7,957. So allopurinol/CDKL5 is a differentiating pair against TxGNN but **not** against MATRIX. Metformin/ADSS1 is #857 of 1,748, mid-pack. The harness therefore requires *every* covering baseline arm to bury a pair before counting it as differentiating; scoring against the least favourable arm would manufacture this project's headline result. MATRIX's own weaknesses show up elsewhere: it ranks ganaxolone, its curated on-label pair for CDKL5, #650, and ranks clozapine #31 for an epilepsy disorder.
+
+**File the TxGNN runs as entries #1 and #2 now.** Input (gene + node ID + merge status), known answer, Engine K percentile, verdict = miss (expected). Also run a positive control where PrimeKG does have the answer with the edge masked — Pompe → alglucosidase alfa, or Duchenne → deflazacort — so we can distinguish "the method is weak" from "our cases are out of distribution."
+
+### A note on the clinical anchor
+
+Since the system's ranking will eventually be tuned against outcomes, the n=9 result needs to enter the benchmark at its true weight. It is an uncontrolled, open-label, off-label cohort with caregiver-reported seizure diaries and a −63.2% median change in 28-day major motor seizure frequency among 8 evaluable patients. Caregiver-reported seizure counts in open-label DEE cohorts carry large placebo and expectation effects, and the comparison to ganaxolone's ~38% is against a blinded RCT — different designs measured differently, so the two numbers are not comparable in the direction the slides use them. None of this makes the signal uninteresting; the mouse hind-limb clasping and marble-burying data point the same way, and the historical Togha/Zagnoni/Coppola allopurinol-in-epilepsy trials are real blinded evidence. But if we tune a ranker against "allopurinol worked, 63%," we will encode an effect size the Phase IIb is likely to regress toward. Record it as: positive label, uncontrolled open-label, effect size not usable as a target.
+
+## 8. Stack and repo
+
+**Rust, with a narrow and explicit Python boundary.** This is a better fit than it might first appear, because almost nothing this system does is model training. It is typed data plumbing, HTTP clients against a dozen biomedical APIs, large columnar files, text extraction with strict schemas, and deterministic scoring. Rust is strong at all five, and the one thing it is weak at — the scientific Python ecosystem — we need in exactly two places, both of which are already process boundaries.
+
+### Why this actually helps, not just a preference
+
+The evidence contract from section 6 stops being a convention enforced by code review and becomes a compile-time guarantee. The thing we most want to prevent — an inferred claim silently promoted to a stated one, or a candidate emitted with an empty slot — is precisely what sum types and a constructor-guarded builder make unrepresentable:
+
+```rust
+enum Provenance {
+    Primary   { pmid: Pmid, figure: Option<String> },
+    Database  { source: DbSource, accession: String, queried: DateTime<Utc> },
+    Computed  { tool: String, version: String, params_hash: u64 },
+    Inferred  { from: Vec<EvidenceId>, reasoning: String },   // can never become Primary
+}
+
+struct Candidate { /* private fields */ }           // only constructible via
+struct CandidateBuilder {                            // the four-slot builder
+    target_justification: Option<Evidence>,
+    compound_to_target:   Option<MeasuredEffect>,    // effect size is non-optional
+    tissue_context:       Option<Evidence>,
+    safety_direction:     Option<SafetyVerdict>,
+}
+impl CandidateBuilder { fn build(self) -> Result<Candidate, MissingSlot> { /* ... */ } }
+```
+
+`Inferred` has no transition into `Primary` anywhere in the API surface. A `MeasuredEffect` cannot be constructed without an effect size and a source. The `GeneRef` type carries a resolved UniProt accession rather than a symbol string, which structurally prevents the ADSS1-vs-ADSS2 class of error from surviving to ranking — the isoform check becomes a parse step rather than a rule someone has to remember to apply. That is the single highest-value thing the type system buys us here, and it maps directly onto the two documented failure modes in our own source material.
+
+Second real gain: the bulk data is genuinely large and Rust handles it without ceremony. MATRIX scores are 3.8 GB of Parquet (39.5M rows), PubTator 3's bulk FTP dump is larger, PrimeKG's `kg.csv` is ~1 GB. Polars is Rust-native, so reading, joining and filtering these is a first-class operation rather than a memory-pressure problem.
+
+### Crates
+
+| Concern | Choice |
+|---|---|
+| Async runtime, API orchestration | `tokio`, with a bounded semaphore per external host for rate limits |
+| HTTP clients (PubTator, Europe PMC, SigCom LINCS, Open Targets, OnSIDES, Ensembl, UniProt) | `reqwest` + `serde_json`, one typed client module per source |
+| Serialization, strict schemas | `serde`, `schemars` for the JSON schemas handed to the LLM as tool definitions |
+| Columnar data (MATRIX parquet, PubTator bulk, PrimeKG) | `polars` / `arrow`, or embedded DuckDB via `duckdb-rs` for ad-hoc SQL over parquet |
+| Evidence store | `sqlx` + SQLite to start — see below |
+| CLI | `clap` with subcommands per layer, so every stage is runnable standalone |
+| Sequence work | `rust-bio` for parsing and alignment handling; BLASTP and Foldseek are external binaries we shell out to regardless |
+| Errors, logging | `thiserror` / `anyhow`, `tracing` with structured spans (the span tree *is* the provenance trace) |
+| Testing | `insta` snapshot tests for engine outputs — the right shape for "did this refactor change what we emit for CDKL5?" |
+| LLM calls | Typed client with tool-forced structured output; `schemars`-generated schemas per claim type |
+
+**Drop Postgres and Docker Compose for now.** For a single-user internal tool, SQLite via `sqlx` holds the evidence store with no server to run, and DuckDB/polars handle the bulk analytics against parquet directly. That is one binary and a data directory. Postgres becomes the upgrade path when the LGS cohort work makes this multi-user; `sqlx` keeps that migration cheap. Similarly, no Prefect or Kedro — at this scale orchestration is a `tokio` task graph with a content-addressed cache keyed on `(source, query, date)`, which is maybe 200 lines and gives us the query-date provenance requirement for free rather than as a bolt-on.
+
+### The Python boundary — exactly two places
+
+**TxGNN stays Python, untouched.** It is pinned to Python 3.10 / torch 1.13 / DGL 0.9.1 because its code targets the pre-1.0 DGL API, and it is not portable. This costs us nothing: `run_cdkl5.py` already communicates by writing CSVs, so the interface is a file contract. The Rust side shells out, waits, and parses the result into typed records. Engine K is a demoted, occasionally-run ablation arm anyway — it does not belong in the hot path.
+
+**PaperQA2 is the one real decision.** It is Python (Apache 2.0) with no Rust equivalent, and what it provides — in-text citations bound to specific passages, plus Crossref/Semantic Scholar/Unpaywall metadata including retraction checks — is exactly the provenance discipline Engine L exists to enforce. Two options:
+
+- *Sidecar now.* Run it as a subprocess with a typed JSON contract. Gets the week-one falsification test (section 9) done fast, at the cost of a Python dependency in the critical path.
+- *Reimplement later.* The retrieval-and-citation-binding loop against the same APIs is on the order of a few hundred lines of Rust. What we would lose is their tuned chunking and prompting, which is real but is also the part we would eventually want to own, given that citation binding is the core of our value.
+
+Recommendation: **sidecar first, reimplement in Phase 2 if Engine L survives the week-one test.** Proving the engine works matters more than stack purity, and if it fails the test we will not have spent the reimplementation.
+
+Everything else that looked like a Python dependency is not one. BLASTP and Foldseek are command-line binaries. The ranking metrics we need (MRR, Hits@K, AUPRC) are a short module, not a scikit-learn import. The statistics in the scoring layer are arithmetic over evidence tiers.
+
+### What we are giving up
+
+Honest accounting: no notebooks for exploratory data work, which is a real loss when poking at a new result set — mitigate with `duckdb` CLI against the parquet outputs, and by making every CLI subcommand dump a tidy CSV. And if we later want to *train* the learnable ranker from Phase 3, that is a Python job (or `burn`/`candle` if the model stays simple, which for a weighted linear scorer over a few dozen features it very likely does). Neither blocks Phase 1 or 2.
+
+```
+repro/                        cargo workspace
+  crates/
+    core/         evidence records, provenance types, store, content-addressed cache
+    sources/      one typed client per external API, each with its own cache policy
+    layer1/       variant consequence, paralog scoring, redundancy datasets, ceiling
+    layer2/       engines: literature, signature, kg_prior, pathway
+    layer3/       verification: isoform, direction, promiscuity, counter-evidence
+    rank/         deterministic scoring + report generation
+    bench/        labeled sets, negatives, MATRIX baseline, metrics, regression runner
+    cli/          clap entrypoint; every stage runnable standalone
+  cases/          normalized case definitions (cdkl5_n1.yaml, adss1.yaml, ...)
+  sidecar/
+    paperqa/      Python sidecar, JSON contract
+  txgnn/          existing pinned Python subproject, unchanged
+```
+
+## 9. Build order
+
+**Phase 1 — the two engines that have worked, plus the harness.** Cargo workspace scaffolding with the provenance and four-slot types from section 8 landed first — they are what every later crate compiles against. Then case normalization, the evidence store, Engine L (literature with PubTator 3 + PaperQA2), Engine S (SigCom LINCS/DGB with the landmark check), the isoform and direction verification rules, deterministic ranking, and the benchmark harness with ≥20 positives and ORDON negatives wired in.
+
+*Success criterion:* given `CDKL5` and `ADSS1` as input with no hints, the system independently surfaces Silvestre/Khanal 2024 and Cheng 2022, resolves the ADSS isoform ambiguity on its own, and emits allopurinol and metformin as four-slot-complete candidates — while scoring measurably on the labeled set against the MATRIX baseline.
+
+**Phase 2 — Layer 1 properly, and the prior.** Paralog scoring with all seven dimensions actually computed (real BLASTP, Foldseek, GTEx TPM, DepMap/enAsCas12a redundancy), the upregulation ceiling, Engine K with promiscuity filter and degree normalization, Engine P.
+
+*Success criterion:* on CDKL5 input, CDKL2 ranks top paralog on computed evidence rather than cited evidence; the system reaches allopurinol through Layer 1 → Layer 2 without being told which paralog to look at.
+
+**Phase 3 — learnable ranking and hardening.** Trainable weights once the labeled set supports it, held-out validation, provenance hardening, and whatever access control the foundation-facing use case will need.
+
+## 10. Open questions
+
+- **Tissue relevance in Layer 2.** Tahoe-100M is the only large measured compound-perturbation resource and it is entirely cancer lines, which is poor ground for neuronal and muscle targets. The proposed resolution is to demote cancer-line data from *evidence* to *prior*: it never fills slot 2, but it can shortlist compounds worth screening. Confirmed feasible — allopurinol is in Tahoe's panel and the DE table has the needed columns — so the question is now empirical and testable with `tahoe_check/tahoe_probe.py`. The pre-check is whether CDKL2 is expressed in those 50 lines at all; if `baseMean` is at or near zero, the answer is that screens are a standing budget line rather than an exception, and Layer 2's output for an uncovered target is a proposed screen panel rather than a prediction. Not yet run.
+- **Transcriptional adaptation as a screenable readout.** If PTC-driven cases already run partial paralog upregulation endogenously (Falcucci), is baseline paralog expression in patient cells a measurable stratifier — i.e. does the platform have a cheap assay that predicts who will respond?
+- **Where the LGS cohort fits.** De-identified monogenic variants at cohort scale is a different workload than one case at a time. Worth deciding now whether Layer 1 should run in batch over a variant list and report paralog tractability as a population summary.
+- **Negative results as output.** "No druggable paralog, no measured upregulator, here is why" is genuinely useful to a family and to us. Should it be a first-class report type?

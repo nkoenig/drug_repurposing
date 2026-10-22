@@ -1,0 +1,109 @@
+# Phase 1 labeled set, v0.1 — ARCHITECTURE.md §7, D-004, D-018.
+#
+# Every label here was read out of a named source on a named date. Nothing is
+# a placeholder and nothing is an example. Two things this file is NOT:
+#
+#   * It is not the 20-50 entry set §7 asks for. It holds the two anchor
+#     diseases only. Growing it needs a disease -> causal-gene join (Orphanet
+#     product6) plus a curated variant per disease, because Layer 1a gates on
+#     molecular consequence and MATRIX is disease-level. That work is open.
+#
+#   * It does not label this project's own hypotheses as positives. Metformin
+#     for ADSS1 myopathy is the lead the pipeline exists to find; calling it a
+#     labeled positive would make the benchmark validate its own premise. It is
+#     absent from the labels on purpose.
+#
+# Measured against everycure/indications-list and everycure/matrix-scores on
+# 2026-10-22: across MONDO:0014877, MONDO:0100039 and MONDO:0010396 there is
+# exactly ONE curated indication (Ganaxolone x CDKL5 disorder, on-label) and
+# ZERO is_known_negative rows. Specificity therefore cannot be measured on the
+# anchors at all; that is a property of the labeled set, not of the pipeline.
+description: >-
+  Phase 1 anchor entries. Benchmark entries #1 and #2 per ARCHITECTURE.md §7,
+  covering the two diseases this project was built around. 1 curated on-label
+  positive (MATRIX), 1 uncontrolled open-label cohort positive (internal n=9
+  pilot, effect size unusable as a target), 0 curated negatives available.
+
+entries:
+  # Entry #1 — ADSS1 myopathy. TxGNN ranks metformin 7,408/7,957 on this node
+  # (txgnn/results/adss1_node1_idx15381_indication.csv, verified in
+  # crates/bench/tests/txgnn_baseline.rs); MATRIX ranks it 857/1,748.
+  - entry_id: BM-001
+    disease:
+      mondo_id: MONDO:0014877
+      name: Adenylosuccinate Synthetase 1 (ADSS1) Myopathy
+      orphanet_id: "482601"
+    causal_gene_symbol: ADSS1
+    case:
+      case: runnable
+      case_path: cases/adss1.yaml
+    txgnn_files:
+      - arm: "txgnn:indication"
+        path: txgnn/results/adss1_node1_idx15381_indication.csv
+    labels: []
+    unscorable_reason: >-
+      No curated indication and no is_known_negative row exists for
+      MONDO:0014877 in everycure/indications-list or everycure/matrix-scores as
+      of 2026-10-22. The entry runs so abstention and emission behaviour are
+      measured, but it contributes nothing to recall or specificity.
+    notes: >-
+      Metformin is deliberately NOT labeled a positive here. The supporting
+      evidence (Cheng 2022, PMID:36058289) is a mechanistic cell/animal
+      measurement of ADSS2 upregulation, not a clinical indication, and this is
+      the hypothesis under test rather than a known answer.
+
+  # Entry #2 — CDKL5 deficiency disorder. TxGNN ranks allopurinol 7,077/7,957
+  # and clozapine #1 on this node (txgnn/results-initial/cdkl5_node1_idx35_indication.csv);
+  # MATRIX ranks allopurinol 56/1,748 and clozapine 31/1,748.
+  - entry_id: BM-002
+    disease:
+      mondo_id: MONDO:0100039
+      name: CDKL5 disorder
+      orphanet_id: null
+    causal_gene_symbol: CDKL5
+    case:
+      case: runnable
+      case_path: cases/cdkl5_n1.yaml
+    labels:
+      # The approved symptomatic therapy. MATRIX ranks its own curated
+      # on-label pair 650/1,748 for this disease.
+      - drug_name: Ganaxolone
+        drugbank_id: DB05087
+        basis:
+          basis: matrix_on_label
+        provenance:
+          kind: database
+          source: matrix_every_cure
+          accession: everycure/indications-list EC:01546 MONDO:0100039
+          queried: "2026-10-22T00:00:00Z"
+
+      # The project's clinical anchor. Positive label; the effect size is
+      # recorded as prose and has no numeric accessor, so it cannot be used as
+      # a tuning target (see labels::UntunableEffect and CLAUDE.md).
+      - drug_name: Allopurinol
+        drugbank_id: DB00437
+        basis:
+          basis: uncontrolled_open_label_cohort
+        provenance:
+          kind: database
+          source:
+            other: internal-n9-pilot
+          accession: "data/Edited Potential N=1 Drug Repurposing Study of Allopurinol in CDKL5 Deficiency Disorder.pdf"
+          queried: "2026-10-22T00:00:00Z"
+        untunable_effect:
+          reported: >-
+            -63.2% median change in 28-day major motor seizure frequency
+          design: >-
+            uncontrolled, open-label, off-label cohort of 9 with
+            caregiver-reported seizure diaries; not comparable to ganaxolone's
+            blinded RCT ~38%
+          evaluable_n: 8
+    txgnn_files:
+      - arm: "txgnn:indication"
+        path: txgnn/results-initial/cdkl5_node1_idx35_indication.csv
+    notes: >-
+      Clozapine is TxGNN's #1 prediction for this node and MATRIX's #31, and
+      Layer 3 rejects it on an FDA Boxed Warning for dose-related seizures. It
+      is NOT entered as a labeled negative: the rejection and the label would
+      both derive from the same FDA document, so scoring it would measure
+      wiring rather than generalisation.

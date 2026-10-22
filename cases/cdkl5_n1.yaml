@@ -1,0 +1,21 @@
+# Normalized case definition: CDKL5 Deficiency Disorder (N=1 anchor case)
+# See ARCHITECTURE.md §3.1a: 10 kB deletion of CDKL5 exon 1, heterozygous female, de novo.
+# Because CDKL5 is X-linked (Xp22.13) and the deletion removes exon 1, affected cells carry
+# no active wild-type allele and produce no PTC-bearing transcript for NMD adaptation.
+case_id: cdkl5_n1
+disease_name: CDKL5 deficiency disorder
+disease_id: MONDO:0010396
+gene_symbol: CDKL5
+variant_hgvs: "NC_000023.11:g.(?_18443700)_(18453700_?)del (10kb deletion of exon 1)"
+consequence: deletion_no_transcript
+zygosity: heterozygous
+sex: female
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0001250 # Seizures
+  - HP:0001263 # Global developmental delay
+  - HP:0001252 # Hypotonia
+current_medications_rxnorm: []

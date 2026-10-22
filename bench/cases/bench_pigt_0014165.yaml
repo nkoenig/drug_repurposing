@@ -1,0 +1,42 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 369837: Disease-causing germline mutation(s) in
+#           HGNC:14938 Ensembl:ENSG00000124155 UniProt:Q969N2
+# variant   ClinVar VariationID 583283 (RCV000707576|RCV001092541|RCV005901749|RCV006901734)
+#           Pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as canonical splice site
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_pigt_0014165
+disease_name: "Multiple congenital anomalies-hypotonia-seizures syndrome 3"
+disease_id: MONDO:0014165
+gene_symbol: PIGT
+variant_hgvs: "NM_015937.6(PIGT):c.494-2A>G"
+consequence: canonical_splice_loss
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+  - Muscle_Skeletal
+phenotypes_hpo:
+  - HP:0025330 # Downgaze palsy
+  - HP:0030856 # Posterior staphyloma
+  - HP:0000248 # Brachycephaly
+  - HP:0000341 # Narrow forehead
+  - HP:0000343 # Long philtrum
+  - HP:0000348 # High forehead
+  - HP:0000486 # Strabismus
+  - HP:0000639 # Nystagmus
+  - HP:0000938 # Osteopenia
+  - HP:0001252 # Hypotonia
+  - HP:0003100 # Slender long bone
+  - HP:0005280 # Depressed nasal bridge
+current_medications_rxnorm: []

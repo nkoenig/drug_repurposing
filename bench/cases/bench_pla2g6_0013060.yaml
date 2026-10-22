@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 199351: Disease-causing germline mutation(s) in
+#           HGNC:9039 Ensembl:ENSG00000184381 UniProt:O60733
+# variant   ClinVar VariationID 30370 (RCV000023318|RCV000147282|RCV000255026|RCV003105777|RCV005031452|RCV007079388|RCV007018063)
+#           Pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_pla2g6_0013060
+disease_name: "Autosomal recessive parkinson disease 14"
+disease_id: MONDO:0013060
+gene_symbol: PLA2G6
+variant_hgvs: "NM_003560.4(PLA2G6):c.109C>T (p.Arg37Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0011999 # Paranoia
+  - HP:0012675 # Iron accumulation in brain
+  - HP:0000338 # Hypomimic face
+  - HP:0000571 # Hypometric saccades
+  - HP:0000658 # Eyelid apraxia
+  - HP:0001257 # Spasticity
+  - HP:0001260 # Dysarthria
+  - HP:0001337 # Tremor
+  - HP:0001347 # Hyperreflexia
+  - HP:0002015 # Dysphagia
+  - HP:0002063 # Rigidity
+  - HP:0002067 # Bradykinesia
+current_medications_rxnorm: []

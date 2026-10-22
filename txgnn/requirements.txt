@@ -1,0 +1,15 @@
+# Pinned environment for TxGNN (mims-harvard/TxGNN, commit as of Sept 2026).
+# TxGNN uses the pre-1.0 DGL API (dgl.dataloading.EdgeDataLoader), so DGL must be
+# 0.9.x, which in turn requires torch <= 1.13 and Python 3.8-3.10.
+# Verified to import and construct models on Python 3.10 / CPU.
+torch==1.13.1
+dgl==0.9.1
+numpy<2
+pandas<2
+scikit-learn
+tqdm
+matplotlib
+seaborn
+goatools
+requests
+gdown

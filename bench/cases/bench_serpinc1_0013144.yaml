@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 82: Disease-causing germline mutation(s) in
+#           HGNC:775 Ensembl:ENSG00000117601 UniProt:P01008
+# variant   ClinVar VariationID 18029 (RCV000019645|RCV001588819|RCV006849082)
+#           Pathogenic, 3-star: reviewed by expert panel
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_serpinc1_0013144
+disease_name: "Hereditary antithrombin deficiency"
+disease_id: MONDO:0013144
+gene_symbol: SERPINC1
+variant_hgvs: "NM_000488.4(SERPINC1):c.481C>T (p.Arg161Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: heterozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0001976 # Reduced antithrombin III activity
+  - HP:0040246 # Reduced antithrombin antigen
+  - HP:0002204 # Pulmonary embolism
+  - HP:0002625 # Deep venous thrombosis
+  - HP:0002638 # Superficial thrombophlebitis
+  - HP:0004831 # Recurrent thromboembolism
+  - HP:0031437 # Pregnancy exposure
+  - HP:0004420 # Arterial thrombosis
+  - HP:0005268 # Spontaneous abortion
+  - HP:0012636 # Retinal vein occlusion
+  - HP:0030242 # Portal vein thrombosis
+  - HP:0030243 # Hepatic vein thrombosis
+current_medications_rxnorm: []

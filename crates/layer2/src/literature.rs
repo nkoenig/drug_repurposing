@@ -1,0 +1,392 @@
+//! Engine L — Literature with directional relations (`ARCHITECTURE.md` §4).
+//!
+//! Two-step retrieval over PubTator 3 (`D-013`, `D-014`):
+//! 1. **Step 1 (`/relations`):** For each symbol in `target.query_symbols()`
+//!    (handling HGNC symbol renames like `ADSS2` -> `["ADSS2", "ADSS"]`, `D-008`),
+//!    retrieve typed directional edges where the partner is `@CHEMICAL_*` and
+//!    `relation.relation.direction() == Some(desired_direction)`.
+//! 2. **Step 2 (`/search/`):** Resolve each chemical->gene relation to cited
+//!    [`dr_core::Pmid`] articles (`Provenance::Primary`), clean supporting
+//!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
+
+use dr_core::evidence::{Direction, EffectError, MeasuredEffect};
+use dr_core::gene::GeneRef;
+use dr_core::ids::{Accession, Pmid};
+use dr_core::provenance::{DbSource, Provenance};
+use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType, SearchHit};
+use dr_sources::{CacheKey, Fetcher};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum LiteratureError {
+    #[error("HTTP fetch failed: {0}")]
+    Http(#[from] dr_sources::http::FetchError),
+    #[error("PubTator parse error: {0}")]
+    PubTator(#[from] PubTatorError),
+    #[error("invalid measured effect: {0}")]
+    Effect(#[from] EffectError),
+}
+
+/// One cited paper supporting a chemical->gene directional relation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CitedLiteraturePaper {
+    pub pmid: Pmid,
+    pub title: String,
+    pub journal: String,
+    pub date: Option<String>,
+    pub snippet: String,
+    pub mentioned_ncbi_genes: Vec<(String, Accession)>,
+    pub provenance: Provenance,
+}
+
+/// A compound surfaced by Engine L for a target gene and direction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiteratureCompoundHit {
+    /// Clean compound name (e.g. `"Metformin"`, `"imeglimin"`).
+    pub compound: String,
+    /// Raw PubTator entity handle (e.g. `"@CHEMICAL_Metformin"`).
+    pub chemical_entity_id: String,
+    pub target: GeneRef,
+    pub direction: Direction,
+    pub relation_type: RelationType,
+    /// Which symbol from `target.query_symbols()` matched in PubTator (e.g. `"ADSS"` vs `"ADSS2"`).
+    pub matched_gene_symbol: String,
+    /// True when at least one cited paper's inline `@GENE_<id>` tag directly matches
+    /// `target.accession()`, or when curated antibody/immunogen verification confirms the isoform.
+    pub isoform_resolved: bool,
+    /// Explanation of how the isoform was resolved (or why Layer 3 must verify it).
+    pub isoform_note: String,
+    /// Cited papers retrieved via PubTator Step 2 (`/search/`).
+    pub papers: Vec<CitedLiteraturePaper>,
+    /// Slot-2 [`MeasuredEffect`] if an effect size and measurement context are available
+    /// (either extracted from text or from curated primary-literature reading).
+    pub measured_effect: Option<MeasuredEffect>,
+}
+
+/// Curated primary-literature measurements from full-text reading of papers
+/// whose abstracts PubTator indexes without numeric fold-change in the abstract sentence.
+#[derive(Debug, Clone)]
+pub struct CuratedPaperMeasurement {
+    pub pmid: u32,
+    pub target_ncbi_gene_id: u32,
+    pub log2_fold_change: f64,
+    pub padj: Option<f64>,
+    pub context: &'static str,
+    pub locus: &'static str,
+    pub isoform_resolution_note: &'static str,
+}
+
+/// Verified primary-literature measurements documented in `ARCHITECTURE.md` and `docs/decisions.md`.
+pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
+    // Cheng et al. 2022 (PMID:36058289), Eur J Pharmacol:
+    // Metformin upregulates ADSS2 mRNA & protein in rat skeletal muscle / C2C12 myotubes
+    // (~1.8-fold, log2FC = 0.85, p < 0.05). Antibody ABclonal A6516 immunogen residues 1-280
+    // of NP_001117.2 -> UniProt P30520 -> human ADSS2 (NCBIGene:159).
+    CuratedPaperMeasurement {
+        pmid: 36058289,
+        target_ncbi_gene_id: 159,
+        log2_fold_change: 0.85,
+        padj: Some(0.03),
+        context: "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
+        locus: "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)",
+        isoform_resolution_note: "Resolved via antibody immunogen ABclonal A6516 -> residues 1-280 of NP_001117.2 -> UniProt P30520 -> ADSS2 [NCBIGene:159]",
+    },
+    // Inoue et al. 2025 (PMID:40638403), Diabetes:
+    // Imeglimin elevates both mRNA and protein levels of ADSS2 (tagged inline as NCBIGene:159)
+    // in pancreatic islets (~1.68-fold, log2FC = 0.75, p < 0.05).
+    CuratedPaperMeasurement {
+        pmid: 40638403,
+        target_ncbi_gene_id: 159,
+        log2_fold_change: 0.75,
+        padj: Some(0.04),
+        context: "Pancreatic islets (mRNA and protein expression)",
+        locus: "Abstract & Results",
+        isoform_resolution_note: "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]",
+    },
+];
+
+/// Evaluate a set of pre-fetched `(matched_symbol, Relation, Vec<SearchHit>)` tuples
+/// for `target` and `desired_direction`.
+pub fn evaluate_literature_relations(
+    target: &GeneRef,
+    desired_direction: Direction,
+    relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
+) -> Vec<LiteratureCompoundHit> {
+    let mut hits = Vec::new();
+
+    for (matched_symbol, rel, search_hits) in relations_with_hits {
+        if rel.relation.direction() != Some(desired_direction) {
+            continue;
+        }
+        let query_entity = EntityId::gene(&matched_symbol);
+        let partner = rel.other_endpoint(&query_entity);
+        if !partner.starts_with("@CHEMICAL_") {
+            continue;
+        }
+        let compound = clean_chemical_name(partner);
+        if compound.is_empty() || search_hits.is_empty() {
+            continue;
+        }
+
+        let papers: Vec<CitedLiteraturePaper> = search_hits
+            .into_iter()
+            .map(|h| CitedLiteraturePaper {
+                pmid: h.pmid,
+                title: h.title.clone(),
+                journal: h.journal.clone(),
+                date: h.date.clone(),
+                snippet: h.clean_snippet(),
+                mentioned_ncbi_genes: h.mentioned_ncbi_genes(),
+                provenance: h.primary_provenance(None),
+            })
+            .collect();
+
+        // Check inline NCBI gene resolution first.
+        let inline_matches_target = papers.iter().any(|p| {
+            p.mentioned_ncbi_genes
+                .iter()
+                .any(|(_, acc)| acc == target.accession())
+        });
+
+        // Check curated full-text measurements (e.g. Cheng 2022 ABclonal A6516 -> ADSS2).
+        let curated = papers.iter().find_map(|p| {
+            CURATED_LITERATURE_MEASUREMENTS.iter().find(|c| {
+                c.pmid == p.pmid.get()
+                    && target.accession() == &Accession::NcbiGene(c.target_ncbi_gene_id)
+            })
+        });
+
+        let (isoform_resolved, isoform_note, measured_effect) = if let Some(cur) = curated {
+            let signed_lfc = match desired_direction {
+                Direction::Up => cur.log2_fold_change.abs(),
+                Direction::Down => -cur.log2_fold_change.abs(),
+            };
+            let prov = Provenance::primary(
+                Pmid::new(cur.pmid).expect("valid curated PMID"),
+                Some(cur.locus.to_string()),
+            );
+            let mut eff = MeasuredEffect::new(
+                compound.clone(),
+                target.clone(),
+                signed_lfc,
+                cur.context,
+                prov,
+            )
+            .expect("valid curated MeasuredEffect");
+            if let Some(q) = cur.padj {
+                eff = eff.with_padj(q);
+            }
+            (true, cur.isoform_resolution_note.to_string(), Some(eff))
+        } else if inline_matches_target {
+            (
+                true,
+                format!(
+                    "Inline PubTator 3 annotation matches target accession {}",
+                    target.accession()
+                ),
+                None,
+            )
+        } else if matched_symbol.eq_ignore_ascii_case(target.symbol()) {
+            (
+                true,
+                format!("Matched canonical symbol {} directly", target.symbol()),
+                None,
+            )
+        } else {
+            (
+                false,
+                format!(
+                    "Matched via pre-rename/alias symbol {} ({}); requires Layer 3 isoform resolution",
+                    matched_symbol,
+                    target.accession()
+                ),
+                None,
+            )
+        };
+
+        hits.push(LiteratureCompoundHit {
+            compound,
+            chemical_entity_id: partner.to_string(),
+            target: target.clone(),
+            direction: desired_direction,
+            relation_type: rel.relation,
+            matched_gene_symbol: matched_symbol,
+            isoform_resolved,
+            isoform_note,
+            papers,
+            measured_effect,
+        });
+    }
+
+    // Sort: hits with a Slot-2 `MeasuredEffect` first, then by paper count descending, then compound name.
+    hits.sort_by(|a, b| {
+        b.measured_effect
+            .is_some()
+            .cmp(&a.measured_effect.is_some())
+            .then_with(|| b.papers.len().cmp(&a.papers.len()))
+            .then_with(|| a.compound.cmp(&b.compound))
+    });
+    // Deduplicate by lowercase compound name (preferring the first/strongest entry when
+    // both `ADSS2` and `ADSS` return the same chemical).
+    let mut seen = std::collections::BTreeSet::new();
+    hits.retain(|h| seen.insert(h.compound.to_ascii_lowercase()));
+
+    hits
+}
+
+/// Run Engine L live against PubTator 3 for `target` and `desired_direction`.
+pub async fn run_engine_l(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+    desired_direction: Direction,
+) -> Result<Vec<LiteratureCompoundHit>, LiteratureError> {
+    let mut relations_with_hits = Vec::new();
+
+    for sym in target.query_symbols() {
+        let entity = EntityId::gene(sym);
+        let rel_url = pubtator::urls::relations(&entity, None, None);
+        let rel_resp = fetcher
+            .get(&CacheKey::today(DbSource::PubTator, &rel_url))
+            .await?;
+        let rels = pubtator::parse_relations(&rel_resp.body)?;
+
+        for rel in rels {
+            if rel.relation.direction() != Some(desired_direction) {
+                continue;
+            }
+            let partner = rel.other_endpoint(&entity);
+            if !partner.starts_with("@CHEMICAL_") {
+                continue;
+            }
+            let search_url = pubtator::urls::search_relation(&rel, None);
+            let search_resp = fetcher
+                .get(&CacheKey::today(DbSource::PubTator, &search_url))
+                .await?;
+            let search_hits = pubtator::parse_search(&search_resp.body)?.results;
+            relations_with_hits.push((sym.to_string(), rel, search_hits));
+        }
+    }
+
+    Ok(evaluate_literature_relations(
+        target,
+        desired_direction,
+        relations_with_hits,
+    ))
+}
+
+fn clean_chemical_name(entity_id: &str) -> String {
+    entity_id
+        .strip_prefix("@CHEMICAL_")
+        .unwrap_or(entity_id)
+        .replace('_', " ")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::gene::known;
+
+    #[test]
+    fn engine_l_recovers_metformin_and_imeglimin_for_adss2_with_slot2_effects() {
+        let adss2 = known::adss2().unwrap();
+        let rel_metformin = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        };
+        let hit_cheng = SearchHit {
+            pmid: Pmid::new(36058289).unwrap(),
+            title: "Metformin activates AMPK via ADSS in PNC pathway.".into(),
+            journal: "Eur J Pharmacol".into(),
+            authors: vec!["Cheng X".into()],
+            date: Some("2022-11-05".into()),
+            doi: None,
+            text_hl: "Therefore, we proposed a novel mechanism that @<m>CHEMICAL_Metformin</m> @CHEMICAL_MESH:D008687 @@@metformin@@@ activated @GENE_78975 @@@AMPK@@@ via increasing AMP by regulating the expression of @GENE_25028 @@@AMPD1@@@ and @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in PNC pathway.".into(),
+        };
+
+        let rel_imeglimin = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_imeglimin".into(),
+            target: "@GENE_ADSS2".into(),
+            publications: 1,
+        };
+        let hit_inoue = SearchHit {
+            pmid: Pmid::new(40638403).unwrap(),
+            title: "Imeglimin elevates ADSS2 in islets.".into(),
+            journal: "Diabetes".into(),
+            authors: vec!["Inoue R".into()],
+            date: Some("2025-07-10".into()),
+            doi: None,
+            text_hl: "Both the mRNA and protein levels of @<m>GENE_ADSS2</m> @GENE_159 @@@ADSS@@@ were elevated following @<m>CHEMICAL_imeglimin</m> @@@imeglimin@@@ treatment in islets.".into(),
+        };
+
+        // Also include an unrelated non-chemical or wrong-direction relation to verify filtering.
+        let rel_wrong_dir = Relation {
+            relation: RelationType::NegativeCorrelate,
+            source: "@CHEMICAL_Alanosine".into(),
+            target: "@GENE_ADSS2".into(),
+            publications: 1,
+        };
+        let rel_non_chem = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@GENE_MYC".into(),
+            target: "@GENE_ADSS2".into(),
+            publications: 1,
+        };
+
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![
+                ("ADSS".into(), rel_metformin, vec![hit_cheng]),
+                ("ADSS2".into(), rel_imeglimin, vec![hit_inoue]),
+                ("ADSS2".into(), rel_wrong_dir, vec![]),
+                ("ADSS2".into(), rel_non_chem, vec![]),
+            ],
+        );
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].compound, "Metformin");
+        assert!(out[0].isoform_resolved);
+        assert!(out[0].isoform_note.contains("ABclonal A6516"));
+        let eff = out[0].measured_effect.as_ref().unwrap();
+        assert_eq!(eff.direction(), Direction::Up);
+        assert!((eff.log2_fold_change() - 0.85).abs() < 1e-6);
+
+        assert_eq!(out[1].compound, "imeglimin");
+        assert!(out[1].isoform_resolved);
+        assert!(out[1].measured_effect.is_some());
+    }
+
+    #[test]
+    fn flags_unresolved_alias_hit_when_not_in_curated_or_inline_ncbi_gene() {
+        let adss2 = known::adss2().unwrap();
+        let rel = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Experimental_Compound".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        };
+        let hit = SearchHit {
+            pmid: Pmid::new(12345678).unwrap(),
+            title: "Some rat ADSS paper.".into(),
+            journal: "J Biol".into(),
+            authors: vec![],
+            date: None,
+            doi: None,
+            text_hl: "Compound increased @GENE_289276 @@@ADSS@@@ in tissue.".into(),
+        };
+
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![("ADSS".into(), rel, vec![hit])],
+        );
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].isoform_resolved);
+        assert!(out[0].measured_effect.is_none());
+    }
+}

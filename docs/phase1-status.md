@@ -1,0 +1,143 @@
+# Phase 1 status, explained like you're five
+
+*Updated 2026-10-22 (second pass, same day). What exists now, in plain words. The technical version is `ARCHITECTURE.md`; the decisions are `docs/decisions.md`.*
+
+## The short version
+
+Last time this file said we had built the rules but no detective. Now the detective exists, and it has worked twice. We also just built the scoreboard — and the first thing the scoreboard told us is that we had been grading ourselves against the wrong opponent.
+
+## What the detective does now
+
+You hand it a patient's gene and the exact spelling of what went wrong with it. It does three things in order.
+
+**First it picks who to go after.** The broken gene usually can't be fixed, but genes have cousins that do nearly the same job. So it finds every cousin, ranks them seven different ways — how similar they look, whether they're switched on in the right part of the body, whether anyone has ever written about one covering for the other — and picks the most promising one. For our two patients it picked the cousins we hoped it would, without being told.
+
+**Then it looks for something that turns that cousin up.** It reads the actual scientific literature and it reads measured experiments where someone dosed cells with a drug and counted what changed. It found the two papers we already knew about, cold, without being shown them. One of them was hiding under the gene's old name, which is exactly the trap we built the name-history machinery for.
+
+**Then it tries to prove itself wrong.** This is the part that matters most. It checks whether the drug really hit the cousin and not the cousin's cousin. It reads the official FDA label to see whether the drug is known to *cause* the thing we're treating. It checks whether the drug can even reach the right part of the body. And it goes looking for papers that disagree with it.
+
+It is strict about this. For our epilepsy patient, the best-known AI model's single top recommendation was a drug whose FDA label carries a boxed warning for causing seizures. Ours threw it out. It also threw out a long list of results that came from cancer cells in a dish, because a cancer cell is not a brain cell and we decided not to pretend otherwise.
+
+Both patients came out with one candidate each, with all four stickers, a citation for every claim, and a little diagram of how the drug is supposed to work.
+
+## The new part: the scoreboard
+
+Working twice is not the same as working. If you build a machine around two cases, it will be good at those two cases. So we built the thing that scores it against a list of drug-disease pairs where somebody already knows the answer.
+
+Three things we learned immediately, and two of them were unwelcome:
+
+**The negatives we planned to use don't exist.** To score a machine you need examples of drugs that *don't* work, otherwise it can score well by saying yes to everything. We had a dataset picked out. We downloaded it. It turns out to be a list of pairs of *diseases* — there are no drugs in it at all. Our own notes had described it wrong for months. We found a proper replacement sitting inside a file we had already downloaded.
+
+**The real competition is better than we thought.** We had been comparing ourselves to an AI model that ranks our allopurinol answer 7,077th out of 7,957 — it misses completely. But there's a second, better system, and it ranks the same answer **56th out of 1,748**. That's near the top. So "we find things the competition misses" is still true for one of them and *not* true for the other, and we have changed the scoreboard so it only counts a win when we beat *everybody* who was in the race. Otherwise we would just be quietly picking the weakest opponent and calling it a victory.
+
+**Nobody has written down answers for our two patients.** The curated list of known drug-disease answers contains exactly one entry across all three names our two diseases go by. So the scoreboard genuinely cannot grade us on our own cases yet. We wrote that down instead of working around it.
+
+## How we keep ourselves honest
+
+A few rules are built into the scoreboard so they can't be forgotten.
+
+**"We didn't try" is never counted as "we got it wrong."** If a disease has no variant written down, the machine can't run on it, and that pair is set aside and counted separately. Otherwise we'd look worse than we are — or, if we cheated the other way, better.
+
+**An empty score prints as "n/a", never as zero.** Nothing measured and measured-as-zero look completely different now, because they mean completely different things and someone reading quickly would confuse them.
+
+**The number from our own small trial cannot be used to tune anything.** Nine patients, no control group, no blinding, parents counting seizures at home. It's a real hint and it's in the scoreboard as a positive answer — but the actual figure is stored as a *sentence*, not a number, and there is deliberately no way to get the number back out. If it were a number, sooner or later somebody would fit the machine to it, and then the machine would be confidently promising an effect size that a real trial will almost certainly fall short of.
+
+**Our own guess is not an answer key.** The metformin idea for the muscle patient is the thing we're trying to prove. It is deliberately left out of the list of known answers, because grading yourself against your own hypothesis tells you nothing.
+
+## The scoreboard got twenty times bigger
+
+The last version of this file ended by saying the scoreboard had two entries and
+should have twenty to fifty, and that closing the gap meant either looking up a
+real variant for twenty diseases by hand or scoring a simpler question that
+measures less.
+
+Neither turned out to be necessary. There is a public database — ClinVar — where
+clinicians deposit the exact genetic spellings they have found in real patients,
+along with how many independent labs agree about each one. Our machine needs to
+know what *kind* of breakage a spelling represents, and for a large class of
+them that is readable straight from the spelling itself. So every new entry now
+gets a real, citable variant that somebody actually found, and the machine still
+has to pass the test it would face with a real patient.
+
+The scoreboard now has **32 entries**, of which 16 the machine can actually run.
+More importantly it has **66 examples of drugs that don't work** — the first
+ones this project has ever had. Before today we literally could not tell whether
+the machine was being appropriately picky or just saying yes to everything.
+
+Three things it refuses to do, and these are the interesting part:
+
+**It won't use a spelling found in a different disease.** Most of these genes
+cause several distinct illnesses, and the public database pools all their known
+spellings together. For four diseases there was a well-documented spelling
+available, but it had only ever been reported in a *different* illness caused by
+the same gene. Catching this mattered: one disease was about to be paired with a
+spelling that causes an unrelated muscle condition.
+
+**It won't invent a spelling it can't read.** For four more, the only
+disease-linked spellings are the kind where you cannot tell from the text
+whether the gene is broken, half-working, or stuck in the "on" position — and
+those three lead to opposite treatment strategies. Rather than guess, they are
+listed with the reason and set aside.
+
+**It won't pretend a disease happens in a tissue.** For five more, nothing in the
+disease's own symptom list points at brain or muscle, which are the two places
+this machine knows how to reason about. We found that an empty tissue field
+would have made the machine's hardest check pass automatically — so every one of
+those entries would have *looked* better. Tissue is now required.
+
+**It won't build a case where its own strategy is wrong.** Three of these genes
+are broken in the "stuck on" direction, and this machine's whole idea is turning
+a backup gene *up*. Turning something up is exactly the wrong move there, so
+those three are declined on principle rather than scored.
+
+## What this does not yet prove
+
+The headline question is still open, and the new scoreboard does not answer it
+by itself. We want to show that we find real answers the best existing system
+ranks badly. That is still zero.
+
+The reason is worth being clear about. Almost every "known answer" on the public
+list is a drug that treats *symptoms* — the kind of thing a specialist already
+knows to prescribe. That was never the half of the problem this machine was
+built for; we deliberately built it to chase the other half, the backup-gene
+route. So scoring poorly on a list of symptomatic drugs is expected, and is not
+the same thing as missing an answer we should have found. The honest summary is
+that we now have a much better instrument and the same unanswered question.
+
+One more thing worth saying plainly: the public list of known answers is not
+perfect either. It records a drug for a rare enzyme disease as an approved
+treatment for a bone-growth disorder, which it is not. We take the list as given
+rather than quietly correcting it, but a surprising miss is worth checking
+before believing it.
+
+We ran the whole thing against the new scoreboard, live. All 16 runnable entries
+completed, nothing crashed, and the machine **proposed nothing at all** — it
+declined every one. That is the designed behaviour rather than a breakdown: it
+only speaks when all four kinds of evidence are in hand, and for these diseases
+they were not.
+
+It does mean one number needs reading carefully. The machine got zero wrong
+answers out of nineteen drugs we know don't work, which sounds like perfect
+judgement and isn't: something that never speaks is never wrong. That figure
+starts meaning something the day it proposes something.
+
+## One thing we found by looking, and it was the safety check
+
+While checking the output we asked the machine directly whether a common
+anaesthetic was safe for a patient with malignant hyperthermia — a condition
+where that exact class of drug is the known trigger. It answered that the drug
+looked fine, low risk.
+
+The cause was narrow and the fix is small. The safety step works by searching a
+drug's official label for the specific harms that matter for *this* patient's
+condition. It only knew how to generate that list of harms for the two
+conditions we originally built around — seizures and muscle disease. For
+anything else the list came out empty, the search for an empty list found
+nothing, and finding nothing was being treated as finding it safe.
+
+It now refuses to answer instead, which is the right behaviour: a check that
+tested nothing has not passed. No result anywhere else changed — every entry on
+the new scoreboard is a brain or muscle condition, so the list was never empty
+there, and we added a test that keeps it that way. But it is worth stating
+plainly that the error was in the direction we care most about, and that we
+found it by poking at our own output rather than by any test catching it.

@@ -1,0 +1,664 @@
+//! Engine S — Measured signature (`ARCHITECTURE.md` §4).
+//!
+//! Enforces three architectural rules:
+//! 1. **The landmark check goes first (`D-009`):** Before querying any L1000-derived
+//!    source (SigCom LINCS), check the target gene against [`L1000Index`]
+//!    (`GSE92742_Broad_LINCS_gene_info.txt.gz`). Targets in [`L1000Tier::WeaklyImputed`]
+//!    (`lm=0, bing=0` or absent, such as `CDKL5` and `ADSS1`) are blocked from
+//!    L1000 querying so imputed noise never enters ranking.
+//! 2. **Full-transcriptome measured screens (`Rarebase NGN2 neurons`, `Tahoe-100M`)**
+//!    are evaluated independently of L1000 imputation and carry their cell-type context.
+//! 3. **Where no tissue-relevant measured source covers a target, emit a
+//!    [`ProposedScreen`]** rather than a fabricated or weakly-imputed score.
+
+use chrono::{TimeZone, Utc};
+use dr_core::evidence::{Direction, EffectError, MeasuredEffect};
+use dr_core::gene::GeneRef;
+use dr_core::ids::{Accession, Pmid};
+use dr_core::provenance::{DbSource, L1000Tier, Provenance};
+use dr_sources::lincs::{self, L1000Index, LincsError, SigComRankHit, SigComSignature};
+use dr_sources::{CacheKey, Fetcher};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SignatureError {
+    #[error("HTTP fetch failed: {0}")]
+    Http(#[from] dr_sources::http::FetchError),
+    #[error("LINCS/SigCom error: {0}")]
+    Lincs(#[from] LincsError),
+    #[error("invalid measured effect: {0}")]
+    Effect(#[from] EffectError),
+    #[error("reading screen YAML at {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parsing screen YAML: {0}")]
+    Yaml(#[from] serde_yml::Error),
+}
+
+/// Source class of a signature measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureSourceKind {
+    /// Direct RNA-seq / qPCR screen in a disease-relevant cell model (e.g. Rarebase NGN2 neurons).
+    DirectCellScreen,
+    /// Full-transcriptome scRNA-seq perturbation in cancer cell lines (Tahoe-100M).
+    /// Demoted to a shortlist prior for non-oncology tissues per `OQ-1`.
+    CancerLineFullTranscriptome,
+    /// L1000-derived perturbation signature from SigCom LINCS (must be `Landmark` or `Bing`).
+    SigComLincsL1000,
+}
+
+/// One compound perturbation hit from Engine S.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignatureCompoundHit {
+    pub compound: String,
+    pub source_kind: SignatureSourceKind,
+    pub cell_line_or_model: String,
+    pub dose: Option<String>,
+    pub timepoint: Option<String>,
+    /// True when measured in a cell type matching the disease target tissue
+    /// (e.g. NGN2 neurons for brain, myotubes for skeletal muscle), false when
+    /// measured in an unrelated cancer cell line (e.g. PC3 prostate cancer).
+    pub tissue_matched: bool,
+    pub effect: MeasuredEffect,
+}
+
+/// Recommended wet-lab screen when no tissue-matched direct measurement covers a target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedScreen {
+    pub target: GeneRef,
+    pub direction: Direction,
+    pub recommended_cell_model: String,
+    pub recommended_readout: String,
+    pub rationale: String,
+    pub shortlist_compounds: Vec<String>,
+}
+
+/// Full Engine S output for a single target gene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetSignatureReport {
+    pub target: GeneRef,
+    pub direction: Direction,
+    pub l1000_tier: L1000Tier,
+    pub l1000_matched_symbol: Option<String>,
+    pub l1000_queried: bool,
+    pub hits: Vec<SignatureCompoundHit>,
+    pub proposed_screen: Option<ProposedScreen>,
+}
+
+/// One entry in a local/curated measured screen YAML file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenEntry {
+    pub compound: String,
+    pub target_symbol: String,
+    pub target_ncbi_gene_id: u32,
+    pub log2_fold_change: f64,
+    pub padj: Option<f64>,
+    pub cell_model: String,
+    pub dose: Option<String>,
+    pub timepoint: Option<String>,
+    pub tissue_keywords: Vec<String>,
+    pub source_kind: SignatureSourceKind,
+    pub pmid: Option<u32>,
+    pub dataset_accession: String,
+}
+
+/// Collection of direct measured screen entries.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenLibrary {
+    pub entries: Vec<ScreenEntry>,
+}
+
+impl ScreenLibrary {
+    /// Built-in verified screen measurements from the project's primary source documents
+    /// (`ARCHITECTURE.md` §1 & §4, `data/CDKL5 Primary Discussion Slide Deck.pptx`).
+    pub fn builtin() -> Self {
+        Self {
+            entries: vec![
+                // Rarebase Function(TM) screen in human iPSC-derived NGN2 glutamatergic neurons:
+                // Allopurinol upregulated CDKL2 2.53-fold (log2(2.53) = 1.3391, padj = 0.059)
+                // with preserved neuronal viability.
+                ScreenEntry {
+                    compound: "Allopurinol".into(),
+                    target_symbol: "CDKL2".into(),
+                    target_ncbi_gene_id: 8999,
+                    log2_fold_change: 2.53_f64.log2(),
+                    padj: Some(0.059),
+                    cell_model:
+                        "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)"
+                            .into(),
+                    dose: Some("10 uM".into()),
+                    timepoint: Some("24 h".into()),
+                    tissue_keywords: vec![
+                        "brain".into(),
+                        "cortex".into(),
+                        "neuron".into(),
+                        "cns".into(),
+                    ],
+                    source_kind: SignatureSourceKind::DirectCellScreen,
+                    pmid: None,
+                    dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
+                },
+            ],
+        }
+    }
+
+    pub fn from_yaml_str(yaml: &str) -> Result<Self, SignatureError> {
+        Ok(serde_yml::from_str(yaml)?)
+    }
+
+    pub fn from_yaml_file(path: impl AsRef<Path>) -> Result<Self, SignatureError> {
+        let p = path.as_ref();
+        let raw = std::fs::read_to_string(p).map_err(|source| SignatureError::Io {
+            path: p.display().to_string(),
+            source,
+        })?;
+        Self::from_yaml_str(&raw)
+    }
+}
+
+/// Evaluate Engine S for `target` and `desired_direction` given the L1000 index,
+/// curated/local screen library, and optional pre-fetched SigCom LINCS hits.
+pub fn evaluate_signatures(
+    target: &GeneRef,
+    desired_direction: Direction,
+    target_tissues: &[String],
+    l1000_index: &L1000Index,
+    screens: &ScreenLibrary,
+    sigcom_hits: Vec<(SigComRankHit, SigComSignature, Provenance)>,
+) -> TargetSignatureReport {
+    let (l1000_tier, l1000_rec) = l1000_index.lookup(target);
+    let l1000_matched_symbol = l1000_rec.map(|r| r.pr_gene_symbol.clone());
+
+    let mut hits = Vec::new();
+
+    // 1. Check direct measured screens (independent of L1000 landmark tier).
+    for entry in &screens.entries {
+        let matches_gene = target.accession() == &Accession::NcbiGene(entry.target_ncbi_gene_id)
+            || target
+                .query_symbols()
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&entry.target_symbol));
+        if !matches_gene {
+            continue;
+        }
+        let Some(dir) = Direction::of_log2_fold_change(entry.log2_fold_change) else {
+            continue;
+        };
+        if dir != desired_direction {
+            continue;
+        }
+
+        let prov = match entry.pmid.and_then(|n| Pmid::new(n).ok()) {
+            Some(pmid) => Provenance::primary(pmid, Some(entry.dataset_accession.clone())),
+            None => Provenance::database(
+                DbSource::Other("Rarebase".into()),
+                entry.dataset_accession.clone(),
+                Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+            ),
+        };
+        let mut eff = MeasuredEffect::new(
+            entry.compound.clone(),
+            target.clone(),
+            entry.log2_fold_change,
+            entry.cell_model.clone(),
+            prov,
+        )
+        .expect("valid screen entry");
+        if let Some(q) = entry.padj {
+            eff = eff.with_padj(q);
+        }
+
+        let tissue_matched = target_tissues.is_empty()
+            || target_tissues.iter().any(|t| {
+                let tl = t.to_ascii_lowercase();
+                entry
+                    .tissue_keywords
+                    .iter()
+                    .any(|kw| tl.contains(&kw.to_ascii_lowercase()))
+            });
+
+        hits.push(SignatureCompoundHit {
+            compound: entry.compound.clone(),
+            source_kind: entry.source_kind,
+            cell_line_or_model: entry.cell_model.clone(),
+            dose: entry.dose.clone(),
+            timepoint: entry.timepoint.clone(),
+            tissue_matched,
+            effect: eff,
+        });
+    }
+
+    // 2. Process SigCom LINCS L1000 signatures ONLY if `l1000_tier.is_usable()`.
+    let l1000_queried = l1000_tier.is_usable() && !sigcom_hits.is_empty();
+    if l1000_tier.is_usable() {
+        for (rank_hit, sig, prov) in sigcom_hits {
+            let Some(pert_name) = sig.meta.pert_name.as_deref() else {
+                continue;
+            };
+            if pert_name.trim().is_empty() {
+                continue;
+            }
+            // Convert z-score to an approximate log2 effect direction & magnitude.
+            let Some(dir) = Direction::of_log2_fold_change(rank_hit.zscore) else {
+                continue;
+            };
+            if dir != desired_direction {
+                continue;
+            }
+            let cell_line = sig
+                .meta
+                .cell_line
+                .clone()
+                .unwrap_or_else(|| "L1000 cell line".into());
+            let context = format!(
+                "SigCom LINCS L1000 {} (z={:.2}, dose={}, time={})",
+                cell_line,
+                rank_hit.zscore,
+                sig.meta.pert_dose.as_deref().unwrap_or("n/a"),
+                sig.meta.pert_time.as_deref().unwrap_or("n/a")
+            );
+            let Ok(base_eff) = MeasuredEffect::new(
+                pert_name.trim(),
+                target.clone(),
+                rank_hit.zscore,
+                context,
+                prov,
+            ) else {
+                continue;
+            };
+            let Ok(mut eff) = base_eff.with_l1000_tier(l1000_tier) else {
+                continue;
+            };
+            if let Some(fdr) = rank_hit.fdr {
+                eff = eff.with_padj(fdr);
+            }
+            let tissue_matched = match (&sig.meta.tissue, target_tissues.is_empty()) {
+                (_, true) => false,
+                (Some(sig_tissue), false) => {
+                    let st = sig_tissue.to_ascii_lowercase();
+                    target_tissues
+                        .iter()
+                        .any(|t| t.to_ascii_lowercase().contains(&st))
+                }
+                (None, false) => false,
+            };
+
+            hits.push(SignatureCompoundHit {
+                compound: pert_name.trim().to_string(),
+                source_kind: SignatureSourceKind::SigComLincsL1000,
+                cell_line_or_model: cell_line,
+                dose: sig.meta.pert_dose,
+                timepoint: sig.meta.pert_time,
+                tissue_matched,
+                effect: eff,
+            });
+        }
+    }
+
+    // 3. Check if any tissue-matched direct measurement exists; if not, propose a screen.
+    let has_tissue_matched_direct = hits
+        .iter()
+        .any(|h| h.source_kind == SignatureSourceKind::DirectCellScreen && h.tissue_matched);
+
+    let proposed_screen = if !has_tissue_matched_direct {
+        let cell_model = recommend_cell_model(target_tissues);
+        let shortlist: Vec<String> = hits.iter().take(5).map(|h| h.compound.clone()).collect();
+        let rationale = match l1000_tier {
+            L1000Tier::WeaklyImputed => format!(
+                "{} is {} in L1000 (lm=0, bing=0 or absent) and has no direct tissue-matched RNA-seq screen; L1000 values are refused as imputed noise (`D-009`).",
+                target, "weakly imputed"
+            ),
+            L1000Tier::Bing | L1000Tier::Landmark => format!(
+                "{} sits in L1000 tier {:?}, but available L1000 signatures come from cancer cell lines rather than {}; confirm in a disease-relevant cell model (`OQ-1`).",
+                target, l1000_tier, cell_model
+            ),
+        };
+        Some(ProposedScreen {
+            target: target.clone(),
+            direction: desired_direction,
+            recommended_cell_model: cell_model,
+            recommended_readout:
+                "Drug-treated qPCR / bulk RNA-seq + isoform-specific Western blot with cell viability"
+                    .into(),
+            rationale,
+            shortlist_compounds: shortlist,
+        })
+    } else {
+        None
+    };
+
+    TargetSignatureReport {
+        target: target.clone(),
+        direction: desired_direction,
+        l1000_tier,
+        l1000_matched_symbol,
+        l1000_queried,
+        hits,
+        proposed_screen,
+    }
+}
+
+/// Run Engine S live for `target` and `desired_direction`.
+///
+/// Only queries SigCom LINCS when `l1000_tier.is_usable()` and `sigcom_limit > 0`.
+pub async fn run_engine_s(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+    desired_direction: Direction,
+    target_tissues: &[String],
+    l1000_index: &L1000Index,
+    screens: &ScreenLibrary,
+    sigcom_limit: usize,
+) -> Result<TargetSignatureReport, SignatureError> {
+    let (l1000_tier, l1000_matched_sym) = l1000_index.lookup(target);
+    let mut sigcom_hits = Vec::new();
+
+    if l1000_tier.is_usable() && sigcom_limit > 0 {
+        // Order candidate symbols with the L1000-matched symbol first (e.g. `ADSS`
+        // for `ADSS2`), followed by `target.query_symbols()`. Note (`D-008` in
+        // SigCom LINCS): SigCom LINCS `metadata-api/entities` can contain BOTH a
+        // post-rename entity UUID (`ADSS2`, 0 signatures) and a pre-rename entity
+        // UUID (`ADSS`, 693k signatures), so we only stop once `enrich/rank`
+        // returns non-empty results.
+        let mut candidate_symbols: Vec<String> = Vec::new();
+        if let Some(ms) = l1000_matched_sym {
+            candidate_symbols.push(ms.pr_gene_symbol.clone());
+        }
+        for sym in target.query_symbols() {
+            if !candidate_symbols
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(sym))
+            {
+                candidate_symbols.push(sym.to_string());
+            }
+        }
+
+        for sym in &candidate_symbols {
+            let ent_url = lincs::urls::entity_by_symbol(sym);
+            let ent_resp = fetcher
+                .get(&CacheKey::today(DbSource::SigComLincs, &ent_url))
+                .await?;
+            let entities = lincs::parse_entities(&ent_resp.body)?;
+            let Some(first) = entities.into_iter().next() else {
+                continue;
+            };
+            let uuid = first.id;
+
+            let rank_url = lincs::urls::enrich_rank();
+            let body = lincs::urls::enrich_rank_body(&uuid, sigcom_limit, "l1000_cp");
+            let cache_key_str = lincs::urls::enrich_rank_cache_key(&uuid, sigcom_limit, "l1000_cp");
+            let rank_resp = fetcher
+                .post_json(
+                    &CacheKey::today(DbSource::SigComLincs, &cache_key_str),
+                    &rank_url,
+                    &body,
+                )
+                .await?;
+            let parsed_rank = lincs::parse_enrich_rank(&rank_resp.body)?;
+            if parsed_rank.results.is_empty() {
+                continue;
+            }
+
+            let want_dir = match desired_direction {
+                Direction::Up => 1,
+                Direction::Down => -1,
+            };
+            for hit in parsed_rank
+                .results
+                .into_iter()
+                .filter(|h| h.direction == want_dir)
+                .take(sigcom_limit)
+            {
+                let sig_url = lincs::urls::signature_by_id(&hit.uuid);
+                let sig_resp = fetcher
+                    .get(&CacheKey::today(DbSource::SigComLincs, &sig_url))
+                    .await?;
+                let sig = lincs::parse_signature(&sig_resp.body)?;
+                sigcom_hits.push((hit, sig, sig_resp.provenance));
+            }
+            break;
+        }
+    }
+
+    Ok(evaluate_signatures(
+        target,
+        desired_direction,
+        target_tissues,
+        l1000_index,
+        screens,
+        sigcom_hits,
+    ))
+}
+
+fn recommend_cell_model(target_tissues: &[String]) -> String {
+    let joined = target_tissues.join(" ").to_ascii_lowercase();
+    if joined.contains("brain") || joined.contains("cortex") || joined.contains("hippocampus") {
+        "Human iPSC-derived NGN2 glutamatergic cortical neurons".into()
+    } else if joined.contains("muscle") || joined.contains("heart") {
+        "Human iPSC-derived skeletal myotubes / primary myoblasts".into()
+    } else {
+        "Patient-derived iPSC differentiated into disease-relevant primary cell type".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::gene::known;
+
+    const SAMPLE_TSV: &str = "\
+pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
+8999\tCDKL2\tcyclin-dependent kinase-like 2\t0\t1
+159\tADSS\tadenylosuccinate synthase\t0\t1
+6792\tCDKL5\tcyclin-dependent kinase-like 5\t0\t0
+";
+
+    #[test]
+    fn cdkl2_surfaces_rarebase_allopurinol_and_no_proposed_screen_needed() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let screens = ScreenLibrary::builtin();
+        let cdkl2 = known::cdkl2().unwrap();
+
+        let report = evaluate_signatures(
+            &cdkl2,
+            Direction::Up,
+            &["Brain_Cortex".into()],
+            &idx,
+            &screens,
+            vec![],
+        );
+
+        assert_eq!(report.l1000_tier, L1000Tier::Bing);
+        assert_eq!(report.hits.len(), 1);
+        assert_eq!(report.hits[0].compound, "Allopurinol");
+        assert!(report.hits[0].tissue_matched);
+        assert!((report.hits[0].effect.fold_change() - 2.53).abs() < 1e-3);
+        assert!(report.proposed_screen.is_none());
+    }
+
+    #[test]
+    fn cdkl5_is_blocked_from_l1000_and_emits_proposed_screen() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let screens = ScreenLibrary::builtin();
+        let cdkl5 = known::cdkl5().unwrap();
+
+        // Even if someone passes a fake SigCom hit for CDKL5, `l1000_tier.is_usable()` is false
+        // and blocks it.
+        let fake_hit = SigComRankHit {
+            uuid: "u1".into(),
+            zscore: 3.5,
+            p_value: Some(0.001),
+            fdr: Some(0.05),
+            direction: 1,
+            hit_type: "up".into(),
+        };
+        let fake_sig = SigComSignature {
+            id: "u1".into(),
+            meta: lincs::SigComSignatureMeta {
+                pert_name: Some("actinomycin-d".into()),
+                pert_type: Some("Chemical".into()),
+                pert_dose: Some("10 uM".into()),
+                pert_time: Some("24 h".into()),
+                cell_line: Some("MCF7".into()),
+                tissue: None,
+                cmap_id: None,
+                pubchem_id: None,
+            },
+        };
+        let prov = Provenance::database(
+            DbSource::SigComLincs,
+            "u1",
+            Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+        );
+
+        let report = evaluate_signatures(
+            &cdkl5,
+            Direction::Up,
+            &["Brain_Cortex".into()],
+            &idx,
+            &screens,
+            vec![(fake_hit, fake_sig, prov)],
+        );
+
+        assert_eq!(report.l1000_tier, L1000Tier::WeaklyImputed);
+        assert!(!report.l1000_queried);
+        assert!(report.hits.is_empty());
+        let prop = report.proposed_screen.unwrap();
+        assert!(prop.recommended_cell_model.contains("NGN2"));
+        assert!(prop.rationale.contains("weakly imputed"));
+    }
+
+    #[test]
+    fn adss2_accepts_bing_sigcom_hits_and_proposes_myotube_confirmation_screen() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let screens = ScreenLibrary::default();
+        let adss2 = known::adss2().unwrap();
+
+        let hit = SigComRankHit {
+            uuid: "u2".into(),
+            zscore: 1.85,
+            p_value: Some(0.03),
+            fdr: Some(0.25),
+            direction: 1,
+            hit_type: "up".into(),
+        };
+        let sig = SigComSignature {
+            id: "u2".into(),
+            meta: lincs::SigComSignatureMeta {
+                pert_name: Some("pinitol".into()),
+                pert_type: Some("Chemical".into()),
+                pert_dose: Some("0.125 uM".into()),
+                pert_time: Some("24 h".into()),
+                cell_line: Some("PC3".into()),
+                tissue: Some("prostate gland".into()),
+                cmap_id: None,
+                pubchem_id: None,
+            },
+        };
+        let prov = Provenance::database(
+            DbSource::SigComLincs,
+            "u2",
+            Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+        );
+
+        let report = evaluate_signatures(
+            &adss2,
+            Direction::Up,
+            &["Muscle_Skeletal".into()],
+            &idx,
+            &screens,
+            vec![(hit, sig, prov)],
+        );
+
+        assert_eq!(report.l1000_tier, L1000Tier::Bing);
+        assert_eq!(report.l1000_matched_symbol.as_deref(), Some("ADSS"));
+        assert!(report.l1000_queried);
+        assert_eq!(report.hits.len(), 1);
+        assert_eq!(report.hits[0].compound, "pinitol");
+        assert_eq!(report.hits[0].effect.l1000_tier(), Some(L1000Tier::Bing));
+        assert!(!report.hits[0].tissue_matched);
+
+        let prop = report.proposed_screen.unwrap();
+        assert!(prop.recommended_cell_model.contains("myotubes"));
+        assert_eq!(prop.shortlist_compounds, vec!["pinitol"]);
+    }
+
+    #[tokio::test]
+    async fn run_engine_s_queries_cached_sigcom_and_yaml_screen_loader_works() {
+        use dr_sources::cache::Cache;
+
+        let dir = std::env::temp_dir().join(format!("dr-l2-sig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let adss2 = known::adss2().unwrap();
+
+        let yaml_path = dir.join("screens.yaml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&yaml_path, "entries: []\n").unwrap();
+        let screens = ScreenLibrary::from_yaml_file(&yaml_path).unwrap();
+        assert!(screens.entries.is_empty());
+
+        let uuid = "00000000-0000-0000-0000-000000000159";
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::SigComLincs,
+                    lincs::urls::entity_by_symbol("ADSS2"),
+                ),
+                "[]",
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(DbSource::SigComLincs, lincs::urls::entity_by_symbol("ADSS")),
+                &format!(r#"[{{"id":"{uuid}","meta":{{"symbol":"ADSS"}}}}]"#),
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::SigComLincs,
+                    lincs::urls::enrich_rank_cache_key(uuid, 1, "l1000_cp"),
+                ),
+                r#"{"results":[{"uuid":"sig-1","zscore":2.1,"p-value":0.01,"fdr":0.1,"direction":1,"type":"up"}]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(DbSource::SigComLincs, lincs::urls::signature_by_id("sig-1")),
+                r#"{"id":"sig-1","meta":{"pert_name":"pinitol","pert_type":"Chemical","pert_dose":"1 uM","pert_time":"24 h","cell_line":"PC3","tissue":"prostate"}}"#,
+            )
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let rep = run_engine_s(
+            &fetcher,
+            &adss2,
+            Direction::Up,
+            &["Liver".into()],
+            &idx,
+            &screens,
+            1,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(rep.hits.len(), 1);
+        assert_eq!(rep.hits[0].compound, "pinitol");
+        assert!(
+            rep.proposed_screen
+                .unwrap()
+                .recommended_cell_model
+                .contains("Patient-derived iPSC")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,39 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 93476: Disease-causing germline mutation(s) in
+#           HGNC:5391 Ensembl:ENSG00000127415 UniProt:P35475
+# variant   ClinVar VariationID 11908 (RCV000012683|RCV000078374|RCV000384297|RCV000477890|RCV001004934|RCV002251896|RCV003398488|RCV002512986|RCV005428992|RCV006554434|RCV006951897)
+#           Pathogenic, 3-star: reviewed by expert panel
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_idua_0011759
+disease_name: "Hurler-scheie syndrome"
+disease_id: MONDO:0011759
+gene_symbol: IDUA
+variant_hgvs: "NM_000203.5(IDUA):c.1205G>A (p.Trp402Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Muscle_Skeletal
+phenotypes_hpo:
+  - HP:0000280 # Coarse facial features
+  - HP:0000407 # Sensorineural hearing impairment
+  - HP:0001376 # Limitation of joint mobility
+  - HP:0001638 # Cardiomyopathy
+  - HP:0001654 # Abnormal heart valve morphology
+  - HP:0001744 # Splenomegaly
+  - HP:0002230 # Generalized hirsutism
+  - HP:0002240 # Hepatomegaly
+  - HP:0002652 # Skeletal dysplasia
+  - HP:0003416 # Spinal canal stenosis
+  - HP:0003468 # Abnormal vertebral morphology
+  - HP:0004322 # Short stature
+current_medications_rxnorm: []

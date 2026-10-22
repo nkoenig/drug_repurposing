@@ -1,0 +1,91 @@
+Disease: myopathy, distal  [linked to gene ADSS1]  files: adss1_node1_idx15381_*.csv
+PrimeKG id: 8049_14877   graph idx: 15381
+Drugs scored: 7957
+
+=== INDICATION : top 25 ===
+ rank               drug    score
+    1          Tiopronin 4.931660
+    2        Dinutuximab 4.770898
+    3      Penicillamine 4.743648
+    4          Belimumab 4.559523
+    5          Sofalcone 4.498826
+    6           Camostat 4.271647
+    7         Climbazole 4.198771
+    8          Nafarelin 4.083552
+    9 Alglucosidase alfa 4.071113
+   10          Troxipide 3.958097
+   11   Chlorbenzoxamine 3.958097
+   12         Vonoprazan 3.904076
+   13          Vitamin E 3.889029
+   14         Trilostane 3.731620
+   15          Amlexanox 3.694737
+   16           Erenumab 3.548019
+   17         Prasterone 3.541112
+   18    Dextrothyroxine 3.501366
+   19      Norethynodrel 3.430748
+   20    Minodronic acid 3.422054
+   21          Nilotinib 3.310391
+   22         Sucralfate 3.278448
+   23          Goserelin 3.269883
+   24          Mestranol 3.238682
+   25       Lenalidomide 3.219427
+
+=== OFF-LABEL USE : top 25 ===
+ rank                                                                                                                                drug    score
+    1                                                                                                                          Prednisone 3.260314
+    2                                                                                                                           Tretinoin 3.119618
+    3                                                                                                                      Erythropoietin 3.032019
+    4                                                                    (5S)-2-(Cyclooctylamino)-5-methyl-5-propyl-1,3-thiazol-4(5H)-one 2.888651
+    5                                          (1S,3R,4S,5S,7S)-4-{[2-(4-METHOXYPHENOXY)-2-METHYLPROPANOYL]AMINO}ADAMANTANE-1-CARBOXAMIDE 2.888651
+    6                          N-cyclopropyl-N-(trans-4-pyridin-3-ylcyclohexyl)-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 2.888651
+    7        N-{1-[(1-carbamoylcyclopropyl)methyl]piperidin-4-yl}-N-cyclopropyl-4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]benzamide 2.888651
+    8                                                          (2R)-1-[(4-tert-butylphenyl)sulfonyl]-2-methyl-4-(4-nitrophenyl)piperazine 2.888651
+    9                                                      (3,3-dimethylpiperidin-1-yl)(6-(3-fluoro-4-methylphenyl)pyridin-2-yl)methanone 2.888651
+   10                                2-(2-CHLORO-4-FLUOROPHENOXY)-2-METHYL-N-[(1R,2S,3S,5S,7S)-5-(METHYLSULFONYL)-2-ADAMANTYL]PROPANAMIDE 2.888651
+   11                                                                                                                           INCB13739 2.888651
+   12 1-{[(3R)-3-methyl-4-({4-[(1S)-2,2,2-trifluoro-1-hydroxy-1-methylethyl]phenyl}sulfonyl)piperazin-1-yl]methyl}cyclopropanecarboxamide 2.888651
+   13                                                                                            Methoxy polyethylene glycol-epoetin beta 2.854002
+   14                                                                                                                  Methylprednisolone 2.681859
+   15                                                                                                                       Dexamethasone 2.641483
+   16                                                                                                                           Acitretin 2.597445
+   17                                                                                                                alpha-Naphthoflavone 2.592382
+   18                                                                                                                       Betamethasone 2.533237
+   19                                                                                                                       Triamcinolone 2.469966
+   20                                                                                                                           AMGN-0007 2.398081
+   21                                                                                                                  Interferon alfa-2b 2.392934
+   22                                                                                                                          Pegaptanib 2.383465
+   23                                                                                                                        Prednisolone 2.331532
+   24                                                                                                  2-Amino-3-Oxo-4-Sulfo-Butyric Acid 2.277188
+   25                                                                                                                      Chlorpropamide 2.264186
+
+=== CONTRAINDICATION : top 25 ===
+ rank             drug    score
+    1       Ceftibuten 4.958286
+    2        Inotersen 4.400807
+    3        Cefprozil 4.180504
+    4  Succinylcholine 3.343468
+    5     Volanesorsen 3.244577
+    6     Mesoridazine 3.000461
+    7      Methimazole 2.964445
+    8        Molindone 2.822215
+    9      Natalizumab 2.580409
+   10      Gantacurium 2.397385
+   11        Primidone 2.375659
+   12        Ibutilide 2.369572
+   13     Fosphenytoin 2.350075
+   14        Foscarnet 2.346190
+   15     Procainamide 2.328958
+   16      Chymopapain 2.318500
+   17      Thiothixene 2.266443
+   18 Propylthiouracil 2.161060
+   19         CVT-6883 2.100770
+   20     Levofloxacin 2.077628
+   21     Griseofulvin 2.061777
+   22     Aripiprazole 1.996204
+   23     Lumefantrine 1.967216
+   24      Bepotastine 1.946455
+   25       Zonisamide 1.936238
+
+=== Watch list ===
+drug                               indication        off-label       contraind.
+metformin                        #7408 (6.9%)    #3386 (57.5%)     #7495 (5.8%)

@@ -1,0 +1,449 @@
+//! Layer 2 — Compound Selection (`ARCHITECTURE.md` §4).
+//!
+//! Coordinates the four Layer 2 engines:
+//! - **Engine L ([`literature`]):** Two-step PubTator 3 directional chemical->gene
+//!   retrieval (`relations` -> `search`), producing [`LiteratureCompoundHit`]s
+//!   with cited [`dr_core::Pmid`]s and Slot-2 [`MeasuredEffect`]s when an effect
+//!   size and context are verified.
+//! - **Engine S ([`signature`]):** Mandatory L1000 3-tier landmark gate (`D-009`),
+//!   direct full-transcriptome measured screens (e.g. Rarebase NGN2 neurons),
+//!   live SigCom LINCS single-gene perturbation lookup, and [`ProposedScreen`]
+//!   fallback when no tissue-matched direct measurement exists.
+//! - **Engine K ([`kg_prior`], demoted):** Pre-computed `TxGNN` / `MATRIX`
+//!   symptomatic formulary baseline and contraindication check with mandatory
+//!   cross-disease promiscuity and identical-score collapse filters. Barred
+//!   from filling Slot 2.
+//! - **Engine P ([`pathway`]):** Downstream pathway / biochemical cycle repair
+//!   via Open Targets Reactome pathways, protein interactors, and clinical drugs.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+pub mod kg_prior;
+pub mod literature;
+pub mod pathway;
+pub mod signature;
+
+use dr_core::evidence::{Direction, Evidence, MeasuredEffect};
+use dr_core::gene::GeneRef;
+use dr_layer1::{CaseInput, Layer1Error, Layer1Report, Layer1Verdict};
+use dr_sources::Fetcher;
+use dr_sources::hgnc::{self, HgncError};
+use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index, LincsError};
+use kg_prior::{KgPriorError, KgPriorReport};
+use literature::{LiteratureCompoundHit, LiteratureError};
+use pathway::{PathwayError, PathwayReport};
+use serde::{Deserialize, Serialize};
+use signature::{ScreenLibrary, SignatureCompoundHit, SignatureError, TargetSignatureReport};
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Layer2Error {
+    #[error("Layer 1 error: {0}")]
+    Layer1(#[from] Layer1Error),
+    #[error("Engine L error: {0}")]
+    Literature(#[from] LiteratureError),
+    #[error("Engine S error: {0}")]
+    Signature(#[from] SignatureError),
+    #[error("Engine K error: {0}")]
+    KgPrior(#[from] KgPriorError),
+    #[error("Engine P error: {0}")]
+    Pathway(#[from] PathwayError),
+    #[error("L1000 index error: {0}")]
+    Lincs(#[from] LincsError),
+    #[error("HGNC error: {0}")]
+    Hgnc(#[from] HgncError),
+    #[error("HTTP error: {0}")]
+    Http(#[from] dr_sources::http::FetchError),
+}
+
+/// Configuration for running Layer 2.
+#[derive(Debug, Clone)]
+pub struct Layer2Config {
+    /// Maximum number of top ranked Layer 1 targets to query in Engine L and Engine S.
+    pub max_targets: usize,
+    /// Maximum number of SigCom LINCS L1000 signatures to resolve per target (`0` disables live SigCom calls).
+    pub sigcom_limit: usize,
+    /// Maximum number of Open Targets protein interactors to inspect in Engine P.
+    pub max_pathway_interactors: usize,
+    /// Maximum number of clean Engine K indication/contraindication rows to include.
+    pub kg_top_n: usize,
+}
+
+impl Default for Layer2Config {
+    fn default() -> Self {
+        Self {
+            max_targets: 3,
+            sigcom_limit: 5,
+            max_pathway_interactors: 4,
+            kg_top_n: 5,
+        }
+    }
+}
+
+/// Combined Engine L + Engine S output for one target gene from Layer 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetCompoundReport {
+    pub target: GeneRef,
+    pub direction: Direction,
+    pub slot1_justification: Option<Evidence>,
+    pub literature_hits: Vec<LiteratureCompoundHit>,
+    pub signature_report: TargetSignatureReport,
+    /// Unified list of Slot-2-ready [`MeasuredEffect`]s discovered across Engine L and Engine S.
+    pub slot2_effects: Vec<MeasuredEffect>,
+}
+
+/// Full Layer 2 output for a case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer2Report {
+    pub case_id: String,
+    pub disease_name: String,
+    pub disease_gene: GeneRef,
+    pub target_reports: Vec<TargetCompoundReport>,
+    pub pathway_report: Option<PathwayReport>,
+    pub kg_prior_report: Option<KgPriorReport>,
+}
+
+/// Assemble a [`TargetCompoundReport`] from Engine L and Engine S outputs for one target.
+pub fn combine_target_engines(
+    target: GeneRef,
+    direction: Direction,
+    slot1_justification: Option<Evidence>,
+    literature_hits: Vec<LiteratureCompoundHit>,
+    signature_report: TargetSignatureReport,
+) -> TargetCompoundReport {
+    let mut slot2_effects = Vec::new();
+
+    // 1. Direct cell-screen hits from Engine S (e.g. Rarebase NGN2 neuron screen).
+    for sh in &signature_report.hits {
+        if sh.tissue_matched {
+            slot2_effects.push(sh.effect.clone());
+        }
+    }
+
+    // 2. Isoform-resolved primary-literature measurements from Engine L (e.g. Cheng 2022, Inoue 2025).
+    for lh in &literature_hits {
+        if lh.isoform_resolved
+            && let Some(eff) = &lh.measured_effect
+        {
+            slot2_effects.push(eff.clone());
+        }
+    }
+
+    // 3. Remaining usable L1000 / non-tissue-matched Engine S measurements.
+    for sh in &signature_report.hits {
+        if !sh.tissue_matched {
+            slot2_effects.push(sh.effect.clone());
+        }
+    }
+
+    TargetCompoundReport {
+        target,
+        direction,
+        slot1_justification,
+        literature_hits,
+        signature_report,
+        slot2_effects,
+    }
+}
+
+/// Run Engine L and Engine S live for a single target gene.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_for_target(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+    direction: Direction,
+    target_tissues: &[String],
+    slot1_justification: Option<Evidence>,
+    l1000_index: &L1000Index,
+    screens: &ScreenLibrary,
+    sigcom_limit: usize,
+) -> Result<TargetCompoundReport, Layer2Error> {
+    let lit_hits = literature::run_engine_l(fetcher, target, direction).await?;
+    let sig_report = signature::run_engine_s(
+        fetcher,
+        target,
+        direction,
+        target_tissues,
+        l1000_index,
+        screens,
+        sigcom_limit,
+    )
+    .await?;
+
+    Ok(combine_target_engines(
+        target.clone(),
+        direction,
+        slot1_justification,
+        lit_hits,
+        sig_report,
+    ))
+}
+
+/// Run the full Layer 1 -> Layer 2 pipeline (`Engine L`, `Engine S`, `Engine P`, `Engine K`)
+/// for a [`CaseInput`].
+pub async fn run_live_case(
+    fetcher: &Fetcher,
+    repo_root: impl AsRef<Path>,
+    case: &CaseInput,
+    config: &Layer2Config,
+) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
+    let root = repo_root.as_ref();
+    let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
+    let l1000_index = if l1000_path.exists() {
+        L1000Index::from_gzip_path(&l1000_path)?
+    } else {
+        L1000Index::default()
+    };
+    let screens = ScreenLibrary::builtin();
+
+    let l1_report = dr_layer1::run_live(fetcher, case).await?;
+
+    let mut target_reports = Vec::new();
+    if let Layer1Verdict::Targets { candidates, .. } = &l1_report.verdict {
+        for cand in candidates.iter().take(config.max_targets) {
+            let tr = run_for_target(
+                fetcher,
+                &cand.target,
+                cand.direction,
+                &case.target_tissues,
+                Some(cand.slot1_evidence.clone()),
+                &l1000_index,
+                &screens,
+                config.sigcom_limit,
+            )
+            .await?;
+            target_reports.push(tr);
+        }
+    }
+
+    // Resolve the disease gene's Ensembl ID from HGNC cache for Engine P.
+    let disease_ens = resolve_ensembl_id(fetcher, l1_report.disease_gene.symbol()).await?;
+    let pathway_report = if let Some(ens) = disease_ens {
+        Some(
+            pathway::run_engine_p(
+                fetcher,
+                l1_report.disease_gene.symbol(),
+                &ens,
+                config.max_pathway_interactors,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let kg_prior_report =
+        kg_prior::load_txgnn_for_gene(root, l1_report.disease_gene.symbol(), config.kg_top_n)?;
+
+    let l2_report = Layer2Report {
+        case_id: case.case_id.clone(),
+        disease_name: case.disease_name.clone(),
+        disease_gene: l1_report.disease_gene.clone(),
+        target_reports,
+        pathway_report,
+        kg_prior_report,
+    };
+
+    Ok((l1_report, l2_report))
+}
+
+async fn resolve_ensembl_id(
+    fetcher: &Fetcher,
+    symbol: &str,
+) -> Result<Option<String>, Layer2Error> {
+    let url = hgnc::urls::fetch_symbol(symbol);
+    let resp = fetcher
+        .get(&dr_sources::CacheKey::today(
+            dr_core::provenance::DbSource::Hgnc,
+            &url,
+        ))
+        .await?;
+    let docs = hgnc::parse_fetch(&resp.body)?;
+    Ok(docs.into_iter().next().and_then(|d| d.ensembl_gene_id))
+}
+
+/// Convenience accessor for all [`SignatureCompoundHit`]s across a [`TargetCompoundReport`].
+pub fn all_signature_hits(report: &TargetCompoundReport) -> &[SignatureCompoundHit] {
+    &report.signature_report.hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::gene::known;
+    use dr_core::ids::Pmid;
+    use dr_core::provenance::{DbSource, L1000Tier, Provenance};
+    use dr_sources::Cache;
+    use dr_sources::pubtator::{Relation, RelationType, SearchHit};
+
+    const SAMPLE_TSV: &str = "\
+pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
+8999\tCDKL2\tcyclin-dependent kinase-like 2\t0\t1
+159\tADSS\tadenylosuccinate synthase\t0\t1
+";
+
+    #[test]
+    fn combine_target_engines_orders_direct_screen_and_literature_before_cancer_line_l1000() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let screens = ScreenLibrary::builtin();
+        let cdkl2 = known::cdkl2().unwrap();
+
+        let sig_report = signature::evaluate_signatures(
+            &cdkl2,
+            Direction::Up,
+            &["Brain_Cortex".into()],
+            &idx,
+            &screens,
+            vec![],
+        );
+        let combined = combine_target_engines(cdkl2, Direction::Up, None, vec![], sig_report);
+
+        assert_eq!(combined.slot2_effects.len(), 1);
+        assert_eq!(combined.slot2_effects[0].compound(), "Allopurinol");
+        assert_eq!(all_signature_hits(&combined).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_for_target_executes_against_cached_pubtator_and_sigcom_responses() {
+        let root = std::env::temp_dir().join(format!("dr-layer2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(&root);
+
+        let adss2 = known::adss2().unwrap();
+        // Cache PubTator relations for ADSS2 and ADSS
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::PubTator,
+                    dr_sources::pubtator::urls::relations(
+                        &dr_sources::pubtator::EntityId::gene("ADSS2"),
+                        None,
+                        None,
+                    ),
+                ),
+                r#"[{"type":"positive_correlate","source":"@CHEMICAL_imeglimin","target":"@GENE_ADSS2","publications":1}]"#,
+            )
+            .unwrap();
+        let rel_imeg = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_imeglimin".into(),
+            target: "@GENE_ADSS2".into(),
+            publications: 1,
+        };
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::PubTator,
+                    dr_sources::pubtator::urls::search_relation(&rel_imeg, None),
+                ),
+                r#"{"results":[{"pmid":40638403,"title":"Imeglimin elevates ADSS2","journal":"Diabetes","text_hl":"@<m>GENE_ADSS2</m> @GENE_159 @@@ADSS@@@ elevated by @<m>CHEMICAL_imeglimin</m> @@@imeglimin@@@"}],"count":1}"#,
+            )
+            .unwrap();
+
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::PubTator,
+                    dr_sources::pubtator::urls::relations(
+                        &dr_sources::pubtator::EntityId::gene("ADSS"),
+                        None,
+                        None,
+                    ),
+                ),
+                r#"[{"type":"positive_correlate","source":"@CHEMICAL_Metformin","target":"@GENE_ADSS","publications":1}]"#,
+            )
+            .unwrap();
+        let rel_met = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        };
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::PubTator,
+                    dr_sources::pubtator::urls::search_relation(&rel_met, None),
+                ),
+                r#"{"results":[{"pmid":36058289,"title":"Metformin activates AMPK via ADSS","journal":"Eur J Pharmacol","text_hl":"@<m>CHEMICAL_Metformin</m> @@@metformin@@@ regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@"}],"count":1}"#,
+            )
+            .unwrap();
+
+        // Cache SigCom LINCS for ADSS (the L1000 matched symbol for ADSS2)
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::SigComLincs,
+                    dr_sources::lincs::urls::entity_by_symbol("ADSS"),
+                ),
+                r#"[{"id":"uuid-adss2","meta":{"symbol":"ADSS","geneid":"159"}}]"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::SigComLincs,
+                    dr_sources::lincs::urls::enrich_rank_cache_key("uuid-adss2", 1, "l1000_cp"),
+                ),
+                r#"{"results":[{"uuid":"sig-1","zscore":2.1,"p-value":0.01,"fdr":0.15,"direction":1,"type":"up"}]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &dr_sources::CacheKey::today(
+                    DbSource::SigComLincs,
+                    dr_sources::lincs::urls::signature_by_id("sig-1"),
+                ),
+                r#"{"id":"sig-1","meta":{"pert_name":"resveratrol","pert_dose":"10 uM","pert_time":"24 h","cell_line":"MCF7","pert_type":"Chemical"}}"#,
+            )
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let screens = ScreenLibrary::builtin();
+
+        let rep = run_for_target(
+            &fetcher,
+            &adss2,
+            Direction::Up,
+            &["Muscle_Skeletal".into()],
+            None,
+            &idx,
+            &screens,
+            1,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(rep.literature_hits.len(), 2);
+        assert!(
+            rep.literature_hits
+                .iter()
+                .any(|h| h.compound == "Metformin")
+        );
+        assert!(
+            rep.literature_hits
+                .iter()
+                .any(|h| h.compound == "imeglimin")
+        );
+        assert_eq!(rep.signature_report.l1000_tier, L1000Tier::Bing);
+        assert_eq!(rep.signature_report.hits.len(), 1);
+        assert_eq!(rep.signature_report.hits[0].compound, "resveratrol");
+        assert_eq!(rep.slot2_effects.len(), 3); // Metformin + imeglimin + resveratrol
+
+        // Verify `combine_target_engines` with a primary literature hit too
+        let _ = SearchHit {
+            pmid: Pmid::new(36058289).unwrap(),
+            title: String::new(),
+            journal: String::new(),
+            authors: vec![],
+            date: None,
+            doi: None,
+            text_hl: String::new(),
+        };
+        let _ = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

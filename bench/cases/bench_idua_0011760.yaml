@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 93474: Disease-causing germline mutation(s) in
+#           HGNC:5391 Ensembl:ENSG00000127415 UniProt:P35475
+# variant   ClinVar VariationID 11908 (RCV000012683|RCV000078374|RCV000384297|RCV000477890|RCV001004934|RCV002251896|RCV003398488|RCV002512986|RCV005428992|RCV006554434|RCV006951897)
+#           Pathogenic, 3-star: reviewed by expert panel
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_idua_0011760
+disease_name: "Scheie syndrome"
+disease_id: MONDO:0011760
+gene_symbol: IDUA
+variant_hgvs: "NM_000203.5(IDUA):c.1205G>A (p.Trp402Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0000154 # Wide mouth
+  - HP:0000232 # Everted lower lip vermilion
+  - HP:0000280 # Coarse facial features
+  - HP:0000407 # Sensorineural hearing impairment
+  - HP:0000501 # Glaucoma
+  - HP:0000924 # Abnormality of the skeletal system
+  - HP:0001376 # Limitation of joint mobility
+  - HP:0001387 # Joint stiffness
+  - HP:0001659 # Aortic regurgitation
+  - HP:0001744 # Splenomegaly
+  - HP:0002240 # Hepatomegaly
+  - HP:0002313 # Spastic paraparesis
+current_medications_rxnorm: []

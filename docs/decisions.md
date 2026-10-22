@@ -1,0 +1,386 @@
+# Decision log
+
+Append-only. Each entry records what was decided, when, why, and what would reverse it. The reason v0.1 needed a rewrite rather than an edit is that its assumptions were never recorded next to their evidence.
+
+---
+
+## D-001 — Scope: internal research tool
+**2026-10-09 · Status: active**
+
+No external deliverable, no hosted UI, no patient-facing output. CLI and notebook-equivalent plus report export is sufficient.
+
+**Why:** the platform's claims need to survive measurement before anyone outside sees them.
+
+**Reverses if:** the ADSS1 Foundation or LGS cohort work starts needing a review workflow and access control. That is a v2 concern.
+
+---
+
+## D-002 — Build literature and measured-signature engines before the paralog engine
+**2026-10-09 · Status: active**
+
+Phase 1 builds Engine L and Engine S. Paralog scoring with all seven dimensions is Phase 2.
+
+**Why:** both leads this project has actually produced came from a measured screen in the right cell type (Rarebase NGN2 neurons, allopurinol 2.53-fold, q=0.059) or a specific paper (Cheng 2022, antibody-verified to ADSS2). In both cases the five-tier database mining of v0.1's Stage 4 returned cytotoxic noise. v0.1's build order contradicted its own evidence.
+
+**Note:** this does not demote paralog compensation. It relocates it — the paralog frame picks the *target gene*, which is Layer 1's job; finding the *compound* is Layer 2's.
+
+**Reverses if:** Engine L fails its week-one test (give it `CDKL2` and `ADSS2` cold; does it return Silvestre/Khanal 2024 and Cheng 2022 unprompted?).
+
+---
+
+## D-003 — Consume Every Cure MATRIX as data, do not build on their framework
+**2026-10-09 · Status: active**
+
+Download `matrix-scores` and `indications-list` from HuggingFace. No dependency on their Kedro/Spark/Neo4j stack.
+
+**Why:** 39.5M drug×disease scores and 2,780 curated pairs, CC-BY, one download. Rebuilding an all-pairs KG scorer would duplicate a well-funded effort while adding nothing we are differentiated on.
+
+**Reverses if:** we want deep interoperability or a formal collaboration — they are ARPA-H funded for 20 preclinical and 10 clinical programs and run an internal AI-agents effort, and paralog compensation is a gap in their coverage.
+
+---
+
+## D-004 — Measurable benchmark with negatives, from day one
+**2026-10-09 · Status: active**
+
+The benchmark harness is a Phase 1 component, not a Phase 3 one. ≥20 positives from Every Cure's indications list, ORDON for negatives, MATRIX as the baseline arm.
+
+**Why:** without negatives, predictions correlate with training frequency at ρ≈0.61 and models rank hub drugs (KG-Bench). A system that never declines cannot be scored. The differentiating result we want — *pairs the mechanistic route recovers that MATRIX ranks poorly* — costs one download plus a join.
+
+**Constraint recorded here so it is not forgotten:** the n=9 pilot enters as a positive label with its effect size explicitly marked unusable as a training target. Uncontrolled, open-label, caregiver-reported diaries.
+
+---
+
+## D-005 — Rust, with exactly two Python boundaries
+**2026-10-09 · Status: active**
+
+Platform code in Rust. Python confined to `txgnn/` (pinned, legacy, file-contract interface), `sidecar/paperqa/`, and clearly-marked one-off probes.
+
+**Why:** the workload is typed data plumbing, HTTP clients, large columnar files and deterministic scoring — not model training. More importantly, the evidence contract becomes a compile-time guarantee rather than a code-review convention: `Provenance::Inferred` with no transition to `Primary`, a `MeasuredEffect` that cannot exist without an effect size and source, a `GeneRef` carrying an accession rather than a symbol string. Those map directly onto the two documented failure modes in this project's source material.
+
+**Accepted cost:** no notebooks for exploratory work. Mitigated by the `duckdb` CLI against Parquet outputs and by every CLI subcommand dumping a tidy CSV.
+
+**Reverses if:** the Phase 3 learnable ranker needs a real training stack — though for a weighted linear scorer over a few dozen features, `burn` or `candle` likely suffices.
+
+---
+
+## D-006 — Drop Postgres, Docker Compose, Prefect and Kedro
+**2026-10-09 · Status: active**
+
+SQLite via `sqlx` for the evidence store; DuckDB/polars over Parquet for bulk; a `tokio` task graph for orchestration.
+
+**Why:** single-user internal tool. One binary and a data directory. The task graph with a content-addressed cache keyed on `(source, query, date)` gives the query-date provenance requirement for free rather than as a bolt-on.
+
+**Reverses if:** the LGS cohort work makes this multi-user. `sqlx` keeps the Postgres migration cheap.
+
+---
+
+## D-007 — Engine K is a symptomatic baseline, never a mechanistic proposer
+**2026-10-09 · Status: active · evidence-backed**
+
+Knowledge-graph output may fill only the formulary-baseline and contraindication roles, tier "computational prediction." It is barred from filling slot 2.
+
+**Why:** measured, not assumed. TxGNN ranks allopurinol #7,077/7,957 on the CDKL5 node and metformin #7,408/7,957 on the ADSS1 node — bottom decile on two structurally different nodes, one fragmented and gene-less, one clean with a real gene edge. The miss survives both, so it is structural: no knowledge graph encodes "upregulates a functional paralog." Both runs filed as validation entries #1 and #2.
+
+**What it does do well:** recovers standard ASMs for CDKL5, Pompe/Duchenne therapies and steroids for the myopathy, and correctly flagged succinylcholine as contraindicated in myopathy (#4).
+
+---
+
+## D-008 — Gene symbol history is part of isoform resolution
+**2026-10-17 · Status: active**
+
+`GeneRef` resolves to a stable accession. Symbol-string matching is input handling, never identity. Lookups against pre-2021 sources must try historical symbols.
+
+**Why:** HGNC renamed `ADSS`→`ADSS2` and `ADSSL1`→`ADSS1`. A modern-symbol lookup against a 2017 file returns nothing, and **the failure looks like absence rather than error** — the most dangerous shape a bug can take in this system. Same class as the original ADSS antibody-immunogen problem, which is already the canonical Layer 3 rule.
+
+---
+
+## D-009 — L1000 has three measurement tiers, not two
+**2026-10-17 · Status: active · evidence-backed**
+
+Engine S records landmark / BING / weakly-imputed, and the tier travels with the evidence record.
+
+**Why:** `pr_is_lm=1` is the 978 directly measured genes, but `pr_is_bing=1` marks the larger "best inferred" set the Broad considers well supported. `lm=0, bing=1` is usable with tier-flagging; `lm=0, bing=0` is noise. The earlier architecture treated this as binary, which would have thrown away usable signal or kept unusable signal depending on which way we rounded.
+
+**Measured 2026-10-17** from `GSE92742_Broad_LINCS_gene_info.txt.gz` (978/12,328 landmarks, parse verified):
+
+| gene | pr_is_lm | pr_is_bing | consequence |
+|---|---|---|---|
+| CDKL2 | 0 | 1 | usable at inference tier |
+| ADSS2 (filed as `ADSS`, gene 159) | 0 | 1 | usable at inference tier |
+| XDH | 0 | 1 | usable at inference tier |
+| CDKL5 | 0 | 0 | **not screenable via L1000** — constrains Engine B |
+
+`ADSSL1`/`ADSS1` is absent from the L1000 gene space entirely. D-008 in action: the modern symbols match nothing in this file.
+
+**Correction this forces:** the ADSS1 cytotoxic-noise result was previously attributed to imputation. ADSS2 is BING, so that explanation was wrong. The cause was the open Enrichr route returning signature membership rather than fold-change and q-values, plus no muscle cell line. Register for the full clue.io API.
+
+---
+
+## D-010 — Abstention is a first-class verdict, not a separate report type
+**2026-10-17 · Status: active**
+
+Every case produces one report with a verdict field. Negatives run the same pipeline. The "what would change this" section doubles as the proposed-experiment output. Abstention rate is a tracked benchmark metric.
+
+**Why:** a specific abstention is information; a vague one is not. The benchmark needs declines to measure precision against ORDON negatives. And a tool that always produces a candidate is one nobody should trust.
+
+---
+
+## D-011 — Phase 1 core crate: what got encoded, and three rules made stricter than the doc
+**2026-10-17 · Status: active**
+
+`dr-core` ships with invariants 1–3 enforced at compile time. Three places where the implementation is deliberately stricter than `ARCHITECTURE.md` specified:
+
+1. **`MeasuredEffect` refuses a weakly-imputed L1000 target at construction.** The doc said tier-flag it; the type refuses it outright. A `bing` target constructs and carries its tier; a `lm=0,bing=0` target (CDKL5) cannot produce an L1000-backed effect at all. Rationale: a flagged-but-present noise value still reaches the ranking layer and still has to be filtered by someone remembering to filter it.
+2. **A failed direction check and a prohibitive risk tier block `build()`.** The doc treated these as safety annotations. They are now emission blockers, alongside the four-slot rule — the clozapine-for-epilepsy case fails even with all four slots filled.
+3. **`MeasuredEffect` requires a named measurement context.** Not in the doc. "Measured somewhere" is the failure mode this project keeps hitting; an effect with no tissue or cell type attached is not usable as slot-2 evidence.
+
+**Also decided:** Rust edition 2024, `rust-version = 1.85`. `core` depends only on `chrono`, `serde` and `thiserror` — no async runtime, no database, no HTTP in the crate everything else compiles against. `CaseVerdict` distinguishes `Candidates(vec![])` from `Abstained{..}` because "we found none" and "we did not conclude" are different claims (D-010).
+
+**Reverses if:** a real engine needs to record a noise-tier value for audit rather than discard it. If so, the right fix is a separate `RejectedMeasurement` record, not loosening `MeasuredEffect`.
+
+---
+
+## D-012 — HTTP query cache is a directory tree on disk, not SQLite
+**2026-10-18 · Status: active**
+
+`dr_sources::Cache` stores raw responses on the filesystem at `<root>/<source>/<YYYY-MM-DD>/<sha256_prefix>.json` rather than inside the SQLite evidence store. Reading from the cache returns `CachedResponse { body, provenance, from_cache }`, where `provenance` is always `Provenance::Database` stamped with the cache key's query date.
+
+**Why:** the evidence store and the raw HTTP cache are different problems. Raw API payloads want to be inspectable with `cat` and `jq`, diffable across dates, and trivially deletable per-source or per-day without running migrations or touching structured evidence rows. Putting `<source>/<date>/<hash>.json` on disk makes invariant 4 visible in `ls`.
+
+**Reverses if:** directory fan-out or small-file overhead becomes an issue during bulk cohort runs (OQ-3), at which point a single SQLite/redb blob table keyed on `(source, query, date)` can replace the backing store behind the same `Cache` API.
+
+---
+
+## D-013 — PubTator relations are `Database`-tier only; Engine L is a two-step retrieval
+**2026-10-18 · Status: active · evidence-backed**
+
+`pubtator::Relation` carries `Provenance::Database`, has no conversion to `Provenance::Primary`, and `Relation::can_fill_compound_to_target_slot()` returns `false` unconditionally. Reaching a citation (and filling slot 2) requires a second call to retrieve the supporting publications.
+
+**Why:** verified against the live PubTator 3 `/relations` API on 2026-10-17/18: relation objects have the shape `{type, source, target, publications}` where **`publications` is an integer count, not a list of PMIDs** (e.g. `{"type":"associate","source":"@GENE_CDKL2","target":"@GENE_CD4","publications":24}`). A relation establishes that a typed directional claim exists in PubTator's index and how many papers support it, but cannot supply a PMID or an effect size. Treating it as a cited claim would violate the scientific honesty rule against unretrieved citations.
+
+**Reverses if:** never for the `/relations` endpoint itself unless NCBI changes the response schema to include PMIDs and extracted values. The follow-up search step is mandatory.
+
+---
+
+## D-014 — Engine L week-one test passed; PubTator upregulation queries must include `positive_correlate` and expand `GeneRef::query_symbols()`
+**2026-10-18 · Status: active · evidence-backed**
+
+Engine L's week-one falsification test (`D-002`) passed on live NCBI endpoints, with two concrete rules forced by the data:
+
+1. **Chemical upregulation is indexed under `positive_correlate`, not `stimulate`.** On `@GENE_ADSS2` and `@GENE_ADSS`, `--type stimulate` returns zero hits, and on `@GENE_CDKL2` `stimulate` matches only `@DISEASE_Neoplasms` / `@DISEASE_Neoplasm_Metastasis`. Every chemical→gene upregulation edge (including `@CHEMICAL_Metformin -> @GENE_ADSS` and `@CHEMICAL_imeglimin -> @GENE_ADSS2`) is typed `positive_correlate`. Any Engine L upregulation query that filters only for `stimulate` will miss the literature.
+2. **PubTator relation endpoints are symbol-keyed (`@GENE_<SYMBOL>`), so `GeneRef::query_symbols()` must be expanded at query time.** Querying `@GENE_ADSS2` alone misses Cheng et al. 2022 (`PMID:36058289`), which is indexed under `@GENE_ADSS` (rat `Adss`, `NCBIGene:289276`). Expanding `ADSS2` to `["ADSS2", "ADSS"]` (`D-008`) recovers both `@CHEMICAL_Metformin -> @GENE_ADSS` (`PMID:36058289`, Cheng 2022) and `@CHEMICAL_imeglimin -> @GENE_ADSS2` (`PMID:40638403`, Inoue 2025, tagged `NCBIGene:159`).
+
+**Also verified:** PubTator's `/search/` `text_hl` field embeds resolved NCBI Gene IDs inline (`@<m>GENE_ADSS2</m> @GENE_159 @@@ADSS@@@`), which `SearchHit::mentioned_ncbi_genes()` now extracts directly into `Accession::NcbiGene` records for Layer 3 isoform checking.
+
+**Reverses if:** N/A — empirical property of PubTator 3's relation extractor.
+
+---
+
+## D-015 — Layer 1 paralog scoring distinguishes unexecuted assays (`Unscored`) from negative findings (`Scored`)
+**2026-10-18 · Status: active · evidence-backed**
+
+In `dr_layer1::paralog`, the 7-dimension scorer (`sequence_similarity`, `structural_similarity`, `substrate_overlap`, `expression_overlap`, `knockout_phenotype_overlap`, `published_compensation`, `functional_redundancy`) averages only over scored dimensions so missing offline tools do not drag scores toward zero (`ARCHITECTURE.md` §3.1b). However, **a dimension is only `Unscored` when the underlying tool or dataset was not executed or has no record for the gene** (e.g., Foldseek binary not run, enAsCas12a CRISPR double-KO CSV not loaded, or no MGI mouse knockout model in Open Targets). When a source **was** queried and returned a negative result — such as 0 co-publications in PubTator 3 `/search/`, or two resolved HGNC records belonging to distinct gene families with no shared EC number — the dimension is `Scored` with a low value (`0.0` for 0 co-publications; `0.10` for distinct family / no shared EC).
+
+**Why:** verified on live Ensembl Compara data for `CDKL5` (`ENSG00000008086`), which returns 26 human paralogs spanning both the `CDKL` family (`CDKL1`–`CDKL4`, HGNC group `1800`) and the broader `CDK` superfamily (`CDK1`–`CDK20`). When "0 co-publications" and "no shared EC/family" were treated as `Unscored`, distant kinases like `CDK5` and `CDK17` had those dimensions removed from their weight denominator and outranked `CDKL2` purely on high brain GTEx TPM. Scoring queried negative findings as `Scored(0.0)` / `Scored(0.10)` while keeping unexecuted assays `Unscored` cleanly ranks `CDKL2` #1 (`0.615`, `Primary PMID:38326557`) and `CDKL1` #2 (`0.552`, `Primary PMID:40088891`) on `cases/cdkl5_n1.yaml`, and `ADSS2` #1 (`0.840`, `Primary PMID:41117143`) on `cases/adss1.yaml`.
+
+**Also verified on live APIs:**
+1. **GTEx v8 requires versioned GENCODE v26 IDs** (`ENSG00000138769.10`), whereas HGNC and Ensembl Compara return unversioned Ensembl IDs (`ENSG00000138769`). `dr_sources::gtex` resolves the versioned `gencodeId` via `/api/v2/reference/gene?geneId=<ENSG>` before querying `/api/v2/expression/medianGeneExpression?datasetId=gtex_v8`.
+2. **PubTator `/search/` can emit explicit JSON `null` for `title`, `journal`, `authors`, or `text_hl`** on ahead-of-print records (discovered on `@GENE_ADSSL1 AND @GENE_ADSS`). `SearchHit` uses `null_to_default` deserializers on those fields.
+
+**Reverses if:** Foldseek and CRISPR double-KO tables are bundled offline so all 7 dimensions are always present.
+
+---
+
+## D-016 — Layer 2 compound selection architecture and live SigCom LINCS / Open Targets v4 quirks
+**2026-10-18 · Status: active · evidence-backed**
+
+`crates/layer2` implements the four Layer 2 engines (`literature`, `signature`, `pathway`, `kg_prior`) with the following design and empirical rules forced by live API testing:
+
+1. **Engine S (`signature.rs`) enforces the L1000 3-tier gate (`D-009`) before any network call and orders candidate symbols with the L1000-matched symbol first (`D-008`).**
+   - Verified on live SigCom LINCS (`https://maayanlab.cloud/sigcom-lincs`): `metadata-api/entities` contains **two separate entity UUIDs for human `ADSS2` (`NCBIGene:159`)** — one under the post-2020 symbol `"ADSS2"` (`6786c76c-2436-5533-9bad-863520d49adb`, which returns **0 signatures** in `l1000_cp` `enrich/rank`) and one under the pre-2020 symbol `"ADSS"` (`b0254fc7-ee66-4767-b538-882bfc77007a`, which returns **351,525 up and 341,641 down L1000 signatures**). Stopping on the first entity UUID (`ADSS2`) silently returns zero L1000 signatures. `run_engine_s` therefore prioritizes `l1000_matched_symbol` (`"ADSS"`) first and continues across `target.query_symbols()` whenever `enrich/rank` returns an empty result list.
+   - Verified on live SigCom LINCS: `POST /metadata-api/signatures/find` times out (`504 Gateway Time-out`) or returns LoopBack 500 errors, whereas `GET /metadata-api/signatures/<uuid>` returns in `<0.2s` with `pert_name`, `pert_dose`, `pert_time`, `cell_line`, and `tissue`.
+   - When no tissue-matched direct measurement (such as the built-in Rarebase Function NGN2 human glutamatergic neuron screen where `Allopurinol` upregulates `CDKL2` 2.53-fold, `q=0.059`) covers a target, Engine S emits a structured `ProposedScreen` specifying the recommended disease-relevant cell model (`Human iPSC-derived NGN2 glutamatergic cortical neurons` or `Human iPSC-derived skeletal myotubes / primary myoblasts`).
+
+2. **Engine L (`literature.rs`) pairs two-step PubTator 3 retrieval with isoform resolution tracking.**
+   - Every directional `@CHEMICAL_* -> @GENE_*` edge from `/relations` is resolved via `/search/` into `CitedLiteraturePaper`s (`Provenance::Primary`). Inline `@GENE_<id>` tags in `text_hl` are checked against `target.accession()`: hits matched only via pre-rename symbol `"ADSS"` with a non-human or ambiguous gene tag are marked `isoform_resolved = false` unless backed by a verified primary-paper antibody/isoform audit (such as Cheng 2022 `PMID:36058289`, verified via ABclonal `A6516` -> `P30520` `ADSS2`, and Inoue 2025 `PMID:40638403`).
+
+3. **Engine P (`pathway.rs`) uses Open Targets v4 `drugAndClinicalCandidates` plus curated biochemical cycle partners.**
+   - Open Targets Platform v4 removed `Target.knownDrugs`; clinical compounds and mechanisms of action now live under `Target.drugAndClinicalCandidates { count rows { id maxClinicalStage drug { id name drugType maximumClinicalStage mechanismsOfAction { rows { actionType mechanismOfAction } } } } }`.
+   - Combining Open Targets protein interactors (`IMPDH1`, `IMPDH2`) with curated biochemical cycle partners (`AMPD1` -> `D-ribose`, `XDH` -> `Allopurinol`/`Febuxostat`/`Oxypurinol`) surfaces both clinical purine-cycle comparators (`D-ribose`, `Allopurinol`) and downstream pathway modulators.
+
+4. **Engine K (`kg_prior.rs`) is structurally barred from Slot 2 (`can_fill_compound_to_target_slot() -> false`) and applies two mandatory artifact filters (`D-001`, `D-005`).**
+   - Across the 7,957 drugs scored in `txgnn/`, Engine K flags cross-disease promiscuous hubs (the 4 drugs — `Nafarelin`, `Histrelin`, `Nilotinib`, `Tretinoin` — appearing in the top-100 of both `ADSS1` distal myopathy and `CDKL5` infantile encephalopathy) and identical-score embedding-collapse blocks (`>= 3` drugs sharing a score within `1e-5`, flagging 2,491 rows on `ADSS1` and 2,496 rows on `CDKL5`, including the nine `11beta-HSD1` compounds collapsed at `2.888651`).
+
+**Reverses if:** N/A — empirical API schemas and invariant-enforced engine boundaries.
+
+
+---
+
+## D-017 — Layer 3 adversarial verification, OpenFDA single-ingredient label rule, strict tissue withholding (OQ-1), and DrugMechDB paths
+**2026-10-18 · Status: active · evidence-backed**
+
+`crates/layer3` (`dr-layer3`) and `crates/sources/src/openfda.rs` implement the five adversarial verification rules in `ARCHITECTURE.md` §5 and assemble complete 4-slot `Candidate` records via `dr_core::CandidateBuilder`:
+
+1. **Rule 1 (`isoform.rs`) — Isoform identity resolution (`D-008`, `D-014`).**
+   - Unresolved symbol claims (such as `@CHEMICAL_2_4_thiazolidinedione -> @GENE_ADSS` in `PMID:21073882`, indexed only under pre-rename symbol `"ADSS"` with rat gene tag `NCBIGene:289276` and no isoform-specific antibody/accession proof) are typed `IsoformResolution::Unresolved` and blocked from filling Slot 2 (`CompoundToTarget`).
+   - Verified claims are typed `IsoformResolution::Resolved` with an explicit `IsoformMethod`: `DirectCellScreenAccession` (Rarebase Function NGN2 human glutamatergic neuron RNA-seq for `CDKL2 [NCBIGene:8999]`), `AntibodyImmunogenVerified` (Cheng 2022 `PMID:36058289` ABclonal `A6516` -> residues 1–280 of `NP_001117.2` -> `UniProt:P30520` `ADSS2`), `InlinePubTatorGeneAccession`, or `L1000ProbeGeneId`.
+
+2. **Rule 2 (`direction.rs` + `openfda.rs`) — Regulatory label & PubTator direction check.**
+   - Live OpenFDA `/drug/label.json` queries `search=openfda.generic_name:"<COMPOUND>"&limit=3` and selects the first record where `is_single_ingredient()` (`openfda.substance_name.len() <= 1`) is true (`parse_best_label`). **Why:** verified on live OpenFDA that `limit=1` on `METFORMIN` returns a combination product (`SITAGLIPTIN AND METFORMIN HYDROCHLORIDE`) first, whereas `limit=3` + `is_single_ingredient()` cleanly selects single-ingredient `METFORMIN HYDROCHLORIDE` (`SPL ID: 19e4bfb8-2ed1-4a6b-adf5-853ad2953362`).
+   - `OpenFdaLabel::find_warning_matches` scans `boxed_warning`, `contraindications`, `warnings_and_precautions`, `warnings`, and `adverse_reactions` while **deliberately excluding `indications_and_usage`** so an approved antiepileptic or myopathy therapy is not self-flagged for naming the disease it treats.
+   - Compounds missing from US FDA prescribing labels (e.g. `imeglimin`, `pinitol`, `BRD-K79410674`) return HTTP 404 from `api.fda.gov`; `fetch_drug_label` caches `{"results":[]}` on 404 so offline replays never hit the network.
+   - Combined with built-in + custom `OnSidesLibrary` (`OnSIDES` v3.1.0 Boxed Warning / Contraindication / Warning records) and live PubTator 3 `@CHEMICAL_* -[CAUSE]-> @DISEASE_*` edges, Rule 2 rejects `Clozapine` (TxGNN #1 on CDKL5, `direction_check_passed = false` on FDA Boxed Warning for dose-related seizures + `94` PubTator `CAUSE` seizure publications) and `Penicillamine` (TxGNN #3 on ADSS1, `direction_check_passed = false` on FDA Warnings for drug-induced myasthenia gravis / polymyositis + `46` PubTator `CAUSE` publications).
+
+3. **Rule 3 (`tissue.rs`) — Strict Slot 3 (`TissueContext`) withholding of cancer-cell-line-only and non-target-tissue hits (`OQ-1`).**
+   - A compound fills Slot 3 (`TissueContext`) only when its measurement context matches the case's `target_tissues` (`context_matches_target_tissues`, e.g. NGN2 cortical neurons for `Brain_Cortex` or skeletal muscle in vivo for `Muscle_Skeletal`) **and** it is deliverable to the target tissue (BBB permeability for CNS cases; systemic bioavailability for skeletal muscle).
+   - Cancer-cell-line-only SigCom LINCS L1000 hits (`PC3`, `MCF7`, `A549`, `JURKAT`, `THP1`, `NOMO1`, where `tissue_matched == false`) and non-target-tissue literature hits (`imeglimin` and `adenylosuccinate` measured in pancreatic islets `PMID:40638403` for skeletal-muscle `ADSS1` myopathy) are **withheld from 4-slot emission** (`MissingSlots([TissueContext])`) and surfaced in `Layer3Report::withheld_candidates` alongside `proposed_screens`.
+
+4. **Rules 4 & 5 (`counter_evidence.rs` + `lib.rs`) — Counter-evidence search, structural `SourceType` tagging, and `DrugMechPath` output.**
+   - Every candidate is audited before ranking for contradicting PubTator directional edges and curated mechanistic counter-evidence, including **Sekine et al. 2023 (*J Biol Chem*, `PMID:36642191`)** showing standalone `Oxypurinol` is measurably less effective than `Allopurinol` at inhibiting XDH because spontaneous re-oxidation of the `Mo(IV)` cofactor weakens oxypurinol binding without allopurinol's electron transfer (`contrasts_with: "ExpertCorrespondence (clinical letter recommending standalone oxypurinol)"`).
+   - Every evidence record is tagged with a structural `SourceType` (`PeerReviewed`, `Preprint`, `RegulatoryLabel`, `CuratedDatabase`, `ComputationalPrediction`, `ExpertCorrespondence`), and every emitted 4-slot candidate carries a 5-node, 4-edge `DrugMechPath` (`Drug -> TargetGene -> DiseaseGene -> BiologicalProcess -> DiseasePhenotype`).
+
+**Reverses if:** if Tahoe-100M / wet-lab validation (`OQ-1`) shows specific cancer cell lines predict neuronal/muscle direction with calibrated precision, `tissue.rs` can admit those lines at a tagged lower confidence tier rather than withholding Slot 3.
+
+
+---
+
+## D-018 — Benchmark harness: MATRIX supplies both positives and negatives; ORDON cannot
+**2026-10-22 · Status: active · evidence-backed**
+
+`crates/bench` (`dr-bench`) implements the §7 harness. Four empirical findings forced its shape, all verified against the real files on 2026-10-22.
+
+**1. ORDON is a disease×disease network, not drug×disease negatives.** `ARCHITECTURE.md` §7 and `D-004` name ORDON as the negative set. The counts in those documents are right — 793 diseases, 5,000 maximally-distant pairs from ORDO — but the shape is not. Downloaded from Zenodo record `20694608` (`ORDON_df.csv`, md5 `e3370694421bb5dd2c2dea218bc662c7`, 5,000 rows), the columns are:
+
+```
+d1_disease_id,d1_disease_label,d2_disease_id,d2_disease_label,unique_key
+```
+
+There is **no drug axis at all**, and the ids are `ORPHA_` codes. It is built for a disease-association proxy task and cannot label a drug×disease pair. There is deliberately no ORDON variant in `LabelBasis`.
+
+**2. Negatives come from MATRIX's own `is_known_negative`.** `everycure/matrix-scores` carries 38,408 `is_known_negative` rows alongside 25,046 `is_known_positive`, in the same identifier space as the positives — no crosswalk needed. This is strictly better than ORDON for our purpose and was already in the download `D-003` committed to.
+
+**3. `rank_drug`, never `rank_disease`.** The scores table carries both and the names invite the wrong choice. Measured on `MONDO:0100039` (1,748 scored drugs): `rank_drug` runs 1..1,748 and is the rank of each drug for that disease; `rank_disease` runs 1,363..18,925 and is the rank of that *disease* for the drug, across 24,371 diseases. Reading `rank_disease` as a repurposing rank yields four-figure numbers that make every baseline look buried and every result look differentiating. Also: `scores.source` is a CHEBI CURIE while `drug-list.id` is an Every Cure `EC:` id — the join key is `scores.source_ec_id`.
+
+**4. The labeled set does not cover the anchor cases.** Across `MONDO:0014877` (ADSS1 myopathy), `MONDO:0100039` (CDKL5 disorder) and `MONDO:0010396` (DEE 2) there is exactly **one** curated indication in `everycure/indications-list` — Ganaxolone × CDKL5 disorder, on-label — and **zero** `is_known_negative` rows. Specificity cannot be measured on the anchors at all. That is a property of the labeled set, not of the pipeline, and `bench/labeled_set.yaml` states it rather than padding around it.
+
+**Measured baseline ranks for the anchors** (MATRIX `rank_drug` of 1,748; TxGNN of 7,957):
+
+| disease | drug | MATRIX | TxGNN |
+|---|---|---|---|
+| CDKL5 disorder | Allopurinol | **56** | **7,077** |
+| CDKL5 disorder | Clozapine | 31 | 1 |
+| CDKL5 disorder | Ganaxolone (on-label) | 650 | 3,515 |
+| ADSS1 myopathy | Metformin | **857** | **7,408** |
+
+**MATRIX is a far stronger baseline than TxGNN on the CDKL5 anchor** — #56 of 1,748 is inside the top 3.2%, so allopurinol/CDKL5 is *not* a differentiating pair against MATRIX at any sensible cutoff, though it is against TxGNN. This is why `DifferentiatingPair` requires **every covering arm** to bury a pair rather than any one of them: picking the least favourable arm would manufacture the project's headline result. Note also that MATRIX ranks clozapine #31 for an epilepsy disorder — a drug Layer 3 rejects on an FDA Boxed Warning for dose-related seizures — and ranks its own curated on-label pair #650.
+
+**Design rules the crate encodes:**
+- **A pair that was never run is not a miss.** `PairOutcome::NotRun` is excluded from every scored denominator and reported as its own count, alongside a `coverage()` figure.
+- **An empty denominator is `None`, never `0.0`.** Every rate returns `Option<f64>` and renders as `n/a`. "Nothing measured" and "measured zero" must not look alike.
+- **The pilot effect size has no numeric accessor.** `labels::UntunableEffect` holds the n=9 cohort's −63.2% as prose with `reported()` / `design()` / `evaluable_n()` and no `value() -> f64`. A ranker cannot be tuned against a number it cannot obtain. Adding such an accessor would reverse the clinical-anchor rule in `CLAUDE.md`.
+- **The project's own hypotheses are not labels.** Metformin is absent from BM-001's labels on purpose; the supporting evidence (Cheng 2022, `PMID:36058289`) is a mechanistic measurement, not an indication, and labeling it would make the benchmark score the pipeline against its own premise. Asserted by a test.
+- **A declared-unscorable entry is allowed; a silently empty one is not.** `BenchmarkEntry::unscorable_reason` must be set for an entry with no labels, so ADSS1 still contributes abstention and emission behaviour without inventing labels.
+- **An uncovered baseline is absent, not last.** `MatrixArm::lookup` returns `None` for a pair the extract does not contain, and `BenchmarkReport::baseline_arms` lists which arms loaded.
+- **Pipeline failure is not a coverage gap.** `EntryStatus::Failed` is counted separately from `NotAttempted`.
+
+**Python boundary.** `bench/extract/matrix_extract.py` converts the 11 Parquet shards (~3.6 GB, 39,508,102 rows) into a tidy CSV of just the benchmark's pairs. This is one-off data prep under the `tahoe_check/` precedent, not pipeline code: Rust reads only the CSV. Recorded here because `CLAUDE.md` requires a decision record for any Python touching the main pipeline — if extraction becomes recurring rather than a refresh, the fix is the `parquet` crate in `dr-sources`, not more Python. Bulk downloads live in `data/benchmark/` and are gitignored.
+
+**First live run, 2026-10-22** (`dr bench run --live`, both anchors, `coverage 100.0%`, `0` failures): `Allopurinol` emitted **#1** on CDKL5; `Ganaxolone` **not surfaced**; recall@10 `50.0%`, MRR `0.500`; abstention `0.0%` of 2; `Metformin` emitted on ADSS1 as an unlabeled emission; **`0` differentiating pairs.**
+
+Two consequences worth stating next to the design:
+
+1. **The project's central claim is not yet demonstrated against the best baseline.** The differentiating-pair count is zero because MATRIX ranks allopurinol #56/1,748 for CDKL5 — inside the top-100 cutoff. Against TxGNN alone it would have counted. Demonstrating the claim needs labeled entries where MATRIX genuinely fails, which is a reason to prioritise `OQ-4` over further pipeline work.
+2. **Confirmatory recall on the anchors is 0/1, and that is structural.** Ganaxolone is a symptomatic GABA-A modulator with no paralog-compensation mechanism; Layer 1 picks a paralog target before Layer 2 looks for a compound, so the route cannot reach it. This is the division of labour `D-007` already describes. The harness measures a deliberately narrow route, and a 50% recall over two positives is not a system-level score.
+
+**Amended by `D-019` (2026-10-22).** The claim above that negatives come from MATRIX's 38,408 `is_known_negative` rows is correct that the rows exist and wrong about what they contain: every one of them is in `matrix-scores`' *unscored* residue, with no `rank_drug`, no `source_ec_id` and therefore no drug name and no MATRIX rank. They are usable as negatives only after resolving `scores.source` through `drug-list.translator_id`, and they can never carry a baseline rank. See `D-019`.
+
+**Reverses if:** a rare-disease drug×disease negative set with real identifiers and curated non-indications appears (the SIMPATHIC set at `github.com/fotais/simpathic-computational-drug-repurposing` is drug×disease and retrievable, but its 6,491 negatives are unlabeled-by-absence and keyed on UMLS CUIs, so it needs a crosswalk and a weaker negative basis). Growing the set past the two anchors needs a disease→causal-gene join plus a curated variant per disease; see the open item below.
+
+
+
+---
+
+## D-019 — OQ-4 resolved: ClinVar supplies the variant, so the benchmark scales without hand-curation and without dropping Layer 1a
+
+**Decided 2026-10-22.**
+
+`OQ-4` framed scaling the labeled set as a two-way choice: hand-curate ~20 variants, or score a disease-level arm that skips Layer 1a and measures less. **Neither was necessary.** Layer 1a needs a *molecular consequence*, and ClinVar publishes pathogenic variants with a review status and an HGVS name from which the consequence class is readable. Each entry therefore gets a real, cited, dated variant, with the variant gate intact.
+
+**The join, source by source** (`bench/extract/benchmark_entries.py`):
+
+| what | source | key |
+|---|---|---|
+| disease | `everycure/disease-list` | MONDO id, `Orphanet:` xref, speciality flags |
+| causal gene | Orphanet `en_product6` | Orphanet code → gene + HGNC / Ensembl / SwissProt |
+| variant | ClinVar `variant_summary.txt.gz` | gene symbol → pathogenic variant + HGVS + review status |
+| zygosity | Orphanet `en_product9_ages` | inheritance mode → zygosity, sex |
+| tissue | Orphanet `en_product4` | HPO terms → brain / skeletal muscle |
+| labels | `everycure/matrix-scores` | on-label, off-label, known-negative |
+
+**Two labeled sets, kept separate.** `bench/labeled_set.yaml` keeps the two hand-verified anchors; `bench/labeled_set_matrix.yaml` holds the 32 generated entries. They are not merged, because they carry different evidence and measure different things — merging would average a deep hand-verified mechanistic route into a broad shallow one and report a single misleading recall figure. A test asserts they stay disjoint.
+
+**Result:** 32 entries (§7 asks for 20–50), 16 runnable, 16 declined with a stated reason, 26 positives, 66 negatives across 34 diseases. **This is the first time specificity is measurable at all** — the anchors had zero curated negatives across all three anchor MONDO terms.
+
+### The correction that matters: `matrix-scores` holds two row populations
+
+`matrix-scores` has 39,508,102 rows, and they are not homogeneous:
+
+- **39,444,648 scored rows** — `rank_drug` and `source_ec_id` present, carrying `ec_indications_list_on_label` (1,132) and `_off_label` (493) across 651 diseases.
+- **63,454 label-only rows** — *neither* `rank_drug` nor `source_ec_id`, carrying **all** 25,046 `is_known_positive` and **all** 38,408 `is_known_negative` flags.
+
+Not one known-positive or known-negative row is scored. The two label families are mutually exclusive: when one is set the other is NULL. `D-018` proposed those 38,408 negatives as ORDON's replacement without noticing they have no drug name and no rank. They are still usable — `scores.source` is a CHEBI CURIE that resolves through `drug-list.translator_id` (27,175 of 38,408, 71%, across 1,435 diseases) — but **a negative can never carry a MATRIX baseline rank**, because MATRIX never scored it. That is a property of the label, and it means these negatives test *our* specificity and say nothing about MATRIX's.
+
+Counting labels without splitting these populations overstates the usable set by an order of magnitude: the first pass of this work reported 97 candidate diseases averaging ~20 labels each; the true figure is 32 candidates whose positives come from a different column family entirely. This is the third identifier trap in this dataset after `rank_drug` vs `rank_disease` and `source` vs `source_ec_id`, and like both of those it fails silently in the direction of looking better.
+
+### What the generator refuses to do
+
+An entry is declined, with its reason recorded in `CaseAvailability::Unavailable`, rather than guessed at:
+
+- **A variant not linked to this disease (4).** ClinVar pools a gene's pathogenic variants across every disorder it causes. `PhenotypeIDS` must name the entry's MONDO id or Orphanet code. **This caught a real error:** RYR1 malignant hyperthermia (`MONDO:0018493`) is a gain-of-function channelopathy whose ClinVar variants are all missense, but the gene's best-reviewed derivable variant is a frameshift annotated to *central core myopathy* — a different RYR1 disease. Without the gate the entry would have run the pipeline against a variant causing the wrong disorder. The gate is the submitters' own annotation, so it establishes that somebody deposited this variant *for this disease*; it does not establish that the variant is typical of it.
+- **Gain-of-function genes (3).** Orphanet annotates the mechanism directly. Paralog upregulation is contraindicated for a gain-of-function lesion, so a representative loss-of-function variant would misstate the mechanism. Checked before the tissue rule, because mechanism is the decisive fact.
+- **No derivable variant among the disease-linked ones (4).** Missense and in-frame indels are excluded: `MolecularConsequence` distinguishes hypomorphic missense, dominant-negative and gain-of-function, and that is not readable from an HGVS string. ClinVar review status below 2 stars is also excluded.
+- **No brain or skeletal-muscle tissue (5).** `dr_layer3::tissue::context_matches_target_tissues` returns **`true`** when `target_tissues` is empty, so a case with no tissue would make Slot 3 trivially satisfiable and inflate every emission count in the set. Tissue is required, never defaulted. A test asserts no runnable generated case has an empty `target_tissues`.
+
+**Generated cases are representative, not real patients:** a real, cited ClinVar pathogenic variant in the real Orphanet causal gene, assembled into the normalized form Layer 1a consumes. Every generated case file carries that statement in its header and a test asserts it is there.
+
+**Known limitation, stated rather than hidden.** Nonsense and frameshift variants are emitted as `nonsense_or_frameshift_with_nmd`. Whether a given PTC actually triggers NMD depends on its position relative to the final exon-exon junction, which `variant_summary.txt` does not carry. This affects `endogenous_adaptation_plausible` only — `paralog_upregulation_permitted` is driven by loss of function, which the Orphanet association type and the variant class together establish. Each affected entry records the assumption in `notes`.
+
+### Two defects the first live run exposed, both fixed
+
+- **The baseline denominator counted rows that were never ranked.** `matrix_extract.py` computed each disease's `drugs_scored` over *all* its `matrix-scores` rows, so the unscored residue described above was included in the denominator of a rank drawn only from the scored rows. DMD reported `#680/1748` where 1,742 drugs were actually scored. Ranks were never wrong; `BaselineRank::percentile` was, slightly, and in the flattering direction. This is the same two-populations error as the one `D-019` was written to correct, surviving in a second script — a sign that the split belongs in one shared place if a third consumer ever appears.
+- **The generator was not deterministic.** Positives were emitted in DuckDB's row order, which is not stable across runs, so regenerating produced a gratuitously different file (Viltolarsen and Givinostat swapping places in DMD) and made a real diff impossible to see. Positives are now ordered by baseline rank, then name; negatives already sorted by name. Two consecutive runs now produce byte-identical output, which is what makes `bench/labeled_set_matrix.yaml` reviewable as a committed artifact rather than a snapshot of one afternoon.
+
+**Python boundary.** `bench/extract/benchmark_entries.py` is one-off data prep under the same `tahoe_check/` precedent as `matrix_extract.py`: it reads 3.6 GB of Parquet, 70 MB of Orphanet XML and a 456 MB ClinVar dump, and writes YAML that Rust then owns. No Python enters the pipeline. Inputs live in `data/benchmark/` and are gitignored.
+
+**Reverses if:** a curated variant-level rare-disease benchmark with molecular consequences appears, in which case the ClinVar derivation step is replaced by a direct read. The two-set split reverses only if the anchors ever acquire enough curated labels to be scored the same way as the generated set — which would need curated indications for MONDO:0014877 and MONDO:0100039 that do not exist today.
+
+---
+
+## D-020 — An unevaluated direction check fails closed; Slot 4 is unfilled, not passed
+
+**Decided 2026-10-22.** Found while verifying `D-019`'s live run, not by a test.
+
+`dr layer3 direction Sevoflurane --disease "Malignant hyperthermia of anesthesia" --target RYR1` reported **`Direction check passed: true | Risk tier: Low`**. Sevoflurane is a canonical triggering agent for malignant hyperthermia. The supporting evidence gave the game away: *"contains no boxed warning, contraindication, or warning for `[]`"*.
+
+**Cause.** `derive_phenotype_hazard_keywords` recognises two phenotype families — seizure/encephalopathy and myopathy — matched on disease name, gene symbol, target tissue or specific HPO terms. They were written for the two anchors. A disease outside both yields an empty keyword list, and every scan in `evaluate_safety_direction` searches *for* those keywords: the OpenFDA label scan, the OnSIDES scan and the PubTator cause-relation scan all return empty, and empty was being read as "nothing found" rather than "nothing asked".
+
+**This is invariant 1 inverted.** The four-slot contract says an empty slot *blocks emission* and does not lower a score. Slot 4 was doing the opposite — an untested slot was satisfying itself. The failure direction is the one that matters: a contraindicated drug acquires a clean safety record.
+
+**Decided:** an empty hazard list sets `direction_check_passed = false` with an explicit `NOT EVALUATED` flag, and suppresses the two "nothing found" evidence records, because reassurance drawn from an empty query is a statement about the query and reads as clearance. The CLI additionally warns which disease families it can derive keywords for.
+
+**Blast radius, measured not assumed.** No current result changes. Every runnable generated case carries brain or skeletal-muscle tissue by construction, so keywords always derive; a test (`every_runnable_case_derives_at_least_one_hazard_keyword`) now asserts that for the whole set, so an entry that would silently stop measuring safety cannot enter it. The anchor live run is unchanged: allopurinol still emitted #1 for CDKL5, metformin still emitted for ADSS1. One unit test had to change — it passed `&[]` for the ADSS1 safety map as a shortcut, which was asserting the defect; it now derives the real keywords from the case and checks `myopathy` is among them.
+
+**What this does not fix.** Hazard-keyword coverage is still two families. For the 16 runnable generated entries that is adequate only because they are all brain or muscle diseases; the list does not cover cardiac, hepatic, renal, haematologic or ophthalmic hazards, and the ad-hoc `direction` subcommand now abstains rather than answering for anything outside them. Widening it is a Phase 2 item: the honest version derives hazards from the case's own HPO terms rather than a hand-written table, which also removes the hardcoded anchor names from a code path that is supposed to generalise.
+
+**Reverses if:** nothing foreseeable. Failing closed on an unevaluated safety check is not a tunable.
+
+---
+
+## Open, not yet decided
+
+- **Tissue relevance (OQ-1).** Resolved for Phase 1 in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
+- **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
+- **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.
+- **Scaling the labeled set past the two anchors (OQ-4).** **Resolved 2026-10-22 in `D-019`** — ClinVar supplies a real, cited variant per disease, so neither hand-curation nor dropping Layer 1a was needed. `bench/labeled_set_matrix.yaml` holds 32 entries (16 runnable), with specificity measurable for the first time. What remains open is narrower and is tracked as **OQ-5** below.
+- **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
+- **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

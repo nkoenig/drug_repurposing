@@ -1,0 +1,1026 @@
+//! Layer 3 — Adversarial Verification, Four-Slot Contract Assembly & DrugMechDB Paths (`ARCHITECTURE.md` §5 & §6).
+//!
+//! Takes the output of Layer 1 ([`Layer1Report`]) and Layer 2 ([`Layer2Report`])
+//! and applies the five adversarial rules from `ARCHITECTURE.md` §5:
+//! 1. **Isoform identity resolution ([`isoform`]):** Every compound->target claim
+//!    must pin the specific paralog isoform by stable accession or verified
+//!    antibody immunogen (`D-008`, `D-014`). Unresolved pre-rename alias hits
+//!    are blocked from Slot 2.
+//! 2. **Direction & phenotype safety check ([`direction`]):** Queries OpenFDA
+//!    SPL drug labels (`boxed_warning`, `contraindications`, `warnings`),
+//!    OnSIDES label extractions, and PubTator 3 `CAUSE` edges to verify that the
+//!    compound does not *cause* the disease phenotype (catching `Clozapine` for
+//!    epilepsy and `Penicillamine` for myopathy), and carries forward Layer 1c's
+//!    target upregulation ceiling.
+//! 3. **Tissue / context plausibility ([`tissue`]):** Enforces `OQ-1` —
+//!    cancer-cell-line-only L1000 hits (`tissue_matched == false`) and
+//!    non-target-tissue measurements are withheld on Slot 3 (`TissueContext`)
+//!    and routed to the `ProposedScreen` shortlist.
+//! 4. **Counter-evidence search ([`counter_evidence`]):** Surfaces opposing
+//!    PubTator directional edges and primary-literature mechanistic
+//!    counter-evidence (e.g. Sekine et al. 2023 `PMID:36642191` on standalone
+//!    `Oxypurinol` vs. `Allopurinol`).
+//! 5. **Source-type tagging ([`counter_evidence::SourceType`]):** Explicitly
+//!    tags every slot's provenance (`PeerReviewed`, `RegulatoryLabel`,
+//!    `CuratedDatabase`, `ComputationalPrediction`, `ExpertCorrespondence`).
+//!
+//! Only candidates that pass [`CandidateBuilder::build()`] with all four slots
+//! populated and `direction_check_passed == true` are emitted as
+//! [`VerifiedCandidate`]s with a **DrugMechDB** mechanism path. All other
+//! compounds are recorded as [`WithheldCandidate`]s with their exact
+//! [`BuildError`] and missing slots.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+pub mod counter_evidence;
+pub mod direction;
+pub mod isoform;
+pub mod tissue;
+
+use counter_evidence::{
+    CounterEvidenceReport, TaggedSource, evaluate_counter_evidence, tag_candidate_sources,
+};
+use direction::{
+    DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
+};
+use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, Slot};
+use dr_core::evidence::Direction;
+use dr_core::gene::GeneRef;
+use dr_layer1::{CaseInput, CeilingAssessment, Layer1Error, Layer1Report, Layer1Verdict};
+use dr_layer2::signature::ProposedScreen;
+use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
+use dr_sources::Fetcher;
+use isoform::{IsoformResolution, verify_literature_isoform, verify_signature_isoform};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tissue::evaluate_tissue_context;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Layer3Error {
+    #[error("Layer 1 error: {0}")]
+    Layer1(#[from] Layer1Error),
+    #[error("Layer 2 error: {0}")]
+    Layer2(#[from] Layer2Error),
+    #[error("Direction check error: {0}")]
+    Direction(#[from] DirectionError),
+}
+
+/// One node in a DrugMechDB-style mechanism graph (`ARCHITECTURE.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrugMechNode {
+    pub id: String,
+    pub name: String,
+    pub node_type: String,
+}
+
+/// One directed edge in a DrugMechDB-style mechanism graph (`ARCHITECTURE.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrugMechEdge {
+    pub source_id: String,
+    pub target_id: String,
+    pub predicate: String,
+    pub provenance_citation: String,
+}
+
+/// DrugMechDB mechanism path (`Compound -> TargetParalog -> DiseaseGeneDeficit -> TargetTissue -> Phenotype`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrugMechPath {
+    pub path_id: String,
+    pub summary_chain: String,
+    pub nodes: Vec<DrugMechNode>,
+    pub edges: Vec<DrugMechEdge>,
+}
+
+/// A four-slot-complete [`Candidate`] emitted by Layer 3 (`ARCHITECTURE.md` §6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedCandidate {
+    pub candidate: Candidate,
+    pub source_engine: String,
+    pub isoform_resolution: IsoformResolution,
+    pub mechanism_path: DrugMechPath,
+    pub counter_evidence: CounterEvidenceReport,
+    pub source_tags: Vec<TaggedSource>,
+    pub rests_on_inference: bool,
+}
+
+/// Audit record for a candidate that Layer 3 withheld or rejected (`ARCHITECTURE.md` §5 & §6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WithheldCandidate {
+    pub compound: String,
+    pub target: GeneRef,
+    pub source_engine: String,
+    pub build_error: String,
+    pub missing_slots: Vec<Slot>,
+    pub direction_check_passed: bool,
+    pub isoform_resolution: IsoformResolution,
+    pub rationale: String,
+    pub counter_evidence: CounterEvidenceReport,
+}
+
+/// Full Layer 3 verification report for a case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer3Report {
+    pub case: CaseInput,
+    pub disease_gene: GeneRef,
+    pub hazard_keywords: Vec<String>,
+    pub emitted_candidates: Vec<VerifiedCandidate>,
+    pub withheld_candidates: Vec<WithheldCandidate>,
+    pub proposed_screens: Vec<ProposedScreen>,
+}
+
+/// Construct a DrugMechDB-shaped mechanism path for an emitted four-slot [`Candidate`].
+pub fn build_drugmech_path(
+    case: &CaseInput,
+    disease_gene: &GeneRef,
+    candidate: &Candidate,
+) -> DrugMechPath {
+    let comp_name = candidate.compound();
+    let target = candidate.target();
+    let eff = candidate.compound_to_target();
+    let tissue_str = if case.target_tissues.is_empty() {
+        "TargetTissue".to_string()
+    } else {
+        case.target_tissues.join("/")
+    };
+
+    let nodes = vec![
+        DrugMechNode {
+            id: format!("DRUG:{comp_name}"),
+            name: comp_name.to_string(),
+            node_type: "ChemicalSubstance".into(),
+        },
+        DrugMechNode {
+            id: target.accession().to_string(),
+            name: target.symbol().to_string(),
+            node_type: "Protein".into(),
+        },
+        DrugMechNode {
+            id: disease_gene.accession().to_string(),
+            name: disease_gene.symbol().to_string(),
+            node_type: "GeneLossOfFunction".into(),
+        },
+        DrugMechNode {
+            id: format!("UBERON:{tissue_str}"),
+            name: tissue_str.clone(),
+            node_type: "GrossAnatomicalStructure".into(),
+        },
+        DrugMechNode {
+            id: case
+                .disease_id
+                .clone()
+                .unwrap_or_else(|| format!("DISEASE:{}", case.case_id)),
+            name: case.disease_name.clone(),
+            node_type: "DiseaseOrPhenotypicFeature".into(),
+        },
+    ];
+
+    let pred = match eff.direction() {
+        Direction::Up => "positively_regulates_expression",
+        Direction::Down => "negatively_regulates_expression",
+    };
+
+    let edges = vec![
+        DrugMechEdge {
+            source_id: format!("DRUG:{comp_name}"),
+            target_id: target.accession().to_string(),
+            predicate: format!(
+                "{pred} ({:.2}x, log2FC={:+.2})",
+                eff.fold_change(),
+                eff.log2_fold_change()
+            ),
+            provenance_citation: eff.provenance().citation(),
+        },
+        DrugMechEdge {
+            source_id: target.accession().to_string(),
+            target_id: disease_gene.accession().to_string(),
+            predicate: "compensates_paralog_loss_of_function".into(),
+            provenance_citation: candidate.target_justification().provenance.citation(),
+        },
+        DrugMechEdge {
+            source_id: target.accession().to_string(),
+            target_id: format!("UBERON:{tissue_str}"),
+            predicate: "expressed_and_engaged_in".into(),
+            provenance_citation: candidate.tissue_context().provenance.citation(),
+        },
+        DrugMechEdge {
+            source_id: format!("UBERON:{tissue_str}"),
+            target_id: case
+                .disease_id
+                .clone()
+                .unwrap_or_else(|| format!("DISEASE:{}", case.case_id)),
+            predicate: "ameliorates_phenotype_in".into(),
+            provenance_citation: candidate
+                .safety()
+                .supporting
+                .first()
+                .map(|e| e.provenance.citation())
+                .unwrap_or_else(|| "SafetyVerdict".into()),
+        },
+    ];
+
+    let summary_chain = format!(
+        "{} --[{} {:.2}x]--> {} [{}] --[compensates LoF]--> {} [{}] --[in {}]--> {}",
+        comp_name,
+        pred,
+        eff.fold_change(),
+        target.symbol(),
+        target.accession(),
+        disease_gene.symbol(),
+        disease_gene.accession(),
+        tissue_str,
+        case.disease_name
+    );
+
+    DrugMechPath {
+        path_id: format!(
+            "drugmech-{}-{}-{}",
+            case.case_id,
+            target.symbol(),
+            comp_name
+        )
+        .to_ascii_lowercase()
+        .replace(' ', "-"),
+        summary_chain,
+        nodes,
+        edges,
+    }
+}
+
+/// Pure, deterministic Layer 3 verification pass over [`Layer1Report`], [`Layer2Report`],
+/// and a pre-resolved map of `(compound_upper, target_symbol) -> SafetyVerdict`.
+pub fn verify_case(
+    l1: &Layer1Report,
+    l2: &Layer2Report,
+    safety_map: &BTreeMap<(String, String), SafetyVerdict>,
+) -> Layer3Report {
+    let hazard_keywords = derive_phenotype_hazard_keywords(&l1.case);
+    let mut emitted_candidates = Vec::new();
+    let mut withheld_candidates = Vec::new();
+    let mut proposed_screens = Vec::new();
+    let mut seen_emitted: BTreeSet<(String, String)> = BTreeSet::new();
+
+    for tr in &l2.target_reports {
+        if let Some(prop) = &tr.signature_report.proposed_screen {
+            proposed_screens.push(prop.clone());
+        }
+
+        // 1. Evaluate Engine S hits first (includes direct tissue-matched cell screens
+        // like Rarebase NGN2 neurons and cancer-line SigCom LINCS L1000 hits).
+        for sh in &tr.signature_report.hits {
+            let iso = verify_signature_isoform(sh, &tr.target);
+            let counter =
+                evaluate_counter_evidence(&sh.compound, tr.target.symbol(), tr.direction, &[]);
+            let safety = safety_map
+                .get(&(
+                    sh.compound.to_ascii_uppercase(),
+                    tr.target.symbol().to_string(),
+                ))
+                .cloned();
+            let tissue_eval = evaluate_tissue_context(
+                &sh.compound,
+                &tr.target,
+                &sh.effect,
+                Some(sh.source_kind),
+                sh.tissue_matched,
+                &l1.case.target_tissues,
+            );
+
+            let mut builder = CandidateBuilder::new(&sh.compound, tr.target.clone());
+            if let Some(s1) = &tr.slot1_justification {
+                builder = builder.target_justification(s1.clone());
+            }
+            if iso.is_resolved() && !counter.has_contradiction() {
+                builder = builder.compound_to_target(sh.effect.clone());
+            }
+            if let Some(s3) = tissue_eval.slot3_evidence.clone() {
+                builder = builder.tissue_context(s3);
+            }
+            if let Some(s4) = safety.clone() {
+                builder = builder.safety(s4);
+            }
+
+            let missing = builder.missing();
+            let dir_passed = safety
+                .as_ref()
+                .map(|s| s.direction_check_passed)
+                .unwrap_or(true);
+
+            match builder.build() {
+                Ok(cand) => {
+                    let key = (
+                        cand.compound().to_ascii_uppercase(),
+                        cand.target().symbol().to_string(),
+                    );
+                    if seen_emitted.insert(key) {
+                        let mech = build_drugmech_path(&l1.case, &l1.disease_gene, &cand);
+                        let tags = tag_candidate_sources(
+                            cand.target_justification(),
+                            cand.compound_to_target().provenance(),
+                            cand.tissue_context(),
+                            &cand.safety().supporting,
+                        );
+                        let rests = cand.rests_on_inference();
+                        emitted_candidates.push(VerifiedCandidate {
+                            candidate: cand,
+                            source_engine: format!("Engine S ({:?})", sh.source_kind),
+                            isoform_resolution: iso,
+                            mechanism_path: mech,
+                            counter_evidence: counter,
+                            source_tags: tags,
+                            rests_on_inference: rests,
+                        });
+                    }
+                }
+                Err(err) => {
+                    withheld_candidates.push(WithheldCandidate {
+                        compound: sh.compound.clone(),
+                        target: tr.target.clone(),
+                        source_engine: format!("Engine S ({:?})", sh.source_kind),
+                        build_error: err.to_string(),
+                        missing_slots: missing,
+                        direction_check_passed: dir_passed,
+                        isoform_resolution: iso,
+                        rationale: tissue_eval.rationale,
+                        counter_evidence: counter,
+                    });
+                }
+            }
+        }
+
+        // 2. Evaluate Engine L literature hits.
+        for lh in &tr.literature_hits {
+            let iso = verify_literature_isoform(lh);
+            let counter =
+                evaluate_counter_evidence(&lh.compound, tr.target.symbol(), tr.direction, &[]);
+            let safety = safety_map
+                .get(&(
+                    lh.compound.to_ascii_uppercase(),
+                    tr.target.symbol().to_string(),
+                ))
+                .cloned();
+
+            let mut builder = CandidateBuilder::new(&lh.compound, tr.target.clone());
+            if let Some(s1) = &tr.slot1_justification {
+                builder = builder.target_justification(s1.clone());
+            }
+
+            let mut rationale;
+            if !iso.is_resolved() {
+                rationale = format!(
+                    "Withheld on Slot 2 (CompoundToTarget): unresolved isoform identity ({})",
+                    iso.summary()
+                );
+            } else if let Some(eff) = &lh.measured_effect {
+                if !counter.has_contradiction() {
+                    builder = builder.compound_to_target(eff.clone());
+                }
+                let tissue_eval = evaluate_tissue_context(
+                    &lh.compound,
+                    &tr.target,
+                    eff,
+                    None,
+                    false,
+                    &l1.case.target_tissues,
+                );
+                rationale = tissue_eval.rationale;
+                if let Some(s3) = tissue_eval.slot3_evidence {
+                    builder = builder.tissue_context(s3);
+                }
+            } else {
+                rationale = format!(
+                    "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation {:?} on {} has {} paper(s) but no extracted quantitative fold-change / effect size.",
+                    lh.relation_type,
+                    lh.matched_gene_symbol,
+                    lh.papers.len()
+                );
+            }
+
+            if let Some(s4) = safety.clone() {
+                if !s4.direction_check_passed
+                    && let Some(first_flag) = s4.flags.first()
+                {
+                    rationale = first_flag.clone();
+                }
+                builder = builder.safety(s4);
+            }
+
+            let missing = builder.missing();
+            let dir_passed = safety
+                .as_ref()
+                .map(|s| s.direction_check_passed)
+                .unwrap_or(true);
+
+            match builder.build() {
+                Ok(cand) => {
+                    let key = (
+                        cand.compound().to_ascii_uppercase(),
+                        cand.target().symbol().to_string(),
+                    );
+                    if seen_emitted.insert(key) {
+                        let mech = build_drugmech_path(&l1.case, &l1.disease_gene, &cand);
+                        let tags = tag_candidate_sources(
+                            cand.target_justification(),
+                            cand.compound_to_target().provenance(),
+                            cand.tissue_context(),
+                            &cand.safety().supporting,
+                        );
+                        let rests = cand.rests_on_inference();
+                        emitted_candidates.push(VerifiedCandidate {
+                            candidate: cand,
+                            source_engine: "Engine L (PubTator 3 + Primary Literature)".into(),
+                            isoform_resolution: iso,
+                            mechanism_path: mech,
+                            counter_evidence: counter,
+                            source_tags: tags,
+                            rests_on_inference: rests,
+                        });
+                    }
+                }
+                Err(err) => {
+                    withheld_candidates.push(WithheldCandidate {
+                        compound: lh.compound.clone(),
+                        target: tr.target.clone(),
+                        source_engine: "Engine L (Literature)".into(),
+                        build_error: err.to_string(),
+                        missing_slots: missing,
+                        direction_check_passed: dir_passed,
+                        isoform_resolution: iso,
+                        rationale,
+                        counter_evidence: counter,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Audit key Engine P comparator compounds (e.g. Oxypurinol, D-ribose) that were not
+    // already emitted via a paralog Slot-2 MeasuredEffect, surfacing Sekine 2023 counter-evidence.
+    if let Some(pr) = &l2.pathway_report {
+        for d in &pr.drug_candidates {
+            let comp_upper = d.compound.to_ascii_uppercase();
+            if seen_emitted.iter().any(|(c, _)| c == &comp_upper) {
+                continue;
+            }
+            if comp_upper == "OXYPURINOL" || comp_upper == "D-RIBOSE" {
+                let counter = evaluate_counter_evidence(
+                    &d.compound,
+                    &d.pathway_node_symbol,
+                    Direction::Down,
+                    &[],
+                );
+                let safety = safety_map
+                    .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
+                    .cloned();
+                let mut builder = CandidateBuilder::new(&d.compound, l1.disease_gene.clone())
+                    .target_justification(d.to_evidence(l1.disease_gene.symbol()));
+                if let Some(s4) = safety.clone() {
+                    builder = builder.safety(s4);
+                }
+                let missing = builder.missing();
+                let dir_passed = safety
+                    .as_ref()
+                    .map(|s| s.direction_check_passed)
+                    .unwrap_or(true);
+                if let Err(err) = builder.build() {
+                    let why = if let Some(first_ce) = counter.items.first() {
+                        format!(
+                            "Pathway comparator on {} ({}): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: {}",
+                            d.pathway_node_symbol, d.mechanism_of_action, first_ce.summary
+                        )
+                    } else {
+                        format!(
+                            "Pathway comparator on {} ({}): bypasses {} via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+                            d.pathway_node_symbol,
+                            d.mechanism_of_action,
+                            l1.disease_gene.symbol()
+                        )
+                    };
+                    withheld_candidates.push(WithheldCandidate {
+                        compound: d.compound.clone(),
+                        target: l1.disease_gene.clone(),
+                        source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
+                        build_error: err.to_string(),
+                        missing_slots: missing,
+                        direction_check_passed: dir_passed,
+                        isoform_resolution: IsoformResolution::Resolved {
+                            accession: l1.disease_gene.accession().clone(),
+                            symbol: d.pathway_node_symbol.clone(),
+                            method: isoform::IsoformMethod::InlinePubTatorGeneAccession,
+                            note: format!("Open Targets pathway node {}", d.pathway_node_ensembl),
+                        },
+                        rationale: why,
+                        counter_evidence: counter,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Audit top Engine K (TxGNN) predictions (e.g. Clozapine #1 on CDKL5, Penicillamine #3 on ADSS1)
+    // through CandidateBuilder to prove that KG-only predictions are blocked by BOTH
+    // Slot 2 (`CompoundToTarget` unfilled) and Slot 4 (`DirectionCheckFailed` when they cause the phenotype).
+    if let Some(kg) = &l2.kg_prior_report {
+        for row in kg.top_indications.iter().take(3) {
+            let comp_upper = row.drug.to_ascii_uppercase();
+            let safety = safety_map
+                .get(&(comp_upper, l1.disease_gene.symbol().to_string()))
+                .cloned();
+            let mut builder = CandidateBuilder::new(&row.drug, l1.disease_gene.clone());
+            if let Some(s4) = safety.clone() {
+                builder = builder.safety(s4);
+            }
+            let missing = builder.missing();
+            let dir_passed = safety
+                .as_ref()
+                .map(|s| s.direction_check_passed)
+                .unwrap_or(true);
+            if let Err(err) = builder.build() {
+                let reason = if !dir_passed
+                    && let Some(s4) = &safety
+                    && let Some(flag) = s4.flags.first()
+                {
+                    format!(
+                        "TxGNN rank #{} ({:.1}%ile): KG scores are structurally barred from filling Slot 2 (Invariant 1 / Scientific Honesty), AND direction check FAILED: {}",
+                        row.rank, row.percentile, flag
+                    )
+                } else {
+                    format!(
+                        "TxGNN rank #{} ({:.1}%ile): KG scores are structurally barred from filling Slot 2 (CompoundToTarget).",
+                        row.rank, row.percentile
+                    )
+                };
+                withheld_candidates.push(WithheldCandidate {
+                    compound: row.drug.clone(),
+                    target: l1.disease_gene.clone(),
+                    source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
+                    build_error: err.to_string(),
+                    missing_slots: missing,
+                    direction_check_passed: dir_passed,
+                    isoform_resolution: IsoformResolution::Unresolved {
+                        symbol_queried: l1.disease_gene.symbol().to_string(),
+                        reason: "Knowledge-graph disease-node prediction carries no target gene or isoform".into(),
+                    },
+                    rationale: reason,
+                    counter_evidence: CounterEvidenceReport::default(),
+                });
+            }
+        }
+    }
+
+    Layer3Report {
+        case: l1.case.clone(),
+        disease_gene: l1.disease_gene.clone(),
+        hazard_keywords,
+        emitted_candidates,
+        withheld_candidates,
+        proposed_screens,
+    }
+}
+
+/// Run the full Layer 1 -> Layer 2 -> Layer 3 pipeline live for a [`CaseInput`].
+pub async fn run_live_case(
+    fetcher: &Fetcher,
+    repo_root: impl AsRef<Path>,
+    case: &CaseInput,
+    config: &Layer2Config,
+) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
+    let (l1, l2) = dr_layer2::run_live_case(fetcher, repo_root, case, config).await?;
+    let hazard_keywords = derive_phenotype_hazard_keywords(case);
+    let onsides = OnSidesLibrary::builtin();
+
+    // Map target symbol -> Layer 1c CeilingAssessment
+    let mut ceiling_by_target: BTreeMap<String, CeilingAssessment> = BTreeMap::new();
+    if let Layer1Verdict::Targets { candidates, .. } = &l1.verdict {
+        for c in candidates {
+            ceiling_by_target.insert(c.target.symbol().to_string(), c.ceiling.clone());
+        }
+    }
+
+    // Collect `(compound, target_symbol)` pairs that need live OpenFDA + PubTator direction checks.
+    let mut pairs_to_check: Vec<(String, String)> = Vec::new();
+    for tr in &l2.target_reports {
+        let t_sym = tr.target.symbol().to_string();
+        for sh in &tr.signature_report.hits {
+            pairs_to_check.push((sh.compound.clone(), t_sym.clone()));
+        }
+        for lh in &tr.literature_hits {
+            pairs_to_check.push((lh.compound.clone(), t_sym.clone()));
+        }
+    }
+    if let Some(pr) = &l2.pathway_report {
+        for d in &pr.drug_candidates {
+            let cu = d.compound.to_ascii_uppercase();
+            if cu == "OXYPURINOL" || cu == "D-RIBOSE" {
+                pairs_to_check.push((d.compound.clone(), d.pathway_node_symbol.clone()));
+            }
+        }
+    }
+    if let Some(kg) = &l2.kg_prior_report {
+        for row in kg.top_indications.iter().take(3) {
+            pairs_to_check.push((row.drug.clone(), l1.disease_gene.symbol().to_string()));
+        }
+    }
+
+    let mut safety_map: BTreeMap<(String, String), SafetyVerdict> = BTreeMap::new();
+    for (compound, target_sym) in pairs_to_check {
+        let key = (compound.to_ascii_uppercase(), target_sym.clone());
+        if safety_map.contains_key(&key) {
+            continue;
+        }
+        let ceiling = ceiling_by_target.get(&target_sym);
+        let verdict = run_direction_check(
+            fetcher,
+            &compound,
+            &target_sym,
+            ceiling,
+            &hazard_keywords,
+            &onsides,
+        )
+        .await?;
+        safety_map.insert(key, verdict);
+    }
+
+    let l3 = verify_case(&l1, &l2, &safety_map);
+    Ok((l1, l2, l3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use dr_core::evidence::{ClaimType, Confidence, Evidence, MeasuredEffect};
+    use dr_core::gene::known;
+    use dr_core::ids::{EvidenceId, Pmid};
+    use dr_core::provenance::{L1000Tier, Provenance};
+    use dr_layer1::{
+        MolecularConsequence, TargetCandidate, TargetRole, VariantAssessment, Zygosity,
+    };
+    use dr_layer2::TargetCompoundReport;
+    use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
+    use dr_layer2::literature::LiteratureCompoundHit;
+    use dr_layer2::pathway::{PathwayDrugCandidate, PathwayReport};
+    use dr_layer2::signature::{SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport};
+    use dr_sources::pubtator::RelationType;
+
+    #[test]
+    fn verify_case_emits_four_slot_allopurinol_with_drugmech_path_and_withholds_clozapine_oxypurinol_and_cancer_line_l1000()
+     {
+        let cdkl5 = known::cdkl5().unwrap();
+        let cdkl2 = known::cdkl2().unwrap();
+        let p_silvestre = Provenance::primary(Pmid::new(38326557).unwrap(), None);
+
+        let case = CaseInput {
+            case_id: "cdkl5_n1".into(),
+            disease_name: "CDKL5 deficiency disorder".into(),
+            disease_id: Some("MONDO:0010396".into()),
+            gene_symbol: "CDKL5".into(),
+            variant_hgvs: None,
+            consequence: MolecularConsequence::DeletionNoTranscript,
+            zygosity: Zygosity::Heterozygous,
+            sex: None,
+            target_tissues: vec!["Brain_Cortex".into()],
+            phenotypes_hpo: vec!["HP:0001250".into()],
+            current_medications_rxnorm: vec![],
+        };
+
+        let slot1_ev = Evidence {
+            id: EvidenceId::new("slot1-cdkl2").unwrap(),
+            claim: ClaimType::FunctionallyRedundantWith,
+            subject: "CDKL2".into(),
+            object: "CDKL5".into(),
+            provenance: p_silvestre.clone(),
+            confidence: Confidence::new(0.85).unwrap(),
+            statement: "CDKL2 compensates for CDKL5 loss in mouse brain (Silvestre 2024)".into(),
+        };
+
+        let l1 = Layer1Report {
+            case: case.clone(),
+            disease_gene: cdkl5.clone(),
+            variant_assessment: VariantAssessment::evaluate(&case, true),
+            verdict: Layer1Verdict::Targets {
+                candidates: vec![TargetCandidate {
+                    target: cdkl2.clone(),
+                    role: TargetRole::CompensatingParalog,
+                    direction: Direction::Up,
+                    composite_score: 0.615,
+                    scored_dimensions: 5,
+                    rationale: "top paralog".into(),
+                    slot1_evidence: slot1_ev.clone(),
+                    ceiling: CeilingAssessment {
+                        risk_tier: dr_core::RiskTier::Moderate,
+                        flags: vec![],
+                    },
+                    dimensions: None,
+                }],
+                dropped: vec![],
+            },
+        };
+
+        let allo_eff = MeasuredEffect::new(
+            "Allopurinol",
+            cdkl2.clone(),
+            2.53_f64.log2(),
+            "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+            p_silvestre.clone(),
+        )
+        .unwrap()
+        .with_padj(0.059);
+
+        let pinitol_eff = MeasuredEffect::new(
+            "pinitol",
+            cdkl2.clone(),
+            1.61,
+            "SigCom LINCS L1000 PC3",
+            p_silvestre.clone(),
+        )
+        .unwrap()
+        .with_l1000_tier(L1000Tier::Bing)
+        .unwrap();
+
+        let l2 = Layer2Report {
+            case_id: "cdkl5_n1".into(),
+            disease_name: "CDKL5 deficiency disorder".into(),
+            disease_gene: cdkl5.clone(),
+            target_reports: vec![TargetCompoundReport {
+                target: cdkl2.clone(),
+                direction: Direction::Up,
+                slot1_justification: Some(slot1_ev),
+                literature_hits: vec![LiteratureCompoundHit {
+                    compound: "Cytarabine".into(),
+                    chemical_entity_id: "@CHEMICAL_Cytarabine".into(),
+                    target: cdkl2.clone(),
+                    direction: Direction::Up,
+                    relation_type: RelationType::PositiveCorrelate,
+                    matched_gene_symbol: "CDKL2".into(),
+                    isoform_resolved: true,
+                    isoform_note: "inline NCBIGene:8999".into(),
+                    papers: vec![],
+                    measured_effect: None,
+                }],
+                signature_report: TargetSignatureReport {
+                    target: cdkl2.clone(),
+                    direction: Direction::Up,
+                    l1000_tier: L1000Tier::Bing,
+                    l1000_matched_symbol: Some("CDKL2".into()),
+                    l1000_queried: true,
+                    hits: vec![
+                        SignatureCompoundHit {
+                            compound: "Allopurinol".into(),
+                            source_kind: SignatureSourceKind::DirectCellScreen,
+                            cell_line_or_model: "NGN2 neurons".into(),
+                            dose: Some("10 uM".into()),
+                            timepoint: Some("24 h".into()),
+                            tissue_matched: true,
+                            effect: allo_eff.clone(),
+                        },
+                        SignatureCompoundHit {
+                            compound: "pinitol".into(),
+                            source_kind: SignatureSourceKind::SigComLincsL1000,
+                            cell_line_or_model: "PC3".into(),
+                            dose: Some("0.125 uM".into()),
+                            timepoint: Some("24 h".into()),
+                            tissue_matched: false,
+                            effect: pinitol_eff.clone(),
+                        },
+                    ],
+                    proposed_screen: None,
+                },
+                slot2_effects: vec![allo_eff, pinitol_eff],
+            }],
+            pathway_report: Some(PathwayReport {
+                seed_symbol: "CDKL5".into(),
+                seed_ensembl_id: "ENSG00000008086".into(),
+                pathways: vec![],
+                inspected_nodes: vec![],
+                drug_candidates: vec![PathwayDrugCandidate {
+                    compound: "OXYPURINOL".into(),
+                    chembl_id: "CHEMBL859".into(),
+                    max_clinical_stage: "PHASE_2_3".into(),
+                    action_type: "INHIBITOR".into(),
+                    mechanism_of_action: "Xanthine dehydrogenase inhibitor".into(),
+                    pathway_node_symbol: "XDH".into(),
+                    pathway_node_ensembl: "ENSG00000158125".into(),
+                    node_relationship: "purine salvage partner".into(),
+                    provenance: p_silvestre,
+                }],
+            }),
+            kg_prior_report: Some(KgPriorReport {
+                total_drugs_scored: 7957,
+                promiscuous_hubs_flagged: 4,
+                collapsed_embeddings_flagged: 2496,
+                top_indications: vec![KgPriorRow {
+                    rank: 1,
+                    drug_id: "DB00363".into(),
+                    drug: "Clozapine".into(),
+                    score: 3.548,
+                    percentile: 100.0,
+                    promiscuous_hub: false,
+                    collapsed_embedding: false,
+                    adjusted_score: 3.548,
+                }],
+                top_contraindications: vec![],
+                audited_compounds: vec![],
+            }),
+        };
+
+        let onsides = OnSidesLibrary::builtin();
+        let when = Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap();
+        let kws = derive_phenotype_hazard_keywords(&case);
+
+        let mut safety_map = BTreeMap::new();
+        for (comp, sym) in [
+            ("ALLOPURINOL", "CDKL2"),
+            ("PINITOL", "CDKL2"),
+            ("CYTARABINE", "CDKL2"),
+            ("OXYPURINOL", "XDH"),
+            ("CLOZAPINE", "CDKL5"),
+        ] {
+            safety_map.insert(
+                (comp.into(), sym.into()),
+                direction::evaluate_safety_direction(
+                    comp,
+                    sym,
+                    None,
+                    &kws,
+                    None,
+                    &[],
+                    &onsides,
+                    when,
+                ),
+            );
+        }
+
+        let l3 = verify_case(&l1, &l2, &safety_map);
+
+        // Exactly 1 candidate passes all 4 slots: Allopurinol -> CDKL2
+        assert_eq!(l3.emitted_candidates.len(), 1);
+        let vc = &l3.emitted_candidates[0];
+        assert_eq!(vc.candidate.compound(), "Allopurinol");
+        assert_eq!(vc.candidate.target().symbol(), "CDKL2");
+        assert_eq!(vc.mechanism_path.nodes.len(), 5);
+        assert_eq!(vc.mechanism_path.edges.len(), 4);
+        assert!(vc.mechanism_path.summary_chain.contains("Allopurinol"));
+
+        // Withheld candidates include:
+        // - pinitol (missing Slot 3 TissueContext due to PC3 cancer line)
+        // - Cytarabine (missing Slot 2 & Slot 3)
+        // - OXYPURINOL (missing Slot 2 + Sekine 2023 counter-evidence)
+        // - Clozapine (missing Slot 2 + DirectionCheckFailed on seizure boxed warning)
+        assert_eq!(l3.withheld_candidates.len(), 4);
+        let cloz = l3
+            .withheld_candidates
+            .iter()
+            .find(|w| w.compound == "Clozapine")
+            .unwrap();
+        assert!(!cloz.direction_check_passed);
+        assert!(cloz.missing_slots.contains(&Slot::CompoundToTarget));
+
+        let oxy = l3
+            .withheld_candidates
+            .iter()
+            .find(|w| w.compound == "OXYPURINOL")
+            .unwrap();
+        assert!(oxy.counter_evidence.has_mechanistic_weakness());
+
+        // Also test Engine L emission (Metformin -> ADSS2) and unresolved isoform withholding
+        let adss1 = known::adss1().unwrap();
+        let adss2 = known::adss2().unwrap();
+        let p_cheng = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+        let met_eff = MeasuredEffect::new(
+            "Metformin",
+            adss2.clone(),
+            0.85,
+            "Rat skeletal muscle in vivo (qPCR + Western blot)",
+            p_cheng.clone(),
+        )
+        .unwrap();
+
+        let adss_case = CaseInput {
+            case_id: "adss1".into(),
+            disease_name: "ADSS1 myopathy".into(),
+            disease_id: None,
+            gene_symbol: "ADSS1".into(),
+            target_tissues: vec!["Muscle_Skeletal".into()],
+            ..case
+        };
+        let s1_adss = Evidence {
+            id: EvidenceId::new("slot1-adss2").unwrap(),
+            claim: ClaimType::ParalogOf,
+            subject: "ADSS2".into(),
+            object: "ADSS1".into(),
+            provenance: p_cheng.clone(),
+            confidence: Confidence::new(0.84).unwrap(),
+            statement: "ADSS2 paralog".into(),
+        };
+        let l1_adss = Layer1Report {
+            case: adss_case.clone(),
+            disease_gene: adss1.clone(),
+            variant_assessment: VariantAssessment::evaluate(&adss_case, false),
+            verdict: Layer1Verdict::Targets {
+                candidates: vec![TargetCandidate {
+                    target: adss2.clone(),
+                    role: TargetRole::CompensatingParalog,
+                    direction: Direction::Up,
+                    composite_score: 0.84,
+                    scored_dimensions: 4,
+                    rationale: "paralog".into(),
+                    slot1_evidence: s1_adss.clone(),
+                    ceiling: CeilingAssessment {
+                        risk_tier: dr_core::RiskTier::Low,
+                        flags: vec![],
+                    },
+                    dimensions: None,
+                }],
+                dropped: vec![],
+            },
+        };
+        let l2_adss = Layer2Report {
+            case_id: "adss1".into(),
+            disease_name: "ADSS1 myopathy".into(),
+            disease_gene: adss1.clone(),
+            target_reports: vec![TargetCompoundReport {
+                target: adss2.clone(),
+                direction: Direction::Up,
+                slot1_justification: Some(s1_adss),
+                literature_hits: vec![
+                    LiteratureCompoundHit {
+                        compound: "Metformin".into(),
+                        chemical_entity_id: "@CHEMICAL_Metformin".into(),
+                        target: adss2.clone(),
+                        direction: Direction::Up,
+                        relation_type: RelationType::PositiveCorrelate,
+                        matched_gene_symbol: "ADSS".into(),
+                        isoform_resolved: true,
+                        isoform_note: "ABclonal A6516 -> P30520".into(),
+                        papers: vec![],
+                        measured_effect: Some(met_eff.clone()),
+                    },
+                    LiteratureCompoundHit {
+                        compound: "2 4 thiazolidinedione".into(),
+                        chemical_entity_id: "@CHEMICAL_TZD".into(),
+                        target: adss2.clone(),
+                        direction: Direction::Up,
+                        relation_type: RelationType::PositiveCorrelate,
+                        matched_gene_symbol: "ADSS".into(),
+                        isoform_resolved: false,
+                        isoform_note: "unresolved alias".into(),
+                        papers: vec![],
+                        measured_effect: None,
+                    },
+                ],
+                signature_report: TargetSignatureReport {
+                    target: adss2.clone(),
+                    direction: Direction::Up,
+                    l1000_tier: L1000Tier::Bing,
+                    l1000_matched_symbol: Some("ADSS".into()),
+                    l1000_queried: false,
+                    hits: vec![],
+                    proposed_screen: Some(ProposedScreen {
+                        target: adss2.clone(),
+                        direction: Direction::Up,
+                        recommended_cell_model: "Myotubes".into(),
+                        recommended_readout: "qPCR".into(),
+                        rationale: "confirm".into(),
+                        shortlist_compounds: vec![],
+                    }),
+                },
+                slot2_effects: vec![met_eff],
+            }],
+            pathway_report: None,
+            kg_prior_report: None,
+        };
+        let mut sm_adss = BTreeMap::new();
+        // The real hazard list, not `&[]`. An empty one now blocks Slot 4 — a
+        // direction check with nothing to search for has tested nothing, so it
+        // cannot clear a compound. Passing `&[]` here would be asserting the
+        // bug this crate's `an_underivable_hazard_list_blocks_the_slot_instead_of_clearing_it`
+        // was written to catch.
+        let adss_kws = direction::derive_phenotype_hazard_keywords(&l1_adss.case);
+        assert!(adss_kws.iter().any(|k| k == "myopathy"));
+        for comp in ["METFORMIN", "2 4 THIAZOLIDINEDIONE"] {
+            sm_adss.insert(
+                (comp.into(), "ADSS2".into()),
+                direction::evaluate_safety_direction(
+                    comp,
+                    "ADSS2",
+                    None,
+                    &adss_kws,
+                    None,
+                    &[],
+                    &onsides,
+                    when,
+                ),
+            );
+        }
+        let l3_adss = verify_case(&l1_adss, &l2_adss, &sm_adss);
+        assert_eq!(l3_adss.emitted_candidates.len(), 1);
+        assert_eq!(
+            l3_adss.emitted_candidates[0].candidate.compound(),
+            "Metformin"
+        );
+        assert_eq!(l3_adss.withheld_candidates.len(), 1);
+        assert_eq!(l3_adss.proposed_screens.len(), 1);
+    }
+}

@@ -1,0 +1,43 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 98896: Disease-causing germline mutation(s) in
+#           HGNC:2928 Ensembl:ENSG00000198947 UniProt:P11532
+# variant   ClinVar VariationID 162497 (RCV000149882|RCV000201160|RCV000521440|RCV000984163|RCV002483296|RCV003155089|RCV004797784|RCV006638882|RCV006725754|RCV006649921)
+#           Pathogenic/Likely pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as canonical splice site
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_dmd_0010679
+disease_name: "Duchenne muscular dystrophy"
+disease_id: MONDO:0010679
+gene_symbol: DMD
+variant_hgvs: "NM_004006.3(DMD):c.1812+1G>A"
+consequence: canonical_splice_loss
+zygosity: hemizygous
+sex: male
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+  - Muscle_Skeletal
+phenotypes_hpo:
+  - HP:0000750 # Delayed speech and language development
+  - HP:0001263 # Global developmental delay
+  - HP:0001270 # Motor delay
+  - HP:0001328 # Specific learning disability
+  - HP:0001371 # Flexion contracture
+  - HP:0001638 # Cardiomyopathy
+  - HP:0002093 # Respiratory insufficiency
+  - HP:0002515 # Waddling gait
+  - HP:0002650 # Scoliosis
+  - HP:0003202 # Skeletal muscle atrophy
+  - HP:0003236 # Elevated circulating creatine kinase concentration
+  - HP:0003323 # Progressive muscle weakness
+current_medications_rxnorm: []

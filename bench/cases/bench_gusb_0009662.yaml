@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 584: Disease-causing germline mutation(s) in
+#           HGNC:4696 Ensembl:ENSG00000169919 UniProt:P08236
+# variant   ClinVar VariationID 908 (RCV000000956|RCV000170582|RCV001528837|RCV006776543)
+#           Pathogenic/Likely pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_gusb_0009662
+disease_name: "Mucopolysaccharidosis type 7"
+disease_id: MONDO:0009662
+gene_symbol: GUSB
+variant_hgvs: "NM_000181.4(GUSB):c.1069C>T (p.Arg357Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0000023 # Inguinal hernia
+  - HP:0000280 # Coarse facial features
+  - HP:0000470 # Short neck
+  - HP:0001004 # Lymphedema
+  - HP:0001249 # Intellectual disability
+  - HP:0001252 # Hypotonia
+  - HP:0001387 # Joint stiffness
+  - HP:0001537 # Umbilical hernia
+  - HP:0001541 # Ascites
+  - HP:0001744 # Splenomegaly
+  - HP:0001789 # Hydrops fetalis
+  - HP:0001840 # Metatarsus adductus
+current_medications_rxnorm: []

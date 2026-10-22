@@ -1,0 +1,18 @@
+[package]
+name = "dr-layer3"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-sources = { path = "../sources" }
+dr-layer1 = { path = "../layer1" }
+dr-layer2 = { path = "../layer2" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yml.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

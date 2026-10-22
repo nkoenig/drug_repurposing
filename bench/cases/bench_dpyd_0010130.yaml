@@ -1,0 +1,41 @@
+# GENERATED benchmark case -- do not hand-edit.
+#
+# Produced by bench/extract/benchmark_entries.py on 2026-10-22.
+#
+# This is a REPRESENTATIVE case, not a real patient: a real ClinVar pathogenic
+# variant in the real Orphanet causal gene for this disease, assembled into the
+# normalized form Layer 1a consumes. It exists so the benchmark can measure the
+# full pipeline including the variant gate, rather than a disease-level
+# retrieval arm that skips it (OQ-4).
+#
+# gene      Orphanet 1675: Disease-causing germline mutation(s) in
+#           HGNC:3012 Ensembl:ENSG00000188641 UniProt:Q12882
+# variant   ClinVar VariationID 370760 (RCV000409049|RCV001821134)
+#           Pathogenic/Likely pathogenic, 2-star: criteria provided, multiple submitters, no conflicts
+#           classified as nonsense (PTC)
+# tissue    derived from this disorder's Orphanet HPO annotations
+case_id: bench_dpyd_0010130
+disease_name: "Dihydropyrimidine dehydrogenase deficiency"
+disease_id: MONDO:0010130
+gene_symbol: DPYD
+variant_hgvs: "NM_000110.4(DPYD):c.2275C>T (p.Arg759Ter)"
+consequence: nonsense_or_frameshift_with_nmd
+zygosity: homozygous
+target_tissues:
+  - Brain_Cortex
+  - Brain_Frontal_Cortex_BA9
+  - Brain_Hippocampus
+phenotypes_hpo:
+  - HP:0003654 # Reduced dihydropyrimidine dehydrogenase activity
+  - HP:0012127 # Uraciluria
+  - HP:0001250 # Seizure
+  - HP:0001263 # Global developmental delay
+  - HP:0001328 # Specific learning disability
+  - HP:0002353 # EEG abnormality
+  - HP:0008947 # Floppy infant
+  - HP:0010841 # Multifocal epileptiform discharges
+  - HP:0000194 # Open mouth
+  - HP:0000218 # High palate
+  - HP:0000252 # Microcephaly
+  - HP:0000256 # Macrocephaly
+current_medications_rxnorm: []

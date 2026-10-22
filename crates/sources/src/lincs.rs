@@ -1,0 +1,378 @@
+//! L1000 3-tier landmark index (`GSE92742_Broad_LINCS_gene_info.txt.gz`) and
+//! SigCom LINCS (`https://maayanlab.cloud/sigcom-lincs`) client for Engine S.
+//!
+//! # The mandatory landmark check (`D-009`, `ARCHITECTURE.md` §4)
+//!
+//! L1000 directly measures 978 landmark genes (`pr_is_lm=1`), infers a wider
+//! "best inferred" set (`pr_is_bing=1`), and weakly imputes the rest (`0/0`).
+//! Before trusting any L1000 z-score for a target gene, Engine S must resolve
+//! its [`L1000Tier`] via [`L1000Index`]. Lookup checks `Accession::NcbiGene`
+//! first (so `ADSS2 [NCBIGene:159]` resolves cleanly even though the 2017 GEO
+//! file uses its pre-2020 symbol `ADSS`, `D-008`), falling back to
+//! `GeneRef::query_symbols()`.
+
+use dr_core::gene::GeneRef;
+use dr_core::ids::Accession;
+use dr_core::provenance::L1000Tier;
+use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+
+pub const DEFAULT_GENE_INFO_GZ_PATH: &str = "tahoe_check/GSE92742_Broad_LINCS_gene_info.txt.gz";
+pub const SIGCOM_METADATA_BASE: &str = "https://maayanlab.cloud/sigcom-lincs/metadata-api";
+pub const SIGCOM_DATA_BASE: &str = "https://maayanlab.cloud/sigcom-lincs/data-api/api/v1";
+
+#[derive(Debug, thiserror::Error)]
+pub enum LincsError {
+    #[error("reading L1000 gene_info file at {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("malformed L1000 gene_info row on line {line}: {reason}")]
+    MalformedTsv { line: usize, reason: String },
+    #[error("malformed JSON from SigCom LINCS: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// One row from `GSE92742_Broad_LINCS_gene_info.txt.gz`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L1000GeneRecord {
+    pub pr_gene_id: u32,
+    pub pr_gene_symbol: String,
+    pub pr_gene_title: String,
+    pub pr_is_lm: bool,
+    pub pr_is_bing: bool,
+}
+
+impl L1000GeneRecord {
+    pub fn tier(&self) -> L1000Tier {
+        L1000Tier::from_flags(self.pr_is_lm, self.pr_is_bing)
+    }
+}
+
+/// In-memory lookup table over `GSE92742_Broad_LINCS_gene_info.txt.gz`,
+/// keyed by both NCBI Entrez Gene ID (`pr_gene_id`) and uppercase symbol.
+#[derive(Debug, Clone, Default)]
+pub struct L1000Index {
+    by_ncbi_id: HashMap<u32, L1000GeneRecord>,
+    by_symbol: HashMap<String, u32>,
+}
+
+impl L1000Index {
+    /// Load and decompress `GSE92742_Broad_LINCS_gene_info.txt.gz` from disk.
+    pub fn from_gzip_path(path: impl AsRef<Path>) -> Result<Self, LincsError> {
+        let p = path.as_ref();
+        let file = std::fs::File::open(p).map_err(|source| LincsError::Io {
+            path: p.display().to_string(),
+            source,
+        })?;
+        let mut decoder = GzDecoder::new(file);
+        let mut tsv = String::new();
+        decoder
+            .read_to_string(&mut tsv)
+            .map_err(|source| LincsError::Io {
+                path: p.display().to_string(),
+                source,
+            })?;
+        Self::from_tsv_str(&tsv)
+    }
+
+    /// Parse the tab-separated `gene_info` table (`pr_gene_id`, `pr_gene_symbol`,
+    /// `pr_gene_title`, `pr_is_lm`, `pr_is_bing`).
+    pub fn from_tsv_str(tsv: &str) -> Result<Self, LincsError> {
+        let mut by_ncbi_id = HashMap::new();
+        let mut by_symbol = HashMap::new();
+
+        for (idx, raw_line) in tsv.lines().enumerate() {
+            let line_no = idx + 1;
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() || (line_no == 1 && line.starts_with("pr_gene_id")) {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 5 {
+                return Err(LincsError::MalformedTsv {
+                    line: line_no,
+                    reason: format!("expected 5 tab-separated columns, found {}", cols.len()),
+                });
+            }
+            let pr_gene_id: u32 = cols[0].parse().map_err(|_| LincsError::MalformedTsv {
+                line: line_no,
+                reason: format!("invalid pr_gene_id {:?}", cols[0]),
+            })?;
+            let pr_gene_symbol = cols[1].trim().to_string();
+            let pr_gene_title = cols[2].trim().to_string();
+            let pr_is_lm = cols[3].trim() == "1";
+            let pr_is_bing = cols[4].trim() == "1";
+
+            let rec = L1000GeneRecord {
+                pr_gene_id,
+                pr_gene_symbol: pr_gene_symbol.clone(),
+                pr_gene_title,
+                pr_is_lm,
+                pr_is_bing,
+            };
+            by_symbol.insert(pr_gene_symbol.to_ascii_uppercase(), pr_gene_id);
+            by_ncbi_id.insert(pr_gene_id, rec);
+        }
+
+        Ok(Self {
+            by_ncbi_id,
+            by_symbol,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_ncbi_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_ncbi_id.is_empty()
+    }
+
+    /// Resolve a [`GeneRef`] to its L1000 record and [`L1000Tier`].
+    ///
+    /// Checks `Accession::NcbiGene` first (immune to symbol renames like
+    /// `ADSS` -> `ADSS2`), then iterates through `gene.query_symbols()`.
+    /// If the gene is absent from the L1000 12,328-gene space (e.g. `ADSS1` /
+    /// `ADSSL1`), returns `(L1000Tier::WeaklyImputed, None)`.
+    pub fn lookup(&self, gene: &GeneRef) -> (L1000Tier, Option<&L1000GeneRecord>) {
+        if let Accession::NcbiGene(id) = gene.accession()
+            && let Some(rec) = self.by_ncbi_id.get(id)
+        {
+            return (rec.tier(), Some(rec));
+        }
+        for sym in gene.query_symbols() {
+            if let Some(id) = self.by_symbol.get(&sym.to_ascii_uppercase())
+                && let Some(rec) = self.by_ncbi_id.get(id)
+            {
+                return (rec.tier(), Some(rec));
+            }
+        }
+        (L1000Tier::WeaklyImputed, None)
+    }
+}
+
+/// One gene entity returned by SigCom LINCS `/metadata-api/entities`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComEntity {
+    pub id: String,
+    pub meta: SigComEntityMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComEntityMeta {
+    pub symbol: String,
+    #[serde(default)]
+    pub geneid: Option<String>,
+    #[serde(default)]
+    pub ensemblid: Option<String>,
+    #[serde(default)]
+    pub synonyms: Vec<String>,
+}
+
+/// Response from `POST /data-api/api/v1/enrich/rank`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComRankResponse {
+    #[serde(default)]
+    pub results: Vec<SigComRankHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComRankHit {
+    pub uuid: String,
+    pub zscore: f64,
+    #[serde(rename = "p-value")]
+    pub p_value: Option<f64>,
+    pub fdr: Option<f64>,
+    pub direction: i32,
+    #[serde(rename = "type")]
+    pub hit_type: String,
+}
+
+/// Signature metadata from `GET /metadata-api/signatures/<uuid>`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComSignature {
+    pub id: String,
+    pub meta: SigComSignatureMeta,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SigComSignatureMeta {
+    #[serde(default)]
+    pub pert_name: Option<String>,
+    #[serde(default)]
+    pub pert_type: Option<String>,
+    #[serde(default)]
+    pub pert_dose: Option<String>,
+    #[serde(default)]
+    pub pert_time: Option<String>,
+    #[serde(default)]
+    pub cell_line: Option<String>,
+    #[serde(default)]
+    pub tissue: Option<String>,
+    #[serde(default)]
+    pub cmap_id: Option<String>,
+    #[serde(default)]
+    pub pubchem_id: Option<serde_json::Value>,
+}
+
+pub mod urls {
+    use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE};
+
+    /// `GET /metadata-api/entities?filter={"where":{"meta.symbol":"<SYMBOL>"}}`
+    pub fn entity_by_symbol(symbol: &str) -> String {
+        let filter = serde_json::json!({
+            "where": { "meta.symbol": symbol.trim().to_ascii_uppercase() }
+        })
+        .to_string();
+        format!(
+            "{SIGCOM_METADATA_BASE}/entities?filter={}",
+            urlencoding::encode(&filter)
+        )
+    }
+
+    /// `POST /data-api/api/v1/enrich/rank`
+    pub fn enrich_rank() -> String {
+        format!("{SIGCOM_DATA_BASE}/enrich/rank")
+    }
+
+    /// JSON body for single-gene rank enrichment against `l1000_cp` (chemical perturbations).
+    pub fn enrich_rank_body(entity_uuid: &str, limit: usize, database: &str) -> String {
+        serde_json::json!({
+            "entities": [entity_uuid],
+            "limit": limit,
+            "database": database,
+        })
+        .to_string()
+    }
+
+    /// Deterministic cache key for a single-gene rank enrichment POST request.
+    pub fn enrich_rank_cache_key(entity_uuid: &str, limit: usize, database: &str) -> String {
+        format!("{SIGCOM_DATA_BASE}/enrich/rank#entity={entity_uuid}&limit={limit}&db={database}")
+    }
+
+    /// `GET /metadata-api/signatures/<uuid>`
+    pub fn signature_by_id(uuid: &str) -> String {
+        format!("{SIGCOM_METADATA_BASE}/signatures/{}", uuid.trim())
+    }
+}
+
+pub fn parse_entities(body: &str) -> Result<Vec<SigComEntity>, LincsError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+pub fn parse_enrich_rank(body: &str) -> Result<SigComRankResponse, LincsError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+pub fn parse_signature(body: &str) -> Result<SigComSignature, LincsError> {
+    Ok(serde_json::from_str(body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_core::gene::known;
+
+    const SAMPLE_TSV: &str = "\
+pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
+780\tDDR1\tdiscoidin domain receptor tyrosine kinase 1\t1\t1
+8999\tCDKL2\tcyclin-dependent kinase-like 2\t0\t1
+159\tADSS\tadenylosuccinate synthase\t0\t1
+6792\tCDKL5\tcyclin-dependent kinase-like 5\t0\t0
+";
+
+    #[test]
+    fn parses_l1000_tsv_and_resolves_landmark_bing_and_alias_genes() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        assert_eq!(idx.len(), 4);
+
+        // CDKL2 -> Bing (0, 1)
+        let cdkl2 = known::cdkl2().unwrap();
+        let (tier, rec) = idx.lookup(&cdkl2);
+        assert_eq!(tier, L1000Tier::Bing);
+        assert_eq!(rec.unwrap().pr_gene_symbol, "CDKL2");
+
+        // ADSS2 (NCBIGene:159, prev_symbol ADSS) -> Bing (0, 1) even though TSV says ADSS!
+        let adss2 = known::adss2().unwrap();
+        let (tier_adss2, rec_adss2) = idx.lookup(&adss2);
+        assert_eq!(tier_adss2, L1000Tier::Bing);
+        assert_eq!(rec_adss2.unwrap().pr_gene_symbol, "ADSS");
+
+        // Also test symbol-based fallback when gene uses Ensembl accession + alias.
+        let adss2_ens = GeneRef::new(Accession::ensembl("ENSG00000035687").unwrap(), "ADSS2")
+            .with_prior_symbol("ADSS");
+        assert_eq!(idx.lookup(&adss2_ens).0, L1000Tier::Bing);
+
+        // CDKL5 -> WeaklyImputed (0, 0)
+        let cdkl5 = known::cdkl5().unwrap();
+        assert_eq!(idx.lookup(&cdkl5).0, L1000Tier::WeaklyImputed);
+
+        // ADSS1 (absent from L1000) -> WeaklyImputed, None
+        let adss1 = known::adss1().unwrap();
+        let (tier_adss1, rec_adss1) = idx.lookup(&adss1);
+        assert_eq!(tier_adss1, L1000Tier::WeaklyImputed);
+        assert!(rec_adss1.is_none());
+
+        // DDR1 -> Landmark (1, 1)
+        let ddr1 = GeneRef::new(Accession::ncbi_gene(780).unwrap(), "DDR1");
+        assert_eq!(idx.lookup(&ddr1).0, L1000Tier::Landmark);
+    }
+
+    #[test]
+    fn loads_real_gse92742_gzip_file_on_disk() {
+        let root_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(DEFAULT_GENE_INFO_GZ_PATH);
+        let idx = L1000Index::from_gzip_path(&root_path).unwrap();
+        assert_eq!(idx.len(), 12328);
+        assert_eq!(idx.lookup(&known::cdkl2().unwrap()).0, L1000Tier::Bing);
+        assert_eq!(idx.lookup(&known::adss2().unwrap()).0, L1000Tier::Bing);
+        assert_eq!(
+            idx.lookup(&known::cdkl5().unwrap()).0,
+            L1000Tier::WeaklyImputed
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_tsv_rows() {
+        assert!(matches!(
+            L1000Index::from_tsv_str("bad_row_too_few_cols\tA"),
+            Err(LincsError::MalformedTsv { .. })
+        ));
+        assert!(matches!(
+            L1000Index::from_tsv_str("not_a_number\tSYM\ttitle\t0\t1"),
+            Err(LincsError::MalformedTsv { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_sigcom_lincs_entities_rank_and_signature() {
+        let ent_json = r#"[{"id":"816ac3fa-0f85-4567-b975-a880f5c08eb5","meta":{"symbol":"CDKL2","geneid":"8999","ensemblid":"ENSG00000138769","synonyms":["KKIAMRE"]}}]"#;
+        let ents = parse_entities(ent_json).unwrap();
+        assert_eq!(ents[0].meta.symbol, "CDKL2");
+
+        let rank_json = r#"{"queryTimeSec":1.65,"results":[{"uuid":"4a6034dd-93cd-5899-902b-197d6da9888a","zscore":1.607,"p-value":0.107,"fdr":0.99,"direction":1,"type":"up"}]}"#;
+        let rank = parse_enrich_rank(rank_json).unwrap();
+        assert_eq!(rank.results.len(), 1);
+        assert_eq!(rank.results[0].direction, 1);
+
+        let sig_json = r#"{"id":"4a6034dd-93cd-5899-902b-197d6da9888a","meta":{"pert_name":"pinitol","pert_dose":"0.125 uM","pert_time":"24 h","cell_line":"PC3","pert_type":"Chemical"}}"#;
+        let sig = parse_signature(sig_json).unwrap();
+        assert_eq!(sig.meta.pert_name.as_deref(), Some("pinitol"));
+
+        assert!(urls::entity_by_symbol("cdkl2").contains("CDKL2"));
+        assert!(urls::enrich_rank().ends_with("/enrich/rank"));
+        assert!(urls::enrich_rank_body("u1", 5, "l1000_cp").contains("l1000_cp"));
+        assert!(urls::enrich_rank_cache_key("u1", 5, "l1000_cp").contains("limit=5"));
+        assert!(urls::signature_by_id("u1").ends_with("/signatures/u1"));
+    }
+}

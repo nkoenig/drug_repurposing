@@ -1,0 +1,132 @@
+# Agent guidance — drug_repurposing
+
+Read this before doing anything in this repo. `ARCHITECTURE.md` is the design; this file is the operating rules.
+
+## What this project is
+
+Software that takes a confirmed rare monogenic disease case — gene, variant, clinical context — and returns a ranked, evidence-backed list of **already-approved drugs** that might improve quality of life. "Treatment" is deliberately broad: fewer seizures, better motor or GI function, slower decline. It does not have to correct the causal lesion.
+
+Two anchor cases drive everything: CDKL5 deficiency → CDKL2 (paralog) → allopurinol, and ADSS1 myopathy → ADSS2 (paralog) → metformin.
+
+Audience is the internal research team. There is no external deliverable, no hosted UI, and no patient-facing output. If a change only makes sense for a product we have not agreed to build, do not make it.
+
+## Current state
+
+| Path | What it is | Language |
+|---|---|---|
+| `ARCHITECTURE.md` | canonical design doc, v0.2 | — |
+| `docs/decisions.md` | locked decisions and why | — |
+| `docs/data-sources.md` | external sources, access status, gotchas | — |
+| `docs/phase1-status.md` | plain-language status of the build | — |
+| `docs/worklog.md` | what was done when, and what was **not** verified | — |
+| `GEMINI.md` | Gemini CLI entry point; imports this file, holds no rules of its own | — |
+| `crates/core/` | **shipped** — provenance, gene, evidence and candidate types | Rust |
+| `crates/sources/` | **shipped** — provenance-carrying cache, PubTator 3, HGNC, Ensembl Compara, GTEx v8, Open Targets v4, L1000/SigCom LINCS, OpenFDA SPL clients | Rust |
+| `crates/layer1/` | **shipped** — Layer 1 target selection (1a variant gate, 1b 7-dim paralog scorer, 1c upregulation ceiling) | Rust |
+| `crates/layer2/` | **shipped** — Layer 2 compound selection (Engine L literature, Engine S signatures + L1000 gate, Engine P pathway, Engine K demoted KG prior) | Rust |
+| `crates/layer3/` | **shipped** — Layer 3 adversarial verification (isoform resolution, OpenFDA/OnSIDES/PubTator direction check, tissue/BBB plausibility, counter-evidence search, source-type tags, 4-slot `Candidate` assembly & DrugMechDB paths) | Rust |
+| `crates/bench/` | **shipped** — benchmark harness (labeled set, metrics, MATRIX + TxGNN baseline arms) | Rust |
+| `crates/cli/` | **shipped** — `dr` binary (`dr pubtator ...`, `dr layer1 ...`, `dr layer2 ...`, `dr layer3 ...`, `dr bench ...`) | Rust |
+| `cases/` | **shipped** — normalized anchor case definitions (`cases/cdkl5_n1.yaml`, `cases/adss1.yaml`) | YAML |
+| `bench/` | **shipped** — two labeled sets (hand-verified anchors + 32 generated MATRIX entries), generated cases, one-off extract/generator scripts; `bench/README.md` is the runbook | YAML + Python |
+| `txgnn/` | completed TxGNN evaluation; pinned legacy env, do not modify | Python 3.10 |
+| `tahoe_check/` | one-off probes for the tissue-relevance question | Python |
+| `data/` | source documents (clinical, slides, correspondence) | — |
+
+**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 161 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
+
+The harness scores the pipeline against a labeled set with a MATRIX and a TxGNN baseline arm (`D-018`, `D-019`, `bench/README.md`). There are **two labeled sets and they are deliberately not merged**: `bench/labeled_set.yaml` holds the two hand-verified anchors (deep, hand-read sources, measures the mechanistic route) and `bench/labeled_set_matrix.yaml` holds 32 generated entries, 16 runnable (broad, measures recall and specificity at scale). Merging them would average a deep route into a shallow one and report a single misleading recall figure; a test asserts they stay disjoint.
+
+Findings from building this that change how results should be read:
+
+- **ORDON cannot supply negatives.** It is disease×disease with no drug axis.
+- **Neither can MATRIX's `is_known_negative` rows, as `D-018` assumed.** All 38,408 of them — and all 25,046 `is_known_positive` rows — live in `matrix-scores`' **unscored residue**, with no `rank_drug` and no `source_ec_id`, therefore no drug name and no MATRIX rank. They are usable only after resolving `scores.source` (a CHEBI CURIE) through `drug-list.translator_id`, and **a negative can never carry a baseline rank**. The two label families are mutually exclusive — when one is set the other is NULL. Counting labels without splitting these populations overstates the usable set by an order of magnitude (`D-019`).
+- **MATRIX is a far stronger baseline than TxGNN**, ranking allopurinol #56/1,748 for CDKL5 where TxGNN ranks it #7,077/7,957 — so that pair is differentiating against TxGNN but not against MATRIX.
+- **The anchors cannot measure specificity.** One curated indication and zero known negatives exist across all three anchor MONDO terms. The generated set exists to fix that and is the first thing in this repo that makes specificity measurable at all — but **not yet in practice**: the live run abstained on 16 of 16 entries, and a system that emits nothing scores 0 false positives trivially. Read `negatives` next to `abstention`, never alone.
+- **Recall against the generated set is 0% and that is the expected result.** Its positives are curated MATRIX *indications* — enzyme replacement, gene therapy, symptomatic agents — none reachable by a paralog-compensation route, which is the only route this pipeline has. `D-007` assigns that half of the problem to the formulary baseline. The figure measures whether we are a formulary; we are not one. Do not tune against it.
+- **An unevaluated check must never report a pass** (`D-020`). Slot 4 cleared compounds it had not tested whenever no hazard keyword derived from the case: `dr layer3 direction Sevoflurane --disease "Malignant hyperthermia of anesthesia"` returned *passed, Low risk* for a canonical triggering agent, having searched the label for `[]`. It now fails closed. `derive_phenotype_hazard_keywords` still covers only the seizure and myopathy families (`OQ-6`).
+- **Generated cases are representative, not real patients**: a real, cited ClinVar pathogenic variant in the real Orphanet causal gene. 16 of 32 entries are declined rather than guessed at — 5 with no brain or skeletal-muscle tissue, 4 with no ClinVar variant whose `PhenotypeIDS` names the disease, 4 with no disease-linked variant whose consequence is readable from its HGVS name, 3 gain-of-function genes where paralog upregulation is contraindicated. **ClinVar pools a gene's variants across every disorder it causes**, so the variant must be linked to the entry's own disease — this caught RYR1 malignant hyperthermia being paired with a frameshift that causes central core myopathy.
+
+`OQ-4` is **resolved** (`D-019`): ClinVar supplies the variant, so the set scaled to §7's 20-50 without hand-curation and without dropping Layer 1a. The live run completes 16 of 16 runnable entries with zero failures and zero emissions. What remains open is `OQ-5` — demonstrating a differentiating result against MATRIX, still zero — and `OQ-6`, hazard-keyword coverage outside the two anchor phenotype families.
+
+**The generator is deterministic and its two scripts agree.** Re-running `benchmark_entries.py` against unchanged inputs produces byte-identical YAML, so a diff after regenerating means an upstream source moved. `matrix_extract.py` and the generator now compute the same per-disease denominator — both counting only rows MATRIX actually ranked, which is the `D-019` split applied a second time.
+
+**Reproducing Layer 1, Layer 2, Layer 3, the benchmark, and Engine L two-step retrieval:**
+
+```
+cargo run -p dr-cli -- bench run --matrix-baseline data/benchmark/matrix_baseline.csv
+cargo run -p dr-cli -- bench run --matrix-baseline data/benchmark/matrix_baseline.csv --live
+cargo run -p dr-cli -- bench run --labeled-set bench/labeled_set_matrix.yaml --matrix-baseline data/benchmark/matrix_baseline.csv
+cargo run -p dr-cli -- bench run --labeled-set bench/labeled_set_matrix.yaml --matrix-baseline data/benchmark/matrix_baseline.csv --live
+cargo run -p dr-cli -- layer3 run cases/adss1.yaml
+cargo run -p dr-cli -- layer3 run cases/cdkl5_n1.yaml
+cargo run -p dr-cli -- layer3 direction Clozapine --disease "CDKL5 epilepsy" --target CDKL5
+cargo run -p dr-cli -- layer3 direction Penicillamine --disease "ADSS1 myopathy" --target ADSS1
+cargo run -p dr-cli -- layer2 run cases/adss1.yaml
+cargo run -p dr-cli -- layer2 run cases/cdkl5_n1.yaml
+cargo run -p dr-cli -- layer1 run cases/adss1.yaml
+cargo run -p dr-cli -- layer1 run cases/cdkl5_n1.yaml
+```
+
+Responses cache to `./.dr-cache/<source>/<date>/<hash>.json`; a re-run reports the original query date, not today's.
+
+## Non-negotiable invariants
+
+These exist because each one corresponds to an error already made in this project's source material. Breaking one is a correctness bug, not a style preference.
+
+**1. The four-slot evidence contract.** A candidate is not emitted unless all four slots are filled, each with a source: target justification, compound→target effect with an effect size and citation, tissue/context plausibility, safety direction. An empty slot *blocks emission* — it does not lower a score. Three of four is not "pretty good."
+
+**2. Inferred never becomes stated.** `Provenance::Inferred` has no transition to `Provenance::Primary` anywhere in the API surface. If you find yourself wanting one, you have misunderstood the design. A claim's tier travels with it into the score.
+
+**3. Genes are accessions, not strings.** `GeneRef` carries a resolved UniProt/Ensembl/NCBI accession. Symbol strings are input, never identity. This covers both paralog ambiguity (which ADSS?) and symbol history (HGNC renamed `ADSS`→`ADSS2` and `ADSSL1`→`ADSS1`; a pre-2021 paper using the old spelling will silently fail a modern lookup, and the failure looks like absence rather than error).
+
+**4. Every external query is cached with its query date.** A case must be reproducible and auditable months later. The cache key is `(source, query, date)`.
+
+**5. Deterministic code scores; models retrieve, extract and critique.** An LLM never produces a rank or a final score. It may propose a claim only by citing a retrieved source.
+
+## Scientific honesty rules
+
+**Never fabricate a citation.** If a PMID, accession or effect size is not in hand from an actual retrieval, it does not go in the output — not as a placeholder, not as "e.g.", not as a plausible-looking example. This is the single easiest way to destroy the project's value.
+
+**Knowledge-graph output is never mechanistic evidence.** TxGNN and MATRIX scores enter only as a symptomatic formulary baseline and a contraindication signal, tier "computational prediction." They are structurally blind to paralog compensation — that is the measured result in section 1, not an assumption. Do not let a KG score fill slot 2.
+
+**L1000 has three measurement tiers; check which one a target is in.** `lm=1` directly measured (978 genes), `bing=1` well-supported inference, neither = noise. Measured for our targets: CDKL2 `lm=0,bing=1`, ADSS2 `lm=0,bing=1`, XDH `lm=0,bing=1`, CDKL5 `lm=0,bing=0`. So L1000 is usable at an inference tier for the paralog targets but not for CDKL5 itself. Do not blame imputation for the ADSS1 cytotoxic-noise result — that came from the open Enrichr route returning signature *membership* instead of fold-change and q-values, plus no muscle cell line in the panel.
+
+**Do not use the n=9 pilot's effect size as a target or a training signal.** It is an uncontrolled, open-label, off-label cohort with caregiver-reported seizure diaries. The −63.2% median is a positive label, not a calibrated effect size, and the comparison to ganaxolone's ~38% is against a blinded RCT — different designs measured differently. Tuning a ranker against "allopurinol worked, 63%" encodes a number the Phase IIb is likely to regress toward.
+
+**Abstention is a valid, valuable output.** "No druggable paralog, no measured upregulator, here is specifically why, here is what would change the answer" is a real result. Every case produces a report with a verdict field; negatives are the same pipeline, not a separate path. Track abstention rate as a metric.
+
+## Language and stack rules
+
+**Rust for all platform code.** Rationale in `ARCHITECTURE.md` section 8: this workload is typed data plumbing, HTTP clients, large columnar files and deterministic scoring, and the type system is what makes invariants 1–3 structural rather than conventional.
+
+**Python is allowed in exactly three places**, and nowhere else:
+- `txgnn/` — pinned to Python 3.10 / torch 1.13 / DGL 0.9.1 against a removed DGL API. Not portable, not in the hot path. Communicates by writing CSVs; the Rust side shells out and parses. **Do not attempt to port or upgrade it.**
+- `sidecar/paperqa/` — PaperQA2 behind a JSON contract. Planned; reimplement in Rust in Phase 2 only if Engine L survives its week-one test.
+- one-off diagnostic probes (`tahoe_check/`), clearly marked as throwaway.
+
+Adding a Python dependency to the main pipeline requires a decision record in `docs/decisions.md`.
+
+**No Postgres, no Docker Compose, no Prefect, no Kedro** for now. SQLite via `sqlx` for the evidence store, DuckDB/polars over Parquet for bulk analytics, a `tokio` task graph for orchestration. One binary and a data directory. Postgres is the upgrade path when the work goes multi-user.
+
+**BLASTP and Foldseek are external binaries.** Shell out. Do not vendor or reimplement.
+
+## Things not to build
+
+- Another all-pairs knowledge-graph scorer. Every Cure's MATRIX exists, is CC-BY, and publishes 39.5M drug×disease scores. Consume it as data.
+- A paralog layer sourced from a knowledge graph. None of them have paralog edges — not Monarch, PrimeKG, RTX-KG2 or ROBOKOP. Build it from PANTHER families plus Ensembl Compara, annotated with CRISPR redundancy datasets.
+- Variant prioritization from raw VCF. Out of scope; delegate to Exomiser if ever needed.
+- A patient- or family-facing interface. No platform output reaches a family except through their clinician.
+
+## Working conventions
+
+- Snapshot tests (`insta`) over engine outputs — the question that matters is "did this refactor change what we emit for CDKL5?"
+- Every CLI subcommand runnable standalone and able to dump a tidy CSV. This is the mitigation for losing notebooks.
+- `tracing` spans are the provenance trace; structure them accordingly.
+- When a design decision gets made in conversation, write it to `docs/decisions.md` with its rationale. The reason v0.1 needed a rewrite is that its assumptions were never recorded next to their evidence.
+- This file is the single authoritative copy of the operating rules. `GEMINI.md` imports it with `@./CLAUDE.md` and contains no rules of its own — **do not create a second copy for another agent**, point the new file here instead. Two copies drift, and stale guidance has already misled a session in this repo.
+- Log substantive work in `docs/worklog.md`, recording what was verified and what was not. A later session needs to tell at a glance which claims are safe to build on.
+
+## When you are unsure
+
+Prefer abstention and a question over a plausible-looking answer. This project's failure mode is not missing a candidate — it is emitting a confident one that a clinician acts on. The grumpy-detective instinct in `ARCHITECTURE.md` section 5 applies to the agent writing the code, not just the code being written.
