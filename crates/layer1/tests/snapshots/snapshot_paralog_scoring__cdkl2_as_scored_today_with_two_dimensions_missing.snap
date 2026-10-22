@@ -1,0 +1,53 @@
+---
+source: crates/layer1/tests/snapshot_paralog_scoring.rs
+expression: dims
+---
+sequence_similarity:
+  status: scored
+  score: 0.492
+  summary: "Ensembl Compara human protein alignment: query->paralog 20.3% id (32.1% pos), paralog->query 34.2% id (54.0% pos) [same HGNC gene family]"
+  provenance:
+    kind: database
+    source: ensembl
+    accession: ENSG00000008086
+    queried: "2026-10-22T00:00:00Z"
+structural_similarity:
+  status: unscored
+  reason: Foldseek binary not executed against AlphaFold structures
+substrate_overlap:
+  status: scored
+  score: 0.9
+  summary: "Primary literature reports shared substrate/activity (PMID:38326557): CDKL2 phosphorylates CDKL5 substrates in the brain."
+  provenance:
+    kind: primary
+    pmid: 38326557
+    locus: ~
+expression_overlap:
+  status: scored
+  score: 0.6151625524190523
+  summary: "GTEx v8 median expression in Brain_Frontal_Cortex_BA9 = 4.51 TPM, pan-tissue log-TPM cosine = 0.90"
+  provenance:
+    kind: database
+    source: ensembl
+    accession: ENSG00000008086
+    queried: "2026-10-22T00:00:00Z"
+knockout_phenotype_overlap:
+  status: scored
+  score: 0.3333333333333333
+  summary: "MGI/IMPC mouse phenotype class Jaccard = 0.33 (1 shared class(es): behavior/neurological phenotype)"
+  provenance:
+    kind: database
+    source: ensembl
+    accession: ENSG00000008086
+    queried: "2026-10-22T00:00:00Z"
+published_compensation:
+  status: scored
+  score: 0.7000000000000001
+  summary: "1 PubTator-indexed paper(s) linking disease gene and paralog; top hit PMID:38326557: \"Cell type-specific expression, regulation and compensation of CDKL5 activity in mouse brain.\""
+  provenance:
+    kind: primary
+    pmid: 38326557
+    locus: ~
+functional_redundancy:
+  status: unscored
+  reason: CRISPR double-knockout paralog buffering dataset (enAsCas12a / De Kegel) not loaded

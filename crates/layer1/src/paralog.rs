@@ -118,6 +118,34 @@ impl ParalogDimensions {
     }
 }
 
+/// What the functional-redundancy lookup found, as three distinct states.
+///
+/// The middle one is the reason this is an enum and not an `Option`. "No screen
+/// was consulted" and "a screen was consulted and does not contain this pair"
+/// produce the same `Unscored` dimension but are different claims about the
+/// world, and a reader deciding whether to go and run an assay needs to know
+/// which one they are looking at. Collapsing them into `None` made the report
+/// say "dataset not loaded" while a 403-pair dataset sat loaded in memory.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum RedundancyEvidence {
+    /// No redundancy library was supplied.
+    #[default]
+    NotLoaded,
+    /// A library was consulted; it does not cover this pair.
+    PairNotCovered {
+        /// What was consulted, so the gap is attributable.
+        dataset: String,
+        /// How many pairs it does cover, so the gap is quantifiable.
+        pairs: usize,
+    },
+    /// A screen measured this pair.
+    Measured {
+        score: f64,
+        summary: String,
+        provenance: Provenance,
+    },
+}
+
 /// Inputs collected from sources for scoring one paralog against the disease gene.
 #[derive(Debug, Clone)]
 pub struct ParalogScoringInput<'a> {
@@ -133,7 +161,7 @@ pub struct ParalogScoringInput<'a> {
     /// `None` when literature search was not run.
     pub co_citations: Option<(&'a [SearchHit], &'a Provenance)>,
     pub foldseek_tm_score: Option<(f64, Provenance)>,
-    pub crispr_buffering_score: Option<(f64, String, Provenance)>,
+    pub redundancy: RedundancyEvidence,
 }
 
 pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
@@ -252,13 +280,22 @@ pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
     };
 
     // 7. Functional redundancy (CRISPR double-knockout screens: enAsCas12a / De Kegel).
-    let functional_redundancy = match &input.crispr_buffering_score {
-        Some((score, desc, prov)) => DimensionStatus::Scored {
+    let functional_redundancy = match &input.redundancy {
+        RedundancyEvidence::Measured {
+            score,
+            summary,
+            provenance,
+        } => DimensionStatus::Scored {
             score: Confidence::new(score.clamp(0.0, 1.0)).expect("clamped"),
-            summary: desc.clone(),
-            provenance: prov.clone(),
+            summary: summary.clone(),
+            provenance: provenance.clone(),
         },
-        None => DimensionStatus::Unscored {
+        RedundancyEvidence::PairNotCovered { dataset, pairs } => DimensionStatus::Unscored {
+            reason: format!(
+                "not screened: {dataset} covers {pairs} paralog pair(s) and this is not one of them"
+            ),
+        },
+        RedundancyEvidence::NotLoaded => DimensionStatus::Unscored {
             reason: "CRISPR double-knockout paralog buffering dataset (enAsCas12a / De Kegel) not loaded".into(),
         },
     };
@@ -483,7 +520,7 @@ mod tests {
             paralog_ot: None,
             co_citations: None,
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims.scored_count(), 1);
         assert!(!dims.structural_similarity.is_scored());
@@ -556,11 +593,11 @@ mod tests {
             paralog_ot: Some((&ot, &p)),
             co_citations: Some((&hits, &p)),
             foldseek_tm_score: Some((0.88, p.clone())),
-            crispr_buffering_score: Some((
-                0.91,
-                "enAsCas12a synthetic lethal hit".into(),
-                p.clone(),
-            )),
+            redundancy: RedundancyEvidence::Measured {
+                score: 0.91,
+                summary: "enAsCas12a synthetic lethal hit".into(),
+                provenance: p.clone(),
+            },
         });
         assert_eq!(dims.scored_count(), 7);
         assert!(dims.composite_score() > 0.8);
@@ -583,7 +620,7 @@ mod tests {
             )),
             co_citations: Some((&[], &p)),
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: RedundancyEvidence::NotLoaded,
         });
         assert!(dims_ec.substrate_overlap.is_scored());
         assert_eq!(dims_ec.published_compensation.score(), Some(0.0));
@@ -602,7 +639,7 @@ mod tests {
             paralog_ot: None,
             co_citations: None,
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims_fam.substrate_overlap.score(), Some(0.50));
         assert!(!dims_fam.expression_overlap.is_scored());
@@ -621,7 +658,7 @@ mod tests {
             paralog_ot: None,
             co_citations: None,
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims_dist.substrate_overlap.score(), Some(0.10));
     }

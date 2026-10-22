@@ -37,8 +37,38 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = Format::Table, global = true)]
     format: Format,
 
+    /// Paralog functional-redundancy table (Dede 2020 Additional file 3,
+    /// enCas12a zdLFC) supplying paralog-scoring dimension 7. Optional: without
+    /// it the dimension reports `Unscored` rather than guessing, and a pair the
+    /// table does not cover stays `Unscored` even with it.
+    #[arg(long, global = true)]
+    redundancy: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+/// Load the redundancy library if a path was given.
+///
+/// Failing loudly rather than falling back to `None` on a bad path: a silent
+/// fallback would report every pair `Unscored` with the reason "dataset not
+/// loaded", which is indistinguishable from not passing the flag at all. The
+/// user asked for dimension 7; a typo in the path should say so.
+fn load_redundancy(
+    path: Option<&Path>,
+) -> Result<Option<dr_sources::paralog_redundancy::ParalogRedundancyLibrary>> {
+    let Some(path) = path else { return Ok(None) };
+    let lib = dr_sources::paralog_redundancy::ParalogRedundancyLibrary::load_dede_2020_zdlfc(
+        path,
+        Utc::now(),
+    )
+    .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
+    eprintln!(
+        "redundancy: {} paralog pairs loaded from {}",
+        lib.len(),
+        path.display()
+    );
+    Ok(Some(lib))
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -364,7 +394,9 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 },
             };
 
-            let report = dr_layer1::run_live(&fetcher, &case).await?;
+            let redundancy = load_redundancy(cli.redundancy.as_deref())?;
+            let report =
+                dr_layer1::run_live_with_redundancy(&fetcher, &case, redundancy.as_ref()).await?;
             render_layer1(&report, cli.format, out)?;
         }
 

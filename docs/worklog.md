@@ -6,6 +6,28 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-22 (session 8) — Phase 1 gaps closed; Phase 2 dimension 7 built; the anchors turn out not to be in any obtainable screen
+
+**Snapshot tests, finally** (`D-021`). `ARCHITECTURE.md` §8 has asked since v0.2 for an answer to "did this refactor change what we emit for CDKL5?" and nothing could answer it. Three offline, deterministic files: the variant gate across all 72 consequence × zygosity × inheritance combinations; the seven-dimension paralog scorer; Slot 4 including the `D-020` case. Fixtures carry fixed dates so snapshots do not churn, and values are chosen to avoid degenerate results — a single-tissue expression fixture gives cosine 1.00 by construction and tests nothing. Three gate invariants are asserted as well as snapshotted, because a snapshot needs a human to read it.
+
+**The PaperQA2 sidecar is moot** (`D-021`). §8 said "sidecar first, reimplement in Phase 2 if Engine L survives the week-one test". Engine L survived on 2026-10-18 (`D-014`) **without the sidecar ever being built**. The conditional resolved and nobody wrote it down; now recorded. No Python in the critical path.
+
+**The evidence store is not built, and is now visible** (`OQ-7`). `sqlx` + SQLite appears nowhere. The file cache satisfies invariant 4 but holds raw responses, not derived evidence: nothing can answer "every candidate that ever rested on `PMID:38326557`". Deferred deliberately, not forgotten.
+
+**Phase 2, dimension 7: built and wired** (`D-022`). `dr_sources::paralog_redundancy` loads Dede et al. 2020 Additional file 3 (`PMID:33059726`, CC BY) — an enCas12a combinatorial double-knockout screen, 403 paralog pairs × 3 cancer lines, zdLFC. `dr --redundancy <path>`, threaded through `run_live_with_redundancy`. Verified against the real file: 403 pairs parse, 24 fall below the authors' −3 synthetic-lethal threshold, reproducing their published count. A committed 5-row verbatim excerpt tests the parser against real bytes rather than only synthetic fixtures.
+
+**The lookup has three outcomes, not two.** First version used `Option`, and the report said *"dataset not loaded"* while a 403-pair dataset sat loaded in memory. "Nothing was consulted" and "something was consulted and does not cover this pair" are different claims that happen to produce the same `Unscored` dimension, and they imply different next steps — find the data, versus run the experiment. Now a three-state enum; the report reads *"not screened: Dede 2020 enCas12a double-knockout screen covers 403 paralog pair(s) and this is not one of them"*.
+
+**Verified, and it is the finding of the session: neither anchor pair is in the screen.** Not CDKL5/CDKL2, not ADSS1/ADSS2, not under the pre-rename spellings. Dede et al. selected pairs for essentiality in cancer cell lines, which is a different criterion from "causes a rare monogenic disease". So **Phase 2's success criterion cannot currently be met**: CDKL2's #1 rank still rests on `substrate_overlap` 0.90 and `published_compensation` 0.85, both from `PMID:38326557` — a paper that already says CDKL2 compensates for CDKL5. The circularity Phase 2 exists to break is intact, and no amount of further building removes it without data. Asserted in a test, so it cannot quietly stop being true.
+
+**Correction to `ARCHITECTURE.md` §3.1b.** It described "the AbbVie enAsCas12a double-knockout screen covering all 36,648 human paralog pairs". The obtainable enCas12a screen covers **403**. The 36,648 figure belongs to a later genome-scale study (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*). **Not verified** — publisher returned HTTP 403 and bioRxiv HTTP 429, so whether that data is downloadable, and whether it covers our anchors, is unknown. No URL recorded, because a plausible-looking one is worse than none. Tracked as `OQ-8`, the highest-value acquisition for Phase 2.
+
+**Also fixed.** `MRR -0.000` in the benchmark report (`f64`'s `Sum` identity is `-0.0`). The baseline denominator counted unranked rows — the same two-populations error `D-019` exists to correct, surviving in `matrix_extract.py`; DMD read `#680/1748` where 1,742 drugs were ranked. The generator was non-deterministic (DuckDB row order); now byte-identical across runs.
+
+**Regression check:** anchors unchanged — allopurinol emitted #1 for CDKL5, metformin for ADSS1. Workspace **181 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-22 (session 7) — `OQ-4` resolved: ClinVar supplies the variant; labeled set grows 2 → 32; `D-018`'s negatives claim corrected
 
 **Resolved the open decision rather than taking either option it offered.** `OQ-4` framed scaling the labeled set as a choice between hand-curating ~20 variants and scoring a disease-level arm that skips Layer 1a. Neither was needed: Layer 1a needs a *molecular consequence*, and ClinVar publishes pathogenic variants with a review status and an HGVS name from which the consequence class is readable. Every entry now carries a real, cited, dated variant and the variant gate stays intact (`D-019`).
@@ -262,6 +284,11 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Specificity measurable at all | **in principle yes, in practice not yet.** First 66 negatives in the repo (zero existed across all three anchor MONDO terms), 19 scored live with 0 false positives — but abstention was 100%, and a system that emits nothing scores a perfect false-positive rate trivially. Informative only once emission is non-zero |
 | Generated set, live (2026-10-22) | **16 of 16 runnable entries ran, 0 failed, 0 emissions.** Recall 0% — every scored positive is an ERT / gene-therapy / symptomatic indication unreachable by the paralog route, which `D-007` assigns to the formulary baseline. Measures that the harness works at breadth, not that the science does |
 | Safety slot cleared untested compounds (`D-020`) | **fixed 2026-10-22.** An underivable hazard list made Slot 4 report a pass having searched for nothing — sevoflurane came back "Low risk" for malignant hyperthermia. Now fails closed. No benchmark result changed; the anchors are unchanged |
+| Paralog scoring dimension 7 | **built 2026-10-22** (`D-022`) — real CRISPR double-knockout data loads via `dr --redundancy`. 403 pairs, `PMID:33059726` |
+| A screen covering the anchors (OQ-8) | **open, and blocking Phase 2's success criterion.** No obtainable screen contains CDKL5/CDKL2 or ADSS1/ADSS2. Genome-scale map unverified (HTTP 403/429) |
+| Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
+| Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
+| PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |
 | MATRIX known-negative rows as a negative set | **usable only with a caveat** (`D-019`, amends `D-018`) — all 38,408 are in the unscored residue with no drug name and no rank; they resolve via `drug-list.translator_id` and can never carry a baseline rank |

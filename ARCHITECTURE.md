@@ -76,7 +76,11 @@ Worked example: the N=1 patient is a 10kB deletion of CDKL5 exon 1, heterozygous
 
 Keep the six dimensions, but with two changes. **Actually run them** — v0.1's own ADSS1 writeup flags that human BLASTP was never executed, Foldseek was never run, and GTEx was substituted with HPA categorical labels. A dimension scored by proxy should report as unscored, not as moderate confidence.
 
-And **add functional-redundancy evidence as a seventh dimension**, because it is the only experimental measure of whether two paralogs actually buffer each other: the AbbVie enAsCas12a double-knockout screen covering all 36,648 human paralog pairs, the UCD paralog-buffering and protein-compensation datasets (De Kegel/Ryan; Venkatesh 2024), and DepMap. Sequence identity is a weak proxy for functional substitution; a CRISPR double-knockout is not.
+And **add functional-redundancy evidence as a seventh dimension**, because it is the only experimental measure of whether two paralogs actually buffer each other. Sequence identity is a weak proxy for functional substitution; a CRISPR double-knockout is not.
+
+**Corrected 2026-10-22 (`D-022`).** This paragraph previously claimed an enAsCas12a screen "covering all 36,648 human paralog pairs". It does not exist in that form. What is obtainable and now loaded is Dede et al. 2020 (`PMID:33059726`), an enCas12a combinatorial screen of **403** pairs across three cancer cell lines. The 36,648 figure belongs to a later genome-scale study (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) whose data availability could not be verified — publisher and preprint server both refused automated retrieval. The remaining named sources (UCD paralog-buffering / protein-compensation sets, De Kegel–Ryan, Venkatesh 2024, DepMap) are still unexercised; note that anything derived from *single*-knockout screens is inferred, not a measured double knockout, and carries the lower tier accordingly.
+
+**Consequence for this phase's success criterion:** neither anchor pair is in the 403, so dimension 7 is `Unscored` for CDKL5/CDKL2 and ADSS1/ADSS2 and the criterion below cannot be met until a wider screen is obtained (`OQ-8`).
 
 No knowledge graph will help here — Monarch has orthologs but no paralog edges, and PrimeKG, RTX-KG2 and ROBOKOP have none either. This layer is ours to build from PANTHER families plus Ensembl Compara, annotated with the redundancy datasets above.
 

@@ -22,7 +22,7 @@ Audience is the internal research team. There is no external deliverable, no hos
 | `GEMINI.md` | Gemini CLI entry point; imports this file, holds no rules of its own | — |
 | `crates/core/` | **shipped** — provenance, gene, evidence and candidate types | Rust |
 | `crates/sources/` | **shipped** — provenance-carrying cache, PubTator 3, HGNC, Ensembl Compara, GTEx v8, Open Targets v4, L1000/SigCom LINCS, OpenFDA SPL clients | Rust |
-| `crates/layer1/` | **shipped** — Layer 1 target selection (1a variant gate, 1b 7-dim paralog scorer, 1c upregulation ceiling) | Rust |
+| `crates/layer1/` | **shipped** — Layer 1 target selection (1a variant gate, 1b 7-dim paralog scorer, 1c upregulation ceiling). Dimension 7 (functional redundancy) loads real CRISPR double-knockout data via `--redundancy`; 5 of 7 dimensions score for the anchors (`D-022`) | Rust |
 | `crates/layer2/` | **shipped** — Layer 2 compound selection (Engine L literature, Engine S signatures + L1000 gate, Engine P pathway, Engine K demoted KG prior) | Rust |
 | `crates/layer3/` | **shipped** — Layer 3 adversarial verification (isoform resolution, OpenFDA/OnSIDES/PubTator direction check, tissue/BBB plausibility, counter-evidence search, source-type tags, 4-slot `Candidate` assembly & DrugMechDB paths) | Rust |
 | `crates/bench/` | **shipped** — benchmark harness (labeled set, metrics, MATRIX + TxGNN baseline arms) | Rust |
@@ -33,7 +33,7 @@ Audience is the internal research team. There is no external deliverable, no hos
 | `tahoe_check/` | one-off probes for the tissue-relevance question | Python |
 | `data/` | source documents (clinical, slides, correspondence) | — |
 
-**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 161 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
+**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 181 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
 
 The harness scores the pipeline against a labeled set with a MATRIX and a TxGNN baseline arm (`D-018`, `D-019`, `bench/README.md`). There are **two labeled sets and they are deliberately not merged**: `bench/labeled_set.yaml` holds the two hand-verified anchors (deep, hand-read sources, measures the mechanistic route) and `bench/labeled_set_matrix.yaml` holds 32 generated entries, 16 runnable (broad, measures recall and specificity at scale). Merging them would average a deep route into a shallow one and report a single misleading recall figure; a test asserts they stay disjoint.
 

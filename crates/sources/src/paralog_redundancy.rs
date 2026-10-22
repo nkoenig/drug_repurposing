@@ -1,0 +1,483 @@
+//! Functional-redundancy evidence for paralog pairs — `ARCHITECTURE.md` §3.1b
+//! dimension 7, and the only *experimental* measure of whether two paralogs
+//! actually buffer each other. Sequence identity is a weak proxy for functional
+//! substitution; a CRISPR double-knockout is not.
+//!
+//! # What a screen measures, and why the sign matters
+//!
+//! A combinatorial screen knocks out both paralogs together and compares the
+//! observed fitness cost against the cost expected from the two single
+//! knockouts. Dede et al. report this as **zdLFC**, a z-scored delta log fold
+//! change, per cell line:
+//!
+//! - **Strongly negative** — the double knockout is far worse than expected.
+//!   The cell tolerated losing either gene alone because the other was covering
+//!   for it. That is buffering, measured directly, and it is the signal this
+//!   dimension exists to capture.
+//! - **Near zero** — losing both is no worse than expected. The pair was
+//!   screened and does **not** buffer.
+//! - **Positive** — the double knockout is *better* than expected. Not
+//!   buffering, and not scored as if it were.
+//!
+//! # Screened-and-negative is not the same as unscreened
+//!
+//! `D-016` fixed this rule and it is the easiest thing here to get wrong. A
+//! pair the screen covered and found not to buffer is **`Scored` with a low
+//! value** — that is a measurement. A pair the screen never contained is
+//! **`Unscored`** — that is an absence of measurement. Collapsing the two would
+//! let a gap in a 403-pair library masquerade as a negative finding about the
+//! biology.
+//!
+//! # Coverage is the limiting factor, not the scoring
+//!
+//! The library loaded here covers 403 pairs. **Neither anchor pair is among
+//! them** — not CDKL5/CDKL2, not ADSS1/ADSS2 — because Dede et al. screened
+//! candidate pairs selected for cancer-cell-line essentiality, which is a
+//! different selection criterion than "causes a rare monogenic disease". So
+//! this module makes dimension 7 computable in general while leaving it
+//! `Unscored` for both anchors, and the honest reading of that is that the
+//! published experimental screens do not yet cover the pairs this project cares
+//! about. See `D-022`.
+//!
+//! The loader is deliberately dataset-agnostic: [`ParalogRedundancyLibrary`]
+//! holds records from any number of sources, each carrying its own provenance
+//! and [`RedundancyTier`], so a wider screen drops in without touching Layer 1.
+
+use crate::hgnc::HgncDoc;
+use chrono::{DateTime, Utc};
+use dr_core::ids::Pmid;
+use dr_core::provenance::Provenance;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// How a redundancy record was produced. This travels with the claim, because a
+/// measured double-knockout and a statistical inference over single-knockout
+/// screens are not the same kind of evidence and must not average together
+/// silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RedundancyTier {
+    /// A combinatorial CRISPR screen knocked out both genes together.
+    MeasuredDoubleKnockout,
+    /// Inferred from single-knockout screens plus mutation status — real
+    /// evidence, but not a double knockout. Never promoted to the tier above
+    /// (invariant 2: inferred never becomes stated).
+    InferredFromSingleKnockouts,
+}
+
+/// One paralog pair's redundancy evidence from one dataset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedundancyRecord {
+    pub gene_a: String,
+    pub gene_b: String,
+    /// Raw per-cell-line scores, kept so the summary can cite them rather than
+    /// asserting a single number with no spread.
+    pub per_context: Vec<(String, f64)>,
+    pub tier: RedundancyTier,
+    pub provenance: Provenance,
+    /// Dataset label for the summary string, e.g. "Dede 2020 enCas12a".
+    pub dataset: String,
+}
+
+impl RedundancyRecord {
+    /// The strongest (most negative) zdLFC across contexts. Buffering that
+    /// appears in one cell line and not others is still buffering somewhere;
+    /// the summary reports how many contexts showed it.
+    pub fn strongest(&self) -> Option<f64> {
+        self.per_context
+            .iter()
+            .map(|(_, v)| *v)
+            .fold(None, |acc: Option<f64>, v| {
+                Some(match acc {
+                    Some(a) if a <= v => a,
+                    _ => v,
+                })
+            })
+    }
+
+    /// Contexts at or below the published synthetic-lethal threshold.
+    pub fn contexts_below(&self, threshold: f64) -> Vec<&str> {
+        self.per_context
+            .iter()
+            .filter(|(_, v)| *v <= threshold)
+            .map(|(c, _)| c.as_str())
+            .collect()
+    }
+}
+
+/// Dede et al. 2020 call a pair synthetic lethal at zdLFC < -3.
+pub const SYNTHETIC_LETHAL_ZDLFC: f64 = -3.0;
+
+/// `PMID:33059726` — Dede M, McLaughlin M, Kim E, Hart T. "Multiplex enCas12a
+/// screens detect functional buffering among paralogs otherwise masked in
+/// monogenic Cas9 knockout screens." Genome Biology 21:262 (2020).
+pub const DEDE_2020_PMID: u32 = 33059726;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RedundancyError {
+    #[error("reading {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{path} line {line}: {reason}")]
+    Malformed {
+        path: String,
+        line: usize,
+        reason: String,
+    },
+    #[error("{path} has no usable records; is this the right table?")]
+    Empty { path: String },
+}
+
+/// Pair key, order-insensitive: a screen reports `A_B`, and a caller may ask
+/// about `B_A`. Normalising at both ends is what keeps that from being a silent
+/// lookup miss that reads as "not screened".
+fn pair_key(a: &str, b: &str) -> (String, String) {
+    let (a, b) = (a.to_ascii_uppercase(), b.to_ascii_uppercase());
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Redundancy records keyed by normalised symbol pair.
+#[derive(Debug, Clone, Default)]
+pub struct ParalogRedundancyLibrary {
+    records: BTreeMap<(String, String), Vec<RedundancyRecord>>,
+}
+
+impl ParalogRedundancyLibrary {
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Human-readable name of what is loaded, for the "consulted, not covered"
+    /// message. Joins every dataset present so a merged library is attributable.
+    pub fn dataset_label(&self) -> String {
+        let mut names: Vec<&str> = self
+            .records
+            .values()
+            .flatten()
+            .map(|r| r.dataset.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            "an empty redundancy library".into()
+        } else {
+            names.join(" + ")
+        }
+    }
+
+    /// Parse Dede et al. 2020 Additional file 3 (Table S2): a TSV whose header
+    /// row names the cell lines and whose first column is `GENEA_GENEB`.
+    ///
+    /// ```text
+    ///         A549    HT29    OVCAR8
+    /// ABHD4_ABHD5     -0.609  -0.036  -0.046
+    /// ```
+    pub fn load_dede_2020_zdlfc(
+        path: impl AsRef<Path>,
+        queried: DateTime<Utc>,
+    ) -> Result<Self, RedundancyError> {
+        let path = path.as_ref();
+        let display = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|source| RedundancyError::Io {
+            path: display.clone(),
+            source,
+        })?;
+        let _ = queried; // the citation is the PMID; kept for signature symmetry
+
+        // Skip leading `#` comment lines so a local copy can carry its own
+        // attribution header without becoming unparseable. The published file
+        // has none; our committed excerpt does.
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .skip_while(|(_, l)| l.starts_with('#') || l.trim().is_empty());
+        let (_, header) = lines.next().ok_or_else(|| RedundancyError::Empty {
+            path: display.clone(),
+        })?;
+        // Leading empty cell before the cell-line names.
+        let contexts: Vec<String> = header
+            .split('\t')
+            .skip(1)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if contexts.is_empty() {
+            return Err(RedundancyError::Malformed {
+                path: display,
+                line: 1,
+                reason: "header names no cell lines".into(),
+            });
+        }
+
+        let mut records: BTreeMap<(String, String), Vec<RedundancyRecord>> = BTreeMap::new();
+        for (idx, line) in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut fields = line.split('\t');
+            let pair = fields.next().unwrap_or_default().trim();
+            // `GENEA_GENEB`. Symbols themselves may contain no underscore in
+            // this table; if that ever changes, splitting on the last one would
+            // be wrong in a different way, so fail loudly instead of guessing.
+            let parts: Vec<&str> = pair.split('_').collect();
+            if parts.len() != 2 || parts.iter().any(|p| p.is_empty()) {
+                return Err(RedundancyError::Malformed {
+                    path: display,
+                    line: idx + 1,
+                    reason: format!("cannot split {pair:?} into exactly two gene symbols"),
+                });
+            }
+            let mut per_context = Vec::new();
+            for (i, raw) in fields.enumerate() {
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    continue;
+                }
+                let value: f64 = raw.parse().map_err(|_| RedundancyError::Malformed {
+                    path: display.clone(),
+                    line: idx + 1,
+                    reason: format!("zdLFC {raw:?} is not a number"),
+                })?;
+                if let Some(ctx) = contexts.get(i) {
+                    per_context.push((ctx.clone(), value));
+                }
+            }
+            if per_context.is_empty() {
+                continue;
+            }
+            let rec = RedundancyRecord {
+                gene_a: parts[0].to_ascii_uppercase(),
+                gene_b: parts[1].to_ascii_uppercase(),
+                per_context,
+                tier: RedundancyTier::MeasuredDoubleKnockout,
+                provenance: Provenance::primary(
+                    Pmid::new(DEDE_2020_PMID).expect("literal PMID is valid"),
+                    Some("Additional file 3 (Table S2), enCas12a zdLFC".into()),
+                ),
+                dataset: "Dede 2020 enCas12a double-knockout screen".into(),
+            };
+            records
+                .entry(pair_key(&rec.gene_a, &rec.gene_b))
+                .or_default()
+                .push(rec);
+        }
+
+        if records.is_empty() {
+            return Err(RedundancyError::Empty { path: display });
+        }
+        Ok(Self { records })
+    }
+
+    /// Merge another dataset in. Records accumulate per pair rather than
+    /// overwriting, so a pair covered by two screens keeps both and the caller
+    /// can see that they agree (or do not).
+    pub fn merge(&mut self, other: Self) {
+        for (k, mut v) in other.records {
+            self.records.entry(k).or_default().append(&mut v);
+        }
+    }
+
+    /// Look up a pair by exact symbols.
+    pub fn lookup(&self, a: &str, b: &str) -> Option<&[RedundancyRecord]> {
+        self.records.get(&pair_key(a, b)).map(|v| v.as_slice())
+    }
+
+    /// Look up a pair across every symbol either gene is known by.
+    ///
+    /// Invariant 3 says genes are accessions, not strings — but these screens
+    /// publish symbols, so the accession has to be projected back onto every
+    /// symbol it has ever had. `D-014` records the same failure in PubTator:
+    /// HGNC renamed `ADSS`→`ADSS2` and `ADSSL1`→`ADSS1`, and a dataset
+    /// published before the rename is indexed under the old spelling. Querying
+    /// the current symbol alone returns nothing, and **the miss looks exactly
+    /// like "this pair was never screened"** — an absence of evidence
+    /// manufactured by a naming change.
+    pub fn lookup_with_aliases(
+        &self,
+        a_symbols: &[&str],
+        b_symbols: &[&str],
+    ) -> Option<&[RedundancyRecord]> {
+        for a in a_symbols {
+            for b in b_symbols {
+                if let Some(found) = self.lookup(a, b) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// Every symbol an [`HgncDoc`] is known by, for [`Self::lookup_with_aliases`].
+    pub fn symbols_for(doc: &HgncDoc) -> Vec<&str> {
+        let mut v = vec![doc.symbol.as_str()];
+        v.extend(doc.prev_symbol.iter().map(String::as_str));
+        v.extend(doc.alias_symbol.iter().map(String::as_str));
+        v
+    }
+}
+
+/// Map a pair's screen result onto the `[0,1]` confidence dimension 7 consumes,
+/// with the sentence that will appear in the report.
+///
+/// The mapping is deliberately coarse and monotone in the measured quantity.
+/// Anything finer would be inventing precision the screen does not have: zdLFC
+/// is a z-score whose scale depends on the screen's own control distribution,
+/// so treating -6 as "twice as buffered" as -3 would not be meaningful.
+pub fn score_from_records(records: &[RedundancyRecord]) -> Option<(f64, String, Provenance)> {
+    let rec = records
+        .iter()
+        .min_by(|x, y| match (x.strongest(), y.strongest()) {
+            (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
+            _ => std::cmp::Ordering::Equal,
+        })?;
+    let strongest = rec.strongest()?;
+    let sl_contexts = rec.contexts_below(SYNTHETIC_LETHAL_ZDLFC);
+    let total = rec.per_context.len();
+
+    let (score, verdict) = if !sl_contexts.is_empty() {
+        (
+            0.95,
+            format!(
+                "synthetic lethal in {}/{} context(s) ({})",
+                sl_contexts.len(),
+                total,
+                sl_contexts.join(", ")
+            ),
+        )
+    } else if strongest <= -1.5 {
+        (
+            0.60,
+            format!("sub-threshold buffering in {total} context(s)"),
+        )
+    } else if strongest <= -0.5 {
+        (0.35, format!("weak buffering in {total} context(s)"))
+    } else {
+        // Screened, and it does not buffer. A measurement, not a gap.
+        (
+            0.05,
+            format!("screened in {total} context(s), no buffering detected"),
+        )
+    };
+
+    Some((
+        score,
+        format!(
+            "{} ({}): {}; strongest zdLFC = {:.3} [{}]",
+            rec.dataset,
+            match rec.tier {
+                RedundancyTier::MeasuredDoubleKnockout => "measured double knockout",
+                RedundancyTier::InferredFromSingleKnockouts => "inferred from single knockouts",
+            },
+            verdict,
+            strongest,
+            rec.per_context
+                .iter()
+                .map(|(c, v)| format!("{c}={v:.3}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        rec.provenance.clone(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// `name` must be unique per test: tests run in parallel in one process,
+    /// so a directory keyed only on the pid has every test overwriting the
+    /// others' fixture and failing on whichever one wins the race.
+    fn write_fixture(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dr-redundancy-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zdlfc.txt");
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        (dir, path)
+    }
+
+    const FIXTURE: &str = "\tA549\tHT29\tOVCAR8\n\
+        ABHD4_ABHD5\t-0.609\t-0.036\t-0.046\n\
+        RPP25_RPP25L\t-5.120\t-4.880\t-3.900\n\
+        ABL1_ABL2\t0.088\t0.887\t0.080\n";
+
+    #[test]
+    fn parses_the_published_shape_and_keys_pairs_both_ways_round() {
+        let (dir, path) = write_fixture("shape", FIXTURE);
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+        assert_eq!(lib.len(), 3);
+        // Order-insensitive: a caller holding (paralog, disease gene) must not
+        // get a false "never screened".
+        assert!(lib.lookup("RPP25", "RPP25L").is_some());
+        assert!(lib.lookup("RPP25L", "RPP25").is_some());
+        assert!(lib.lookup("rpp25l", "rpp25").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_screened_pair_that_does_not_buffer_scores_low_rather_than_unscored() {
+        // The distinction `D-016` draws: ABL1/ABL2 was measured and showed
+        // nothing. That is a finding. Only an absent pair is unscored.
+        let (dir, path) = write_fixture("screened", FIXTURE);
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+
+        let (score, summary, _) = score_from_records(lib.lookup("ABL1", "ABL2").unwrap()).unwrap();
+        assert!(score < 0.1, "non-buffering pair scored {score}");
+        assert!(summary.contains("no buffering detected"), "{summary}");
+
+        let (score, summary, _) =
+            score_from_records(lib.lookup("RPP25", "RPP25L").unwrap()).unwrap();
+        assert!(score > 0.9, "synthetic lethal pair scored {score}");
+        assert!(summary.contains("synthetic lethal in 3/3"), "{summary}");
+
+        // Absent entirely: no record at all, which the caller renders Unscored.
+        assert!(lib.lookup("CDKL5", "CDKL2").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_strongest_context_drives_the_score_not_the_average() {
+        // Buffering in one tissue context and not another is still buffering.
+        // Averaging would let two null contexts erase a real hit.
+        let (dir, path) = write_fixture(
+            "strongest",
+            "\tA549\tHT29\tOVCAR8\nONE_HIT\t-4.500\t0.100\t0.050\n",
+        );
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+        let (score, summary, _) = score_from_records(lib.lookup("ONE", "HIT").unwrap()).unwrap();
+        assert!(score > 0.9);
+        assert!(summary.contains("1/3"), "{summary}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_malformed_pair_label_fails_loudly_instead_of_guessing() {
+        let (dir, path) = write_fixture("malformed", "\tA549\nNOT_A_VALID_TRIPLE\t-1.0\n");
+        let err = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap_err();
+        assert!(
+            matches!(err, RedundancyError::Malformed { .. }),
+            "expected a loud parse failure, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn provenance_cites_the_paper_not_the_file_path() {
+        // A file path is not a citation. The claim has to travel with its PMID.
+        let (dir, path) = write_fixture("provenance", FIXTURE);
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+        let (_, _, prov) = score_from_records(lib.lookup("RPP25", "RPP25L").unwrap()).unwrap();
+        assert!(
+            format!("{:?}", prov).contains("33059726"),
+            "provenance must carry the Dede 2020 PMID: {prov:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

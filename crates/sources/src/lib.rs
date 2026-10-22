@@ -25,6 +25,7 @@ pub mod http;
 pub mod lincs;
 pub mod openfda;
 pub mod opentargets;
+pub mod paralog_redundancy;
 pub mod pubtator;
 
 pub use cache::{Cache, CacheKey, CachedResponse};

@@ -1,0 +1,24 @@
+---
+source: crates/layer1/tests/snapshot_variant_gate.rs
+expression: "vec![(\"cdkl5_anchor\", cdkl5), (\"adss1_anchor\", adss1)]"
+---
+- - cdkl5_anchor
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: X-linked heterozygous female is cellularly mosaic; affected cells carry no active wild-type allele. Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - adss1_anchor
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."

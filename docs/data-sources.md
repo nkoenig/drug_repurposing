@@ -16,8 +16,9 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 | Human Protein Atlas | expression | REST, open | categorical only; not a substitute for GTEx |
 | Allen Brain Atlas | CNS expression windows | API, open | not yet exercised |
 | MGI / IMPC | knockout phenotypes | REST/bulk, open | not yet exercised |
-| DepMap | paralog dependency | bulk, registration | not yet exercised |
-| AbbVie enAsCas12a paralog screen | **functional redundancy**, all 36,648 human paralog pairs | bioRxiv supplement | the strongest redundancy signal available; sequence identity is a weak proxy |
+| DepMap | paralog dependency | bulk, registration | not yet exercised. Single-knockout: any pair-level buffering derived from it is **inferred**, never a measured double knockout (`D-022`) |
+| Dede 2020 enCas12a paralog screen | **functional redundancy** (dimension 7), 403 pairs × 3 cancer lines, zdLFC | `static-content.springer.com` Additional file 3 | **loaded 2026-10-22** (`D-022`). `PMID:33059726`, CC BY. SL threshold zdLFC < −3, 24 pairs qualify. **Neither anchor pair is in it.** PMC serves an interstitial, not the file — use the Springer host |
+| Genome-scale paralog map (~36,648 pairs) | functional redundancy at full coverage | 2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports* | **wanted, unverified** (`OQ-8`). Publisher returned HTTP 403, bioRxiv HTTP 429; data availability not confirmed. `ARCHITECTURE.md` previously mis-attributed this figure to the enAsCas12a screen |
 | UCD paralog-buffering / protein-compensation sets | redundancy, protein level | web download | De Kegel/Ryan; Venkatesh 2024 |
 | Open Targets safety liabilities | upregulation ceiling | bulk Parquet / MCP server | curated from ToxCast, AOP-Wiki, literature |
 

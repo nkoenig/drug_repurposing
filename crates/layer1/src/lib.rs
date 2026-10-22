@@ -18,7 +18,9 @@ pub use case::{
     BiologicalSex, CaseError, CaseInput, MolecularConsequence, VariantAssessment, Zygosity,
 };
 pub use ceiling::{CeilingAssessment, CeilingFlag, evaluate_ceiling};
-pub use paralog::{DimensionStatus, ParalogDimensions, ParalogScoringInput, score_paralog};
+pub use paralog::{
+    DimensionStatus, ParalogDimensions, ParalogScoringInput, RedundancyEvidence, score_paralog,
+};
 
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::DbSource;
@@ -126,7 +128,7 @@ pub struct ParalogBundle {
     pub co_citations: Vec<SearchHit>,
     pub co_citations_provenance: Option<Provenance>,
     pub foldseek_tm_score: Option<(f64, Provenance)>,
-    pub crispr_buffering_score: Option<(f64, String, Provenance)>,
+    pub redundancy: RedundancyEvidence,
 }
 
 /// Pure, deterministic Layer 1 evaluation over pre-fetched inputs.
@@ -220,7 +222,7 @@ pub fn evaluate_case(
                 paralog_ot: b.opentargets.as_ref().map(|(t, p)| (t, p)),
                 co_citations: co_cit_arg,
                 foldseek_tm_score: b.foldseek_tm_score,
-                crispr_buffering_score: b.crispr_buffering_score,
+                redundancy: b.redundancy,
             });
 
             let score = dims.composite_score();
@@ -323,6 +325,22 @@ pub fn evaluate_case(
 
 /// Execute the full Layer 1 pipeline against live external APIs (cached via `fetcher`).
 pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Report, Layer1Error> {
+    run_live_with_redundancy(fetcher, case, None).await
+}
+
+/// As [`run_live`], with a functional-redundancy library supplying dimension 7.
+///
+/// The library is optional because it is a local file, not an API: when it is
+/// absent every pair reports `Unscored` with the reason, which is the honest
+/// state and exactly what the dimension did before this existed. Passing a
+/// library does **not** guarantee a score — a pair the screen never covered is
+/// still `Unscored`, because "not measured" and "measured, no buffering" are
+/// different claims (`D-016`, `D-022`).
+pub async fn run_live_with_redundancy(
+    fetcher: &Fetcher,
+    case: &CaseInput,
+    redundancy: Option<&dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
+) -> Result<Layer1Report, Layer1Error> {
     case.validate()?;
 
     // 1. Resolve the disease gene via HGNC (current symbol first, then prev_symbol per D-008).
@@ -436,6 +454,29 @@ pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Repor
             search_resp = prev_search_resp;
         }
 
+        // Dimension 7, resolved before the bundle takes ownership of the gene.
+        // Looked up across every symbol either gene has been known by: these
+        // screens publish symbols, and an HGNC rename makes a current-symbol
+        // lookup return nothing while looking exactly like "this pair was never
+        // screened" (`D-014`, `D-022`).
+        let redundancy_evidence = match redundancy {
+            None => RedundancyEvidence::NotLoaded,
+            Some(lib) => match lib
+                .lookup_with_aliases(&disease_gene.query_symbols(), &paralog_gene.query_symbols())
+                .and_then(dr_sources::paralog_redundancy::score_from_records)
+            {
+                Some((score, summary, provenance)) => RedundancyEvidence::Measured {
+                    score,
+                    summary,
+                    provenance,
+                },
+                None => RedundancyEvidence::PairNotCovered {
+                    dataset: lib.dataset_label(),
+                    pairs: lib.len(),
+                },
+            },
+        };
+
         bundles.push(ParalogBundle {
             gene: paralog_gene,
             homology: hom,
@@ -448,7 +489,7 @@ pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Repor
             co_citations,
             co_citations_provenance: Some(search_resp.provenance),
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: redundancy_evidence,
         });
     }
 
@@ -656,7 +697,7 @@ mod tests {
             }],
             co_citations_provenance: Some(sample_prov(DbSource::PubTator)),
             foldseek_tm_score: None,
-            crispr_buffering_score: None,
+            redundancy: RedundancyEvidence::default(),
         }
     }
 

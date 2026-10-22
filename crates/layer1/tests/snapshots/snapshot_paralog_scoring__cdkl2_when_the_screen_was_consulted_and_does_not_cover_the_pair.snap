@@ -1,0 +1,6 @@
+---
+source: crates/layer1/tests/snapshot_paralog_scoring.rs
+expression: dims.functional_redundancy
+---
+status: unscored
+reason: "not screened: Dede 2020 enCas12a double-knockout screen covers 403 paralog pair(s) and this is not one of them"

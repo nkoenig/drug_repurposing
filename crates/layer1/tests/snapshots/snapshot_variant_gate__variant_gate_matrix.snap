@@ -1,0 +1,724 @@
+---
+source: crates/layer1/tests/snapshot_variant_gate.rs
+expression: matrix()
+---
+- - nonsense_or_frameshift_with_nmd / heterozygous / autosomal
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / heterozygous / x_linked_female
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / heterozygous / x_linked_male
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / homozygous / autosomal
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / homozygous / x_linked_female
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / homozygous / x_linked_male
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / compound_heterozygous / autosomal
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / compound_heterozygous / x_linked_female
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / compound_heterozygous / x_linked_male
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / hemizygous / autosomal
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / hemizygous / x_linked_female
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - nonsense_or_frameshift_with_nmd / hemizygous / x_linked_male
+  - consequence: nonsense_or_frameshift_with_nmd
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: true
+    rationale: "PTC-bearing loss-of-function variant subject to NMD: paralog upregulation is open, and endogenous UPF1/SMG6-dependent transcriptional adaptation (Falcucci 2025) may already be partially active."
+- - deletion_no_transcript / heterozygous / autosomal
+  - consequence: deletion_no_transcript
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / heterozygous / x_linked_female
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: X-linked heterozygous female is cellularly mosaic; affected cells carry no active wild-type allele. Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / heterozygous / x_linked_male
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / homozygous / autosomal
+  - consequence: deletion_no_transcript
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / homozygous / x_linked_female
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / homozygous / x_linked_male
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / compound_heterozygous / autosomal
+  - consequence: deletion_no_transcript
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / compound_heterozygous / x_linked_female
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / compound_heterozygous / x_linked_male
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / hemizygous / autosomal
+  - consequence: deletion_no_transcript
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / hemizygous / x_linked_female
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - deletion_no_transcript / hemizygous / x_linked_male
+  - consequence: deletion_no_transcript
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: Exon/gene deletion leaves no PTC-bearing transcript to trigger NMD adaptation (Falcucci 2025); paralog upregulation is the primary compensatory route.
+- - canonical_splice_loss / heterozygous / autosomal
+  - consequence: canonical_splice_loss
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / heterozygous / x_linked_female
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / heterozygous / x_linked_male
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / homozygous / autosomal
+  - consequence: canonical_splice_loss
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / homozygous / x_linked_female
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / homozygous / x_linked_male
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / compound_heterozygous / autosomal
+  - consequence: canonical_splice_loss
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / compound_heterozygous / x_linked_female
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / compound_heterozygous / x_linked_male
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / hemizygous / autosomal
+  - consequence: canonical_splice_loss
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / hemizygous / x_linked_female
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - canonical_splice_loss / hemizygous / x_linked_male
+  - consequence: canonical_splice_loss
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Canonical splice loss-of-function variant: paralog compensation route is open."
+- - hypomorphic_missense / heterozygous / autosomal
+  - consequence: hypomorphic_missense
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / heterozygous / x_linked_female
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / heterozygous / x_linked_male
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / homozygous / autosomal
+  - consequence: hypomorphic_missense
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / homozygous / x_linked_female
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / homozygous / x_linked_male
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / compound_heterozygous / autosomal
+  - consequence: hypomorphic_missense
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / compound_heterozygous / x_linked_female
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / compound_heterozygous / x_linked_male
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / hemizygous / autosomal
+  - consequence: hypomorphic_missense
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / hemizygous / x_linked_female
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - hypomorphic_missense / hemizygous / x_linked_male
+  - consequence: hypomorphic_missense
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: true
+    paralog_upregulation_permitted: true
+    direct_upregulation_permitted: true
+    direct_inhibition_permitted: false
+    endogenous_adaptation_plausible: false
+    rationale: "Hypomorphic missense variant with residual activity: direct upregulation/stabilization of the disease gene is preferred alongside paralog compensation."
+- - dominant_negative / heterozygous / autosomal
+  - consequence: dominant_negative
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / heterozygous / x_linked_female
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / heterozygous / x_linked_male
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / homozygous / autosomal
+  - consequence: dominant_negative
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / homozygous / x_linked_female
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / homozygous / x_linked_male
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / compound_heterozygous / autosomal
+  - consequence: dominant_negative
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / compound_heterozygous / x_linked_female
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / compound_heterozygous / x_linked_male
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / hemizygous / autosomal
+  - consequence: dominant_negative
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / hemizygous / x_linked_female
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - dominant_negative / hemizygous / x_linked_male
+  - consequence: dominant_negative
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Dominant-negative variant: upregulating the disease gene or a shared-complex paralog is contraindicated; route to allele knockdown or downstream pathway repair."
+- - gain_of_function / heterozygous / autosomal
+  - consequence: gain_of_function
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / heterozygous / x_linked_female
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: true
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / heterozygous / x_linked_male
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / homozygous / autosomal
+  - consequence: gain_of_function
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / homozygous / x_linked_female
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / homozygous / x_linked_male
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / compound_heterozygous / autosomal
+  - consequence: gain_of_function
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / compound_heterozygous / x_linked_female
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / compound_heterozygous / x_linked_male
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / hemizygous / autosomal
+  - consequence: gain_of_function
+    is_x_linked: false
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / hemizygous / x_linked_female
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
+- - gain_of_function / hemizygous / x_linked_male
+  - consequence: gain_of_function
+    is_x_linked: true
+    x_linked_mosaic: false
+    functional_allele_in_affected_cells: false
+    paralog_upregulation_permitted: false
+    direct_upregulation_permitted: false
+    direct_inhibition_permitted: true
+    endogenous_adaptation_plausible: false
+    rationale: "Gain-of-function (hypermorphic) variant: paralog upregulation is contraindicated; route to direct inhibition (Direction::Down) or downstream pathway modulation."
