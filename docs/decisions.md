@@ -646,6 +646,66 @@ So the honest position on Phase 2's criterion is neither `D-026`'s ("computed ev
 
 ---
 
+## D-028 — Dimensions 2 and 7 never reached the end-to-end pipeline; Layer 1's local inputs are now one required argument
+
+**Decided 2026-10-23.** A wiring defect, found while looking for the next piece of work rather than by any test.
+
+Dimensions 2 (`D-025`, `D-027`) and 7 (`D-022`, `D-023`) were built, computed and written up. Neither was reachable from any command that produces a candidate.
+
+### The defect
+
+Layer 1 had three live entry points in a ladder, each filling the one below it with `None`:
+
+```rust
+run_live(f, case)                      -> run_live_with_redundancy(f, case, None)
+run_live_with_redundancy(f, case, red) -> run_live_full(f, case, red, None)
+run_live_full(f, case, red, dir)       -> the real thing
+```
+
+`dr_layer2::run_live_case` called the top of the ladder. So `dr layer2 run`, `dr layer3 run` and `dr bench run --live` scored every case with both dimensions `Unscored`, while `dr layer1 run` with the same flags scored them. CDKL5 came out **5/7, composite 0.615** through one entry point and **6/7, composite 0.653** through the other, with no error either way.
+
+`--structures` and `--redundancy` are `global = true` on the clap `Cli`, but were read only inside the `layer1 run` arm. `dr layer3 run --structures ... --redundancy ...` therefore parsed both flags, printed `redundancy: 35108 paralog pairs loaded from ...`, and discarded them. **A flag that logs success and does nothing is worse than a flag that does not exist.**
+
+### Where it surfaced in the output
+
+In Slot 1 of the evidence contract. The emitted candidate for CDKL5 carried:
+
+```
+"statement": "Compensating paralog CDKL2 [NCBIGene:8999] for CDKL5 [NCBIGene:6792]
+              (5/7 dimensions scored, composite 0.61; ceiling: Moderate ...)"
+"confidence": 0.6149194711395567
+```
+
+where the same case under `dr layer1 run` was 6/7 and 0.653. The statement is a provenance claim about how much evidence backs the target, written into every emitted candidate, and it was understating it. Nothing was fabricated and no dimension was reported that had not been computed — invariant 5 and the `ARCHITECTURE.md` §3.1b honesty rule both held. The failure is in the opposite direction: **evidence that had been computed was silently dropped on the way to the report.**
+
+### What changed
+
+One `Layer1Inputs<'a>` struct holding `redundancy` and `structure_dir`, threaded as a **required** argument through `dr_layer1::run_live_full`, `dr_layer2::run_live_case` and `dr_layer3::run_live_case`. `run_live_with_redundancy` is deleted; `run_live` survives only as `run_live_full(.., Layer1Inputs::default())` for callers that genuinely have neither, chiefly tests. The CLI resolves both inputs once in `execute`, before the command match, so every arm gets the same bundle.
+
+The inputs are a separate argument rather than fields on `Layer2Config` deliberately: `Layer2Config` is `Default`-constructed in several places, and a defaulted field is precisely the mechanism that caused this.
+
+### Why it was not caught, and what now catches it
+
+No test could have. Both paths compiled, both produced well-formed reports, and the difference was a number no test asserted across both entry points. Dimension 2 and 7 each have real-data tests, and they exercise the `layer1` path.
+
+Making the argument required stops this exact mistake but not the next one: a pipeline caller can satisfy the compiler with `Layer1Inputs::default()` and reintroduce the same silent drop. That is a source-level invariant, so `crates/layer2/tests/layer1_inputs_are_threaded.rs` asserts it at source level — no occurrence of `Layer1Inputs::default()` in non-test code under `crates/layer2/src` or `crates/layer3/src`. It has a second test asserting it actually reads the sources, because a wrong path would make it pass having read nothing, and it was mutation-checked in both directions.
+
+### What the fix did and did not change
+
+**Did:** Slot 1 confidence and statement on the CDKL5 candidate, through `layer2`, `layer3` and `bench`. Paralog ordering below rank 4 also moves — CDK17 goes #7 → #5 once its domain-restricted TM-score (0.927) is counted.
+
+**Did not:** any benchmark metric on the anchor set. `dr bench run --matrix-baseline ... --live` is byte-identical with and without the flags: 2 ran, 0 abstentions, recall@1 50.0%, MRR 0.500, 0 differentiating pairs. The harness scores emission and ranking of *compounds*; dimensions 2 and 7 change a target's composite, and on this case they do not change which three targets reach Layer 2 or which compounds clear four slots. So the earlier framing — "every benchmark number in the repo was computed with dimensions 2 and 7 unscored" — is literally true and materially misleading: the numbers were computed on an understated Slot 1, and they are the same numbers.
+
+**Not verified:** the same comparison on the generated set. The live run with both flags failed **16 of 16** runnable entries, every one at its first HGNC call (`error sending request for url (https://rest.genenames.org/fetch/symbol/...)`).
+
+**The flags were not the cause, and this was checked rather than assumed.** The very first entry (BM-M001, DMD) failed at HGNC before any structure or redundancy work could have run, and `--structures` pointed at a directory that was still empty afterwards — no AlphaFold model was ever fetched. A direct `curl` of the same URL returns 200 in 1.3 s, and the 2-entry anchor set runs clean with the flags. The host was refusing at that moment.
+
+**That refusal is the finding.** `dr_sources::http` builds one `reqwest::Client` with a 60 s timeout and **no retry, no backoff and no concurrency cap**, so a transient refusal becomes 16 hard `FAILED` entries and a benchmark report with `0 ran`. The same 16-entry run completed 16 of 16 on 2026-10-22. Opened as **`OQ-11`**: a run's results currently depend on whether an upstream host felt like answering, which is a reproducibility problem independent of this change and blocks any generated-set result.
+
+**Reverses if:** nothing foreseeable. The alternative — keeping a short entry point that defaults the inputs — is the defect.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
@@ -657,4 +717,5 @@ So the honest position on Phase 2's criterion is neither `D-026`'s ("computed ev
 - **~~Domain-restricted structural comparison (OQ-10).~~ Resolved 2026-10-23 in `D-027`** — the ordering inverted; `D-026`'s finding was an artifact of alignment-length normalisation, and dimension 2 is now domain-restricted. Original text: opened by `D-026`. Whole-protein TM-score ranks CDKL2 *lowest* of CDKL5's family while compact kinases (CDK5, CDK4) rank highest, which is consistent with alignment-length normalisation rewarding proteins that are mostly kinase domain. The test is to score the kinase domains alone — UniProt gives the boundaries — and see whether the ordering survives. If it does, dimension 2 genuinely does not support CDKL2. If it inverts, the whole-protein metric was measuring domain architecture rather than substitutability, and dimension 2 needs to be domain-aware for every multi-domain paralog pair, not just this one. Cheap to test, and it decides how much weight the `D-026` result carries.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
+- **Burst tolerance against upstream REST hosts (OQ-11).** Opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. A 2-entry benchmark run completes; a 16-entry run failed all 16 at the first HGNC call on 2026-10-23 having completed all 16 on 2026-10-22, while a single `curl` to the same URL returned 200. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

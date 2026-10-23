@@ -347,25 +347,63 @@ pub fn evaluate_case(
     }
 }
 
-/// Execute the full Layer 1 pipeline against live external APIs (cached via `fetcher`).
-pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Report, Layer1Error> {
-    run_live_with_redundancy(fetcher, case, None).await
+/// The local inputs Layer 1 cannot fetch for itself: dimensions 2 and 7 come
+/// from a binary on `PATH` and a supplement file on disk, not from an API.
+///
+/// # Why this is one struct and not two arguments
+///
+/// It used to be two, threaded through a ladder of three entry points
+/// (`run_live` → `run_live_with_redundancy` → `run_live_full`), each filling
+/// the ones below it with `None`. Layer 2 called the top of the ladder, so
+/// `dr layer2 run`, `dr layer3 run` and `dr bench run --live` scored every
+/// case with dimensions 2 and 7 `Unscored` while `dr layer1 run` scored the
+/// same case at 6/7 — two entry points, two composites, no error (`D-028`).
+///
+/// Bundling them means a caller that wants the cheap path says so explicitly
+/// with [`Layer1Inputs::default()`], rather than getting it by picking the
+/// shorter function name.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Layer1Inputs<'a> {
+    /// Functional-redundancy table supplying dimension 7 (a CRISPR
+    /// double-knockout screen; see `dr_sources::paralog_redundancy`).
+    ///
+    /// Optional because it is a local file, not an API: when it is absent
+    /// every pair reports `Unscored` with the reason, which is the honest
+    /// state. Supplying it does **not** guarantee a score — a pair the screen
+    /// never covered is still `Unscored`, because "not measured" and
+    /// "measured, no buffering" are different claims (`D-016`, `D-022`).
+    pub redundancy: Option<&'a dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
+    /// Working directory for dimension 2: AlphaFold models are staged here and
+    /// Foldseek is run over them. Absent leaves structural similarity
+    /// `Unscored` — it is never estimated from sequence identity (`D-025`).
+    pub structure_dir: Option<&'a Path>,
 }
 
-/// As [`run_live`], with a functional-redundancy library supplying dimension 7.
+impl Layer1Inputs<'_> {
+    /// Which dimensions this set of inputs makes computable, for logging.
+    /// Does not promise they will be *scored*: coverage and expression gates
+    /// still apply (`D-023`).
+    pub fn computable_dimensions(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.structure_dir.is_some() {
+            v.push("structural_similarity");
+        }
+        if self.redundancy.is_some() {
+            v.push("functional_redundancy");
+        }
+        v
+    }
+}
+
+/// Execute the full Layer 1 pipeline against live external APIs (cached via
+/// `fetcher`), without the local inputs for dimensions 2 and 7.
 ///
-/// The library is optional because it is a local file, not an API: when it is
-/// absent every pair reports `Unscored` with the reason, which is the honest
-/// state and exactly what the dimension did before this existed. Passing a
-/// library does **not** guarantee a score — a pair the screen never covered is
-/// still `Unscored`, because "not measured" and "measured, no buffering" are
-/// different claims (`D-016`, `D-022`).
-pub async fn run_live_with_redundancy(
-    fetcher: &Fetcher,
-    case: &CaseInput,
-    redundancy: Option<&dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
-) -> Result<Layer1Report, Layer1Error> {
-    run_live_full(fetcher, case, redundancy, None).await
+/// Equivalent to [`run_live_full`] with [`Layer1Inputs::default()`], and named
+/// separately only for the callers that genuinely have neither — chiefly
+/// tests. Pipeline code should call [`run_live_full`] and pass through
+/// whatever inputs it was given.
+pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Report, Layer1Error> {
+    run_live_full(fetcher, case, Layer1Inputs::default()).await
 }
 
 /// Compute dimension 2 for one pair: fetch both AlphaFold models, write them
@@ -482,13 +520,17 @@ async fn structural_evidence(
     }
 }
 
-/// As [`run_live_with_redundancy`], additionally computing dimension 2 when
-/// `structure_dir` is supplied and the Foldseek binary is on PATH.
+/// Execute the full Layer 1 pipeline, computing dimension 7 from
+/// `inputs.redundancy` and dimension 2 from `inputs.structure_dir` when each
+/// is supplied and, for dimension 2, the Foldseek binary is on PATH.
+///
+/// This is the entry point every pipeline caller should use, including through
+/// `dr_layer2::run_live_case` and `dr_layer3::run_live_case`, so that one case
+/// scores identically whichever command ran it (`D-028`).
 pub async fn run_live_full(
     fetcher: &Fetcher,
     case: &CaseInput,
-    redundancy: Option<&dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
-    structure_dir: Option<&Path>,
+    inputs: Layer1Inputs<'_>,
 ) -> Result<Layer1Report, Layer1Error> {
     case.validate()?;
 
@@ -608,7 +650,7 @@ pub async fn run_live_full(
         // screens publish symbols, and an HGNC rename makes a current-symbol
         // lookup return nothing while looking exactly like "this pair was never
         // screened" (`D-014`, `D-022`).
-        let redundancy_evidence = match redundancy {
+        let redundancy_evidence = match inputs.redundancy {
             None => RedundancyEvidence::NotLoaded,
             Some(lib) => match lib
                 .lookup_with_aliases(&disease_gene.query_symbols(), &paralog_gene.query_symbols())
@@ -663,7 +705,7 @@ pub async fn run_live_full(
         };
 
         // Dimension 2, when a working directory was supplied.
-        let structure = match structure_dir {
+        let structure = match inputs.structure_dir {
             Some(dir) => {
                 structural_evidence(
                     fetcher,

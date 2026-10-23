@@ -394,6 +394,18 @@ async fn main() -> Result<()> {
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
 
+    // Resolved once, here, and passed to every command that runs Layer 1 —
+    // including through Layer 2, Layer 3 and the benchmark. Both flags are
+    // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
+    // `dr bench run` and were then silently dropped: the redundancy table even
+    // logged "35108 paralog pairs loaded" before being thrown away.
+    let redundancy = load_redundancy(cli.redundancy.as_deref())?;
+    let structures = prepare_structure_dir(cli.structures.as_deref())?;
+    let l1_inputs = dr_layer1::Layer1Inputs {
+        redundancy: redundancy.as_ref(),
+        structure_dir: structures.as_deref(),
+    };
+
     match cli.command {
         Command::Layer1 { what } => {
             let case = match what {
@@ -421,15 +433,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 },
             };
 
-            let redundancy = load_redundancy(cli.redundancy.as_deref())?;
-            let structures = prepare_structure_dir(cli.structures.as_deref())?;
-            let report = dr_layer1::run_live_full(
-                &fetcher,
-                &case,
-                redundancy.as_ref(),
-                structures.as_deref(),
-            )
-            .await?;
+            let report = dr_layer1::run_live_full(&fetcher, &case, l1_inputs).await?;
             render_layer1(&report, cli.format, out)?;
         }
 
@@ -447,7 +451,8 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, l2) =
-                    dr_layer2::run_live_case(&fetcher, Path::new("."), &case, &config).await?;
+                    dr_layer2::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
+                        .await?;
                 render_layer2(&l2, cli.format, out)?;
             }
             Layer2Cmd::Target {
@@ -493,7 +498,8 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, _l2, l3) =
-                    dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config).await?;
+                    dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
+                        .await?;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -624,12 +630,16 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                             .case_path()
                             .expect("runnable entries carry a case path");
                         let outcome = match CaseInput::from_yaml_file(case_path) {
-                            Ok(case) => {
-                                dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config)
-                                    .await
-                                    .map(|(_l1, _l2, l3)| l3)
-                                    .map_err(|e| e.to_string())
-                            }
+                            Ok(case) => dr_layer3::run_live_case(
+                                &fetcher,
+                                Path::new("."),
+                                &case,
+                                &config,
+                                l1_inputs,
+                            )
+                            .await
+                            .map(|(_l1, _l2, l3)| l3)
+                            .map_err(|e| e.to_string()),
                             Err(e) => Err(format!("loading case {}: {e}", case_path.display())),
                         };
                         reports.push((entry.entry_id.clone(), outcome));

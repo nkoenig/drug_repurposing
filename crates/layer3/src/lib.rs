@@ -47,7 +47,9 @@ use direction::{
 use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, Slot};
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
-use dr_layer1::{CaseInput, CeilingAssessment, Layer1Error, Layer1Report, Layer1Verdict};
+use dr_layer1::{
+    CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
+};
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -580,13 +582,17 @@ pub fn verify_case(
 }
 
 /// Run the full Layer 1 -> Layer 2 -> Layer 3 pipeline live for a [`CaseInput`].
+///
+/// `l1_inputs` is passed through to Layer 1 unchanged, so a case scores the
+/// same here as under `dr layer1 run` with the same flags (`D-028`).
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
     case: &CaseInput,
     config: &Layer2Config,
+    l1_inputs: Layer1Inputs<'_>,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
-    let (l1, l2) = dr_layer2::run_live_case(fetcher, repo_root, case, config).await?;
+    let (l1, l2) = dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs).await?;
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
 

@@ -26,7 +26,7 @@ pub mod signature;
 
 use dr_core::evidence::{Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
-use dr_layer1::{CaseInput, Layer1Error, Layer1Report, Layer1Verdict};
+use dr_layer1::{CaseInput, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict};
 use dr_sources::Fetcher;
 use dr_sources::hgnc::{self, HgncError};
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index, LincsError};
@@ -182,11 +182,19 @@ pub async fn run_for_target(
 
 /// Run the full Layer 1 -> Layer 2 pipeline (`Engine L`, `Engine S`, `Engine P`, `Engine K`)
 /// for a [`CaseInput`].
+///
+/// `l1_inputs` is passed straight through to [`dr_layer1::run_live_full`]. It
+/// is a required argument rather than part of [`Layer2Config`] so that adding
+/// a Layer 1 input cannot silently stop reaching Layer 1 again: that is
+/// exactly how dimensions 2 and 7 came to be `Unscored` in every end-to-end
+/// run while `dr layer1 run` scored them (`D-028`). Pass
+/// [`Layer1Inputs::default()`] for the API-only path.
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
     case: &CaseInput,
     config: &Layer2Config,
+    l1_inputs: Layer1Inputs<'_>,
 ) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
     let root = repo_root.as_ref();
     let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
@@ -197,7 +205,7 @@ pub async fn run_live_case(
     };
     let screens = ScreenLibrary::builtin();
 
-    let l1_report = dr_layer1::run_live(fetcher, case).await?;
+    let l1_report = dr_layer1::run_live_full(fetcher, case, l1_inputs).await?;
 
     let mut target_reports = Vec::new();
     if let Layer1Verdict::Targets { candidates, .. } = &l1_report.verdict {

@@ -6,6 +6,41 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9d) — Dimensions 2 and 7 were unreachable from every command that emits a candidate (`D-028`)
+
+**Found by reading, not by a test.** Looking for the next piece of work, I traced `crates/layer2/src/lib.rs:200` and found it calling `dr_layer1::run_live` — the shortest of three overlapping Layer 1 entry points, each of which filled the next one's extra arguments with `None`. Layer 2 is on the path to every candidate, so **`dr layer2 run`, `dr layer3 run` and `dr bench run --live` all scored every case with dimensions 2 and 7 `Unscored`** while `dr layer1 run` with the same flags scored them.
+
+Measured, same case, same day, before the fix:
+
+| command | CDKL2 | scored |
+|---|---|---|
+| `dr layer1 run --structures --redundancy` | 0.653 | 6/7 |
+| `dr layer3 run --structures --redundancy` | 0.615 | 5/7 |
+
+Both flags are `global = true` on the clap `Cli` but were read only in the `layer1 run` arm, so the second command parsed them, printed `redundancy: 35108 paralog pairs loaded from ...`, and threw them away. A flag that logs success and does nothing is worse than one that does not exist.
+
+**Where it showed up.** Slot 1. The emitted CDKL5 candidate's target justification read `(5/7 dimensions scored, composite 0.61)` with `confidence: 0.6149`, against 6/7 and 0.6532 for the same case through Layer 1. Nothing was fabricated and no uncomputed dimension was reported — the §3.1b honesty rule held. The failure is the mirror image: **computed evidence was dropped on the way to the report.**
+
+**Fixed.** One `Layer1Inputs<'a>` struct, threaded as a required argument through `run_live_full` → `dr_layer2::run_live_case` → `dr_layer3::run_live_case`. `run_live_with_redundancy` deleted. The CLI resolves both inputs once in `execute`, before the command match, so every arm shares one bundle. Deliberately *not* a field on `Layer2Config`, which is `Default`-constructed in several places — a defaulted field is the mechanism that caused this.
+
+**Guarded.** `crates/layer2/tests/layer1_inputs_are_threaded.rs` asserts no `Layer1Inputs::default()` in non-test code under `layer2/src` or `layer3/src`, because a required argument stops this mistake but not the next one. Mutation-checked both ways: it failed on an injected `let _mutation = Layer1Inputs::default();` at `layer2/src/lib.rs:207` and passed once reverted. Its first version failed on `run_live_case`'s own doc comment, which is why it now skips comment lines. A second test asserts it actually reads the sources — a wrong path would make it pass having read nothing.
+
+**Verified.**
+- `cargo test --workspace`: **207 passed, 0 failed** (205 + the 2 new guards). clippy clean under `-D warnings`, fmt clean.
+- Layer 3 JSON diffed with and without the flags: exactly 4 changed lines, all in the emitted candidate's Slot 1 confidence and statement. 1 emission both ways.
+- Paralog ordering below rank 4 moves: CDK17 #7 → #5, once its domain-restricted TM-score (0.927) counts.
+- **Anchor benchmark is unchanged.** `dr bench run --matrix-baseline ... --live` is byte-identical with and without the flags: 2 ran, 0 abstentions, recall@1 50.0%, MRR 0.500, 0 differentiating pairs. The harness scores compound emission and ranking; dimensions 2 and 7 move a *target's* composite, and here they change neither the top-3 target set nor which compounds clear four slots.
+
+**Correction to my own framing.** Before doing the work I told the user "every benchmark number in the repo was computed with dimensions 2 and 7 `Unscored`." True, and misleading: it implies the numbers were wrong. They are the same numbers. What was wrong is the Slot 1 evidence statement inside the candidates.
+
+**Not verified, and the reason is itself a finding.** The generated-set comparison could not be run. The live run with both flags failed **16 of 16** runnable entries, each at its first HGNC call (`error sending request for url (https://rest.genenames.org/fetch/symbol/...)`).
+
+I checked whether my own change caused that rather than assuming it had not: the first entry (BM-M001, DMD) failed at HGNC *before* any structure or redundancy work could run, and the `--structures` directory was still empty afterwards — no AlphaFold model was ever fetched. A direct `curl` of the same URL returns 200 in 1.3 s, and the 2-entry anchor set runs clean with the flags. The host was refusing at that moment.
+
+`dr_sources::http` builds one `reqwest::Client` with a 60 s timeout and **no retry, no backoff and no concurrency cap**, so a transient refusal becomes 16 hard `FAILED` entries and a report reading `0 ran` — where the same run completed 16 of 16 on 2026-10-22. Opened as **`OQ-11`**: a run's results currently depend on whether an upstream host felt like answering. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
+
+---
+
 ## 2026-10-23 (session 9c) — `OQ-10` resolved: yesterday's structural finding was an artifact, and I had published it
 
 **The test.** Cut each protein down to its UniProt-annotated kinase domain and re-score. Result:
@@ -435,6 +470,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Paralog scoring dimension 2 (structure) | **computed 2026-10-23** (`D-025`, `D-026`) — Foldseek installed and run. ADSS1→ADSS2 TM **0.990**; CDKL5→CDKL2 TM **0.632**, the lowest of its family |
 | Does computed evidence support CDKL2? | **Dimension 2 cannot say** (`D-027`, withdrawing `D-026`). Domain-restricted, all nine paralogs score 0.889–0.980 — the measure confirms "same fold" and cannot discriminate within a kinase family. `D-026`'s "CDKL2 is least similar" was an artifact of alignment-length normalisation |
 | Structural comparison basis | **domain-restricted since 2026-10-23** (`D-027`). Whole-protein `alntmscore` between multi-domain paralogs reports kinase-fraction, not fold similarity. Every summary now names its basis |
+| Dimensions 2 and 7 reaching the pipeline | **fixed 2026-10-23** (`D-028`) — they never did. Layer 2 called a Layer 1 entry point that defaulted both away, so every `layer2`/`layer3`/`bench --live` run scored CDKL5 at 5/7 composite 0.615 while `layer1 run` with the same flags gave 6/7, 0.653. Now one required `Layer1Inputs` argument, guarded by a source-level test. Anchor benchmark metrics unchanged; the Slot 1 evidence statement inside emitted candidates was what had been understated |
+| Burst tolerance against REST hosts (OQ-11) | **open** (`D-028`) — `dr_sources::http` has no retry, backoff or inter-request delay. 16 of 16 generated-set entries failed at the first HGNC call on 2026-10-23, both with and without the new flags, having completed 16 of 16 on 2026-10-22; a single `curl` to the same URL returns 200. Blocks the generated-set comparison and cohort work (`OQ-3`) |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
