@@ -84,7 +84,7 @@ cargo run -p dr-cli -- layer1 run cases/cdkl5_n1.yaml
 
 Responses cache to `./.dr-cache/<source>/<date>/<hash>.json`; a re-run reports the original query date, not today's.
 
-**Every request retries with exponential backoff** (`D-029`): 4 attempts, 0.5 s / 1 s / 2 s, `Retry-After` honoured in seconds and capped. Only transport failures and `408/425/429/500/502/503/504` are retried — **a 404 is an answer**, which `openfda` depends on, and a 400 is our own bug. A failed fetch is never cached, and `FetchError::Unavailable { attempts }` distinguishes "we gave up" from "no such record", so a report carrying it is short of data rather than wrong about it. Before this, a host refusing for a few seconds silently cost a benchmark run its coverage: three runs of the same 16-entry set ran **0, 14 and 15** entries.
+**Every request retries with exponential backoff** (`D-029`): 4 attempts, 0.5 s / 1 s / 2 s, `Retry-After` honoured in seconds and capped. Only transport failures and `408/425/429/500/502/503/504` are retried — **a 404 is an answer**, which `openfda` depends on, and a 400 is our own bug. A failed fetch is never cached, and `FetchError::Unavailable { attempts }` distinguishes "we gave up" from "no such record", so a report carrying it is short of data rather than wrong about it. Before this, a host refusing for a few seconds silently cost a benchmark run its coverage: four live runs of the same 16-entry set ran **0, 14, 15** entries without the retry and **16 of 16 with 0 failures** with it. Coverage is no longer weather-dependent, and the negative count stopped drifting (19 vs 18) — but a `coverage` figure is still worth reading next to any specificity claim.
 
 ## Non-negotiable invariants
 

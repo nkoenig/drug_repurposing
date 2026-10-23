@@ -14,6 +14,19 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Built.** `RetryPolicy` on `Fetcher`: 4 attempts, 0.5 s / 1 s / 2 s backoff, `Retry-After` honoured in seconds and capped by `max_backoff`. Plain exponential, **no jitter** — nothing concurrent to de-synchronise, and determinism is worth more here. `FetchError::Status` now carries `attempts`, and a new `FetchError::Unavailable` says "unreachable after N attempts" rather than implying the record does not exist.
 
+### Verified, after the fix
+
+The same 16-entry generated set, live, with the retry in place: **16 of 16 ran, 0 failed.** Four runs of the identical set on 2026-10-23:
+
+| | entries run | failed |
+|---|---|---|
+| no retry, attempt 1 | 0 | 16 |
+| no retry, attempt 2 | 14 | 2 |
+| no retry, attempt 3 | 15 | 1 |
+| **with retry (`D-029`)** | **16** | **0** |
+
+Coverage went from "depends on the weather" to complete, and the derived figures stopped moving with it: 13 positives scored and 19 negatives, against 12 and 18 on the best pre-fix run. Abstention stays 100% and recall@1 stays 0.0% — the retry fixed *whether the pipeline got to run*, not what it concluded, which is the correct scope for a transport fix.
+
 **Rejected and why, both recorded:** a politeness delay (would tax every cold run for an intermittent fault, and the *first* request of a run failed, so the failures were not rate-shaped); a stale-cache fallback (would make provenance disagree with the query date while still claiming invariant 4).
 
 **15 http tests**, up from 4, each pinning one property: a 503 then 200 succeeds in exactly 2 requests; a never-clearing 503 makes exactly `max_attempts` requests and reports them; a **404 is requested exactly once** because `openfda` reads it as "no SPL label"; a 400 is never retried; a failed fetch leaves **no cache entry**; `Retry-After: 3600` is capped so it cannot stall a run. Tests inject a zero-delay policy, so they assert behaviour and not the clock. **218 tests pass workspace-wide**, clippy clean under `-D warnings`.
@@ -526,7 +539,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Phase 2 success criterion | **measured 2026-10-23 and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
 | Unmeasured vs measured-low dimensions (OQ-12) | **open** (`D-030`) — excluding unscored dimensions from the denominator makes a measured-low dimension strictly worse than an unmeasured one. CDKL2's knockout-phenotype 0.125 vs CDKL1's unmeasured costs CDKL2 0.0835 and the #1 computed rank. Affects every ranking; do not tune weights against it |
-| Burst tolerance / retries (OQ-11) | **resolved 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
+| Burst tolerance / retries (OQ-11) | **resolved and verified 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Four live runs of the same 16-entry set ran **0, 14, 15 (no retry) then 16 of 16, 0 failed (with retry)**. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |

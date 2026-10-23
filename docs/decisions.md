@@ -726,6 +726,19 @@ So **the generated-set result is not currently reproducible run to run**, and th
 2. **A failed fetch is never cached.** `a_failed_fetch_is_never_written_to_the_cache` asserts the cache is empty after a 503 run out of attempts. An error page filed under `(source, query, date)` would be served to every later run as the answer.
 3. **Retries are observable.** The attempt count rides in `FetchError::Status { attempts }` and the new `FetchError::Unavailable { attempts, reason }`, so a report says "unreachable after 4 attempts" rather than implying the record does not exist. `Unavailable` is separate from `Http` because the distinction is actionable: it means the run is *short of data*, not wrong about it.
 
+### Verified, after the fix
+
+The same 16-entry generated set, live, with the retry in place: **16 of 16 ran, 0 failed.** Four runs of the identical set on 2026-10-23:
+
+| | entries run | failed |
+|---|---|---|
+| no retry, attempt 1 | 0 | 16 |
+| no retry, attempt 2 | 14 | 2 |
+| no retry, attempt 3 | 15 | 1 |
+| **with retry (`D-029`)** | **16** | **0** |
+
+Coverage went from "depends on the weather" to complete, and the derived figures stopped moving with it: 13 positives scored and 19 negatives, against 12 and 18 on the best pre-fix run. Abstention stays 100% and recall@1 stays 0.0% — the retry fixed *whether the pipeline got to run*, not what it concluded, which is the correct scope for a transport fix.
+
 Backoff is plain exponential with **no jitter**, which is unusual and deliberate: there is no concurrent fan-out to de-synchronise, and a deterministic schedule is one less source of run-to-run variation in a project whose cache is keyed on reproducibility. Tests inject a zero-delay policy via `Fetcher::with_retry_policy`, so they assert the behaviour rather than the wall clock.
 
 **Reverses if:** the pipeline ever fans out concurrently, at which point a per-host concurrency cap and jittered backoff both become necessary and this decision should be revisited rather than extended.
