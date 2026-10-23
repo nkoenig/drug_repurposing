@@ -17,8 +17,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod alphafold;
 pub mod cache;
 pub mod ensembl;
+pub mod foldseek;
 pub mod gtex;
 pub mod hgnc;
 pub mod http;

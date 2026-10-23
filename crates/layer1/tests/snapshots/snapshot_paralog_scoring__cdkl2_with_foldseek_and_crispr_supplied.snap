@@ -14,7 +14,7 @@ sequence_similarity:
 structural_similarity:
   status: scored
   score: 0.72
-  summary: Foldseek structural alignment TM-score = 0.720
+  summary: "fixture TM-score, not a measurement"
   provenance:
     kind: database
     source: ensembl

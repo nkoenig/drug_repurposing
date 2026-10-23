@@ -523,6 +523,40 @@ This is exactly the asymmetry `D-017` applies to cancer-line L1000 at Slot 3, no
 
 ---
 
+## D-025 — Dimension 2 built: AlphaFold + Foldseek wired, and every way of having no number is its own state
+
+**Decided 2026-10-23.** `ARCHITECTURE.md` §3.1b's remaining computable dimension.
+
+**Built.** `dr_sources::alphafold` (structure retrieval) and `dr_sources::foldseek` (TM-align shell-out, output parsing), wired through `dr_layer1::run_live_full` and `dr --structures <dir>`. Foldseek stays an external binary, per `CLAUDE.md`'s stack rules.
+
+**Four states, not an `Option`** — `StructuralEvidence`, matching what `D-023`/`D-024` established for dimension 7:
+
+| state | means | dimension 2 |
+|---|---|---|
+| `NotRun` | Foldseek absent, or `--structures` not given | `Unscored` |
+| `NoStructure { reason }` | no AlphaFold model for one of the pair | `Unscored` |
+| `NoAlignment` | both models exist; no comparable fold | **`Scored` at 0.0** |
+| `Measured { tm_score }` | a TM-score | `Scored` |
+
+`NoAlignment` is the one worth arguing about, and it is scored deliberately: both structures were compared and the answer is that they do not share a fold. That is a measurement. Only the first two are gaps. This is `D-016`'s rule again, and the reason §3.1b calls out v0.1 — *"human BLASTP was never executed, Foldseek was never run, and GTEx was substituted with HPA categorical labels"* — is that all three reported as scored anyway.
+
+**Structural similarity is specifically worth having for the CDKL5 anchor.** Dimension 1 is Ensembl Compara sequence identity, and for CDKL5→CDKL2 it is low and directional: 20.3% one way, 34.2% the other, which is what a short kinase domain aligning into a longer protein looks like. Whether two proteins fold the same way is the better question for whether one can take over the other's substrates, and it is **computed evidence** — which is what Phase 2's success criterion asks for, and what `D-023` showed dimension 7 cannot supply for this pair.
+
+### Two retrieval traps, both of which return HTML where mmCIF is expected
+
+- **A pinned model version rots into a 403.** The first version of `alphafold.rs` built `.../AF-{acc}-F1-model_v4.cif` directly. Every such URL now returns **HTTP 403**: AlphaFold DB is on **v6**. Resolved through `/api/prediction/{accession}` instead, which reports the current `cifUrl` and `latestVersion`, both recorded in provenance.
+- **The file host rejects curl-shaped User-Agents.** No UA, or `curl/8.0 ...`, gets 403; `dr-sources/0.1.0` gets 200. The Rust client was always fine — but every shell reproduction of this fetch fails misleadingly without `-A`, which is worth knowing before someone concludes the service is down.
+
+`alphafold::looks_like_mmcif` guards both. Without it a 403 page reaches Foldseek and surfaces as an opaque parse failure three steps away from the cause.
+
+**An accession error caught in passing.** A test fixture used `P51608` labelled "CDKL5". `P51608` is **MECP2**. CDKL5 is `O76039`. Verified all four against `rest.uniprot.org` and recorded them in the test. It was only a comment, but invariant 3 exists because this exact substitution is easy and silent — and a benchmark case in this repo legitimately uses `P51608` for MECP2, which is what made it plausible.
+
+**Not done: Foldseek is not installed here.** The integration is complete and its parser is tested against recorded output, but no TM-score has been computed, so **dimension 2 is still `Unscored` for both anchors** and Phase 2's success criterion is unchanged. Installing a third-party executable is not something to do unasked; `dr --structures` warns and the dimension abstains. Everything up to the binary is verified live.
+
+**Reverses if:** AlphaFold's API shape changes, in which case `parse_prediction` fails loudly rather than constructing a URL that 404s.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.

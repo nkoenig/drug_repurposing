@@ -7,8 +7,9 @@
 //! the actual bytes the parser has to survive.
 //!
 //! They also pin the distinction `D-022` is built around: `ABL1/ABL2` was
-//! screened and does not buffer (a measurement, scored low), while
-//! `CDKL5/CDKL2` is absent (no measurement, `Unscored`).
+//! screened and showed no interaction, while `CDKL5/CDKL2` is absent from this
+//! dataset entirely. Since `D-024` the first comes back as a `NullResult` for
+//! Layer 1 to judge against the case's tissue, rather than as a low score.
 
 use chrono::Utc;
 use dr_sources::paralog_redundancy::{

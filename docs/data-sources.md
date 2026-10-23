@@ -37,6 +37,17 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 
 ### Measured signature (Engine S)
 
+| **AlphaFold DB** | predicted protein structures, for paralog dimension 2 | EBI, open |
+
+**AlphaFold, verified 2026-10-23.** Structures fetch cleanly for all four anchor proteins — CDKL5 `O76039`, CDKL2 `Q92772`, ADSS1 `Q8N142`, ADSS2 `P30520` (accessions checked against `rest.uniprot.org`; note `P51608` is **MECP2**, not CDKL5, and is easy to reach for by mistake). Two gotchas, both of which produce an HTML body where mmCIF is expected:
+
+- **Do not build the file URL from a pinned model version.** `AF-{acc}-F1-model_v4.cif` now returns **HTTP 403** — AlphaFold DB is on **v6** and retired the old paths. Resolve through `/api/prediction/{accession}`, which returns the current `cifUrl` and `latestVersion`; both go into the provenance.
+- **The file host rejects clients whose User-Agent looks like curl.** A request with no UA, or `curl/8.0 ...`, gets 403; the project's own `dr-sources/0.1.0` gets 200. Nothing needs changing in the Rust client — but a `curl` reproduction from the shell will fail misleadingly unless `-A` is passed.
+
+`alphafold::looks_like_mmcif` exists for exactly these: without it a 403 page reaches Foldseek and fails several steps later as an opaque parse error.
+
+**Foldseek is not installed in this environment.** Dimension 2 therefore reports `Unscored` with the reason, and `dr --structures` warns. It is an external binary by design (`CLAUDE.md`); install from `https://github.com/steineggerlab/foldseek`.
+
 **L1000 measurement tiers.** Three, not two. `pr_is_lm=1` marks the 978 directly measured landmarks; `pr_is_bing=1` marks the larger "best inferred" set the Broad considers well supported; neither flag set means the value is weakly imputed. Both columns live in `GSE92742_Broad_LINCS_gene_info.txt.gz` on GEO. `tahoe_check/landmark_check.sh` reads them. **Resolved 2026-10-17:** CDKL2 `lm=0,bing=1`; ADSS2 `lm=0,bing=1` (filed under pre-2021 symbol `ADSS`, gene 159); XDH `lm=0,bing=1`; CDKL5 `lm=0,bing=0`. 978/12,328 landmarks, parse verified. `ADSSL1`/`ADSS1` absent from the L1000 gene space.
 
 | Source | Query shape | Access |

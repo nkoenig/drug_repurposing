@@ -37,6 +37,12 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = Format::Table, global = true)]
     format: Format,
 
+    /// Working directory for dimension 2: AlphaFold models are staged here and
+    /// Foldseek is run over them. Omit to leave structural similarity
+    /// `Unscored` — it is never estimated from sequence identity.
+    #[arg(long, global = true)]
+    structures: Option<PathBuf>,
+
     /// Paralog functional-redundancy table (Dede 2020 Additional file 3,
     /// enCas12a zdLFC) supplying paralog-scoring dimension 7. Optional: without
     /// it the dimension reports `Unscored` rather than guessing, and a pair the
@@ -46,6 +52,22 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+/// Create the dimension-2 working directory, and say plainly when Foldseek is
+/// missing rather than letting the dimension quietly report `Unscored`.
+fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(dir) = dir else { return Ok(None) };
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating structure working directory {}", dir.display()))?;
+    if !dr_sources::foldseek::is_available() {
+        eprintln!(
+            "warning: --structures was given but the `foldseek` binary is not on PATH. \
+             Dimension 2 (structural similarity) will report Unscored rather than being \
+             estimated. Install from https://github.com/steineggerlab/foldseek."
+        );
+    }
+    Ok(Some(dir.to_path_buf()))
 }
 
 /// Load the redundancy library if a path was given.
@@ -400,8 +422,14 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
             };
 
             let redundancy = load_redundancy(cli.redundancy.as_deref())?;
-            let report =
-                dr_layer1::run_live_with_redundancy(&fetcher, &case, redundancy.as_ref()).await?;
+            let structures = prepare_structure_dir(cli.structures.as_deref())?;
+            let report = dr_layer1::run_live_full(
+                &fetcher,
+                &case,
+                redundancy.as_ref(),
+                structures.as_deref(),
+            )
+            .await?;
             render_layer1(&report, cli.format, out)?;
         }
 

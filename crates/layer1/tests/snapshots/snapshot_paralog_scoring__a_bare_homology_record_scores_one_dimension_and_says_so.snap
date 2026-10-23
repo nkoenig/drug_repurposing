@@ -13,7 +13,7 @@ sequence_similarity:
     queried: "2026-10-22T00:00:00Z"
 structural_similarity:
   status: unscored
-  reason: Foldseek binary not executed against AlphaFold structures
+  reason: Foldseek not run against AlphaFold structures (binary absent or --structures not supplied)
 substrate_overlap:
   status: unscored
   reason: HGNC enzyme/family annotations not available

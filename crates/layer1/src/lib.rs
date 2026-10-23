@@ -19,9 +19,11 @@ pub use case::{
 };
 pub use ceiling::{CeilingAssessment, CeilingFlag, evaluate_ceiling};
 pub use paralog::{
-    DimensionStatus, ParalogDimensions, ParalogScoringInput, RedundancyEvidence, score_paralog,
+    DimensionStatus, ParalogDimensions, ParalogScoringInput, RedundancyEvidence,
+    StructuralEvidence, score_paralog,
 };
 
+use chrono::Utc;
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::DbSource;
 use dr_core::{ClaimType, Confidence, Direction, Evidence, GeneRef, Provenance};
@@ -33,6 +35,7 @@ use dr_sources::http::{FetchError, Fetcher};
 use dr_sources::opentargets::{self, TargetProfile};
 use dr_sources::pubtator::{self, EntityId, Relation, SearchHit};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Layer1Error {
@@ -127,7 +130,7 @@ pub struct ParalogBundle {
     pub pubtator_relations_provenance: Option<Provenance>,
     pub co_citations: Vec<SearchHit>,
     pub co_citations_provenance: Option<Provenance>,
-    pub foldseek_tm_score: Option<(f64, Provenance)>,
+    pub structure: StructuralEvidence,
     pub redundancy: RedundancyEvidence,
 }
 
@@ -242,7 +245,7 @@ pub fn evaluate_case(
                 disease_ot,
                 paralog_ot: b.opentargets.as_ref().map(|(t, p)| (t, p)),
                 co_citations: co_cit_arg,
-                foldseek_tm_score: b.foldseek_tm_score,
+                structure: b.structure,
                 redundancy: b.redundancy,
             });
 
@@ -361,6 +364,79 @@ pub async fn run_live_with_redundancy(
     fetcher: &Fetcher,
     case: &CaseInput,
     redundancy: Option<&dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
+) -> Result<Layer1Report, Layer1Error> {
+    run_live_full(fetcher, case, redundancy, None).await
+}
+
+/// Compute dimension 2 for one pair: fetch both AlphaFold models, write them
+/// where Foldseek can read them, and shell out.
+///
+/// Every failure is its own [`StructuralEvidence`] state rather than a silent
+/// `None`. `ARCHITECTURE.md` §3.1b exists because v0.1 reported dimensions it
+/// had never computed; "the binary is missing" and "these proteins share no
+/// fold" must never render the same way.
+async fn structural_evidence(
+    fetcher: &Fetcher,
+    work_dir: &Path,
+    disease_uniprot: Option<&str>,
+    paralog_uniprot: Option<&str>,
+) -> StructuralEvidence {
+    use dr_sources::{alphafold, foldseek};
+
+    if !foldseek::is_available() {
+        return StructuralEvidence::NotRun;
+    }
+    let (Some(q), Some(t)) = (disease_uniprot, paralog_uniprot) else {
+        return StructuralEvidence::NoStructure {
+            reason: "no UniProt accession for one or both genes".into(),
+        };
+    };
+
+    let mut paths = Vec::new();
+    for acc in [q, t] {
+        match alphafold::fetch_structure(fetcher, acc).await {
+            Ok((sref, resp)) => {
+                let path = work_dir.join(format!("{}.cif", sref.entry_id));
+                if let Err(e) = std::fs::write(&path, &resp.body) {
+                    return StructuralEvidence::NoStructure {
+                        reason: format!("could not stage {}: {e}", sref.entry_id),
+                    };
+                }
+                paths.push((sref.entry_id, path));
+            }
+            Err(e) => {
+                return StructuralEvidence::NoStructure {
+                    reason: format!("AlphaFold has no usable model for {acc}: {e}"),
+                };
+            }
+        }
+    }
+
+    let tmp = work_dir.join("foldseek-tmp");
+    if std::fs::create_dir_all(&tmp).is_err() {
+        return StructuralEvidence::NotRun;
+    }
+    match foldseek::tm_score(&paths[0].1, &paths[1].1, &tmp) {
+        Ok(tm) => StructuralEvidence::Measured {
+            tm_score: tm,
+            summary: foldseek::summarize(tm, &paths[0].0, &paths[1].0),
+            provenance: foldseek::provenance(&paths[0].0, &paths[1].0, Utc::now()),
+        },
+        Err(foldseek::FoldseekError::NoAlignment { .. }) => StructuralEvidence::NoAlignment,
+        Err(foldseek::FoldseekError::NotInstalled) => StructuralEvidence::NotRun,
+        Err(e) => StructuralEvidence::NoStructure {
+            reason: format!("foldseek failed: {e}"),
+        },
+    }
+}
+
+/// As [`run_live_with_redundancy`], additionally computing dimension 2 when
+/// `structure_dir` is supplied and the Foldseek binary is on PATH.
+pub async fn run_live_full(
+    fetcher: &Fetcher,
+    case: &CaseInput,
+    redundancy: Option<&dr_sources::paralog_redundancy::ParalogRedundancyLibrary>,
+    structure_dir: Option<&Path>,
 ) -> Result<Layer1Report, Layer1Error> {
     case.validate()?;
 
@@ -534,6 +610,22 @@ pub async fn run_live_with_redundancy(
             },
         };
 
+        // Dimension 2, when a working directory was supplied.
+        let structure = match structure_dir {
+            Some(dir) => {
+                structural_evidence(
+                    fetcher,
+                    dir,
+                    disease_hgnc.uniprot_ids.first().map(String::as_str),
+                    hgnc_pair
+                        .as_ref()
+                        .and_then(|(h, _)| h.uniprot_ids.first().map(String::as_str)),
+                )
+                .await
+            }
+            None => StructuralEvidence::NotRun,
+        };
+
         bundles.push(ParalogBundle {
             gene: paralog_gene,
             homology: hom,
@@ -545,7 +637,7 @@ pub async fn run_live_with_redundancy(
             pubtator_relations_provenance: Some(pt_rel_resp.provenance),
             co_citations,
             co_citations_provenance: Some(search_resp.provenance),
-            foldseek_tm_score: None,
+            structure,
             redundancy: redundancy_evidence,
         });
     }
@@ -753,7 +845,7 @@ mod tests {
                 text_hl: "CDKL2 phosphorylates CDKL5 substrates in the brain.".into(),
             }],
             co_citations_provenance: Some(sample_prov(DbSource::PubTator)),
-            foldseek_tm_score: None,
+            structure: StructuralEvidence::default(),
             redundancy: RedundancyEvidence::default(),
         }
     }

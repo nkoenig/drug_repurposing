@@ -118,6 +118,30 @@ impl ParalogDimensions {
     }
 }
 
+/// What the structural comparison found. Four states, for the same reason
+/// [`RedundancyEvidence`] has four: the ways of having no number are not
+/// interchangeable, and `ARCHITECTURE.md` §3.1b exists because v0.1 reported a
+/// dimension it had never computed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum StructuralEvidence {
+    /// Foldseek was not run — usually the binary is absent. A setup gap, not a
+    /// fact about the proteins.
+    #[default]
+    NotRun,
+    /// At least one of the two proteins has no AlphaFold model.
+    NoStructure { reason: String },
+    /// Both structures exist; Foldseek found no comparable fold. This *is* a
+    /// finding — the two proteins do not share a fold — and unlike the two
+    /// above it is scored, at the floor.
+    NoAlignment,
+    /// A TM-score.
+    Measured {
+        tm_score: f64,
+        summary: String,
+        provenance: Provenance,
+    },
+}
+
 /// What the functional-redundancy lookup found, as three distinct states.
 ///
 /// The middle one is the reason this is an enum and not an `Option`. "No screen
@@ -167,7 +191,7 @@ pub struct ParalogScoringInput<'a> {
     /// `Some((hits, search_provenance))` when PubTator `/search/` was executed;
     /// `None` when literature search was not run.
     pub co_citations: Option<(&'a [SearchHit], &'a Provenance)>,
-    pub foldseek_tm_score: Option<(f64, Provenance)>,
+    pub structure: StructuralEvidence,
     pub redundancy: RedundancyEvidence,
 }
 
@@ -203,15 +227,35 @@ pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
         provenance: hom_prov.clone(),
     };
 
-    // 2. Structural similarity (Foldseek local binary when provided, else Unscored).
-    let structural_similarity = match &input.foldseek_tm_score {
-        Some((tm, prov)) => DimensionStatus::Scored {
-            score: Confidence::new(tm.clamp(0.0, 1.0)).expect("clamped"),
-            summary: format!("Foldseek structural alignment TM-score = {tm:.3}"),
-            provenance: prov.clone(),
+    // 2. Structural similarity (Foldseek TM-align over AlphaFold models).
+    let structural_similarity = match &input.structure {
+        StructuralEvidence::Measured {
+            tm_score,
+            summary,
+            provenance,
+        } => DimensionStatus::Scored {
+            score: Confidence::new(tm_score.clamp(0.0, 1.0)).expect("clamped"),
+            summary: summary.clone(),
+            provenance: provenance.clone(),
         },
-        None => DimensionStatus::Unscored {
-            reason: "Foldseek binary not executed against AlphaFold structures".into(),
+        // Scored, at the floor: both structures existed and Foldseek found no
+        // shared fold. That is a measurement, not a gap.
+        StructuralEvidence::NoAlignment => DimensionStatus::Scored {
+            score: Confidence::new(0.0).expect("in range"),
+            summary: "Foldseek found no structural alignment between the two AlphaFold models"
+                .into(),
+            provenance: Provenance::inferred(
+                vec![],
+                "Foldseek TM-align returned no alignment for this pair",
+            ),
+        },
+        StructuralEvidence::NoStructure { reason } => DimensionStatus::Unscored {
+            reason: format!("no AlphaFold model to compare: {reason}"),
+        },
+        StructuralEvidence::NotRun => DimensionStatus::Unscored {
+            reason: "Foldseek not run against AlphaFold structures (binary absent or \
+                     --structures not supplied)"
+                .into(),
         },
     };
 
@@ -529,7 +573,7 @@ mod tests {
             disease_ot: None,
             paralog_ot: None,
             co_citations: None,
-            foldseek_tm_score: None,
+            structure: StructuralEvidence::NotRun,
             redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims.scored_count(), 1);
@@ -602,7 +646,11 @@ mod tests {
             disease_ot: Some(&ot),
             paralog_ot: Some((&ot, &p)),
             co_citations: Some((&hits, &p)),
-            foldseek_tm_score: Some((0.88, p.clone())),
+            structure: StructuralEvidence::Measured {
+                tm_score: 0.88,
+                summary: "fixture TM-score".into(),
+                provenance: p.clone(),
+            },
             redundancy: RedundancyEvidence::Measured {
                 score: 0.91,
                 summary: "enAsCas12a synthetic lethal hit".into(),
@@ -629,7 +677,7 @@ mod tests {
                 &p,
             )),
             co_citations: Some((&[], &p)),
-            foldseek_tm_score: None,
+            structure: StructuralEvidence::NotRun,
             redundancy: RedundancyEvidence::NotLoaded,
         });
         assert!(dims_ec.substrate_overlap.is_scored());
@@ -648,7 +696,7 @@ mod tests {
             disease_ot: None,
             paralog_ot: None,
             co_citations: None,
-            foldseek_tm_score: None,
+            structure: StructuralEvidence::NotRun,
             redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims_fam.substrate_overlap.score(), Some(0.50));
@@ -667,7 +715,7 @@ mod tests {
             disease_ot: None,
             paralog_ot: None,
             co_citations: None,
-            foldseek_tm_score: None,
+            structure: StructuralEvidence::NotRun,
             redundancy: RedundancyEvidence::NotLoaded,
         });
         assert_eq!(dims_dist.substrate_overlap.score(), Some(0.10));

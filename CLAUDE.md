@@ -22,7 +22,7 @@ Audience is the internal research team. There is no external deliverable, no hos
 | `GEMINI.md` | Gemini CLI entry point; imports this file, holds no rules of its own | — |
 | `crates/core/` | **shipped** — provenance, gene, evidence and candidate types | Rust |
 | `crates/sources/` | **shipped** — provenance-carrying cache, PubTator 3, HGNC, Ensembl Compara, GTEx v8, Open Targets v4, L1000/SigCom LINCS, OpenFDA SPL clients | Rust |
-| `crates/layer1/` | **shipped** — Layer 1 target selection (1a variant gate, 1b 7-dim paralog scorer, 1c upregulation ceiling). Dimension 7 (functional redundancy) loads the AbbVie 36K paralog screen via `--redundancy`; scores for ADSS1/ADSS2 from a measured double knockout, and is gated to `NotInformative` for CDKL5/CDKL2 because neither gene is expressed in the screened line (`D-023`) | Rust |
+| `crates/layer1/` | **shipped** — Layer 1 target selection (1a variant gate, 1b 7-dim paralog scorer, 1c upregulation ceiling). Dimension 7 (functional redundancy) loads the AbbVie 36K paralog screen via `--redundancy`; scores for ADSS1/ADSS2 from a measured double knockout, and is `NotInformative` for CDKL5/CDKL2 — not because the genes are unexpressed (A549 expresses both) but because the screens read out proliferation, which is silent on neuronal function (`D-024`, re-grounding `D-023`) | Rust |
 | `crates/layer2/` | **shipped** — Layer 2 compound selection (Engine L literature, Engine S signatures + L1000 gate, Engine P pathway, Engine K demoted KG prior) | Rust |
 | `crates/layer3/` | **shipped** — Layer 3 adversarial verification (isoform resolution, OpenFDA/OnSIDES/PubTator direction check, tissue/BBB plausibility, counter-evidence search, source-type tags, 4-slot `Candidate` assembly & DrugMechDB paths) | Rust |
 | `crates/bench/` | **shipped** — benchmark harness (labeled set, metrics, MATRIX + TxGNN baseline arms) | Rust |
@@ -33,7 +33,7 @@ Audience is the internal research team. There is no external deliverable, no hos
 | `tahoe_check/` | one-off probes for the tissue-relevance question | Python |
 | `data/` | source documents (clinical, slides, correspondence) | — |
 
-**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 187 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
+**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 197 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
 
 The harness scores the pipeline against a labeled set with a MATRIX and a TxGNN baseline arm (`D-018`, `D-019`, `bench/README.md`). There are **two labeled sets and they are deliberately not merged**: `bench/labeled_set.yaml` holds the two hand-verified anchors (deep, hand-read sources, measures the mechanistic route) and `bench/labeled_set_matrix.yaml` holds 32 generated entries, 16 runnable (broad, measures recall and specificity at scale). Merging them would average a deep route into a shallow one and report a single misleading recall figure; a test asserts they stay disjoint.
 
@@ -113,7 +113,7 @@ Adding a Python dependency to the main pipeline requires a decision record in `d
 
 **No Postgres, no Docker Compose, no Prefect, no Kedro** for now. SQLite via `sqlx` for the evidence store, DuckDB/polars over Parquet for bulk analytics, a `tokio` task graph for orchestration. One binary and a data directory. Postgres is the upgrade path when the work goes multi-user.
 
-**BLASTP and Foldseek are external binaries.** Shell out. Do not vendor or reimplement.
+**BLASTP and Foldseek are external binaries.** Shell out. Do not vendor or reimplement. Foldseek is wired (`dr --structures <dir>`, `D-025`) but **not installed in this environment**, so dimension 2 reports `Unscored` — never estimated from sequence identity.
 
 ## Things not to build
 

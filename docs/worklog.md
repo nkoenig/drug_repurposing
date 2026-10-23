@@ -6,6 +6,30 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9) — dimension 2 built end to end except the binary; two retrieval traps; a wrong accession caught
+
+**Built `dr_sources::alphafold` and `dr_sources::foldseek`** (`D-025`), wired through `dr_layer1::run_live_full` and `dr --structures <dir>`. This is §3.1b's last computable dimension — the one that could add **computed** evidence for CDKL5→CDKL2, where dimension 7 cannot (`D-023`) and where the current #1 ranking rests on two cited dimensions from `PMID:38326557`.
+
+**`StructuralEvidence` has four states**, matching dimension 7's pattern: `NotRun` (binary absent / not requested) and `NoStructure` are gaps and report `Unscored`; `NoAlignment` is **scored at 0.0**, because both models existed and were compared and the answer is that they share no fold; `Measured` carries the TM-score. §3.1b names this exact failure in v0.1 — BLASTP never executed, Foldseek never run, GTEx substituted with categorical labels, all three reporting as scored.
+
+**Verified live.** All four anchor structures fetch: CDKL5 `O76039`, CDKL2 `Q92772`, ADSS1 `Q8N142`, ADSS2 `P30520`, 420–870 kB of mmCIF each.
+
+**Two traps, both returning HTML where mmCIF is expected.**
+- **A pinned model version rots into a 403.** I first built `.../AF-{acc}-F1-model_v4.cif` directly; every such URL now returns HTTP 403 because AlphaFold DB has moved to **v6**. Now resolved through `/api/prediction/{accession}`, with the returned `cifUrl` and `latestVersion` recorded in provenance.
+- **The file host rejects curl-shaped User-Agents.** No UA or `curl/8.0 ...` → 403; the project's own `dr-sources/0.1.0` → 200. The Rust client needed no change, but a shell reproduction fails misleadingly without `-A`, which looks exactly like the service being down.
+
+`alphafold::looks_like_mmcif` guards both; without it a 403 page reaches Foldseek and fails three steps later as an opaque parse error.
+
+**An accession error, caught and worth recording.** A fixture used `P51608` labelled "CDKL5". `P51608` is **MECP2**; CDKL5 is `O76039`. All four verified against `rest.uniprot.org`. It was only a test comment, but invariant 3 exists because this substitution is silent — and `P51608` genuinely appears in this repo as MECP2 in a generated benchmark case, which is what made the mistake plausible.
+
+**A bug the compiler caught.** The computed `structure` value was being dropped and the bundle built with `StructuralEvidence::default()` — dimension 2 would have reported `NotRun` even after a successful Foldseek run. Surfaced only as an unused-variable warning.
+
+**Not done, and it is the headline limit: Foldseek is not installed in this environment.** The integration is complete and its parser tested against recorded output, but **no TM-score has been computed**, so dimension 2 is still `Unscored` for both anchors and **Phase 2's success criterion is unchanged**. Installing a third-party executable is not something to do unasked. `dr --structures` warns and the dimension abstains rather than estimating from sequence identity.
+
+Workspace **197 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-22 (session 8c) — `OQ-1` resolved by finally running the probe; my prediction was wrong, and the right answer is better
 
 **Ran `tahoe_check/tahoe_probe.py`**, open and unrun since before any code existed. Two operational problems first: Tahoe's layout had moved (DE tables and metadata now under `metadata/`; the probe's paths 404), and DuckDB `httpfs` against remote parquet issues thousands of range requests, which exhausts HuggingFace's anonymous limit of 3,000 per 300s and fails as a `SerializationException` rather than anything network-shaped. Fixed both: paths updated, and `--local` added so shards are fetched whole (one request each) and queried off disk.
@@ -349,6 +373,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Paralog scoring dimension 7 | **built 2026-10-22** (`D-022`) — real CRISPR double-knockout data loads via `dr --redundancy`. 403 pairs, `PMID:33059726` |
 | A screen covering the anchors (OQ-8) | **resolved 2026-10-22** (`D-023`) — AbbVie 36K screen obtained via browser; 35,108 pairs, both anchors present |
 | Paralog assay in a neuronal model (OQ-9) | **open, and it is an experiment, not a download.** Every published paralog screen is a proliferation assay in cancer lines; CDKL5 is expressed in none of them |
+| Paralog scoring dimension 2 (structure) | **built 2026-10-23** (`D-025`) — AlphaFold fetch verified live for all four anchors; Foldseek integration complete. **Binary not installed**, so still `Unscored` and no TM-score computed |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |

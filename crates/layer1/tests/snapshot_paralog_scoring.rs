@@ -25,7 +25,9 @@
 use chrono::{DateTime, TimeZone, Utc};
 use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
-use dr_layer1::paralog::{ParalogScoringInput, RedundancyEvidence, score_paralog};
+use dr_layer1::paralog::{
+    ParalogScoringInput, RedundancyEvidence, StructuralEvidence, score_paralog,
+};
 use dr_sources::ensembl::{HomologyMember, ParalogHomology};
 use dr_sources::gtex::TissueExpression;
 use dr_sources::hgnc::HgncDoc;
@@ -211,7 +213,7 @@ fn cdkl2_as_scored_today_with_two_dimensions_missing() {
         disease_ot: Some(&d_ot),
         paralog_ot: Some((&p_ot, &p)),
         co_citations: Some((&hits, &p)),
-        foldseek_tm_score: None,
+        structure: StructuralEvidence::NotRun,
         redundancy: RedundancyEvidence::NotLoaded,
     });
 
@@ -258,7 +260,11 @@ fn cdkl2_with_foldseek_and_crispr_supplied() {
         co_citations: Some((&hits, &p)),
         // Plainly synthetic. NOT measurements, and must not be cited as any:
         // the point is the scorer's arithmetic.
-        foldseek_tm_score: Some((0.72, prov("fixture-not-a-measurement"))),
+        structure: StructuralEvidence::Measured {
+            tm_score: 0.72,
+            summary: "fixture TM-score, not a measurement".into(),
+            provenance: prov("fixture-not-a-measurement"),
+        },
         redundancy: RedundancyEvidence::Measured {
             score: 0.40,
             summary: "fixture buffering score, not a measurement".into(),
@@ -288,7 +294,7 @@ fn cdkl2_when_the_screen_was_consulted_and_does_not_cover_the_pair() {
         disease_ot: None,
         paralog_ot: None,
         co_citations: None,
-        foldseek_tm_score: None,
+        structure: StructuralEvidence::NotRun,
         redundancy: RedundancyEvidence::PairNotCovered {
             dataset: "Dede 2020 enCas12a double-knockout screen".into(),
             pairs: 403,
@@ -316,7 +322,7 @@ fn a_bare_homology_record_scores_one_dimension_and_says_so() {
         disease_ot: None,
         paralog_ot: None,
         co_citations: None,
-        foldseek_tm_score: None,
+        structure: StructuralEvidence::NotRun,
         redundancy: RedundancyEvidence::NotLoaded,
     });
     assert_eq!(dims.scored_count(), 1);
@@ -353,7 +359,7 @@ fn a_null_from_a_fitness_screen_does_not_count_against_a_brain_target() {
         disease_ot: None,
         paralog_ot: None,
         co_citations: None,
-        foldseek_tm_score: None,
+        structure: StructuralEvidence::NotRun,
         redundancy: null_reading,
     });
     assert!(
@@ -373,7 +379,7 @@ fn a_null_from_a_fitness_screen_does_not_count_against_a_brain_target() {
         disease_ot: None,
         paralog_ot: None,
         co_citations: None,
-        foldseek_tm_score: None,
+        structure: StructuralEvidence::NotRun,
         redundancy: RedundancyEvidence::Measured {
             score: 0.95,
             summary: "synthetic lethal in 3/3 informative context(s)".into(),

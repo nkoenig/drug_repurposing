@@ -16,6 +16,11 @@ pub enum FetchError {
     Status { url: String, status: u16 },
     #[error(transparent)]
     Cache(#[from] CacheError),
+    /// The request succeeded but the body is not what the endpoint promises —
+    /// an HTML error page where JSON or mmCIF was expected, for instance.
+    /// Distinct from a transport failure because the fix is different.
+    #[error("{url} returned a body this client cannot use: {reason}")]
+    Malformed { url: String, reason: String },
 }
 
 /// Fetches URLs, consulting the cache first.
