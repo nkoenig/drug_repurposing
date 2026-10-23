@@ -6,6 +6,36 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9c) — `OQ-10` resolved: yesterday's structural finding was an artifact, and I had published it
+
+**The test.** Cut each protein down to its UniProt-annotated kinase domain and re-score. Result:
+
+| paralog | whole | domain | Δ | % kinase |
+|---|---|---|---|---|
+| CDK5 | 0.912 | 0.913 | **+0.001** | 97% |
+| CDK3 | 0.884 | 0.889 | +0.005 | 93% |
+| CDK4 | 0.901 | 0.913 | +0.012 | 96% |
+| CDK20 | 0.851 | 0.921 | +0.070 | 82% |
+| CDK9 | 0.811 | 0.911 | +0.100 | 80% |
+| CDK17 | 0.806 | 0.927 | +0.121 | 54% |
+| CDKL1 | 0.851 | **0.980** | +0.129 | 80% |
+| **CDKL2** | **0.632** | **0.959** | **+0.327** | 58% |
+| CDKL3 | 0.523 | 0.960 | **+0.437** | 48% |
+
+**Δ tracks kinase fraction, not fold similarity.** CDKL5 is only 30% kinase domain (285 of 960 residues), so every whole-protein comparison was dominated by how much non-kinase bulk the *other* protein carried. `alntmscore` is normalised by alignment length; that is what it was reporting.
+
+**So `D-026` was wrong, and I had written it up with a nine-row table and a plain-language section in `phase1-status.md` saying the project's central gene "turns out to be the least shape-similar of its whole family".** Domain-restricted, the three CDKL paralogs are the top three — CDKL1 0.980, CDKL3 0.960, CDKL2 0.959 — exactly as biology predicts. `D-026` amended in place with a withdrawal pointer; the log stays append-only. I did flag the caveat as a hypothesis at the time, which is the only thing that stops this being worse: the right move would have been to run the hour-long test before publishing the finding, not after.
+
+**What survives, and it is narrower than either story.** Domain-restricted, all nine paralogs score **0.889–0.980** — a 0.09 spread, all far above the 0.5 same-fold threshold. **Dimension 2 cannot discriminate within a kinase family.** It is a useful filter (it would catch a paralog that does not share the fold) and a poor discriminator among ones that do. Phase 2's criterion is therefore not "computed evidence points away from CDKL2" (the artifact) nor "it supports CDKL2" — it is that **this dimension cannot carry that weight**. ADSS1→ADSS2 at 0.990 is a different case: near-identical fold, and that anchor has computed support on both new dimensions.
+
+**Built** (`D-027`): `dr_sources::uniprot` domain lookup (matched by description, not position; unknown boundaries dropped rather than defaulted to 0); `foldseek::carve_domain` (PDB fixed-column filter — an empty carve is an error, because wrong numbering would otherwise hand Foldseek two empty files and report "no shared fold" for two identical proteins); `foldseek::ComparisonBasis`, so every summary names whether it is domain-restricted or whole-protein with the ranges. Layer 1 restricts when both proteins have an annotation and falls back to whole-protein, labelled, when not.
+
+**Not fixed.** The domain comes from UniProt curation, not a structural alignment, so a pair annotated inconsistently is compared over slightly different regions. The ranges are printed so that is visible.
+
+Workspace **205 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-23 (session 9b) — Foldseek installed; dimension 2 computed; it does not support CDKL2
 
 **The binary went on and `D-025`'s integration ran for real.** Three invocation facts, verified against foldseek `463739e`, all of which produced a *wrong but plausible* answer first:
@@ -403,7 +433,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | A screen covering the anchors (OQ-8) | **resolved 2026-10-22** (`D-023`) — AbbVie 36K screen obtained via browser; 35,108 pairs, both anchors present |
 | Paralog assay in a neuronal model (OQ-9) | **open, and it is an experiment, not a download.** Every published paralog screen is a proliferation assay in cancer lines; CDKL5 is expressed in none of them |
 | Paralog scoring dimension 2 (structure) | **computed 2026-10-23** (`D-025`, `D-026`) — Foldseek installed and run. ADSS1→ADSS2 TM **0.990**; CDKL5→CDKL2 TM **0.632**, the lowest of its family |
-| Does computed evidence support CDKL2? | **No, as of 2026-10-23** (`D-026`). Seven paralogs fold closer to CDKL5 than CDKL2 does. It holds #1 only on two cited dimensions from `PMID:38326557`. See `OQ-10` before weighting this heavily |
+| Does computed evidence support CDKL2? | **Dimension 2 cannot say** (`D-027`, withdrawing `D-026`). Domain-restricted, all nine paralogs score 0.889–0.980 — the measure confirms "same fold" and cannot discriminate within a kinase family. `D-026`'s "CDKL2 is least similar" was an artifact of alignment-length normalisation |
+| Structural comparison basis | **domain-restricted since 2026-10-23** (`D-027`). Whole-protein `alntmscore` between multi-domain paralogs reports kinase-fraction, not fold similarity. Every summary now names its basis |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |

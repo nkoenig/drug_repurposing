@@ -381,28 +381,30 @@ async fn structural_evidence(
     disease_uniprot: Option<&str>,
     paralog_uniprot: Option<&str>,
 ) -> StructuralEvidence {
-    use dr_sources::{alphafold, foldseek};
+    use dr_sources::{alphafold, foldseek, uniprot};
 
     if !foldseek::is_available() {
         return StructuralEvidence::NotRun;
     }
-    let (Some(q), Some(t)) = (disease_uniprot, paralog_uniprot) else {
+    let (Some(q_acc), Some(t_acc)) = (disease_uniprot, paralog_uniprot) else {
         return StructuralEvidence::NoStructure {
             reason: "no UniProt accession for one or both genes".into(),
         };
     };
 
-    let mut paths = Vec::new();
-    for acc in [q, t] {
-        match alphafold::fetch_structure(fetcher, acc).await {
+    // Fetch both models as PDB. PDB rather than mmCIF because the domain carve
+    // below filters on fixed columns (`D-027`).
+    let mut full = Vec::new();
+    for acc in [q_acc, t_acc] {
+        match alphafold::fetch_pdb(fetcher, acc).await {
             Ok((sref, resp)) => {
-                let path = work_dir.join(format!("{}.cif", sref.entry_id));
+                let path = work_dir.join(format!("{}-full.pdb", sref.entry_id));
                 if let Err(e) = std::fs::write(&path, &resp.body) {
                     return StructuralEvidence::NoStructure {
                         reason: format!("could not stage {}: {e}", sref.entry_id),
                     };
                 }
-                paths.push((sref.entry_id, path));
+                full.push((sref.entry_id, path));
             }
             Err(e) => {
                 return StructuralEvidence::NoStructure {
@@ -412,15 +414,65 @@ async fn structural_evidence(
         }
     }
 
+    // Restrict to the shared annotated domain when both proteins have one.
+    //
+    // `D-027`: whole-protein `alntmscore` between multi-domain paralogs largely
+    // reports what fraction of each protein is the shared domain, not how
+    // similar the folds are. For CDKL5 vs CDKL2 that was the difference between
+    // 0.632 (whole, and the lowest of the family) and 0.959 (kinase domain, and
+    // third of nine). The whole-protein number is not wrong, it answers a
+    // different question — so the basis is recorded either way.
+    let mut domains = Vec::new();
+    for acc in [q_acc, t_acc] {
+        match uniprot::fetch_domains(fetcher, acc).await {
+            Ok((ann, _)) => domains.push(ann.kinase_domain().cloned()),
+            Err(_) => domains.push(None),
+        }
+    }
+
+    let (q_path, t_path, basis) = match (&domains[0], &domains[1]) {
+        (Some(qd), Some(td)) => {
+            let qc = work_dir.join(format!("{}-dom.pdb", full[0].0));
+            let tc = work_dir.join(format!("{}-dom.pdb", full[1].0));
+            match (
+                foldseek::carve_domain(&full[0].1, &qc, qd.start, qd.end),
+                foldseek::carve_domain(&full[1].1, &tc, td.start, td.end),
+            ) {
+                (Ok(_), Ok(_)) => (
+                    qc,
+                    tc,
+                    foldseek::ComparisonBasis::Domain {
+                        description: qd.description.clone(),
+                        query_range: (qd.start, qd.end),
+                        target_range: (td.start, td.end),
+                    },
+                ),
+                // A carve that produced nothing means the residue numbering did
+                // not match. Fall back rather than compare empty files, and say
+                // so through the basis.
+                _ => (
+                    full[0].1.clone(),
+                    full[1].1.clone(),
+                    foldseek::ComparisonBasis::WholeProtein,
+                ),
+            }
+        }
+        _ => (
+            full[0].1.clone(),
+            full[1].1.clone(),
+            foldseek::ComparisonBasis::WholeProtein,
+        ),
+    };
+
     let tmp = work_dir.join("foldseek-tmp");
     if std::fs::create_dir_all(&tmp).is_err() {
         return StructuralEvidence::NotRun;
     }
-    match foldseek::tm_score(&paths[0].1, &paths[1].1, &tmp) {
+    match foldseek::tm_score(&q_path, &t_path, &tmp) {
         Ok(tm) => StructuralEvidence::Measured {
             tm_score: tm,
-            summary: foldseek::summarize(tm, &paths[0].0, &paths[1].0),
-            provenance: foldseek::provenance(&paths[0].0, &paths[1].0, Utc::now()),
+            summary: foldseek::summarize(tm, &full[0].0, &full[1].0, &basis),
+            provenance: foldseek::provenance(&full[0].0, &full[1].0, Utc::now()),
         },
         Err(foldseek::FoldseekError::NoAlignment { .. }) => StructuralEvidence::NoAlignment,
         Err(foldseek::FoldseekError::NotInstalled) => StructuralEvidence::NotRun,

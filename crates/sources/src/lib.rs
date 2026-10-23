@@ -29,6 +29,7 @@ pub mod openfda;
 pub mod opentargets;
 pub mod paralog_redundancy;
 pub mod pubtator;
+pub mod uniprot;
 
 pub use cache::{Cache, CacheKey, CachedResponse};
 pub use http::Fetcher;

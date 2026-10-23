@@ -146,6 +146,82 @@ pub fn tm_score(
     parse_tm_score(&table)
 }
 
+/// Which residues a TM-score was computed over.
+///
+/// Recorded and reported, because whole-protein and domain-restricted scores
+/// are **not comparable** and conflating them is what produced `D-026`'s wrong
+/// conclusion. Whole-protein `alntmscore` between two multi-domain paralogs
+/// largely reports how much of each protein is the shared domain.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComparisonBasis {
+    /// Both proteins restricted to an annotated shared domain.
+    Domain {
+        description: String,
+        query_range: (u32, u32),
+        target_range: (u32, u32),
+    },
+    /// No domain annotation for one or both; the full models were compared.
+    WholeProtein,
+}
+
+impl ComparisonBasis {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Domain {
+                description,
+                query_range,
+                target_range,
+            } => format!(
+                "{description} domain only, {}-{} vs {}-{}",
+                query_range.0, query_range.1, target_range.0, target_range.1
+            ),
+            Self::WholeProtein => "whole protein (no domain annotation)".into(),
+        }
+    }
+}
+
+/// Write a PDB containing only residues in `[lo, hi]`.
+///
+/// PDB is fixed-column: the residue sequence number is columns 23–26 (0-based
+/// 22..26). Chosen over mmCIF deliberately — filtering a fixed-width format is
+/// unambiguous, where an mmCIF `_atom_site` loop would need real parsing to
+/// find the right column.
+///
+/// Returns the number of atom records kept, so a caller can tell an empty
+/// carve (wrong numbering, wrong chain) from a successful one.
+pub fn carve_domain(src: &Path, dst: &Path, lo: u32, hi: u32) -> Result<usize, FoldseekError> {
+    let text = std::fs::read_to_string(src)?;
+    let mut out = String::with_capacity(text.len() / 2);
+    let mut kept = 0usize;
+    for line in text.lines() {
+        if line.starts_with("ATOM") || line.starts_with("HETATM") {
+            if line.len() < 26 {
+                continue;
+            }
+            let Ok(resi) = line[22..26].trim().parse::<u32>() else {
+                continue;
+            };
+            if resi >= lo && resi <= hi {
+                out.push_str(line);
+                out.push('\n');
+                kept += 1;
+            }
+        } else if line.starts_with("TER") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("END\n");
+    std::fs::write(dst, out)?;
+    if kept == 0 {
+        return Err(FoldseekError::NoAlignment {
+            query: format!("{} residues {lo}-{hi}", src.display()),
+            target: "carve produced no atoms — check residue numbering".into(),
+        });
+    }
+    Ok(kept)
+}
+
 /// Provenance for a TM-score: two AlphaFold models, compared by us.
 ///
 /// Neither `Primary` (nobody published this number) nor `Inferred` (it is a
@@ -165,7 +241,15 @@ pub fn provenance(
 }
 
 /// Render a TM-score as the summary line dimension 2 shows.
-pub fn summarize(tm: f64, query_model: &str, target_model: &str) -> String {
+///
+/// The basis is always named. A reader comparing two of these lines has to be
+/// able to see whether they were computed over the same thing.
+pub fn summarize(
+    tm: f64,
+    query_model: &str,
+    target_model: &str,
+    basis: &ComparisonBasis,
+) -> String {
     let reading = if tm >= TM_SAME_FOLD {
         "same fold"
     } else if tm >= TM_UNRELATED {
@@ -173,7 +257,10 @@ pub fn summarize(tm: f64, query_model: &str, target_model: &str) -> String {
     } else {
         "no shared fold"
     };
-    format!("Foldseek TM-align {query_model} vs {target_model}: TM-score {tm:.3} ({reading})")
+    format!(
+        "Foldseek TM-align {query_model} vs {target_model} [{}]: TM-score {tm:.3} ({reading})",
+        basis.label()
+    )
 }
 
 #[cfg(test)]
@@ -214,10 +301,63 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_reads_the_conventional_thresholds() {
-        assert!(summarize(0.82, "a", "b").contains("same fold"));
-        assert!(summarize(0.41, "a", "b").contains("partial structural similarity"));
-        assert!(summarize(0.11, "a", "b").contains("no shared fold"));
+    fn the_summary_reads_the_conventional_thresholds_and_names_its_basis() {
+        let whole = ComparisonBasis::WholeProtein;
+        assert!(summarize(0.82, "a", "b", &whole).contains("same fold"));
+        assert!(summarize(0.41, "a", "b", &whole).contains("partial structural similarity"));
+        assert!(summarize(0.11, "a", "b", &whole).contains("no shared fold"));
+        // The basis must be visible: 0.632 whole-protein and 0.959
+        // domain-only are both real numbers for CDKL5 vs CDKL2 and mean
+        // different things (`D-027`).
+        assert!(summarize(0.82, "a", "b", &whole).contains("whole protein"));
+        let dom = ComparisonBasis::Domain {
+            description: "Protein kinase".into(),
+            query_range: (13, 297),
+            target_range: (4, 287),
+        };
+        let line = summarize(0.959, "a", "b", &dom);
+        assert!(line.contains("Protein kinase domain only"), "{line}");
+        assert!(line.contains("13-297"), "{line}");
+    }
+
+    #[test]
+    fn carving_keeps_only_residues_in_range() {
+        let dir = std::env::temp_dir().join(format!("dr-carve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.pdb");
+        let dst = dir.join("out.pdb");
+        // Columns matter: residue number is 23-26 (1-based).
+        let pdb = "\
+ATOM      1  N   MET A   1      0.000   0.000   0.000  1.00  0.00           N
+ATOM      2  CA  MET A   5      0.000   0.000   0.000  1.00  0.00           C
+ATOM      3  CA  GLY A  10      0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
+";
+        std::fs::write(&src, pdb).unwrap();
+        let kept = carve_domain(&src, &dst, 5, 10).unwrap();
+        assert_eq!(kept, 2, "only residues 5 and 10 are in range");
+        let out = std::fs::read_to_string(&dst).unwrap();
+        assert!(out.contains("A   5"));
+        assert!(out.contains("A  10"));
+        assert!(!out.contains("A   1"));
+        assert!(!out.contains("A  99"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_empty_carve_is_an_error_not_an_empty_structure() {
+        // Wrong residue numbering would otherwise hand Foldseek an empty file
+        // and produce "no shared fold" for two identical proteins.
+        let dir = std::env::temp_dir().join(format!("dr-carve-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.pdb");
+        std::fs::write(
+            &src,
+            "ATOM      1  N   MET A   1      0.000   0.000   0.000  1.00  0.00           N\n",
+        )
+        .unwrap();
+        assert!(carve_domain(&src, &dir.join("out.pdb"), 500, 600).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

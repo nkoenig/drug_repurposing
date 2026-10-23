@@ -597,6 +597,53 @@ CDKL2 still ranks #1 overall (0.617, 6/7 dimensions) — but **only because `sub
 
 **Reverses if:** domain-restricted scoring (`OQ-10`) reverses the ordering, which would say the whole-protein metric was the wrong question rather than that CDKL2 is the wrong target.
 
+> **Reversed the same day by `D-027`.** It did reverse. Restricted to the kinase domain, the three CDKL paralogs are the top three (CDKL1 0.980, CDKL3 0.960, CDKL2 0.959) and the CDKs fall below — and the whole→domain change correlates with kinase fraction, not fold similarity. **The ordering in the table above is an artifact of alignment-length normalisation and should not be cited.** What survives is narrower: dimension 2 does not *select* CDKL2 either, because every paralog in the family scores 0.889–0.980 and the measure cannot discriminate within a shared fold.
+
+---
+
+## D-027 — `OQ-10` resolved: `D-026`'s ordering was an artifact of alignment-length normalisation. Dimension 2 is now domain-restricted
+
+**Decided 2026-10-23.** Withdraws `D-026`'s central claim and fixes the cause.
+
+`D-026` reported that CDKL2 was the *least* structurally similar of CDKL5's paralogs (TM 0.632, lowest of nine) and flagged the possible cause as a hypothesis. The hypothesis was right, and it is now measured.
+
+### The measurement
+
+Each protein cut down to its UniProt-annotated kinase domain, then re-scored:
+
+| paralog | whole | domain only | Δ | % of protein that is kinase domain |
+|---|---|---|---|---|
+| CDK5 | 0.912 | 0.913 | **+0.001** | 97% |
+| CDK3 | 0.884 | 0.889 | +0.005 | 93% |
+| CDK4 | 0.901 | 0.913 | +0.012 | 96% |
+| CDK20 | 0.851 | 0.921 | +0.070 | 82% |
+| CDK9 | 0.811 | 0.911 | +0.100 | 80% |
+| CDK17 | 0.806 | 0.927 | +0.121 | 54% |
+| CDKL1 | 0.851 | **0.980** | +0.129 | 80% |
+| **CDKL2** | **0.632** | **0.959** | **+0.327** | 58% |
+| CDKL3 | 0.523 | 0.960 | **+0.437** | 48% |
+
+**Δ tracks kinase fraction, not fold similarity.** A protein that is 97% kinase domain barely moves; one that is 48% gains 0.437. CDKL5 itself is only **30%** kinase domain (285 of 960 residues), so every whole-protein comparison was dominated by how much non-kinase bulk the *other* protein carried. `alntmscore` is normalised by alignment length, and that is what it was reporting.
+
+### What the corrected numbers say
+
+Domain-restricted, the three CDKL paralogs are the top three — **CDKL1 0.980, CDKL3 0.960, CDKL2 0.959** — with the CDKs below at 0.889–0.927. That is the biologically expected ordering, and `D-026`'s inversion of it was an artifact.
+
+**But dimension 2 still does not select CDKL2.** Every score is between 0.889 and 0.980: a spread of 0.09 across nine paralogs, all far above the 0.5 same-fold threshold. CDKL2 sits third, statistically indistinguishable from CDKL3 (0.960) and below CDKL1 (0.980). **Within a kinase family, domain-restricted fold similarity confirms "same fold" and cannot pick the right paralog.** That is a property of the measure, not a finding about CDKL2.
+
+So the honest position on Phase 2's criterion is neither `D-026`'s ("computed evidence points away from CDKL2") nor the hoped-for one ("computed evidence supports CDKL2"). It is: **dimension 2 cannot carry that weight for a kinase family.** It is a useful filter — it would catch a paralog that does *not* share the fold — and a poor discriminator among ones that do.
+
+### What changed in the code
+
+- `dr_sources::uniprot` — domain-boundary lookup, matched by description rather than position, dropping features with unknown boundaries rather than defaulting them to 0.
+- `foldseek::carve_domain` — writes a PDB containing only residues in range. PDB rather than mmCIF because its fixed columns make the filter unambiguous. An empty carve is an **error**, not an empty structure: wrong residue numbering would otherwise hand Foldseek two empty files and report "no shared fold" for two identical proteins.
+- `foldseek::ComparisonBasis` — every summary states whether it is domain-restricted or whole-protein, with the ranges. 0.632 and 0.959 are both real numbers for CDKL5 vs CDKL2 and they answer different questions; a reader comparing two summaries must be able to see which they are looking at.
+- Layer 1 restricts to the shared domain when both proteins have one, and falls back to whole-protein — recorded as such — when either lacks an annotation or a carve comes back empty.
+
+**What this does not fix.** The domain is taken from UniProt's annotation, which is a curator's judgement about boundaries, not a structural alignment. A pair whose domains are annotated inconsistently would be compared over slightly different regions. The ranges are in the summary so that is visible.
+
+**Reverses if:** nothing foreseeable. Comparing multi-domain proteins over a shared domain is the correct question; the whole-protein number is retained only as a labelled fallback.
+
 ---
 
 ## Open, not yet decided
@@ -607,7 +654,7 @@ CDKL2 still ranks #1 overall (0.617, 6/7 dimensions) — but **only because `sub
 - **Scaling the labeled set past the two anchors (OQ-4).** **Resolved 2026-10-22 in `D-019`** — ClinVar supplies a real, cited variant per disease, so neither hand-curation nor dropping Layer 1a was needed. `bench/labeled_set_matrix.yaml` holds 32 entries (16 runnable), with specificity measurable for the first time. What remains open is narrower and is tracked as **OQ-5** below.
 - **~~A paralog screen that covers the anchors (OQ-8).~~ Resolved 2026-10-22 in `D-023`** — the AbbVie 36K screen was obtained; both anchors are in it. What replaces it is `OQ-9`. Original text: opened by `D-022`, and the highest-value acquisition for Phase 2. Dimension 7 is built and works; it has no data for CDKL5/CDKL2 or ADSS1/ADSS2 because the obtainable experimental screen covers 403 cancer-essentiality-selected pairs. Three routes, in order of preference: (1) obtain the genome-scale paralog map (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) — publisher and preprint server both refused automated retrieval, so this likely needs a human with a browser; (2) DepMap, which `ARCHITECTURE.md` also names and which is registration-gated but bulk-downloadable — note it gives single-knockout dependency, so a pair-level buffering signal from it is **inferred**, tier `InferredFromSingleKnockouts`, never promoted; (3) accept that the anchors need a bespoke assay, which is a real answer and arguably what `proposed_screens` is for. Until one lands, Phase 2's success criterion cannot be met regardless of how much else is built.
 - **A paralog redundancy assay with a non-fitness readout (OQ-9).** Opened by `D-023`, **re-grounded by `D-024`**. The original reason given — CDKL5 is not expressed in screened lines — is wrong: A549 expresses it well (baseMean 427). The actual reason is the readout. Every published paralog double-knockout screen scores proliferation, and CDKL5/CDKL2 show no fitness interaction in any of 20 lines, which is uninformative because A549's growth does not depend on CDKL5's neuronal substrates. This is a stronger claim than the original: no further cancer-line screening can resolve it, and expression data cannot detect the problem. The ask is now specific enough to cost: a combinatorial CDKL5×CDKL2 knockout in a neuronal model — the Rarebase NGN2 glutamatergic line `D-017` already uses for isoform resolution is the obvious candidate — with a readout that is not proliferation, since these genes do not control it. This is `proposed_screens` doing its job. Until it exists, dimension 7 for CDKL5 stays honestly `Unscored` and Phase 2's success criterion stays half met.
-- **Domain-restricted structural comparison (OQ-10).** Opened by `D-026`. Whole-protein TM-score ranks CDKL2 *lowest* of CDKL5's family while compact kinases (CDK5, CDK4) rank highest, which is consistent with alignment-length normalisation rewarding proteins that are mostly kinase domain. The test is to score the kinase domains alone — UniProt gives the boundaries — and see whether the ordering survives. If it does, dimension 2 genuinely does not support CDKL2. If it inverts, the whole-protein metric was measuring domain architecture rather than substitutability, and dimension 2 needs to be domain-aware for every multi-domain paralog pair, not just this one. Cheap to test, and it decides how much weight the `D-026` result carries.
+- **~~Domain-restricted structural comparison (OQ-10).~~ Resolved 2026-10-23 in `D-027`** — the ordering inverted; `D-026`'s finding was an artifact of alignment-length normalisation, and dimension 2 is now domain-restricted. Original text: opened by `D-026`. Whole-protein TM-score ranks CDKL2 *lowest* of CDKL5's family while compact kinases (CDK5, CDK4) rank highest, which is consistent with alignment-length normalisation rewarding proteins that are mostly kinase domain. The test is to score the kinase domains alone — UniProt gives the boundaries — and see whether the ordering survives. If it does, dimension 2 genuinely does not support CDKL2. If it inverts, the whole-protein metric was measuring domain architecture rather than substitutability, and dimension 2 needs to be domain-aware for every multi-domain paralog pair, not just this one. Cheap to test, and it decides how much weight the `D-026` result carries.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

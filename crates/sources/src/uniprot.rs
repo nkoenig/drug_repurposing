@@ -1,0 +1,236 @@
+//! UniProt feature lookup — currently domain boundaries, for dimension 2.
+//!
+//! # Why dimension 2 needs this
+//!
+//! `D-026` scored whole AlphaFold models against each other and concluded that
+//! CDKL2 was the *least* structurally similar of CDKL5's paralogs. `D-027`
+//! showed that was an artifact: `alntmscore` is normalised by alignment length,
+//! so the number was largely reporting **what fraction of each protein is
+//! kinase domain** rather than how similar the folds are.
+//!
+//! The evidence is the correlation between the whole→domain score change and
+//! kinase fraction, measured on 2026-10-23:
+//!
+//! ```text
+//! CDK5   97% kinase   0.912 -> 0.913   +0.001
+//! CDK3   93%          0.884 -> 0.889   +0.005
+//! CDKL1  80%          0.851 -> 0.980   +0.129
+//! CDKL2  58%          0.632 -> 0.959   +0.327
+//! CDKL3  48%          0.523 -> 0.960   +0.437
+//! ```
+//!
+//! A protein that is almost all kinase domain barely moves; one with large
+//! non-kinase regions gains enormously. So a structural comparison between
+//! multi-domain paralogs has to be restricted to the shared domain, and the
+//! summary has to say which basis was used — the two numbers are not
+//! comparable.
+
+use crate::cache::{CacheKey, CachedResponse};
+use crate::http::{FetchError, Fetcher};
+use dr_core::provenance::DbSource;
+use serde::Deserialize;
+
+pub fn source() -> DbSource {
+    DbSource::UniProt
+}
+
+/// One annotated domain, in 1-based inclusive residue coordinates — the same
+/// convention UniProt and PDB residue numbering use, so no conversion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Domain {
+    pub start: u32,
+    pub end: u32,
+    pub description: String,
+}
+
+impl Domain {
+    pub fn len(&self) -> u32 {
+        self.end.saturating_sub(self.start) + 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.end < self.start
+    }
+
+    /// Fraction of a protein of `total` residues this domain covers. The
+    /// quantity that made `D-026`'s whole-protein scores misleading.
+    pub fn fraction_of(&self, total: u32) -> Option<f64> {
+        (total > 0).then(|| f64::from(self.len()) / f64::from(total))
+    }
+}
+
+/// Domains plus the sequence length they sit in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomainAnnotation {
+    pub accession: String,
+    pub sequence_length: u32,
+    pub domains: Vec<Domain>,
+}
+
+impl DomainAnnotation {
+    /// The protein-kinase domain, if UniProt annotates one.
+    ///
+    /// Matched on the description rather than assuming the first domain: these
+    /// proteins have other domains, and picking the wrong one would carve out
+    /// the wrong residues and produce a confident, wrong TM-score.
+    pub fn kinase_domain(&self) -> Option<&Domain> {
+        self.domains
+            .iter()
+            .find(|d| d.description.to_ascii_lowercase().contains("kinase"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Entry {
+    sequence: Sequence,
+    #[serde(default)]
+    features: Vec<Feature>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Sequence {
+    length: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct Feature {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    description: String,
+    location: Location,
+}
+
+#[derive(Debug, Deserialize)]
+struct Location {
+    start: Position,
+    end: Position,
+}
+
+#[derive(Debug, Deserialize)]
+struct Position {
+    /// Absent for an unknown boundary, which is why this is an `Option` and
+    /// such a feature is skipped rather than defaulted to 0.
+    value: Option<u32>,
+}
+
+fn url(accession: &str) -> String {
+    format!(
+        "https://rest.uniprot.org/uniprotkb/{}.json?fields=ft_domain,length",
+        accession.trim().to_ascii_uppercase()
+    )
+}
+
+/// Parse the UniProt entry JSON. Separate from the fetch so the shape is
+/// testable without the network.
+pub fn parse_domains(accession: &str, body: &str) -> Result<DomainAnnotation, String> {
+    let entry: Entry =
+        serde_json::from_str(body).map_err(|e| format!("not a UniProt entry: {e}"))?;
+    let domains = entry
+        .features
+        .into_iter()
+        .filter(|f| f.kind == "Domain")
+        .filter_map(|f| {
+            // A feature with an unknown boundary is dropped, not guessed at.
+            Some(Domain {
+                start: f.location.start.value?,
+                end: f.location.end.value?,
+                description: f.description,
+            })
+        })
+        .filter(|d| !d.is_empty())
+        .collect();
+    Ok(DomainAnnotation {
+        accession: accession.trim().to_ascii_uppercase(),
+        sequence_length: entry.sequence.length,
+        domains,
+    })
+}
+
+/// Fetch domain annotations for a UniProt accession.
+pub async fn fetch_domains(
+    fetcher: &Fetcher,
+    accession: &str,
+) -> Result<(DomainAnnotation, CachedResponse), FetchError> {
+    let resp = fetcher
+        .get(&CacheKey::today(source(), url(accession)))
+        .await?;
+    let ann = parse_domains(accession, &resp.body).map_err(|reason| FetchError::Malformed {
+        url: url(accession),
+        reason,
+    })?;
+    Ok((ann, resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Trimmed from the live response for CDKL5 on 2026-10-23.
+    const CDKL5: &str = r#"{
+      "sequence": {"length": 960},
+      "features": [
+        {"type": "Domain", "description": "Protein kinase",
+         "location": {"start": {"value": 13}, "end": {"value": 297}}}
+      ]
+    }"#;
+
+    #[test]
+    fn reads_the_kinase_domain_and_its_fraction_of_the_protein() {
+        let a = parse_domains("O76039", CDKL5).unwrap();
+        assert_eq!(a.sequence_length, 960);
+        let k = a
+            .kinase_domain()
+            .expect("CDKL5 has an annotated kinase domain");
+        assert_eq!((k.start, k.end), (13, 297));
+        assert_eq!(k.len(), 285);
+        // 30% — the number that made whole-protein TM-score misleading.
+        let frac = k.fraction_of(960).unwrap();
+        assert!((frac - 0.297).abs() < 0.01, "{frac}");
+    }
+
+    #[test]
+    fn the_kinase_domain_is_matched_by_description_not_position() {
+        // A protein whose kinase domain is not listed first. Taking domains[0]
+        // would carve out the wrong residues and yield a confident wrong score.
+        let body = r#"{
+          "sequence": {"length": 523},
+          "features": [
+            {"type": "Domain", "description": "SH3", "location": {"start": {"value": 10}, "end": {"value": 60}}},
+            {"type": "Domain", "description": "Protein kinase", "location": {"start": {"value": 192}, "end": {"value": 473}}}
+          ]
+        }"#;
+        let a = parse_domains("Q00537", body).unwrap();
+        let k = a.kinase_domain().unwrap();
+        assert_eq!((k.start, k.end), (192, 473));
+    }
+
+    #[test]
+    fn a_feature_with_an_unknown_boundary_is_dropped_not_defaulted() {
+        // UniProt omits `value` for an uncertain boundary. Defaulting it to 0
+        // would carve from residue 0 and silently include the wrong region.
+        let body = r#"{
+          "sequence": {"length": 100},
+          "features": [
+            {"type": "Domain", "description": "Protein kinase", "location": {"start": {}, "end": {"value": 90}}}
+          ]
+        }"#;
+        let a = parse_domains("X", body).unwrap();
+        assert!(a.domains.is_empty());
+        assert!(a.kinase_domain().is_none());
+    }
+
+    #[test]
+    fn a_protein_with_no_annotated_domain_reports_none_rather_than_erroring() {
+        // Absence of annotation is a normal outcome; the caller falls back to
+        // whole-protein comparison and says so.
+        let a = parse_domains("X", r#"{"sequence":{"length":200},"features":[]}"#).unwrap();
+        assert!(a.kinase_domain().is_none());
+        assert_eq!(a.sequence_length, 200);
+    }
+
+    #[test]
+    fn an_html_error_page_is_a_parse_failure() {
+        assert!(parse_domains("X", "<!doctype html>404").is_err());
+    }
+}

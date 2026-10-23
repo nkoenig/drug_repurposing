@@ -132,6 +132,36 @@ pub async fn fetch_structure(
     Ok((sref, resp))
 }
 
+/// Fetch the predicted structure as **PDB** text.
+///
+/// Dimension 2 wants PDB rather than mmCIF because the domain carve filters on
+/// PDB's fixed columns, which is unambiguous where an mmCIF `_atom_site` loop
+/// would need real parsing (`D-027`).
+pub async fn fetch_pdb(
+    fetcher: &Fetcher,
+    uniprot: &str,
+) -> Result<(StructureRef, CachedResponse), FetchError> {
+    let (sref, _) = resolve_structure(fetcher, uniprot).await?;
+    // The API gives the cif URL; the pdb sits beside it.
+    let pdb_url = sref.cif_url.replace(".cif", ".pdb");
+    let resp = fetcher
+        .get(&CacheKey::today(source(), pdb_url.clone()))
+        .await?;
+    if !looks_like_pdb(&resp.body) {
+        return Err(FetchError::Malformed {
+            url: pdb_url,
+            reason: "not PDB — AlphaFold served an error page".into(),
+        });
+    }
+    Ok((sref, resp))
+}
+
+/// Does this look like a PDB model rather than an error page?
+pub fn looks_like_pdb(body: &str) -> bool {
+    let head = &body[..body.len().min(4096)];
+    head.contains("\nATOM ") || head.starts_with("ATOM ") || head.contains("HEADER")
+}
+
 /// Does this look like an mmCIF model rather than an error page?
 ///
 /// Worth checking explicitly: AlphaFold serves an HTML 403/404 body for a
@@ -176,6 +206,14 @@ mod tests {
         // a URL that 404s later.
         assert!(parse_prediction("[]").is_err());
         assert!(parse_prediction("<!doctype html>403").is_err());
+    }
+
+    #[test]
+    fn a_pdb_body_is_told_apart_from_an_error_page() {
+        assert!(!looks_like_pdb("<!doctype html><html>403"));
+        assert!(looks_like_pdb(
+            "HEADER    PREDICTED STRUCTURE\nATOM      1  N   MET A   1\n"
+        ));
     }
 
     #[test]
