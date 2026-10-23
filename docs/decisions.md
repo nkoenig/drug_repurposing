@@ -708,6 +708,75 @@ So **the generated-set result is not currently reproducible run to run**, and th
 
 ---
 
+## D-029 — `OQ-11` resolved: requests retry with exponential backoff; no concurrency cap, no stale-cache fallback
+
+**Decided 2026-10-23.**
+
+`OQ-11` asked which of three mitigations was right. The observed failure decides it: requests are issued **sequentially** by one process, so the problem was never our concurrency. Three runs of the same 16-entry set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, while a direct `curl` of a failing URL returned 200 in 1.3 s. A host was refusing for a few seconds and a single attempt per request turned that into permanent, silent coverage loss.
+
+**Chosen:** retry with exponential backoff. 4 attempts, waiting 0.5 s, 1 s, 2 s — 3.5 s of patience, asserted by a test so it cannot drift silently. `Retry-After` is honoured when it is an integer number of seconds, capped by `max_backoff` so a `Retry-After: 3600` cannot stall a run.
+
+**Rejected — a politeness delay before every request.** It would slow every cache-cold run to pay for a condition that is intermittent, and the failures were not rate-shaped: the very first request of a run failed.
+
+**Rejected — a stale-cache fallback.** Serving an earlier day's response when today's host is down would make a report's provenance disagree with its query date while still claiming invariant 4. If the host is unreachable the run fails and says so.
+
+### Three properties the implementation must keep, each with a test
+
+1. **A real answer is never retried.** Only transport failures and `408/425/429/500/502/503/504`. A 404 is a result — `openfda` reads it as "this drug has no SPL label" — and `a_404_is_an_answer_and_is_never_retried` asserts exactly one request is made. 400 is our own bug; retrying it hides it.
+2. **A failed fetch is never cached.** `a_failed_fetch_is_never_written_to_the_cache` asserts the cache is empty after a 503 run out of attempts. An error page filed under `(source, query, date)` would be served to every later run as the answer.
+3. **Retries are observable.** The attempt count rides in `FetchError::Status { attempts }` and the new `FetchError::Unavailable { attempts, reason }`, so a report says "unreachable after 4 attempts" rather than implying the record does not exist. `Unavailable` is separate from `Http` because the distinction is actionable: it means the run is *short of data*, not wrong about it.
+
+Backoff is plain exponential with **no jitter**, which is unusual and deliberate: there is no concurrent fan-out to de-synchronise, and a deterministic schedule is one less source of run-to-run variation in a project whose cache is keyed on reproducibility. Tests inject a zero-delay policy via `Fetcher::with_retry_policy`, so they assert the behaviour rather than the wall clock.
+
+**Reverses if:** the pipeline ever fans out concurrently, at which point a per-host concurrency cap and jittered backoff both become necessary and this decision should be revisited rather than extended.
+
+---
+
+## D-030 — Phase 2's success criterion is **not met** for CDKL5: on computed evidence CDKL1 outranks CDKL2
+
+**Decided 2026-10-23.** The first direct measurement of the criterion `ARCHITECTURE.md` §9 has carried since v0.2.
+
+The criterion: *"on CDKL5 input, CDKL2 ranks top paralog on **computed** evidence rather than **cited** evidence."* Everything built in sessions 8–9 was aimed at it and nothing had tested it. `bench/ablation/dimension_ablation.py` does, by recomputing `composite_score()` over the emitted Layer 1 JSON with dimensions withheld. It self-checks first: all 26 CDKL5 composites reproduce the Rust exactly, or it refuses to print an ablation.
+
+CDKL2 has **two** `primary`-tier dimensions, not one — `substrate_overlap` 0.900 and `published_compensation` 0.850, its two highest scores.
+
+### The result
+
+| test | what it asks | CDKL2 |
+|---|---|---|
+| A. drop `published_compensation` for all | if dimension 6 had never been built | **holds #1** (0.614) |
+| B. each candidate keeps only its own non-cited dimensions | **the criterion** | **falls to #2**, behind CDKL1 0.584 vs 0.542 |
+| C. drop dimensions 3 and 6 for all | neither dimension exists for anyone | falls to #15, CDK5 #1 |
+
+**B is the criterion and the answer is no.** On computed evidence alone the pipeline prefers **CDKL1**. CDKL2's top rank rests on two hand-read papers, and the load-bearing one is `substrate_overlap`, not the co-citation dimension — test A shows dropping dimension 6 alone leaves CDKL2 #1, because its rivals lose their dimension-6 scores too.
+
+### Test C was my first design and it was wrong
+
+C drops the same two dimensions for every candidate, and that discards *computed* results. CDK5's `published_compensation` is **0.0000 at `database` tier** — PubTator was queried and found no co-citation, which `D-015` makes a scored negative, not an absent measurement. Removing it deletes the finding that CDK5 has no published compensation, and inflates CDK5's mean from 0.486 to 0.703 because unscored dimensions leave the denominator rather than scoring zero. C is retained in the script, labelled, because "what if we had never built these dimensions" is a fair question — but it is not this one, and reporting its "CDKL2 #15" as the headline would have been a much worse error than `D-026`.
+
+### Why CDKL1 wins, which is not a fact about CDKL1
+
+The margin is **0.042**, and it is manufactured by the scoring rule. CDKL2's `knockout_phenotype_overlap` was measured at 0.125; CDKL1's was never measured.
+
+| CDKL2, computed only | composite | rank |
+|---|---|---|
+| as scored, knockout = 0.125 | 0.5423 | #2 |
+| with knockout **unmeasured** | **0.6258** | **#1** |
+
+Measuring that dimension and getting a low number costs CDKL2 **0.0835 and the top slot**. Excluding unscored dimensions from the denominator was the right call against fabricating zeros, but it means **a measured-low dimension is strictly worse than an unmeasured one** — the rule rewards ignorance about the candidate we know most about. Recorded as **`OQ-12`**; it is a scoring-design question, not a bug to patch in passing, and it affects every ranking the system produces.
+
+### ADSS1 cannot be tested this way
+
+Ensembl returns exactly **one** human paralog for ADSS1, so "ranks top paralog" is vacuous there — ADSS2 is #1 in a field of one, under every ablation. ADSS2 does hold **0.772 on computed evidence alone**, which is a meaningful score and not a meaningful ranking. The anchor that was supposed to be the easy case cannot exercise the criterion at all.
+
+### Where this leaves Phase 2
+
+Half the criterion is untestable (ADSS1) and the other half fails (CDKL5). The two dimensions built to meet it behave as `D-027` predicted: dimension 2 cannot discriminate within a kinase family, and dimension 7 is `NotInformative` for CDKL5 because no fitness screen can see a neuronal phenotype (`D-024`). **The dimension that would settle it is 7, and it needs `OQ-9`'s assay — an experiment, not a download.** Nothing else in the current design will move CDKL2 above CDKL1 on computed evidence, and tuning weights until it does would be fitting the scorer to a conclusion.
+
+**Reverses if:** `OQ-9`'s assay runs and scores dimension 7 for CDKL5/CDKL2, or `OQ-12` changes how unmeasured dimensions affect a composite. Both change the arithmetic honestly; neither is a certainty of direction.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
@@ -719,5 +788,6 @@ So **the generated-set result is not currently reproducible run to run**, and th
 - **~~Domain-restricted structural comparison (OQ-10).~~ Resolved 2026-10-23 in `D-027`** — the ordering inverted; `D-026`'s finding was an artifact of alignment-length normalisation, and dimension 2 is now domain-restricted. Original text: opened by `D-026`. Whole-protein TM-score ranks CDKL2 *lowest* of CDKL5's family while compact kinases (CDK5, CDK4) rank highest, which is consistent with alignment-length normalisation rewarding proteins that are mostly kinase domain. The test is to score the kinase domains alone — UniProt gives the boundaries — and see whether the ordering survives. If it does, dimension 2 genuinely does not support CDKL2. If it inverts, the whole-protein metric was measuring domain architecture rather than substitutability, and dimension 2 needs to be domain-aware for every multi-domain paralog pair, not just this one. Cheap to test, and it decides how much weight the `D-026` result carries.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
-- **Burst tolerance against upstream REST hosts (OQ-11).** Opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
+- **~~Burst tolerance against upstream REST hosts (OQ-11).~~ Resolved 2026-10-23 in `D-029`** — retry with exponential backoff; a concurrency cap was the wrong fix because requests are sequential, and a stale-cache fallback was rejected as it would break invariant 4's meaning. Original text: opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
+- **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

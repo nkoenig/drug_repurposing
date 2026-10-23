@@ -4,6 +4,28 @@
 //! provenance — lives in modules that need no network and are fully tested
 //! offline. This module is the part that cannot be exercised from a sandbox
 //! with no egress, so it is small enough to read in one sitting.
+//!
+//! # Retries (`D-029`, resolving `OQ-11`)
+//!
+//! Every request is retried with exponential backoff on a transport failure or
+//! a retryable status. Without that, a host refusing connections for a few
+//! seconds turned into a hard `FAILED` benchmark entry: three runs of the same
+//! 16-entry set on 2026-10-23 ran **0, 14 and 15** entries, every failure at
+//! the first HGNC call, where a direct `curl` of the same URL returned 200.
+//! Coverage depended on the weather, and the derived figures — negatives
+//! scored, abstention rate — moved with it.
+//!
+//! Three properties this must not break:
+//!
+//! - **Invariant 4 is untouched.** A retry re-sends the same request under the
+//!   same `(source, query, date)` cache key. Nothing about a retry changes what
+//!   a response is filed as, and a failed attempt is never written to the cache.
+//! - **A real answer is never retried.** 404 means "no such record" and is a
+//!   result, not a failure; `openfda` depends on that. Only transport failures
+//!   and the statuses in [`status_is_retryable`] are retried.
+//! - **No stale-cache fallback.** Serving yesterday's response because today's
+//!   host is down would make a run's provenance silently disagree with its
+//!   query date. If the host is unreachable, the run fails and says so.
 
 use crate::cache::{Cache, CacheError, CacheKey, CachedResponse};
 use std::time::Duration;
@@ -12,8 +34,22 @@ use std::time::Duration;
 pub enum FetchError {
     #[error("http: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("{url} returned {status}")]
-    Status { url: String, status: u16 },
+    #[error("{url} returned {status} after {attempts} attempt(s)")]
+    Status {
+        url: String,
+        status: u16,
+        attempts: u32,
+    },
+    /// Retryable transport failures that did not stop. Separate from
+    /// [`FetchError::Http`] because the distinction is actionable: this one
+    /// says the host was reachable-in-principle and we gave up, so a report
+    /// carrying it is short of data rather than wrong about it (`D-029`).
+    #[error("{url} unreachable after {attempts} attempt(s): {reason}")]
+    Unavailable {
+        url: String,
+        attempts: u32,
+        reason: String,
+    },
     #[error(transparent)]
     Cache(#[from] CacheError),
     /// The request succeeded but the body is not what the endpoint promises —
@@ -23,15 +59,110 @@ pub enum FetchError {
     Malformed { url: String, reason: String },
 }
 
+/// Statuses worth retrying: the host is saying "not now", not "no".
+///
+/// Deliberately excludes every other 4xx. A 404 is an answer — `openfda`
+/// treats it as "this drug has no SPL label" — and retrying it would turn a
+/// result into a delay. 400 and 422 mean the request itself is wrong, so
+/// re-sending it unchanged cannot help.
+pub fn status_is_retryable(status: u16) -> bool {
+    matches!(
+        status,
+        408 // request timeout
+        | 425 // too early
+        | 429 // rate limited
+        | 500 | 502 | 503 | 504 // server-side, transient by convention
+    )
+}
+
+/// Transport failures worth retrying — no response was received, so the
+/// request is not known to have been processed. All our requests are reads
+/// (the only POST is an Open Targets GraphQL query), so re-sending is safe.
+fn transport_is_retryable(e: &reqwest::Error) -> bool {
+    // `is_builder` is a bug in our own URL construction; retrying hides it.
+    !e.is_builder() && (e.is_timeout() || e.is_connect() || e.is_request())
+}
+
+/// How hard to try before reporting a source unreachable.
+///
+/// Backoff is plain exponential with no jitter, which is unusual and
+/// deliberate: requests here are issued sequentially by one process, so there
+/// is no fan-out to de-synchronise, and a deterministic schedule is one less
+/// source of run-to-run variation in a project whose cache is keyed on
+/// reproducibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Total attempts, including the first. `1` disables retrying.
+    pub max_attempts: u32,
+    /// Wait before the second attempt; doubles each time after.
+    pub initial_backoff: Duration,
+    /// Ceiling for any single wait, including a server's `Retry-After`.
+    pub max_backoff: Duration,
+}
+
+impl Default for RetryPolicy {
+    /// 4 attempts, waiting 0.5 s, 1 s then 2 s — 3.5 s of patience, which
+    /// covers the HGNC refusals observed on 2026-10-23 without making a failed
+    /// 16-entry run take appreciably longer to report.
+    fn default() -> Self {
+        Self {
+            max_attempts: 4,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(8),
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// No retrying: one attempt, and report whatever happened.
+    pub const fn none() -> Self {
+        Self {
+            max_attempts: 1,
+            initial_backoff: Duration::ZERO,
+            max_backoff: Duration::ZERO,
+        }
+    }
+
+    /// Wait after a failed `attempt` (1-based), capped at `max_backoff`.
+    fn backoff_after(&self, attempt: u32) -> Duration {
+        let shift = attempt.saturating_sub(1).min(16);
+        self.initial_backoff
+            .saturating_mul(1u32 << shift)
+            .min(self.max_backoff)
+    }
+}
+
+/// A server's `Retry-After`, in seconds. The HTTP-date form is not parsed; the
+/// caller falls back to its own backoff, which is never worse than ignoring
+/// the header entirely.
+fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+}
+
 /// Fetches URLs, consulting the cache first.
 #[derive(Debug, Clone)]
 pub struct Fetcher {
     client: reqwest::Client,
     cache: Cache,
+    retry: RetryPolicy,
 }
 
 impl Fetcher {
     pub fn new(cache: Cache) -> Result<Self, FetchError> {
+        Self::with_retry_policy(cache, RetryPolicy::default())
+    }
+
+    /// As [`Fetcher::new`] with an explicit [`RetryPolicy`] — used by tests,
+    /// which must not spend the default 3.5 s of backoff proving that a
+    /// failure is reported.
+    pub fn with_retry_policy(cache: Cache, retry: RetryPolicy) -> Result<Self, FetchError> {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -43,11 +174,69 @@ impl Fetcher {
             .default_headers(headers)
             .timeout(Duration::from_secs(60))
             .build()?;
-        Ok(Self { client, cache })
+        Ok(Self {
+            client,
+            cache,
+            retry,
+        })
     }
 
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    pub fn retry_policy(&self) -> RetryPolicy {
+        self.retry
+    }
+
+    /// Send `make()` until it yields a body, a non-retryable failure, or the
+    /// policy runs out. `make` builds a fresh request per attempt rather than
+    /// cloning one, so there is no way for a retry to re-send a partially
+    /// consumed body.
+    async fn send_retrying<F>(&self, url: &str, make: F) -> Result<String, FetchError>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        let mut attempt: u32 = 1;
+        loop {
+            let wait = match make().send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        // A body-read failure is not retried: the request was
+                        // processed and re-sending it answers a different
+                        // question than "did this work".
+                        return resp.text().await.map_err(FetchError::Http);
+                    }
+                    let code = status.as_u16();
+                    if !status_is_retryable(code) || attempt >= self.retry.max_attempts {
+                        return Err(FetchError::Status {
+                            url: url.to_string(),
+                            status: code,
+                            attempts: attempt,
+                        });
+                    }
+                    retry_after_seconds(resp.headers())
+                        .map(|d| d.min(self.retry.max_backoff))
+                        .unwrap_or_else(|| self.retry.backoff_after(attempt))
+                }
+                Err(e) => {
+                    if !transport_is_retryable(&e) {
+                        return Err(FetchError::Http(e));
+                    }
+                    if attempt >= self.retry.max_attempts {
+                        return Err(FetchError::Unavailable {
+                            url: url.to_string(),
+                            attempts: attempt,
+                            reason: e.to_string(),
+                        });
+                    }
+                    self.retry.backoff_after(attempt)
+                }
+            };
+            tokio::time::sleep(wait).await;
+            attempt += 1;
+        }
     }
 
     /// Return the cached body for `key` if present, otherwise fetch `key.query`
@@ -59,15 +248,9 @@ impl Fetcher {
         if let Some(hit) = self.cache.get(key)? {
             return Ok(hit);
         }
-        let resp = self.client.get(&key.query).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(FetchError::Status {
-                url: key.query.clone(),
-                status: status.as_u16(),
-            });
-        }
-        let body = resp.text().await?;
+        let body = self
+            .send_retrying(&key.query, || self.client.get(&key.query))
+            .await?;
         Ok(self.cache.put(key, &body)?)
     }
 
@@ -82,21 +265,14 @@ impl Fetcher {
         if let Some(hit) = self.cache.get(key)? {
             return Ok(hit);
         }
-        let resp = self
-            .client
-            .post(url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(json_body.to_string())
-            .send()
+        let body = self
+            .send_retrying(url, || {
+                self.client
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(json_body.to_string())
+            })
             .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(FetchError::Status {
-                url: url.to_string(),
-                status: status.as_u16(),
-            });
-        }
-        let body = resp.text().await?;
         Ok(self.cache.put(key, &body)?)
     }
 }
@@ -106,24 +282,57 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
     use dr_core::provenance::DbSource;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn serve_once(status_line: &'static str, body: &'static str) -> String {
+    /// A test policy that retries as the default does but without the waiting,
+    /// so a test proves the *behaviour* rather than the wall clock.
+    const FAST: RetryPolicy = RetryPolicy {
+        max_attempts: 3,
+        initial_backoff: Duration::ZERO,
+        max_backoff: Duration::ZERO,
+    };
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("dr-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    /// Serves a scripted sequence of responses and counts requests. Once the
+    /// script runs out the last entry repeats, so `[(503, ..)]` is "always
+    /// 503" and `[(503, ..), (200, ..)]` is "fails once, then works".
+    ///
+    /// Counting is the point: "did this retry" and "did this give up" are
+    /// invisible in the returned value and only observable at the server.
+    async fn serve_script(
+        script: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (String, Arc<AtomicUsize>) {
+        assert!(!script.is_empty());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
         tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let (status_line, extra_headers, body) = script[n.min(script.len() - 1)];
+                let mut buf = [0u8; 2048];
                 let _ = stream.read(&mut buf).await;
                 let resp = format!(
-                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n\
+                     {extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
             }
         });
-        format!("http://{addr}/test")
+        (format!("http://{addr}/test"), hits)
     }
 
     #[tokio::test]
@@ -132,8 +341,7 @@ mod tests {
         // provenance it reports is the ORIGINAL query date, not today. The URL
         // here is deliberately unreachable -- if the cache were bypassed this
         // test would fail rather than quietly hit the network.
-        let root = std::env::temp_dir().join(format!("dr-fetch-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = scratch("fetch-test");
         let cache = Cache::new(&root);
         let key = CacheKey::new(
             DbSource::PubTator,
@@ -152,9 +360,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_miss_against_an_unreachable_host_is_an_error_not_a_silent_empty() {
-        let root = std::env::temp_dir().join(format!("dr-fetch-miss-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let f = Fetcher::new(Cache::new(&root)).unwrap();
+        let root = scratch("fetch-miss");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), RetryPolicy::none()).unwrap();
         let key = CacheKey::new(
             DbSource::PubTator,
             "http://127.0.0.1:1/unreachable",
@@ -165,37 +372,150 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_fetches_and_caches_on_miss_and_rejects_error_status() {
-        let root = std::env::temp_dir().join(format!("dr-fetch-live-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let f = Fetcher::new(Cache::new(&root)).unwrap();
+    async fn get_fetches_and_caches_on_miss() {
+        let root = scratch("fetch-live");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
 
-        let url = serve_once("200 OK", r#"{"ok":true}"#).await;
+        let (url, hits) = serve_script(vec![("200 OK", "", r#"{"ok":true}"#)]).await;
         let key = CacheKey::today(DbSource::Hgnc, &url);
         let fresh = f.get(&key).await.unwrap();
         assert!(!fresh.from_cache);
         assert_eq!(fresh.body, r#"{"ok":true}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry on success");
 
-        // Second call hits the cache even though `serve_once` has closed.
+        // Second call hits the cache rather than the server.
         let cached = f.get(&key).await.unwrap();
         assert!(cached.from_cache);
         assert_eq!(cached.body, r#"{"ok":true}"#);
-
-        // Non-2xx returns FetchError::Status rather than caching an error page.
-        let bad_url = serve_once("503 Service Unavailable", "down").await;
-        let bad_key = CacheKey::today(DbSource::Hgnc, &bad_url);
-        let err = f.get(&bad_key).await.unwrap_err();
-        assert!(matches!(err, FetchError::Status { status: 503, .. }));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
-    async fn post_json_fetches_caches_and_rejects_error_status() {
-        let root = std::env::temp_dir().join(format!("dr-post-live-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let f = Fetcher::new(Cache::new(&root)).unwrap();
+    async fn a_transient_503_is_retried_and_the_run_survives_it() {
+        // This is `OQ-11` in miniature. Before `D-029` the first 503 ended the
+        // entry, and a benchmark run's coverage depended on which second it
+        // started in.
+        let root = scratch("retry-503");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![
+            ("503 Service Unavailable", "", "down"),
+            ("200 OK", "", r#"{"ok":true}"#),
+        ])
+        .await;
+        let key = CacheKey::today(DbSource::Hgnc, &url);
 
-        let url = serve_once("200 OK", r#"{"data":{"target":null}}"#).await;
+        let got = f.get(&key).await.expect("second attempt succeeds");
+        assert_eq!(got.body, r#"{"ok":true}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_status_that_never_clears_is_reported_with_its_attempt_count() {
+        let root = scratch("retry-exhaust");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
+        let key = CacheKey::today(DbSource::Hgnc, &url);
+
+        let err = f.get(&key).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FetchError::Status {
+                    status: 503,
+                    attempts: 3,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "tried exactly max_attempts");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_404_is_an_answer_and_is_never_retried() {
+        // `openfda` reads 404 as "this drug has no SPL label" and falls back.
+        // Retrying it would turn a result into three times the latency and
+        // still produce the same answer.
+        let root = scratch("retry-404");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![("404 Not Found", "", "no such record")]).await;
+        let key = CacheKey::today(DbSource::OpenFda, &url);
+
+        let err = f.get(&key).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FetchError::Status {
+                    status: 404,
+                    attempts: 1,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "404 must not be retried");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_request_is_not_retried_either() {
+        let root = scratch("retry-400");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![("400 Bad Request", "", "bad graphql")]).await;
+        let body = r#"{"query":"{ target { id } }"}"#;
+        let key = CacheKey::today(DbSource::OpenTargets, format!("{url}:{body}"));
+
+        let err = f.post_json(&key, &url, body).await.unwrap_err();
+        assert!(
+            matches!(err, FetchError::Status { status: 400, .. }),
+            "{err}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "our bug, not theirs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_retried_then_reported_unavailable() {
+        let root = scratch("retry-refused");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let key = CacheKey::today(DbSource::Hgnc, "http://127.0.0.1:1/unreachable");
+
+        let err = f.get(&key).await.unwrap_err();
+        match err {
+            FetchError::Unavailable { attempts, .. } => assert_eq!(attempts, 3),
+            other => panic!("expected Unavailable, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_is_never_written_to_the_cache() {
+        // Invariant 4 says a response is filed under `(source, query, date)`.
+        // An error page filed there would be served to every later run as
+        // though it were the answer.
+        let root = scratch("retry-nocache");
+        let cache = Cache::new(&root);
+        let f = Fetcher::with_retry_policy(cache.clone(), FAST).unwrap();
+        let (url, _) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
+        let key = CacheKey::today(DbSource::Hgnc, &url);
+
+        assert!(f.get(&key).await.is_err());
+        assert!(
+            cache.get(&key).unwrap().is_none(),
+            "a failure must leave no cache entry"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn post_json_fetches_and_caches() {
+        let root = scratch("post-live");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+
+        let (url, _) = serve_script(vec![("200 OK", "", r#"{"data":{"target":null}}"#)]).await;
         let body = r#"{"query":"{ target { id } }"}"#;
         let key = CacheKey::today(DbSource::OpenTargets, format!("{url}:{body}"));
         let fresh = f.post_json(&key, &url, body).await.unwrap();
@@ -204,11 +524,95 @@ mod tests {
 
         let cached = f.post_json(&key, &url, body).await.unwrap();
         assert!(cached.from_cache);
-
-        let bad_url = serve_once("400 Bad Request", "bad graphql").await;
-        let bad_key = CacheKey::today(DbSource::OpenTargets, format!("{bad_url}:{body}"));
-        let err = f.post_json(&bad_key, &bad_url, body).await.unwrap_err();
-        assert!(matches!(err, FetchError::Status { status: 400, .. }));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backoff_doubles_and_is_capped() {
+        let p = RetryPolicy {
+            max_attempts: 8,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(2),
+        };
+        assert_eq!(p.backoff_after(1), Duration::from_millis(500));
+        assert_eq!(p.backoff_after(2), Duration::from_secs(1));
+        assert_eq!(p.backoff_after(3), Duration::from_secs(2));
+        // Capped, and a large attempt number must not overflow the shift.
+        assert_eq!(p.backoff_after(60), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_default_policy_waits_three_and_a_half_seconds_in_total() {
+        // Stated as a test because it is the number that decides whether a
+        // transient refusal is survivable, and it should not drift silently.
+        let p = RetryPolicy::default();
+        let total: Duration = (1..p.max_attempts).map(|a| p.backoff_after(a)).sum();
+        assert_eq!(total, Duration::from_millis(3500));
+        assert_eq!(RetryPolicy::none().max_attempts, 1);
+    }
+
+    #[test]
+    fn retry_after_is_read_in_seconds_and_an_http_date_is_declined() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(retry_after_seconds(&h), Some(Duration::from_secs(7)));
+
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after_seconds(&h), None, "falls back to our backoff");
+
+        assert_eq!(
+            retry_after_seconds(&reqwest::header::HeaderMap::new()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_asking_us_to_wait_is_obeyed_within_the_cap() {
+        let root = scratch("retry-after");
+        let f = Fetcher::with_retry_policy(
+            Cache::new(&root),
+            RetryPolicy {
+                max_attempts: 2,
+                initial_backoff: Duration::ZERO,
+                // A hostile or confused `Retry-After: 3600` must not stall a run.
+                max_backoff: Duration::from_millis(10),
+            },
+        )
+        .unwrap();
+        let (url, hits) = serve_script(vec![
+            (
+                "429 Too Many Requests",
+                "Retry-After: 3600\r\n",
+                "slow down",
+            ),
+            ("200 OK", "", r#"{"ok":true}"#),
+        ])
+        .await;
+        let key = CacheKey::today(DbSource::Hgnc, &url);
+
+        let started = std::time::Instant::now();
+        let got = f.get(&key).await.expect("retried after the 429");
+        assert_eq!(got.body, r#"{"ok":true}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "Retry-After must be capped by max_backoff, waited {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_not_now_statuses_are_retried() {
+        for s in [408, 425, 429, 500, 502, 503, 504] {
+            assert!(status_is_retryable(s), "{s} should be retried");
+        }
+        for s in [200, 301, 400, 401, 403, 404, 410, 422, 451] {
+            assert!(!status_is_retryable(s), "{s} must not be retried");
+        }
     }
 }

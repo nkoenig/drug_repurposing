@@ -6,6 +6,55 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9e) — retries land (`D-029`); the Phase 2 criterion is measured for the first time and **fails** (`D-030`)
+
+### `OQ-11` resolved — retry with backoff (`D-029`)
+
+`OQ-11` offered three mitigations. The evidence picks one: requests are issued **sequentially**, so concurrency was never the problem. A host refusing for a few seconds was turning into permanent silent coverage loss — three runs of the same 16-entry set ran 0, 14 and 15 entries.
+
+**Built.** `RetryPolicy` on `Fetcher`: 4 attempts, 0.5 s / 1 s / 2 s backoff, `Retry-After` honoured in seconds and capped by `max_backoff`. Plain exponential, **no jitter** — nothing concurrent to de-synchronise, and determinism is worth more here. `FetchError::Status` now carries `attempts`, and a new `FetchError::Unavailable` says "unreachable after N attempts" rather than implying the record does not exist.
+
+**Rejected and why, both recorded:** a politeness delay (would tax every cold run for an intermittent fault, and the *first* request of a run failed, so the failures were not rate-shaped); a stale-cache fallback (would make provenance disagree with the query date while still claiming invariant 4).
+
+**15 http tests**, up from 4, each pinning one property: a 503 then 200 succeeds in exactly 2 requests; a never-clearing 503 makes exactly `max_attempts` requests and reports them; a **404 is requested exactly once** because `openfda` reads it as "no SPL label"; a 400 is never retried; a failed fetch leaves **no cache entry**; `Retry-After: 3600` is capped so it cannot stall a run. Tests inject a zero-delay policy, so they assert behaviour and not the clock. **218 tests pass workspace-wide**, clippy clean under `-D warnings`.
+
+### Phase 2's criterion, measured — and not met (`D-030`)
+
+`ARCHITECTURE.md` §9 has said since v0.2: *"on CDKL5 input, CDKL2 ranks top paralog on **computed** evidence rather than **cited** evidence."* Everything in sessions 8–9 aimed at it; nothing had tested it.
+
+`bench/ablation/dimension_ablation.py` recomputes `composite_score()` over the emitted Layer 1 JSON with dimensions withheld. It **self-checks first** — all 26 CDKL5 composites must reproduce the Rust exactly or it refuses to print, so a drifted copy of `WEIGHTS` cannot produce a confident wrong answer.
+
+CDKL2 turns out to have **two** cited dimensions, not one: `substrate_overlap` 0.900 and `published_compensation` 0.850 — its two highest.
+
+| test | CDKL2 |
+|---|---|
+| drop `published_compensation` for all | **holds #1**, 0.614 |
+| **each candidate keeps only its own non-cited dimensions** | **falls to #2** — CDKL1 0.584 vs CDKL2 0.542 |
+| drop dimensions 3 and 6 for all | falls to #15, CDK5 #1 |
+
+**The criterion is the middle row and the answer is no.** On computed evidence the pipeline prefers **CDKL1**. The load-bearing cited dimension is `substrate_overlap`, not the co-citation one — dropping dimension 6 alone leaves CDKL2 #1 because its rivals lose theirs too.
+
+**My first ablation design was wrong and I caught it before writing it up.** The bottom row was my original test: drop the same two dimensions for everyone. That discards *computed* evidence — CDK5's `published_compensation` is **0.0000 at `database` tier**, a queried negative that `D-015` makes `Scored`, not absent — and inflates CDK5 from 0.486 to 0.703 because unscored dimensions leave the denominator. Publishing "CDKL2 is #15 on computed evidence" would have been a worse error than `D-026`. It is kept in the script, labelled, because "what if we had never built these" is a fair question; it is not this one.
+
+### The margin is a scoring artifact, and that is the bigger finding
+
+CDKL1's lead is **0.042**, and it exists because CDKL2's `knockout_phenotype_overlap` was *measured* at 0.125 while CDKL1's was never measured:
+
+| CDKL2, computed only | composite | rank |
+|---|---|---|
+| as scored (knockout 0.125) | 0.5423 | #2 |
+| with knockout **unmeasured** | **0.6258** | **#1** |
+
+Measuring it and getting a low number costs CDKL2 0.0835 and the top slot. Excluding unscored dimensions from the denominator was right against fabricating zeros, but it makes **a measured-low dimension strictly worse than an unmeasured one** — the rule rewards ignorance about whichever candidate was investigated hardest. Opened as **`OQ-12`** with three unattractive options and an explicit prohibition on tuning weights until the preferred candidate wins.
+
+### ADSS1 cannot exercise the criterion at all
+
+Ensembl returns **one** human paralog for ADSS1, so ADSS2 is #1 in a field of one under every ablation. It does hold **0.772 on computed evidence alone** — a meaningful score, not a meaningful ranking. The anchor that looked like the easy case tests nothing here. Not previously noticed, and it means half of Phase 2's criterion was never measurable.
+
+**Where Phase 2 stands:** half the criterion untestable, half failing. The dimension that could settle it is 7, and it needs `OQ-9`'s neuronal assay — an experiment, not a download. Nothing else in the current design moves CDKL2 above CDKL1 on computed evidence.
+
+---
+
 ## 2026-10-23 (session 9d) — Dimensions 2 and 7 were unreachable from every command that emits a candidate (`D-028`)
 
 **Found by reading, not by a test.** Looking for the next piece of work, I traced `crates/layer2/src/lib.rs:200` and found it calling `dr_layer1::run_live` — the shortest of three overlapping Layer 1 entry points, each of which filled the next one's extra arguments with `None`. Layer 2 is on the path to every candidate, so **`dr layer2 run`, `dr layer3 run` and `dr bench run --live` all scored every case with dimensions 2 and 7 `Unscored`** while `dr layer1 run` with the same flags scored them.
@@ -475,6 +524,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Dimensions 2 and 7 reaching the pipeline | **fixed 2026-10-23** (`D-028`) — they never did. Layer 2 called a Layer 1 entry point that defaulted both away, so every `layer2`/`layer3`/`bench --live` run scored CDKL5 at 5/7 composite 0.615 while `layer1 run` with the same flags gave 6/7, 0.653. Now one required `Layer1Inputs` argument, guarded by a source-level test. Anchor benchmark metrics unchanged; the Slot 1 evidence statement inside emitted candidates was what had been understated |
 | Burst tolerance against REST hosts (OQ-11) | **open** (`D-028`) — `dr_sources::http` has no retry, backoff or concurrency cap. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, against 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. **The generated-set result is not reproducible run to run**, which blocks cohort work (`OQ-3`) and any specificity claim resting on a particular negative count |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
+| Phase 2 success criterion | **measured 2026-10-23 and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
+| Unmeasured vs measured-low dimensions (OQ-12) | **open** (`D-030`) — excluding unscored dimensions from the denominator makes a measured-low dimension strictly worse than an unmeasured one. CDKL2's knockout-phenotype 0.125 vs CDKL1's unmeasured costs CDKL2 0.0835 and the #1 computed rank. Affects every ranking; do not tune weights against it |
+| Burst tolerance / retries (OQ-11) | **resolved 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |
