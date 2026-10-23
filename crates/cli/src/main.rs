@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use dr_bench::labels::LabeledSet;
-use dr_bench::metrics::{EntryStatus, PairOutcome};
+use dr_bench::metrics::{AbstentionStage, EntryStatus, PairOutcome, RunOutcome};
 use dr_bench::{Baselines, BenchmarkReport, EntryRun};
 use dr_core::evidence::Direction;
 use dr_core::provenance::DbSource;
@@ -1307,13 +1307,12 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
             )?;
             for e in &report.entries {
                 let status = match &e.status {
-                    EntryStatus::Ran { abstained } => {
-                        if *abstained {
-                            "ran:abstained".to_string()
-                        } else {
-                            "ran".to_string()
+                    EntryStatus::Ran { outcome } => match outcome {
+                        RunOutcome::Emitted { .. } => "ran".to_string(),
+                        RunOutcome::Abstained { stage } => {
+                            format!("ran:abstained:{}", stage.label().replace(' ', "_"))
                         }
-                    }
+                    },
                     EntryStatus::NotAttempted { .. } => "not_attempted".to_string(),
                     EntryStatus::Failed { .. } => "failed".to_string(),
                 };
@@ -1389,10 +1388,14 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
 
             for e in &report.entries {
                 let status = match &e.status {
-                    EntryStatus::Ran { abstained: true } => {
-                        "ran, ABSTAINED (a first-class verdict)".to_string()
-                    }
-                    EntryStatus::Ran { abstained: false } => "ran".to_string(),
+                    EntryStatus::Ran { outcome } => match outcome {
+                        RunOutcome::Emitted { .. } => "ran".to_string(),
+                        RunOutcome::Abstained { stage } => format!(
+                            "ran, ABSTAINED at {} — {}",
+                            stage.label(),
+                            describe_abstention(stage)
+                        ),
+                    },
                     EntryStatus::NotAttempted { reason } => {
                         format!("NOT ATTEMPTED — {}", reason.trim())
                     }
@@ -1453,6 +1456,21 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 m.entries_runnable,
                 pct(m.abstention_rate())
             )?;
+            if m.entries_abstained > 0 {
+                writeln!(
+                    out,
+                    "    where it stopped   {} no target | {} no compound | {} all withheld",
+                    m.abstained_no_target, m.abstained_no_compound, m.abstained_all_withheld
+                )?;
+                // Printed whether or not it is zero, because the number being
+                // zero is the thing that makes the abstention rate readable
+                // as a finding (`D-031`).
+                writeln!(
+                    out,
+                    "    of those, {} caused by OUR OWN gap, not the evidence (no hazard keywords for the disease, so Slot 4 fails closed for every compound — OQ-6)",
+                    m.abstained_on_our_gap
+                )?;
+            }
             writeln!(
                 out,
                 "  positives       {} scored ({} confirmatory) | {} recovered | {} withheld | {} not surfaced | {} not run",
@@ -1721,6 +1739,42 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
         }
     }
     Ok(())
+}
+
+/// One line saying what an abstention actually means, so a reader does not
+/// have to infer it from an empty candidate list (`D-031`).
+fn describe_abstention(stage: &AbstentionStage) -> String {
+    match stage {
+        AbstentionStage::NoTarget => {
+            "Layer 1 ranked no target: the variant gate blocked it, or no paralog survived scoring"
+                .to_string()
+        }
+        AbstentionStage::NoCompound { targets_examined } => format!(
+            "{targets_examined} target(s) believed in, but no engine proposed a single compound"
+        ),
+        AbstentionStage::AllWithheld {
+            considered,
+            missing_target_justification,
+            missing_compound_to_target,
+            missing_tissue_context,
+            missing_safety_direction,
+            hazard_keywords_missing,
+        } => {
+            let mut s = format!(
+                "{considered} compound(s) considered, all rejected by the four-slot contract \
+                 (missing: slot1 {missing_target_justification}, slot2 {missing_compound_to_target}, \
+                 slot3 {missing_tissue_context}, slot4 {missing_safety_direction})"
+            );
+            if *hazard_keywords_missing {
+                s.push_str(
+                    ". NOTE: no hazard keyword could be derived for this disease, so slot 4 \
+                     could not be evaluated for ANY compound — this abstention reflects our \
+                     keyword table, not the evidence (OQ-6)",
+                );
+            }
+            s
+        }
+    }
 }
 
 fn csv_escape(s: &str) -> String {
@@ -2563,6 +2617,8 @@ mod tests {
             case,
             disease_gene: adss1,
             hazard_keywords: vec!["myopathy".into()],
+            layer1_targets: 1,
+            targets_examined: 1,
             emitted_candidates: vec![VerifiedCandidate {
                 candidate: cand,
                 source_engine: "EngineL".into(),

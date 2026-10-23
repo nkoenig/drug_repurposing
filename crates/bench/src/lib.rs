@@ -23,9 +23,13 @@ pub mod metrics;
 
 use baseline::{BaselineRank, MatrixArm, TxgnnArm};
 use chrono::{DateTime, Utc};
+use dr_core::candidate::Slot;
 use dr_layer3::Layer3Report;
 use labels::{BenchmarkEntry, LabeledSet};
-use metrics::{BenchmarkMetrics, EntryStatus, PairOutcome, ScoredEntry, ScoredPair, aggregate};
+use metrics::{
+    AbstentionStage, BenchmarkMetrics, EntryStatus, PairOutcome, RunOutcome, ScoredEntry,
+    ScoredPair, aggregate,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -118,6 +122,40 @@ pub enum EntryRun<'a> {
     Failed { error: String },
 }
 
+/// Work out where an abstaining run stopped (`D-031`).
+///
+/// Reads only the Layer 3 report, which now carries the Layer 1 target count
+/// for exactly this purpose. The ordering matters: a run with no target cannot
+/// have withheld anything, and a run that withheld candidates necessarily had
+/// both targets and compounds, so the earliest applicable stage is the true
+/// one.
+pub fn classify_abstention(report: &dr_layer3::Layer3Report) -> AbstentionStage {
+    if report.layer1_targets == 0 {
+        return AbstentionStage::NoTarget;
+    }
+    if report.withheld_candidates.is_empty() {
+        return AbstentionStage::NoCompound {
+            targets_examined: report.targets_examined,
+        };
+    }
+
+    let count_missing = |slot: Slot| {
+        report
+            .withheld_candidates
+            .iter()
+            .filter(|w| w.missing_slots.contains(&slot))
+            .count()
+    };
+    AbstentionStage::AllWithheld {
+        considered: report.withheld_candidates.len(),
+        missing_target_justification: count_missing(Slot::TargetJustification),
+        missing_compound_to_target: count_missing(Slot::CompoundToTarget),
+        missing_tissue_context: count_missing(Slot::TissueContext),
+        missing_safety_direction: count_missing(Slot::SafetyDirection),
+        hazard_keywords_missing: report.hazard_keywords.is_empty(),
+    }
+}
+
 /// Score one entry against its labels.
 pub fn score_entry(
     entry: &BenchmarkEntry,
@@ -140,7 +178,15 @@ pub fn score_entry(
                 .map(|w| (normalize(&w.compound), w))
                 .collect();
             let status = EntryStatus::Ran {
-                abstained: report.emitted_candidates.is_empty(),
+                outcome: if report.emitted_candidates.is_empty() {
+                    RunOutcome::Abstained {
+                        stage: classify_abstention(report),
+                    }
+                } else {
+                    RunOutcome::Emitted {
+                        count: report.emitted_candidates.len(),
+                    }
+                },
             };
             (status, emitted, withheld)
         }

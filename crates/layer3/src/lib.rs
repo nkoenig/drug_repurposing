@@ -130,6 +130,18 @@ pub struct Layer3Report {
     pub emitted_candidates: Vec<VerifiedCandidate>,
     pub withheld_candidates: Vec<WithheldCandidate>,
     pub proposed_screens: Vec<ProposedScreen>,
+    /// How many targets Layer 1 ranked. Zero means Layer 1 itself abstained.
+    ///
+    /// Carried so that a report is a self-contained account of its own run
+    /// (`D-031`). Without it, "no usable paralog" and "a paralog was found and
+    /// nothing could be offered for it" both arrive as an empty candidate
+    /// list, and the benchmark reported them as the same single bit of
+    /// `abstained: true`. Deliberately **not** `#[serde(default)]`: a default
+    /// of 0 would silently reclassify an older report as "Layer 1 abstained".
+    pub layer1_targets: usize,
+    /// How many of those targets Layer 2 actually ran its engines for, capped
+    /// by `Layer2Config::max_targets`.
+    pub targets_examined: usize,
 }
 
 /// Construct a DrugMechDB-shaped mechanism path for an emitted four-slot [`Candidate`].
@@ -578,6 +590,11 @@ pub fn verify_case(
         emitted_candidates,
         withheld_candidates,
         proposed_screens,
+        layer1_targets: match &l1.verdict {
+            Layer1Verdict::Targets { candidates, .. } => candidates.len(),
+            _ => 0,
+        },
+        targets_examined: l2.target_reports.len(),
     }
 }
 

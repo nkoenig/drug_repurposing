@@ -6,6 +6,41 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9f) — abstention now says where it stopped, and the answer corrects our own explanation (`D-031`)
+
+**The defect.** The harness reduced every abstention to `abstained: report.emitted_candidates.is_empty()` — one bit. `WithheldCandidate::missing_slots` already recorded which slot failed and `run_live_case` already returned `(l1, l2, l3)` while the CLI kept only `l3`. The diagnosis existed at runtime and was discarded: `D-028` again, one layer up. `D-010` made abstention a first-class verdict and the harness reported it as a verdict that could not say why.
+
+**Built.** `Layer3Report` carries `layer1_targets` and `targets_examined` (no `serde(default)` — a 0 default would silently reclassify an old report as "Layer 1 abstained"). `EntryStatus::Ran { abstained: bool }` → `Ran { outcome: RunOutcome }` over `Emitted { count }` / `Abstained { stage }`, with `AbstentionStage::{NoTarget, NoCompound, AllWithheld}` carrying per-slot counts and a `hazard_keywords_missing` flag. Benchmark table, metrics block and CSV all report the stage. **225 tests** (7 new, pinning the classifier including the per-slot counting and the our-gap flag), clippy clean under `-D warnings`, fmt clean.
+
+**Measured live on the generated set.** Same headline — 16 of 16 ran, 100% abstention — now with a cause:
+
+| where it stopped | entries |
+|---|---|
+| `NoTarget` | 5 — IDUA ×3, FXN, PIGT |
+| `NoCompound` | **0** |
+| `AllWithheld` | **11** |
+
+Across those 11, **1,242** candidates considered:
+
+| slot | missing | share |
+|---|---|---|
+| 1 target justification | 0 | 0.0% |
+| 2 compound→target | 1,194 | 96.1% |
+| **3 tissue context** | **1,242** | **100.0%** |
+| 4 safety direction | 0 | 0.0% |
+
+Slot 3 blocked **every** candidate in **all 11** entries.
+
+**Correction to this log and to `CLAUDE.md`.** Both said recall is 0% because the set's positives are curated indications unreachable by a paralog route. True about the labels, and it does not explain the run: we emitted nothing at all and unlabeled emissions were 0, so the label-mismatch question was never reached. Two populations in one explanation — `D-019`'s error a third time, in prose this time.
+
+**What actually happens, worked through BM-M001 (Duchenne).** Layer 1 ranked **36** targets and put **UTRN** first — the textbook compensating paralog for dystrophin, so the biology was right. 99 compounds considered, all 99 withheld: 96 on Slot 2 (*"PubTator 3 relation PositiveCorrelate on UTRN has 1 paper(s) but no extracted quantitative fold-change / effect size"*), the remaining 3 on Slot 3 (real L1000 effect sizes, cancer-cell-line only, target tissue skeletal muscle). **The two engines fail in complementary ways and neither can finish four slots without a human.** The anchors pass only because someone read Cheng 2022 and Silvestre 2024 and because a Rarebase NGN2 neuron screen exists for CDKL5 — `D-030`'s conclusion arriving by an independent route.
+
+Opened **`OQ-13`** (effect-size extraction; reopens the PaperQA2 question `D-021` closed as moot, which was decided on two anchors whose papers a human had already read, so it never tested extraction) and **`OQ-14`** (a tissue-matched signature source for brain and muscle; the binding constraint on emission — and **do not relax Slot 3 to make the benchmark emit**).
+
+**A hypothesis of mine, wrong, and the blind spot it exposed.** I predicted Slot 4 was the hidden cause, since it fails closed outside the seizure and myopathy families. **Measured 0 of 1,242.** Checking it found something better: `derive_phenotype_hazard_keywords` triggers on brain or muscle tissue, and the generator admits only cases with one of those (14 brain + 2 skeletal muscle; it declined 5 for having neither). **The only cases this benchmark admits are exactly the two families the hazard table covers, so it cannot exercise `OQ-6` at all.** "19 negatives rejected, 0 false positives" stands but is narrower than it read, and nothing in the repo said so.
+
+---
+
 ## 2026-10-23 (session 9e) — retries land (`D-029`); the Phase 2 criterion is measured for the first time and **fails** (`D-030`)
 
 ### `OQ-11` resolved — retry with backoff (`D-029`)
@@ -540,6 +575,10 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Phase 2 success criterion | **measured 2026-10-23 and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
 | Unmeasured vs measured-low dimensions (OQ-12) | **open** (`D-030`) — excluding unscored dimensions from the denominator makes a measured-low dimension strictly worse than an unmeasured one. CDKL2's knockout-phenotype 0.125 vs CDKL1's unmeasured costs CDKL2 0.0835 and the #1 computed rank. Affects every ranking; do not tune weights against it |
 | Burst tolerance / retries (OQ-11) | **resolved and verified 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Four live runs of the same 16-entry set ran **0, 14, 15 (no retry) then 16 of 16, 0 failed (with retry)**. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
+| Why the generated set abstains | **measured 2026-10-23** (`D-031`) — 5 `NoTarget`, 0 `NoCompound`, 11 `AllWithheld`; of 1,242 candidates, **Slot 3 blocked 100%** and Slot 2 96.1%, Slots 1 and 4 zero. The previous explanation (positives are unreachable indications) describes the labels, not the run |
+| Effect-size extraction (OQ-13) | **open** (`D-031`) — reopens what `D-021` closed as moot. 1,194 of 1,242 candidates failed Slot 2 for want of a quantitative effect size; Engine L retrieves the relation and PMID but cannot extract the number |
+| Tissue-matched signatures (OQ-14) | **open** (`D-031`) — the binding constraint on emission. L1000 has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for these diseases. `D-017`'s withholding is correct; do not relax it to make the benchmark emit |
+| OQ-6 testability | **the benchmark cannot test it** (`D-031`) — the generator admits only brain/muscle cases, which are exactly the two families the hazard table covers |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |

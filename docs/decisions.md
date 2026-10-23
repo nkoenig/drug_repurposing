@@ -790,6 +790,64 @@ Half the criterion is untestable (ADSS1) and the other half fails (CDKL5). The t
 
 ---
 
+## D-031 — Abstention says where it stopped; the measurement contradicts why we said recall was zero
+
+**Decided 2026-10-23.** Opens `OQ-13` and `OQ-14`, and corrects an attribution in `CLAUDE.md` and `docs/worklog.md`.
+
+### The defect
+
+The harness reduced every abstention to one bit: `abstained: report.emitted_candidates.is_empty()`. Three different outcomes arrived identically — Layer 1 ranked no target, a target was believed in and no engine could offer it a compound, or compounds existed and the four-slot contract rejected all of them. `WithheldCandidate::missing_slots` already recorded which slot failed, and `dr_layer3::run_live_case` already returned `(l1, l2, l3)` while the CLI kept only `l3`. **The diagnosis existed at runtime and was thrown away** — the same shape as `D-028`, one layer up.
+
+So `D-010` made abstention a first-class verdict, and the harness then reported it as a verdict that could not say why.
+
+### What changed
+
+`Layer3Report` carries `layer1_targets` and `targets_examined`, so a report is a self-contained account of its own run. Neither is `#[serde(default)]`: a default of 0 would silently reclassify an older report as "Layer 1 abstained", which is this project's recurring failure mode. `EntryStatus::Ran { abstained: bool }` became `Ran { outcome: RunOutcome }` over `Emitted { count }` / `Abstained { stage }`, with `AbstentionStage` as `NoTarget` / `NoCompound { targets_examined }` / `AllWithheld { per-slot counts, hazard_keywords_missing }`.
+
+### The measurement, live on the generated set
+
+16 of 16 ran, 100% abstention — the same headline as before, now broken down:
+
+| where it stopped | entries |
+|---|---|
+| `NoTarget` — Layer 1 ranked nothing | 5 (IDUA ×3, FXN, PIGT) |
+| `NoCompound` — target believed, no compound offered | **0** |
+| `AllWithheld` — compounds found, contract rejected all | **11** |
+
+Across those 11, **1,242 candidate compounds** were considered:
+
+| slot | candidates missing it | share |
+|---|---|---|
+| 1 target justification | 0 | 0.0% |
+| 2 compound→target | 1,194 | 96.1% |
+| **3 tissue context** | **1,242** | **100.0%** |
+| 4 safety direction | 0 | 0.0% |
+
+**Slot 3 blocked every candidate in all 11 entries.** Slots 1 and 4 never failed once.
+
+### The attribution that was wrong
+
+`CLAUDE.md` and `docs/worklog.md` both say recall on this set is 0% because *"its positives are curated MATRIX indications — enzyme replacement, gene therapy, symptomatic agents — none reachable by a paralog-compensation route."*
+
+That sentence is true about the **labels** and it does not explain the **run**. It implies we emitted paralog-route candidates that failed to match the labelled drugs. We emitted nothing at all, and unlabeled emissions were 0, so the label-mismatch question was never reached. Two separate populations — "what we emitted" and "what the labels contain" — collapsed into one explanation. That is `D-019`'s error a third time, now in prose rather than SQL.
+
+What actually stopped the run is a documentation failure on our side, and it is specific. Taking BM-M001 (Duchenne) as the worked example: Layer 1 ranked **36** targets and put **UTRN** at the top, which is the textbook compensating paralog for dystrophin — the biology was right. 99 compounds were then considered and all 99 withheld:
+
+- **96 failed Slot 2.** Engine L found the relation and could not quantify it: *"PubTator 3 relation PositiveCorrelate on UTRN has 1 paper(s) but no extracted quantitative fold-change / effect size."* `D-013` established that relations carry a publication count, not an effect size; filling Slot 2 needs the paper read. That is exactly what the PaperQA2 sidecar was for, and `D-021` closed it as "moot" because Engine L passed its week-one test on two hand-read anchors. **At scale it is not moot** (`OQ-13`).
+- **The remaining 3 failed Slot 3.** These came from Engine S with real L1000 effect sizes, withheld because the signatures are cancer-cell-line only and the target tissue is skeletal muscle. That is `D-017`'s strict tissue withholding working as designed (`OQ-14`).
+
+So the two engines fail in complementary ways and neither can complete four slots for any non-anchor disease. **The anchors clear the bar only because a human read Cheng 2022 and Silvestre 2024, and because a Rarebase NGN2 neuron screen exists for CDKL5.** Remove the hand-read inputs and the pipeline abstains everywhere — which is `D-030`'s finding arriving by a second, independent route.
+
+### A hypothesis of mine that was wrong, and what checking it found
+
+I expected Slot 4 to be the hidden cause: it fails closed outside the seizure and myopathy families (`D-020`), so an abstention could have reflected our keyword table rather than the evidence. **Measured: 0 of 1,242.** `hazard_keywords_missing` was false for all 16 entries.
+
+The reason is worth recording, because it is a blind spot rather than a success. `derive_phenotype_hazard_keywords` triggers on `tissues.contains("brain")` or `tissues.contains("muscle")`, and the generator only admits cases with brain or skeletal-muscle tissue — it declined 5 for having neither. The generated cases are 14 brain + 2 skeletal muscle. **The only cases the benchmark admits are exactly the two families the hazard table covers, so this benchmark cannot exercise `OQ-6` at all.** "19 negatives rejected, 0 false positives" was earned on a set where Slot 4 is always evaluable. The figure stands; its scope is narrower than it looked, and nothing in the repo said so.
+
+**Reverses if:** nothing foreseeable. The one-bit abstention is the defect.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
@@ -803,4 +861,6 @@ Half the criterion is untestable (ADSS1) and the other half fails (CDKL5). The t
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **~~Burst tolerance against upstream REST hosts (OQ-11).~~ Resolved 2026-10-23 in `D-029`** — retry with exponential backoff; a concurrency cap was the wrong fix because requests are sequential, and a stale-cache fallback was rejected as it would break invariant 4's meaning. Original text: opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
 - **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.
+- **Effect-size extraction from primary literature (OQ-13).** Opened by `D-031`, and it reopens what `D-021` closed. Slot 2 needs a quantitative effect size with a citation. Engine L retrieves the relation and the PMID but cannot extract the number: **1,194 of 1,242** candidates on the generated set failed Slot 2 with "has N paper(s) but no extracted quantitative fold-change / effect size". `D-021` declared the PaperQA2 sidecar moot because Engine L passed its week-one test — but that test ran against two anchors whose papers a human had already read, so it never exercised extraction. The question is whether to build extraction (a sidecar, or a Rust implementation per `ARCHITECTURE.md` §8's Phase 2 note), and if so how an extracted number earns `Provenance::Primary` without an LLM producing a score — invariant 5 permits a model to *propose a claim by citing a retrieved source*, which an effect size read out of a methods table arguably is, but the boundary needs writing down before any code. Until then the pipeline can only emit where a human has read the paper.
+- **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.**
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

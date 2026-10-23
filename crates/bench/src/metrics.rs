@@ -90,9 +90,8 @@ pub struct DifferentiatingPair {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum EntryStatus {
-    /// The pipeline ran. `abstained` is true when it emitted no candidate at
-    /// all, which is a first-class verdict, not a failure (`D-010`).
-    Ran { abstained: bool },
+    /// The pipeline ran to completion. See [`RunOutcome`].
+    Ran { outcome: RunOutcome },
     /// No curated variant, so Layer 1's gate could not be evaluated.
     NotAttempted { reason: String },
     /// The pipeline errored. Scored as neither hit nor miss, counted on its own.
@@ -102,6 +101,97 @@ pub enum EntryStatus {
 impl EntryStatus {
     pub fn ran(&self) -> bool {
         matches!(self, Self::Ran { .. })
+    }
+
+    pub fn abstained(&self) -> bool {
+        matches!(
+            self,
+            Self::Ran {
+                outcome: RunOutcome::Abstained { .. }
+            }
+        )
+    }
+
+    pub fn abstention_stage(&self) -> Option<&AbstentionStage> {
+        match self {
+            Self::Ran {
+                outcome: RunOutcome::Abstained { stage },
+            } => Some(stage),
+            _ => None,
+        }
+    }
+}
+
+/// What a completed run produced.
+///
+/// This replaced a bare `abstained: bool` (`D-031`). Abstention is a
+/// first-class verdict (`D-010`), and a verdict that cannot say why it was
+/// reached is not reportable: "no usable paralog exists" and "we found one and
+/// our own safety table could not evaluate it" are opposite findings, and both
+/// arrived as `true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RunOutcome {
+    Emitted { count: usize },
+    Abstained { stage: AbstentionStage },
+}
+
+/// Where an abstaining run stopped.
+///
+/// The three variants are three different claims about the world, and only
+/// the first is a statement about the disease. [`AbstentionStage::NoCompound`]
+/// says our engines had nothing to offer a target we believed in;
+/// [`AbstentionStage::AllWithheld`] says we had candidates and the four-slot
+/// contract rejected every one, which may be the contract working or may be a
+/// gap in our own tables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum AbstentionStage {
+    /// Layer 1 ranked no target at all: the variant gate blocked it, or no
+    /// paralog survived scoring.
+    NoTarget,
+    /// Layer 1 produced targets; no engine proposed a single compound.
+    NoCompound { targets_examined: usize },
+    /// Compounds were proposed and every one failed the four-slot contract.
+    AllWithheld {
+        considered: usize,
+        /// Withheld candidates missing each slot. One candidate missing two
+        /// slots counts once under each, so these do not sum to `considered`.
+        missing_target_justification: usize,
+        missing_compound_to_target: usize,
+        missing_tissue_context: usize,
+        missing_safety_direction: usize,
+        /// No hazard keyword could be derived for this disease, so Slot 4
+        /// could not be evaluated for **any** compound and fails closed
+        /// (`D-020`, `OQ-6`). When this is true the abstention says more about
+        /// our keyword table than about the disease, and the entry must not be
+        /// read as evidence that no treatment was reachable.
+        hazard_keywords_missing: bool,
+    },
+}
+
+impl AbstentionStage {
+    /// Short label for a report line.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NoTarget => "no target",
+            Self::NoCompound { .. } => "no compound",
+            Self::AllWithheld { .. } => "all withheld",
+        }
+    }
+
+    /// True when this abstention is attributable to a gap in our own tables
+    /// rather than to an absence of evidence about the disease. Counted
+    /// separately in the metrics because it inflates the abstention rate
+    /// without being a finding.
+    pub fn is_our_gap(&self) -> bool {
+        matches!(
+            self,
+            Self::AllWithheld {
+                hazard_keywords_missing: true,
+                ..
+            }
+        )
     }
 }
 
@@ -131,6 +221,21 @@ pub struct BenchmarkMetrics {
     /// Entries where our own pipeline errored. Not a miss, not a hit, not hidden.
     pub entries_failed: usize,
     pub entries_abstained: usize,
+    /// Abstentions split by where they stopped (`D-031`). These sum to
+    /// `entries_abstained`.
+    #[serde(default)]
+    pub abstained_no_target: usize,
+    #[serde(default)]
+    pub abstained_no_compound: usize,
+    #[serde(default)]
+    pub abstained_all_withheld: usize,
+    /// Of the above, those attributable to a gap in our own tables rather than
+    /// to the evidence — today, a disease whose hazard keywords we cannot
+    /// derive, so Slot 4 fails closed for every compound (`OQ-6`). An
+    /// abstention rate is not a finding until this number is subtracted from
+    /// it.
+    #[serde(default)]
+    pub abstained_on_our_gap: usize,
 
     /// Positives that were actually attempted.
     pub positives_scored: usize,
@@ -217,10 +322,18 @@ pub fn aggregate(entries: &[ScoredEntry], baseline_top_k: usize) -> BenchmarkMet
 
     for entry in entries {
         match &entry.status {
-            EntryStatus::Ran { abstained } => {
+            EntryStatus::Ran { outcome } => {
                 m.entries_runnable += 1;
-                if *abstained {
+                if let RunOutcome::Abstained { stage } = outcome {
                     m.entries_abstained += 1;
+                    match stage {
+                        AbstentionStage::NoTarget => m.abstained_no_target += 1,
+                        AbstentionStage::NoCompound { .. } => m.abstained_no_compound += 1,
+                        AbstentionStage::AllWithheld { .. } => m.abstained_all_withheld += 1,
+                    }
+                    if stage.is_our_gap() {
+                        m.abstained_on_our_gap += 1;
+                    }
                 }
             }
             EntryStatus::NotAttempted { .. } => m.entries_not_run += 1,
@@ -309,7 +422,14 @@ mod tests {
     /// `Some(abstained)` means the pipeline ran; `None` means no curated variant.
     fn entry(id: &str, abstained: Option<bool>, pairs: Vec<ScoredPair>) -> ScoredEntry {
         let status = match abstained {
-            Some(abstained) => EntryStatus::Ran { abstained },
+            Some(true) => EntryStatus::Ran {
+                outcome: RunOutcome::Abstained {
+                    stage: AbstentionStage::NoTarget,
+                },
+            },
+            Some(false) => EntryStatus::Ran {
+                outcome: RunOutcome::Emitted { count: 1 },
+            },
             None => EntryStatus::NotAttempted {
                 reason: "no curated variant".into(),
             },
