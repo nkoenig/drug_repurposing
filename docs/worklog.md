@@ -6,6 +6,35 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-23 (session 9b) — Foldseek installed; dimension 2 computed; it does not support CDKL2
+
+**The binary went on and `D-025`'s integration ran for real.** Three invocation facts, verified against foldseek `463739e`, all of which produced a *wrong but plausible* answer first:
+
+- **`easy-search`'s third positional is an output path, not a stream.** Passing `stdout` creates a file called `stdout` in the working directory and prints only progress chatter. My first run read that as "no alignment found" — and it had in fact computed the answer and written it to a stray file in the repo root. Fixed to write and read a real result file.
+- **`-e inf` is needed for pairwise use.** Default E-value is a database-search threshold.
+- **Output is scientific notation** (`6.320E-01`).
+
+I also initially blamed the E-value for the empty result. That was wrong — the default threshold passes this pair fine. The output path was the only bug.
+
+**The result, and it is not what the project would have wanted.**
+
+| anchor | TM-score | dimension 7 | composite |
+|---|---|---|---|
+| ADSS1 → **ADSS2** | **0.990** | measured, −1.134 | 0.802, 6/7 |
+| CDKL5 → **CDKL2** | **0.632** | uninformative | 0.617, 6/7 |
+
+**ADSS1 is now supported by computed evidence on both new dimensions.** Near-identical fold plus a measured double-knockout interaction.
+
+**CDKL2 has the lowest TM-score of CDKL5's family.** CDK5 0.912, CDK4 0.901, CDK3 0.884, CDKL1 0.851, CDK20 0.851, CDK9 0.811, CDK17 0.806 — then CDKL2 at 0.632. It still ranks #1 overall **only because `substrate_overlap` 0.90 and `published_compensation` 0.85 both come from `PMID:38326557`**, the paper that already says CDKL2 compensates for CDKL5. The one computed dimension added since Phase 2 began ranks it near the bottom of its own family.
+
+**Not a refutation, and the caveat must not be used to wave it away.** The published evidence is substrate-level (Silvestre: CDKL2 phosphorylates CDKL5 substrates in mouse brain), which TM-score cannot address. And `alntmscore` is alignment-length-normalised while these proteins differ sharply in architecture — CDKL5 is ~960 aa with a large disordered C-terminus, CDK5 ~292 aa and almost all kinase domain — so this may be measuring "how much of this protein is a clean kinase domain" rather than functional substitutability. That is a hypothesis about the metric, testable by scoring kinase domains alone (`OQ-10`), not a reason to discount the number.
+
+**Where Phase 2 stands.** Success criterion still not met, and the position is now *worse specified* than before: it is no longer that computed evidence is missing for CDKL2, but that the computed evidence now available points elsewhere. The project's central pairing rests today on one paper.
+
+**Verified:** `cargo run -p dr-cli -- --structures <dir> layer1 run cases/{cdkl5_n1,adss1}.yaml`, both anchors 6/7 dimensions. Workspace **197 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-23 (session 9) — dimension 2 built end to end except the binary; two retrieval traps; a wrong accession caught
 
 **Built `dr_sources::alphafold` and `dr_sources::foldseek`** (`D-025`), wired through `dr_layer1::run_live_full` and `dr --structures <dir>`. This is §3.1b's last computable dimension — the one that could add **computed** evidence for CDKL5→CDKL2, where dimension 7 cannot (`D-023`) and where the current #1 ranking rests on two cited dimensions from `PMID:38326557`.
@@ -373,7 +402,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Paralog scoring dimension 7 | **built 2026-10-22** (`D-022`) — real CRISPR double-knockout data loads via `dr --redundancy`. 403 pairs, `PMID:33059726` |
 | A screen covering the anchors (OQ-8) | **resolved 2026-10-22** (`D-023`) — AbbVie 36K screen obtained via browser; 35,108 pairs, both anchors present |
 | Paralog assay in a neuronal model (OQ-9) | **open, and it is an experiment, not a download.** Every published paralog screen is a proliferation assay in cancer lines; CDKL5 is expressed in none of them |
-| Paralog scoring dimension 2 (structure) | **built 2026-10-23** (`D-025`) — AlphaFold fetch verified live for all four anchors; Foldseek integration complete. **Binary not installed**, so still `Unscored` and no TM-score computed |
+| Paralog scoring dimension 2 (structure) | **computed 2026-10-23** (`D-025`, `D-026`) — Foldseek installed and run. ADSS1→ADSS2 TM **0.990**; CDKL5→CDKL2 TM **0.632**, the lowest of its family |
+| Does computed evidence support CDKL2? | **No, as of 2026-10-23** (`D-026`). Seven paralogs fold closer to CDKL5 than CDKL2 does. It holds #1 only on two cited dimensions from `PMID:38326557`. See `OQ-10` before weighting this heavily |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |

@@ -92,28 +92,42 @@ pub fn parse_tm_score(stdout: &str) -> Result<f64, FoldseekError> {
 
 /// Structural alignment of two local structure files, returning TM-score.
 ///
-/// `tmp_dir` must exist; Foldseek writes scratch there and is noisy about it.
+/// `work_dir` must exist; the result table and Foldseek's scratch both go
+/// there.
+///
+/// **The result goes to a file, not stdout.** `easy-search` treats its third
+/// positional argument as an output *path*, so passing the literal string
+/// "stdout" creates a file called `stdout` in the current working directory
+/// and prints only progress chatter to the terminal — which reads exactly like
+/// "no alignment found". Verified against foldseek `463739e` on 2026-10-23.
 pub fn tm_score(
     query_path: &Path,
     target_path: &Path,
-    tmp_dir: &Path,
+    work_dir: &Path,
 ) -> Result<f64, FoldseekError> {
     if !is_available() {
         return Err(FoldseekError::NotInstalled);
     }
+    let result_path = work_dir.join("foldseek_result.tsv");
+    // A stale table from a previous pair would be read as this pair's answer.
+    let _ = std::fs::remove_file(&result_path);
+
     let out = Command::new("foldseek")
         .arg("easy-search")
         .arg(query_path)
         .arg(target_path)
-        .arg("stdout")
-        .arg(tmp_dir)
+        .arg(&result_path)
+        .arg(work_dir)
         // TM-align mode. Without it `alntmscore` is not computed and the
         // column comes back as zeros that read as real dissimilarity.
         .args(["--alignment-type", "1"])
         .args(["--format-output", "query,target,alntmscore"])
-        .args(["--exhaustive-search", "1"])
-        .arg("-v")
-        .arg("1")
+        // A targeted pairwise comparison, not a database search: we want these
+        // two proteins' structural similarity whether or not it would be
+        // significant against a background. Without this a distant pair can be
+        // filtered out and look like "no shared fold".
+        .args(["-e", "inf"])
+        .args(["-v", "1"])
         .output()?;
 
     if !out.status.success() {
@@ -122,14 +136,14 @@ pub fn tm_score(
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         });
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if stdout.trim().is_empty() {
+    let table = std::fs::read_to_string(&result_path).unwrap_or_default();
+    if table.trim().is_empty() {
         return Err(FoldseekError::NoAlignment {
             query: query_path.display().to_string(),
             target: target_path.display().to_string(),
         });
     }
-    parse_tm_score(&stdout)
+    parse_tm_score(&table)
 }
 
 /// Provenance for a TM-score: two AlphaFold models, compared by us.
@@ -167,9 +181,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_the_best_score_from_foldseek_output() {
-        let out = "AF-O76039-F1\tAF-Q92772-F1\t0.6421\n"; // CDKL5 vs CDKL2
-        assert!((parse_tm_score(out).unwrap() - 0.6421).abs() < 1e-9);
+    fn parses_the_real_output_format_including_scientific_notation() {
+        // Verbatim from foldseek 463739e on 2026-10-23, CDKL5 vs CDKL2. The
+        // column is written in scientific notation; anything cleverer than a
+        // plain parse() would have to handle it explicitly.
+        let out = "O76039\tQ92772\t6.320E-01\n";
+        let tm = parse_tm_score(out).unwrap();
+        assert!((tm - 0.632).abs() < 1e-6, "parsed {tm}");
     }
 
     #[test]

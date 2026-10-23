@@ -141,3 +141,31 @@ the new scoreboard is a brain or muscle condition, so the list was never empty
 there, and we added a test that keeps it that way. But it is worth stating
 plainly that the error was in the direction we care most about, and that we
 found it by poking at our own output rather than by any test catching it.
+
+
+## The backup gene we built everything around is, structurally, not the closest one
+
+We can now compare the 3-D shape of proteins, not just their letter sequences.
+Two results came out of that, and they point in opposite directions.
+
+For the muscle case, the backup gene is almost a carbon copy of the broken one
+— a shape match of 0.99 out of 1. A separate experiment, where both genes were
+switched off together in cells, also points the same way. Two independent
+measurements, both supporting the pairing we had.
+
+For the CDKL5 case, the backup gene we have spent this entire project on turns
+out to be the **least** shape-similar of its whole family. Seven other related
+genes look more like the broken one than it does.
+
+It still comes out top of our ranking — but only because of a single published
+paper reporting that it does the broken gene's actual chemical job in mouse
+brain. Shape and job are different questions, and that paper is about the job.
+So this is not a refutation. It is, though, the first time we have looked for
+independent support and found the opposite.
+
+One honest technical caveat before anyone over-reads it: our shape measure may
+be unfairly penalising this gene. The broken gene is unusually long with a big
+floppy tail, and the measure can reward short tidy proteins. We have written
+down the test that would settle it — compare only the business end of each
+protein — and until that is done the result should be held loosely in both
+directions.

@@ -557,6 +557,48 @@ This is exactly the asymmetry `D-017` applies to cancer-line L1000 at Slot 3, no
 
 ---
 
+## D-026 — Dimension 2 computed for both anchors: it supports ADSS2 strongly and does **not** support CDKL2
+
+**Decided 2026-10-23.** Foldseek installed; `D-025`'s integration run for real. First computed structural evidence for either anchor.
+
+### The numbers
+
+**ADSS1 → ADSS2: TM-score 0.990.** Near-identical fold. Combined with dimension 7's measured buffering (−1.134, `D-023`), the ADSS anchor is now supported by **computed evidence on both new dimensions**. 6/7 scored, composite 0.802.
+
+**CDKL5 → CDKL2: TM-score 0.632 — the lowest of the family.** Every structurally closer paralog is a different gene:
+
+| paralog | TM-score | composite rank |
+|---|---|---|
+| CDK5 | **0.912** | #3 |
+| CDK4 | 0.901 | #6 |
+| CDK3 | 0.884 | #9 |
+| CDKL1 | 0.851 | #2 |
+| CDK20 | 0.851 | #4 |
+| CDK9 | 0.811 | #7 |
+| CDK17 | 0.806 | #5 |
+| **CDKL2** | **0.632** | **#1** |
+| CDKL3 | 0.523 | #8 |
+
+CDKL2 still ranks #1 overall (0.617, 6/7 dimensions) — but **only because `substrate_overlap` 0.90 and `published_compensation` 0.85 both come from `PMID:38326557`**, the paper that already states CDKL2 compensates for CDKL5. The one computed dimension added since Phase 2 began actively ranks it near the bottom of its own family.
+
+### What this does and does not mean
+
+**It does not refute the hypothesis.** The published evidence for CDKL2 is substrate-level — Silvestre et al. show CDKL2 phosphorylates CDKL5 substrates in mouse brain — and that is a functional claim TM-score cannot address.
+
+**There is a real methodological caveat, and it must not be used to wave the result away.** `alntmscore` is normalised by alignment length, and these proteins differ sharply in architecture: CDKL5 is ~960 aa with a large disordered C-terminal region, while CDK5 is ~292 aa and almost entirely kinase domain. A compact kinase aligning cleanly against CDKL5's kinase domain scores higher than a longer relative whose extra regions dilute the alignment. So this ordering may be measuring *"how much of this protein is a clean kinase domain"* rather than *"could it substitute functionally"*. That is a hypothesis about the metric, not an excuse — and it is testable by scoring the kinase domains alone, which is `OQ-10`.
+
+**What it does mean, plainly:** dimension 2 is computed, non-circular, and it does not favour CDKL2. **Phase 2's success criterion is still not met**, and the position is now worse-specified than before: it is no longer that the computed evidence is missing, but that the computed evidence available points elsewhere. The project's central pairing rests, today, on one paper.
+
+### Three invocation facts, verified against foldseek `463739e`
+
+- **`easy-search`'s third positional is an output *path*, not a stream.** Passing the literal `stdout` creates a file named `stdout` in the working directory and prints only progress chatter — which is indistinguishable from "no alignment found". This is what `D-025`'s first implementation did, and it cost a false "no alignment" reading before anyone looked in the file.
+- **`-e inf` is required for pairwise use.** The default E-value is a database-search threshold; we want two named proteins' similarity whether or not it clears significance against a background.
+- **Output is scientific notation** (`6.320E-01`). Harmless for a plain `parse::<f64>()`, lethal for anything hand-rolled.
+
+**Reverses if:** domain-restricted scoring (`OQ-10`) reverses the ordering, which would say the whole-protein metric was the wrong question rather than that CDKL2 is the wrong target.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
@@ -565,6 +607,7 @@ This is exactly the asymmetry `D-017` applies to cancer-line L1000 at Slot 3, no
 - **Scaling the labeled set past the two anchors (OQ-4).** **Resolved 2026-10-22 in `D-019`** — ClinVar supplies a real, cited variant per disease, so neither hand-curation nor dropping Layer 1a was needed. `bench/labeled_set_matrix.yaml` holds 32 entries (16 runnable), with specificity measurable for the first time. What remains open is narrower and is tracked as **OQ-5** below.
 - **~~A paralog screen that covers the anchors (OQ-8).~~ Resolved 2026-10-22 in `D-023`** — the AbbVie 36K screen was obtained; both anchors are in it. What replaces it is `OQ-9`. Original text: opened by `D-022`, and the highest-value acquisition for Phase 2. Dimension 7 is built and works; it has no data for CDKL5/CDKL2 or ADSS1/ADSS2 because the obtainable experimental screen covers 403 cancer-essentiality-selected pairs. Three routes, in order of preference: (1) obtain the genome-scale paralog map (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) — publisher and preprint server both refused automated retrieval, so this likely needs a human with a browser; (2) DepMap, which `ARCHITECTURE.md` also names and which is registration-gated but bulk-downloadable — note it gives single-knockout dependency, so a pair-level buffering signal from it is **inferred**, tier `InferredFromSingleKnockouts`, never promoted; (3) accept that the anchors need a bespoke assay, which is a real answer and arguably what `proposed_screens` is for. Until one lands, Phase 2's success criterion cannot be met regardless of how much else is built.
 - **A paralog redundancy assay with a non-fitness readout (OQ-9).** Opened by `D-023`, **re-grounded by `D-024`**. The original reason given — CDKL5 is not expressed in screened lines — is wrong: A549 expresses it well (baseMean 427). The actual reason is the readout. Every published paralog double-knockout screen scores proliferation, and CDKL5/CDKL2 show no fitness interaction in any of 20 lines, which is uninformative because A549's growth does not depend on CDKL5's neuronal substrates. This is a stronger claim than the original: no further cancer-line screening can resolve it, and expression data cannot detect the problem. The ask is now specific enough to cost: a combinatorial CDKL5×CDKL2 knockout in a neuronal model — the Rarebase NGN2 glutamatergic line `D-017` already uses for isoform resolution is the obvious candidate — with a readout that is not proliferation, since these genes do not control it. This is `proposed_screens` doing its job. Until it exists, dimension 7 for CDKL5 stays honestly `Unscored` and Phase 2's success criterion stays half met.
+- **Domain-restricted structural comparison (OQ-10).** Opened by `D-026`. Whole-protein TM-score ranks CDKL2 *lowest* of CDKL5's family while compact kinases (CDK5, CDK4) rank highest, which is consistent with alignment-length normalisation rewarding proteins that are mostly kinase domain. The test is to score the kinase domains alone — UniProt gives the boundaries — and see whether the ordering survives. If it does, dimension 2 genuinely does not support CDKL2. If it inverts, the whole-protein metric was measuring domain architecture rather than substitutability, and dimension 2 needs to be domain-aware for every multi-domain paralog pair, not just this one. Cheap to test, and it decides how much weight the `D-026` result carries.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.
