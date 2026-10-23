@@ -6,6 +6,41 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-22 (session 8c) — `OQ-1` resolved by finally running the probe; my prediction was wrong, and the right answer is better
+
+**Ran `tahoe_check/tahoe_probe.py`**, open and unrun since before any code existed. Two operational problems first: Tahoe's layout had moved (DE tables and metadata now under `metadata/`; the probe's paths 404), and DuckDB `httpfs` against remote parquet issues thousands of range requests, which exhausts HuggingFace's anonymous limit of 3,000 per 300s and fails as a `SerializationException` rather than anything network-shaped. Fixed both: paths updated, and `--local` added so shards are fetched whole (one request each) and queried off disk.
+
+**The answer, and it is not what I predicted.** `OQ-1` asked whether Tahoe's all-cancer-line data can serve as a prior for neuronally-biased targets; the pre-check was "is CDKL2 expressed at all?". In A549 (2 shards, 90 drugs, DESeq2 `baseMean`):
+
+| gene | median baseMean | expressed |
+|---|---|---|
+| CDKL5 | **427.3** | 128/128 |
+| ADSS2 | 101.3 | 128/128 |
+| CDKL2 | **19.7** | 122/128 |
+| ADSS1 | 9.9 | 117/127 |
+
+I had predicted non-expression, extrapolating from the single H1299 data point `D-023` rests on (CDKL5 0.33, CDKL2 0.68). One cell line, different normalisation, and it does not generalise. **Tahoe is usable as a shortlisting prior for these targets.**
+
+**Which made Flister Table S5 readable, and it says something uncomfortable.** 20 cell lines including A549:
+
+```
+CDKL2_CDKL5   every context >= -0.24;  A549 = +0.92
+CDKL1_CDKL5   strongest -0.62
+CDKL3_CDKL5   strongest -0.91
+```
+
+In a line that demonstrably expresses both genes, CDKL5 and CDKL2 show **no buffering at all** — A549 is positive, the opposite direction. At face value that is evidence against this project's central hypothesis.
+
+**It should not be taken at face value, and the reason is not the one I gave yesterday.** These screens read out proliferation. A549 is a lung adenocarcinoma line whose growth does not depend on CDKL5 phosphorylating neuronal substrates, so its fitness says nothing about whether CDKL2 covers that function where it matters. `D-023` argued the CDKL5 question needs a neuronal assay *because the genes are not expressed*; they are. The correct argument is the **readout**, and it is a stronger claim — no further cancer-line screening resolves it, and expression data cannot detect the problem.
+
+**Decided (`D-024`).** A null from a fitness-readout screen may raise dimension 7 but never lower it for a target whose relevant function is not cell fitness. `RedundancyReading::NullResult` carries the null to Layer 1, which holds `case.target_tissues` and decides: proliferative → scored 0.05; brain/muscle/nerve/**unknown** → `NotInformative` with the readout stated. Unknown counts as not-relevant so an unrecognised context suppresses a negative rather than asserting one. Positive hits from the same screen still count in full — the dataset is not dismissed, only its nulls, and only for targets it cannot speak to. This is `D-017`'s asymmetry one layer down, pointing at a false negative.
+
+**Not verified / limits.** The expression read is **one cell line (A549)** from 2 of 1,000 shards, not the 50-line panel — enough to refute "not expressed", not enough to characterise the panel. `baseMean` is a normalised count, not TPM, and is not directly comparable to Flister's log2 expression column. Table S5's 20 contexts are still not loaded into the pipeline: with the new rule every one of its CDKL5 nulls is discarded for a brain target anyway, so loading them would add volume and no information.
+
+Workspace **187 tests**, clippy clean under `-D warnings`, fmt clean.
+
+---
+
 ## 2026-10-22 (session 8b) — the AbbVie 36K paralog screen, obtained in a browser; and a correction I had written with confidence and no evidence
 
 **Got the dataset.** `curl` and automated fetches were blocked (HTTP 403/429); the bioRxiv supplementary page loaded first try in a browser and served the link. 59 MB zip, eight supplemental tables. Flister MJ, Verduzco D, Petiwala S, Ghekas C, Shi X, Lu C, Dezso Z, *"Mapping Genetic Interactions of All Paralogs in the Human Genome"*, bioRxiv `10.1101/2024.07.16.603642`. Extracted to 35,108 pairs via `bench/extract/paralog_redundancy_flister2024.py`; loads through `ParalogRedundancyLibrary::load_flister_2024_gi`. **Both anchor pairs are in it.**
@@ -299,7 +334,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 
 | Item | Status |
 |---|---|
-| Tahoe tissue-relevance test (OQ-1) | scripted in `tahoe_check/`, **never run** — needs a machine with network |
+| Tahoe tissue-relevance test (OQ-1) | **run and resolved 2026-10-22** (`D-024`) — all four genes expressed in A549; Tahoe is usable as a prior. The limit on paralog screens is the fitness readout, not expression |
+| Fitness-screen nulls vs neuronal targets | **rule added 2026-10-22** (`D-024`) — a null may raise dimension 7, never lower it, for brain/muscle/unknown tissue. CDKL5/CDKL2 = +0.92 in A549 is discarded, not scored |
 | Engine L week-one falsification test | **passed 2026-10-18** (`D-014`): recovers Cheng 2022 (`PMID:36058289`), Inoue 2025 (`PMID:40638403`), Silvestre 2024 (`PMID:38326557`), Bereshneh 2025 (`PMID:40088891`) |
 | `http.rs` transport | **verified 2026-10-18** against live NCBI PubTator 3 endpoints (`/entity/autocomplete/`, `/relations`, `/search/`) |
 | Transcriptional adaptation as stratifier (OQ-2) | open; note the X-linked mosaicism wrinkle for het females |

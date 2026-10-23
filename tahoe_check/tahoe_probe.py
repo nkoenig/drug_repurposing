@@ -26,7 +26,10 @@ except ImportError:
     sys.exit("need duckdb:  pip install duckdb --break-system-packages")
 
 DATASET = "tahoebio/Tahoe-100M"
-DE_DIR  = "pseudobulk_differential_expression"
+# Layout moved: as of 2026-10-22 the DE tables and the metadata parquets live
+# under metadata/, not at the repo root. The original paths 404.
+DE_DIR  = "metadata/pseudobulk_differential_expression"
+GENE_DIR = "metadata"
 GENES   = ["CDKL2", "CDKL5", "ADSS2", "ADSS1", "ADSS", "ADSSL1"]
 WATCH   = ["Allopurinol", "Metformin"]
 API     = "https://huggingface.co/api/datasets"
@@ -52,7 +55,26 @@ def con():
 
 
 def urls(files):
+    """Remote URLs for the shards.
+
+    NOTE (2026-10-22): passing these straight to DuckDB `read_parquet` makes it
+    issue thousands of HTTP range requests, and HuggingFace rate-limits
+    anonymous IPs at 3,000 requests per 300s window. A 3-shard probe exhausts
+    it and fails mid-query with a SerializationException wrapping an HTTP 429.
+    Prefer --local against whole shards fetched with curl (one request each).
+    """
     return [f"{RESOLVE}/{p}" for p, _ in files]
+
+
+def local_or_remote(a, files):
+    """Shard paths to query: a local directory if given, else remote URLs."""
+    if getattr(a, "local", None):
+        import glob as _glob
+        found = sorted(_glob.glob(f"{a.local}/*.parquet"))
+        if not found:
+            sys.exit(f"no parquet files in {a.local}")
+        return found
+    return urls(files)
 
 
 def cmd_tree(a):
@@ -67,7 +89,7 @@ def cmd_tree(a):
 
 
 def cmd_genes(a):
-    files = list_files("gene_metadata")
+    files = [f for f in list_files(GENE_DIR) if "gene_metadata" in f[0]]
     if not files:
         print("no gene_metadata parquet found; skip to 'probe'")
         return
@@ -85,8 +107,9 @@ def cmd_genes(a):
 
 
 def cmd_probe(a):
-    files = list_files(DE_DIR)[: a.shards]
-    print(f"probing {len(files)} shard(s): {[p for p,_ in files]}\n")
+    files = list_files(DE_DIR)[: a.shards] if not getattr(a, "local", None) else []
+    shards = local_or_remote(a, files)
+    print(f"probing {len(shards)} shard(s): {shards}\n")
     c = con()
     glist = ",".join(repr(g) for g in GENES)
     q = f"""
@@ -96,7 +119,7 @@ def cmd_probe(a):
              round(median(baseMean), 3)            AS med_baseMean,
              count(*) FILTER (WHERE baseMean > 1)  AS n_expressed,
              count(*) FILTER (WHERE log2FoldChange IS NOT NULL) AS n_testable
-      FROM read_parquet({urls(files)!r})
+      FROM read_parquet({shards!r})
       WHERE gene_name IN ({glist})
       GROUP BY gene_name ORDER BY max_baseMean DESC
     """
@@ -107,15 +130,16 @@ def cmd_probe(a):
 
 
 def cmd_rank(a):
-    files = list_files(DE_DIR)
-    if a.shards:
+    files = [] if getattr(a, "local", None) else list_files(DE_DIR)
+    if a.shards and files:
         files = files[: a.shards]
-    print(f"ranking {a.gene} across {len(files)} shard(s) -- this is the expensive one\n")
+    shards = local_or_remote(a, files)
+    print(f"ranking {a.gene} across {len(shards)} shard(s) -- this is the expensive one\n")
     c = con()
     q = f"""
       WITH g AS (
         SELECT drug, log2FoldChange, padj, baseMean
-        FROM read_parquet({urls(files)!r})
+        FROM read_parquet({shards!r})
         WHERE gene_name = '{a.gene}'
       )
       SELECT drug,
@@ -147,7 +171,12 @@ if __name__ == "__main__":
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("tree").set_defaults(fn=cmd_tree)
     sub.add_parser("genes").set_defaults(fn=cmd_genes)
-    p = sub.add_parser("probe"); p.add_argument("--shards", type=int, default=3); p.set_defaults(fn=cmd_probe)
+    p = sub.add_parser("probe"); p.add_argument("--shards", type=int, default=3)
+    p.add_argument("--local", help="directory of already-downloaded shards; "
+                                   "avoids the HF range-request rate limit")
+    p.set_defaults(fn=cmd_probe)
     r = sub.add_parser("rank");  r.add_argument("--gene", default="CDKL2")
-    r.add_argument("--shards", type=int, default=0); r.set_defaults(fn=cmd_rank)
+    r.add_argument("--shards", type=int, default=0)
+    r.add_argument("--local", help="directory of already-downloaded shards")
+    r.set_defaults(fn=cmd_rank)
     a = ap.parse_args(); a.fn(a)

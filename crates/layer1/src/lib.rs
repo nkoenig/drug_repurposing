@@ -131,6 +131,27 @@ pub struct ParalogBundle {
     pub redundancy: RedundancyEvidence,
 }
 
+/// Is a cancer-cell proliferation readout relevant to this case's tissue?
+///
+/// Every published paralog double-knockout screen reads out fitness in cancer
+/// lines. For a proliferative context that is the right question. For brain or
+/// skeletal muscle it is not: CDKL5's relevant activity is substrate
+/// phosphorylation in neurons, and A549's growth does not depend on it, so a
+/// null interaction there says nothing about whether CDKL2 can cover for it
+/// where it matters (`D-024`).
+///
+/// Deliberately conservative — unknown tissue counts as *not* relevant, so an
+/// unrecognised context suppresses a negative rather than asserting one.
+fn fitness_readout_is_relevant(target_tissues: &[String]) -> bool {
+    if target_tissues.is_empty() {
+        return false;
+    }
+    target_tissues.iter().all(|t| {
+        let t = t.to_ascii_lowercase();
+        !(t.contains("brain") || t.contains("muscle") || t.contains("nerve") || t.contains("neuro"))
+    })
+}
+
 /// Pure, deterministic Layer 1 evaluation over pre-fetched inputs.
 pub fn evaluate_case(
     case: &CaseInput,
@@ -477,6 +498,35 @@ pub async fn run_live_with_redundancy(
                 Some(dr_sources::paralog_redundancy::RedundancyReading::NotInformative {
                     reason,
                 }) => RedundancyEvidence::NotInformative { reason },
+                // A null from a proliferation screen. It can raise this
+                // dimension but must not lower it for a target whose relevant
+                // function is not cancer-cell fitness — the same asymmetry
+                // `D-017` applies to cancer-line L1000 at Slot 3, and the
+                // reason CDKL5/CDKL2 scoring +0.92 in A549 is not a refutation
+                // of neuronal paralog compensation (`D-024`).
+                Some(dr_sources::paralog_redundancy::RedundancyReading::NullResult {
+                    score,
+                    summary,
+                    provenance,
+                }) => {
+                    if fitness_readout_is_relevant(&case.target_tissues) {
+                        RedundancyEvidence::Measured {
+                            score,
+                            summary,
+                            provenance,
+                        }
+                    } else {
+                        RedundancyEvidence::NotInformative {
+                            reason: format!(
+                                "{summary} — but this is a proliferation screen in cancer \
+                                 lines and the target tissue is {}, where the relevant \
+                                 function is not cell fitness. A null here does not show \
+                                 the paralogs fail to compensate.",
+                                case.target_tissues.join("/")
+                            ),
+                        }
+                    }
+                }
                 None => RedundancyEvidence::PairNotCovered {
                     dataset: lib.dataset_label(),
                     pairs: lib.len(),

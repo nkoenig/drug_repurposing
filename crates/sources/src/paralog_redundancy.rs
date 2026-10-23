@@ -462,6 +462,18 @@ pub enum RedundancyReading {
         summary: String,
         provenance: Provenance,
     },
+    /// The screen measured this pair in an informative context and found no
+    /// interaction. Whether that is *evidence of independence* depends on the
+    /// case, which this crate cannot see: every one of these screens reads out
+    /// proliferation in a cancer line, so a null means "these paralogs do not
+    /// buffer each other for cancer-cell fitness". For a gene whose relevant
+    /// function is not fitness in that lineage, it means nothing. Layer 1
+    /// decides, because Layer 1 holds the target tissue.
+    NullResult {
+        score: f64,
+        summary: String,
+        provenance: Provenance,
+    },
     /// The pair is in the library, but in every context one or both genes were
     /// below the expression floor. The assay could not have detected buffering,
     /// so it reports nothing — **not** that the paralogs are independent.
@@ -551,12 +563,25 @@ pub fn score_from_records(records: &[RedundancyRecord]) -> Option<RedundancyRead
             format!("weak buffering in {total} informative context(s)"),
         )
     } else {
-        // Screened, both genes expressed, and it does not buffer. A
-        // measurement, not a gap.
-        (
-            0.05,
-            format!("screened in {total} informative context(s), no buffering detected"),
-        )
+        // Screened, both genes expressed, and no interaction. Returned as
+        // `NullResult` rather than a low score: see that variant's docs.
+        return Some(RedundancyReading::NullResult {
+            score: 0.05,
+            summary: format!(
+                "{} ({}): screened in {} informative context(s), no interaction detected; \
+                 strongest = {:.3} [{}]",
+                rec.dataset,
+                "measured double knockout",
+                total,
+                strongest,
+                rec.informative(EXPRESSION_FLOOR)
+                    .iter()
+                    .map(|c| format!("{}={:.3}", c.context, c.score))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            provenance: rec.provenance.clone(),
+        });
     };
 
     Some(RedundancyReading::Measured {
@@ -624,15 +649,21 @@ mod tests {
     }
 
     #[test]
-    fn a_screened_pair_that_does_not_buffer_scores_low_rather_than_unscored() {
-        // The distinction `D-016` draws: ABL1/ABL2 was measured and showed
-        // nothing. That is a finding. Only an absent pair is unscored.
+    fn a_screened_pair_that_does_not_buffer_is_a_null_result_not_a_gap() {
+        // `D-016`'s distinction: ABL1/ABL2 was measured and showed nothing,
+        // which is a finding and not an absence. `D-024` adds that whether the
+        // finding *counts* depends on the case's tissue, so it comes back as
+        // `NullResult` for Layer 1 to decide rather than as a score.
         let (dir, path) = write_fixture("screened", FIXTURE);
         let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
 
-        let (score, summary) = measured(lib.lookup("ABL1", "ABL2").unwrap());
-        assert!(score < 0.1, "non-buffering pair scored {score}");
-        assert!(summary.contains("no buffering detected"), "{summary}");
+        match score_from_records(lib.lookup("ABL1", "ABL2").unwrap()).unwrap() {
+            RedundancyReading::NullResult { score, summary, .. } => {
+                assert!(score < 0.1, "null scored {score}");
+                assert!(summary.contains("no interaction detected"), "{summary}");
+            }
+            other => panic!("expected a null result, got {other:?}"),
+        }
 
         let (score, summary) = measured(lib.lookup("RPP25", "RPP25L").unwrap());
         assert!(score > 0.9, "synthetic lethal pair scored {score}");

@@ -59,14 +59,20 @@ fn a_real_synthetic_lethal_pair_scores_high_and_cites_its_contexts() {
 }
 
 #[test]
-fn a_real_screened_pair_that_does_not_buffer_is_a_measurement_not_a_gap() {
+fn a_real_screened_pair_with_no_interaction_comes_back_as_a_null_not_a_score() {
     // ABL1/ABL2: 0.088, 0.887, 0.080. The double knockout is no worse than
-    // expected. That is a finding about ABL1/ABL2, and it must not be
-    // reported the same way as a pair nobody screened.
+    // expected. That is a finding about ABL1/ABL2 *for cancer-cell fitness*,
+    // and `D-024` is why it is not handed over as a score: whether a null from
+    // a proliferation screen counts against a pair depends on the case's
+    // tissue, which only Layer 1 knows.
     let lib = library();
-    let (score, summary) = measured(lib.lookup("ABL1", "ABL2").unwrap());
-    assert!(score < 0.1, "scored {score}");
-    assert!(summary.contains("no buffering detected"), "{summary}");
+    match score_from_records(lib.lookup("ABL1", "ABL2").unwrap()).unwrap() {
+        RedundancyReading::NullResult { score, summary, .. } => {
+            assert!(score < 0.1, "scored {score}");
+            assert!(summary.contains("no interaction detected"), "{summary}");
+        }
+        other => panic!("expected a null result, got {other:?}"),
+    }
 }
 
 #[test]

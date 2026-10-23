@@ -50,6 +50,10 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 
 Because Tahoe is full-transcriptome, CDKL2 and ADSS2 are covered there regardless of L1000 landmark status — the two questions are independent.
 
+**Do not scan Tahoe's parquet over HTTP.** DuckDB `httpfs` against a remote shard issues thousands of range requests, and HuggingFace rate-limits anonymous IPs at 3,000 requests per 300-second fixed window (`ratelimit-policy: "resolvers";q=3000;w=300`). One `probe --shards 3` exhausts it and returns HTTP 429 mid-query, which surfaces as a DuckDB `SerializationException` rather than anything resembling a network error. **Download whole shards and query them locally** — one request each instead of thousands — or authenticate with an `HF_TOKEN`. Shards are ~90 MB.
+
+**Layout moved (checked 2026-10-22).** The DE tables and the metadata parquets now live under `metadata/`, not at the repo root: `metadata/pseudobulk_differential_expression/` (1,000 shards, 86.5 GB) and `metadata/gene_metadata.parquet`. The paths `tahoe_check/tahoe_probe.py` was written against return HTTP 404. Fixed in the probe. All four genes of interest are in the gene vocabulary — `CDKL5 ENSG00000008086`, `ADSS2 ENSG00000035687`, `CDKL2 ENSG00000138769`, `ADSS1 ENSG00000185100` — so *presence* was never the question; expression is.
+
 ### Knowledge-graph prior (Engine K, demoted)
 
 | Source | Notes |

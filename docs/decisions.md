@@ -478,14 +478,59 @@ Half met. ADSS1's paralog now carries experimental redundancy evidence rather th
 
 ---
 
+## D-024 — `OQ-1` resolved: Tahoe can serve as a prior; and a null from a fitness screen must never count against a neuronal target
+
+**Decided 2026-10-22.** Resolves `OQ-1`, open since before any code existed. Corrects the reasoning (not the conclusion) of `D-023`.
+
+**`OQ-1` asked** whether Tahoe-100M, being entirely cancer lines, is usable as a Layer 2 prior for neuronally-biased targets, with the pre-check *"is CDKL2 expressed in those lines at all?"* `tahoe_check/tahoe_probe.py` had been written for this and never run.
+
+**Answer: yes, they are expressed — my prediction was wrong.** In A549 (2 shards, 90 drugs, DESeq2 `baseMean`):
+
+| gene | median baseMean | expressed rows |
+|---|---|---|
+| CDKL5 | **427.3** | 128/128 |
+| ADSS2 | 101.3 | 128/128 |
+| CDKL2 | **19.7** | 122/128 |
+| ADSS1 | 9.9 | 117/127 |
+
+I had predicted non-expression from the single data point `D-023` rests on — CDKL5 at 0.33 and CDKL2 at 0.68 in NCI-H1299. That is one cell line, on a different normalisation, and it does not generalise. **Tahoe is usable as a shortlisting prior for these targets**; cancer-line compound data is not structurally blind to them, and `ARCHITECTURE.md` §10's worry that screens become "a standing budget line" is not forced by expression.
+
+### The real limit is the readout, not expression
+
+With the probe's answer in hand, Flister Table S5 becomes readable — 20 cell lines, and A549 is among them:
+
+```
+CDKL2_CDKL5   every one of 20 contexts >= -0.24;  A549 = +0.92
+CDKL1_CDKL5   strongest -0.62
+CDKL3_CDKL5   strongest -0.91
+```
+
+So in a line that demonstrably expresses both genes, CDKL5 and CDKL2 show **no buffering at all** — the A549 value is positive, the opposite direction. Taken at face value that is evidence against this project's central hypothesis.
+
+It should not be taken at face value. **These screens read out proliferation.** A549 is a lung adenocarcinoma line whose growth does not depend on CDKL5 phosphorylating neuronal substrates, so its fitness is silent on whether CDKL2 can cover that function where it matters. The null is uninformative for a reason that has nothing to do with expression.
+
+**`D-023`'s conclusion stands and its reasoning does not.** It argued the CDKL5 answer needs a neuronal assay *because the genes are not expressed in screened lines*. They are. The correct argument is that the **readout** is wrong, which is a stronger claim: no amount of additional cancer-line screening fixes it, and expression data cannot detect the problem.
+
+**Decided:** a null from a fitness-readout screen may **raise** dimension 7 but must never **lower** it for a target whose relevant function is not cell fitness. `RedundancyReading::NullResult` carries the null up to Layer 1, which holds `case.target_tissues` and decides: proliferative context → scored 0.05; brain, muscle, nerve or unknown → `NotInformative`, with the readout stated. Unknown tissue is treated as not-relevant, so an unrecognised context suppresses a negative rather than asserting one.
+
+This is exactly the asymmetry `D-017` applies to cancer-line L1000 at Slot 3, now at Layer 1 and pointing at a false negative rather than a false positive. A positive hit from the same screen still counts in full — the dataset is not dismissed, only its nulls, and only for targets it cannot speak to.
+
+**Operational findings worth keeping.**
+- Tahoe's layout moved: the DE tables and metadata parquets are under `metadata/`, and the probe's original paths return HTTP 404.
+- **Do not scan Tahoe's parquet over HTTP.** DuckDB `httpfs` issues thousands of range requests and HuggingFace rate-limits anonymous IPs at 3,000 per 300s. One 3-shard probe exhausts it, and the failure surfaces as a DuckDB `SerializationException`, not a network error. Download whole shards (one request each) and query locally — `tahoe_probe.py --local` now does this.
+
+**Reverses if:** a paralog screen with a non-fitness readout appears, or someone demonstrates that cancer-cell fitness does depend on the function in question for a given pair. Neither is true today.
+
+---
+
 ## Open, not yet decided
 
-- **Tissue relevance (OQ-1).** Resolved for Phase 1 in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
+- **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
 - **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.
 - **Scaling the labeled set past the two anchors (OQ-4).** **Resolved 2026-10-22 in `D-019`** — ClinVar supplies a real, cited variant per disease, so neither hand-curation nor dropping Layer 1a was needed. `bench/labeled_set_matrix.yaml` holds 32 entries (16 runnable), with specificity measurable for the first time. What remains open is narrower and is tracked as **OQ-5** below.
 - **~~A paralog screen that covers the anchors (OQ-8).~~ Resolved 2026-10-22 in `D-023`** — the AbbVie 36K screen was obtained; both anchors are in it. What replaces it is `OQ-9`. Original text: opened by `D-022`, and the highest-value acquisition for Phase 2. Dimension 7 is built and works; it has no data for CDKL5/CDKL2 or ADSS1/ADSS2 because the obtainable experimental screen covers 403 cancer-essentiality-selected pairs. Three routes, in order of preference: (1) obtain the genome-scale paralog map (2024 bioRxiv `10.1101/2024.07.16.603642` / 2025 *Cell Reports*) — publisher and preprint server both refused automated retrieval, so this likely needs a human with a browser; (2) DepMap, which `ARCHITECTURE.md` also names and which is registration-gated but bulk-downloadable — note it gives single-knockout dependency, so a pair-level buffering signal from it is **inferred**, tier `InferredFromSingleKnockouts`, never promoted; (3) accept that the anchors need a bespoke assay, which is a real answer and arguably what `proposed_screens` is for. Until one lands, Phase 2's success criterion cannot be met regardless of how much else is built.
-- **A paralog redundancy assay in a neuronal model (OQ-9).** Opened by `D-023`, and it replaces `OQ-8` rather than extending it. Every published paralog double-knockout screen is a proliferation assay in cancer lines; CDKL5 is not expressed in any of them, so no amount of further data collection answers whether CDKL2 buffers CDKL5. The ask is now specific enough to cost: a combinatorial CDKL5×CDKL2 knockout in a neuronal model — the Rarebase NGN2 glutamatergic line `D-017` already uses for isoform resolution is the obvious candidate — with a readout that is not proliferation, since these genes do not control it. This is `proposed_screens` doing its job. Until it exists, dimension 7 for CDKL5 stays honestly `Unscored` and Phase 2's success criterion stays half met.
+- **A paralog redundancy assay with a non-fitness readout (OQ-9).** Opened by `D-023`, **re-grounded by `D-024`**. The original reason given — CDKL5 is not expressed in screened lines — is wrong: A549 expresses it well (baseMean 427). The actual reason is the readout. Every published paralog double-knockout screen scores proliferation, and CDKL5/CDKL2 show no fitness interaction in any of 20 lines, which is uninformative because A549's growth does not depend on CDKL5's neuronal substrates. This is a stronger claim than the original: no further cancer-line screening can resolve it, and expression data cannot detect the problem. The ask is now specific enough to cost: a combinatorial CDKL5×CDKL2 knockout in a neuronal model — the Rarebase NGN2 glutamatergic line `D-017` already uses for isoform resolution is the obvious candidate — with a readout that is not proliferation, since these genes do not control it. This is `proposed_screens` doing its job. Until it exists, dimension 7 for CDKL5 stays honestly `Unscored` and Phase 2's success criterion stays half met.
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

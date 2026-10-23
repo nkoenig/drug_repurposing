@@ -322,3 +322,70 @@ fn a_bare_homology_record_scores_one_dimension_and_says_so() {
     assert_eq!(dims.scored_count(), 1);
     insta::assert_yaml_snapshot!(dims);
 }
+
+/// `D-024`: a null from a cancer-cell proliferation screen may raise dimension
+/// 7 but must not lower it for a neuronal or muscular target.
+///
+/// CDKL5/CDKL2 scores +0.92 in A549 — the opposite of buffering — and Tahoe
+/// confirms A549 expresses both genes (CDKL5 baseMean 427, CDKL2 19.7), so the
+/// expression gate does not catch it. What makes it uninformative is the
+/// readout: A549's growth does not depend on CDKL5 phosphorylating neuronal
+/// substrates, so its fitness is silent on whether CDKL2 can cover that.
+#[test]
+fn a_null_from_a_fitness_screen_does_not_count_against_a_brain_target() {
+    use dr_core::provenance::DbSource;
+
+    let hom = cdkl5_to_cdkl2_homology();
+    let p = prov("ENSG00000008086");
+    let null_reading = RedundancyEvidence::NotInformative {
+        reason: "screened in 20 informative context(s), no interaction detected — but this \
+                 is a proliferation screen in cancer lines and the target tissue is \
+                 Brain_Cortex, where the relevant function is not cell fitness."
+            .into(),
+    };
+    let dims = score_paralog(&ParalogScoringInput {
+        homology: (&hom, &p),
+        disease_hgnc: None,
+        paralog_hgnc: None,
+        target_tissues: &[],
+        disease_gtex: &[],
+        paralog_gtex: None,
+        disease_ot: None,
+        paralog_ot: None,
+        co_citations: None,
+        foldseek_tm_score: None,
+        redundancy: null_reading,
+    });
+    assert!(
+        !dims.functional_redundancy.is_scored(),
+        "a fitness null must not score against a brain target"
+    );
+
+    // The same screen finding a real hit still scores: the asymmetry is
+    // one-directional, not a blanket dismissal of the dataset.
+    let hit = score_paralog(&ParalogScoringInput {
+        homology: (&hom, &p),
+        disease_hgnc: None,
+        paralog_hgnc: None,
+        target_tissues: &[],
+        disease_gtex: &[],
+        paralog_gtex: None,
+        disease_ot: None,
+        paralog_ot: None,
+        co_citations: None,
+        foldseek_tm_score: None,
+        redundancy: RedundancyEvidence::Measured {
+            score: 0.95,
+            summary: "synthetic lethal in 3/3 informative context(s)".into(),
+            provenance: Provenance::database(
+                DbSource::Other("bioRxiv".into()),
+                "fixture",
+                fixed_date(),
+            ),
+        },
+    });
+    assert!(
+        hit.functional_redundancy.is_scored(),
+        "a positive hit from the same screen must still count"
+    );
+}
