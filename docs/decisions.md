@@ -897,15 +897,115 @@ Matching uses each vocabulary's structure instead of searching for substrings: G
 
 ### What this does and does not buy
 
-It removes a ceiling we imposed on ourselves, and it is a precondition for `OQ-14`. **It is not an emission.** I checked whether the bug currently costs a specific candidate and could not show that it does: the cached `NEU` signatures identify their perturbations by `BRD-…` broad IDs rather than drug names, so Engine S discards them before the tissue gate is reached, and the three Engine S candidates withheld for Duchenne in `D-031` were genuine cancer lines (NCIH2110, HELA, A549) correctly rejected. The live generated-set re-run that would settle it was killed by the harness for host memory pressure before it produced output, so **this record carries no post-fix generated-set measurement** and the `D-031` breakdown stands as the current one.
+**Measured 2026-10-24, and I had predicted this wrong.** When this record was first written I said the fix was "not an emission" and that I could not show the bug cost a specific candidate — reasoning that the cached `NEU` signatures identify perturbations by `BRD-…` broad IDs, so Engine S would discard them before the tissue gate. **Engine S does not discard them.** The tissue comparison was the only thing holding them back.
+
+Controlled A/B on the generated set, the pre-fix binary (`826ac7f`) and the post-fix binary run against the **same warm cache** so retrieval is held constant:
+
+| | pre-fix | post-fix |
+|---|---|---|
+| abstention | **16 of 16 = 100%** | **13 of 16 = 81.2%** |
+| where it stopped | 5 `NoTarget`, 0 `NoCompound`, **11 `AllWithheld`** | 5 `NoTarget`, 0 `NoCompound`, **8 `AllWithheld`** |
+| emissions | **0** | **3** |
+
+Three entries stopped abstaining — **BM-M011** cerebrotendinous xanthomatosis (CYP27A1), **BM-M029** corpus callosum agenesis with neuropathy (SLC12A6), **BM-M032** autosomal recessive Parkinson 14 (PLA2G6) — between them 700 candidates previously blocked with Slot 3 at 100%. **All three came through on `central nervous system` signatures**, two in cell line `NEU` and one in `YH13`: exactly the labels the old rule provably could not match. Every other entry is identical between the two arms, so the attribution is not an inference from a diff.
+
+The control run matters because the first post-fix run wrote 1,285 new PubTator cache files and is therefore **not** a clean comparison against the 2026-10-23 figures. Two entries moved on retrieval alone — BM-M020 (SERPINC1) 71 → **764** candidates considered and BM-M001 (Duchenne) 99 → 100 — and **both moved identically in the pre-fix arm**, which is how they are known to be retrieval drift rather than this change. Recall stays 0%, false positives stay 0 of 19.
 
 The anchor benchmark is byte-identical before and after, which says the working path is undisturbed and nothing more.
+
+### What came through the gate is not a result to celebrate
+
+The three emissions are `BRD-A32241587`, `PD-0325901` and `BRD-K36651625`. Two are Broad screening-library identifiers naming no drug, and this project exists to return **already-approved drugs**. Opening Slot 3 exposed two further defects that 100% abstention had been hiding — `D-033` (Slot 2's L1000 effect size is a rank artifact) and `D-034` (nothing anywhere checks that a candidate is a drug, and Slot 4 passes for a compound with no label). **`D-032` is correct and those two are the reason the new emissions must not be read as progress.**
 
 ### What nothing breaking means here
 
 254 tests pass and **no pre-existing test failed** when three wrong behaviours were corrected. The snapshot suite had nothing exercising a kidney case, a cardiac case, or an empty tissue list, so all three were invisible to it. `crates/core/tests/tissue_is_not_a_string.rs` pins each as a case that cannot come back, including a symmetry test — the original rule was asymmetric containment, where swapping the arguments changed the answer, and that asymmetry is the bug in its purest form.
 
 **Reverses if:** nothing foreseeable for the typed concept. The specific category list will need extending; `Unknown` is loud by design so that extension is prompted by a measurement rather than by a silent false.
+
+---
+
+## D-033 — Slot 2's L1000 "effect size" is a rank artifact, not a measurement
+
+**Found 2026-10-24**, by looking at what `D-032` let through. Violates invariant 1 and the never-fabricate rule. **Not yet fixed** — the fix is a judgement call recorded at the end.
+
+### The defect
+
+Every Engine S / L1000 candidate reports the same effect size. In the BM-M011 report: the emitted candidate is `3.32x (log2FC=+1.73)`, and so are all three withheld L1000 candidates beside it — `z=1.73` four times out of four.
+
+It is not hardcoded, which is what makes it dangerous. The chain:
+
+1. `url::enrich_rank_body` posts `{"entities": [entity_uuid], ...}` to `POST /data-api/api/v1/enrich/rank`. Its own doc comment says *"single-gene rank enrichment"*. **One gene.**
+2. The response's `zscore` is a rank-based enrichment statistic over that query set. For a one-element set it is a function of where that gene falls in the signature's ranking, and it saturates: across 348 cached hits there are **74 distinct values, every one in a band near ±1.72–1.73**, just under √3 = 1.7320508. One value, `±1.7319103045625566`, recurs **42 times for each sign, identical to 16 decimal places**. A continuous statistic does not repeat exactly 42 times unless it is determined by rank position alone.
+3. `signature.rs` passes `rank_hit.zscore` into `MeasuredEffect::new(compound, target, log2_fold_change, ...)` — third parameter, named `log2_fold_change`.
+4. `MeasuredEffect::fold_change()` returns `self.log2_fold_change.exp2()`. So `2^1.7319 = 3.3217`, and **every L1000 candidate in the system reports ≈3.3x**.
+
+The number carries no information about the magnitude of the compound's effect on the target. Two perturbations with completely different real fold changes receive the same 3.32x, because the quantity being exponentiated is not a fold change.
+
+This is worse than an empty slot. Invariant 1 requires Slot 2 to carry "compound→target effect **with an effect size** and citation", and an empty slot *blocks emission* by design. A rank statistic dressed as a 3.3-fold change satisfies the gate while telling us nothing, and it does it with a citation attached, which is precisely the shape the scientific-honesty rule names: *"If a PMID, accession or effect size is not in hand from an actual retrieval, it does not go in the output."* The effect size was not in hand.
+
+### We had already written this lesson down about a different route
+
+`CLAUDE.md` says the ADSS1 cytotoxic-noise result *"came from the open Enrichr route returning signature membership instead of fold-change and q-values."* That warning was recorded about the route we then replaced. **The replacement has the same flaw**, because the lesson was filed against an instance rather than against the class: an enrichment API answers "is this gene unusually ranked in this signature", and we keep asking it "by how much did this compound change this gene". No endpoint the client knows — `entity_by_symbol`, `enrich_rank`, `signature_by_id` — returns a per-gene value, and **0 of the cached responses contain a fold-change field of any kind**. Slot 2 has never had a real L1000 effect size.
+
+### Why it surfaced only now
+
+`D-031` measured Slot 2 blocking 1,194 of 1,242 candidates and Slot 3 blocking 1,242 of 1,242. The 1,194 were Engine L candidates failing honestly: relation found, no number. The Engine S candidates were never counted against Slot 2 **because they "had" a number** — this one. They then died at Slot 3 for a reason that turned out to be a bug, so nothing emitted, so nobody looked at the number. `D-032` opened Slot 3 and the first three candidates through carried it.
+
+Two gates were broken in a way that cancelled out. That is the third time in this project a defect has been masked by a second defect downstream (`D-028` behind the entry-point ladder, `D-031` behind the one-bit abstention).
+
+### The fix is a judgement call, so it is not made here
+
+- **Reject the rank z as an effect size.** Honest and immediate: `MeasuredEffect` stops accepting it, Engine S candidates fail Slot 2 explicitly, and the generated set returns to **100% abstention** with `AllWithheld` naming Slot 2. The three emissions disappear. This is the invariant-compliant state and it is a *worse-looking* metric that is a *more honest* one.
+- **Obtain real per-gene fold changes.** The correct answer and more work: L1000 level-5 signatures hold per-gene z-scores, but not at any endpoint this client speaks to, and `D-029`'s cache contract means a new route is a new source with its own query dates. Note the `lm=0,bing=1` tier for our paralog targets still applies on top (`CLAUDE.md`), so even a real number is an inference tier, not a direct measurement.
+- **Keep it, relabelled, as a ranking signal only.** The rank z is a legitimate answer to "is this gene unusually moved by this compound" and could inform ordering without filling Slot 2. This needs care: invariant 5 bars it from becoming a score, and `D-007`-style separation says a prior must not be laundered into mechanistic evidence.
+
+**Recommended: the first, now, and the second as the real repair.** An effect size that is structurally incapable of varying with the effect is not a measurement, and the contract says an unfilled slot blocks emission rather than lowering a score. Do not keep the current behaviour merely because it is the only thing producing emissions.
+
+**Reverses if:** the SigCom rank `zscore` turns out to carry per-gene magnitude after all. Checked as far as the cached payloads allow and it does not; a reading of the API's own definition would settle it.
+
+---
+
+## D-034 — Nothing checks that a candidate is a drug, and Slot 4 passes for a compound with no label
+
+**Found 2026-10-24**, same route as `D-033`. **Not yet fixed.**
+
+### Compounds are strings
+
+`dr_core::candidate::Candidate` holds `compound: String`. Genes are `GeneRef` carrying a resolved accession (invariant 3); tissues became `Tissue` categories yesterday (invariant 6); **compounds are bare strings with no identity and no regulatory status** — the same defect a third time, in the one field that names the thing we would hand to a clinician.
+
+The consequence is in the output. `BRD-A32241587` and `BRD-K36651625` were emitted as four-slot candidates for cerebrotendinous xanthomatosis and Parkinson 14. They are Broad screening-library identifiers. They name no drug, resolve to nothing, and cannot be prescribed. This project's premise — `CLAUDE.md`, first line of "What this project is" — is a ranked list of **already-approved drugs**.
+
+`is_approved()` exists, in exactly one place: `crates/layer2/src/pathway.rs:54`, on Engine P's Open Targets candidates. It is used twice, for a confidence weight (0.65 vs 0.40) and a sort key. **It gates nothing.** Engine S — which produced all three emissions — has no clinical-stage field at all, so the information is not merely unchecked, it was never retrieved.
+
+### Slot 4 passes when there is no label
+
+Worse, and the reason this is not just a cosmetic filter. In `evaluate_safety_direction`:
+
+```rust
+openfda_label: Option<&(OpenFdaLabel, Provenance)>,
+...
+if let Some((lbl, prov)) = openfda_label {
+    let matches = lbl.find_warning_matches(&kw_refs, false);
+    ...
+}
+```
+
+There is **no `else`**. When no label exists the entire scan is skipped, `direction_check_passed` stays at its initialised `true`, and nothing records that the label was never consulted. The emitted BM-M011 candidate reads `Slot 4 (SafetyDirection): direction_check_passed=true, risk=Moderate`, and its four Slot 4 source tags are all PubTator **gene**-relation URLs. Not one is a drug label. Slot 4 is the *compound's* safety direction and it was satisfied entirely by target-level evidence, for a compound about which nothing whatsoever is known.
+
+This is `D-020` exactly — *"an unevaluated check must never report a pass"* — one branch over in the same function. `D-020` fixed `hazard_keywords.is_empty()` and left `openfda_label.is_none()`. The comment `D-020` left at line 216 even states the general principle before the specific fix. The general principle was written down and the second instance of it was sitting nine lines below.
+
+Note also that the emitted candidate carries a `Moderate` risk tier from five PubTator oncogenic relations on the target we propose to **upregulate**, and still reports `direction_check_passed=true`. Whether a Moderate ceiling should block emission is a separate question from this one and is not decided here.
+
+### What to do
+
+The identity half and the gate half are separable and the second is urgent:
+
+1. **Slot 4 must fail closed on a missing label**, mirroring the empty-keyword branch, with a flag saying the label was never retrieved. This is a bug fix under `D-020`'s own rule, not a new policy.
+2. **A compound needs a resolved identity** — `CompoundRef` with a ChEMBL/RxNorm/UNII accession and a regulatory status, by invariant 3's argument. OpenFDA already gives us `application_number`, `product_ndc`, `rxcui` and `unii` and we fetched 1,438 of those records today for Slot 4, so the data is in hand; what is missing is a type that carries it.
+3. **Whether non-approved compounds should be emitted at all** is a genuine scope question. A screening-library ID is clearly out. A phase-3 investigational drug is arguably a legitimate `proposed_screens` output rather than a candidate. That boundary wants deciding before the filter is written, not after.
+
+**Reverses if:** nothing for items 1 and 2. Item 3 is a scope decision, not a correctness one.
 
 ---
 
@@ -921,7 +1021,8 @@ The anchor benchmark is byte-identical before and after, which says the working 
 - **The evidence store (OQ-7).** Opened by `D-021`. `ARCHITECTURE.md` §8 specifies `sqlx` + SQLite; it was never built, and the `(source, query, date)` file cache covers reproducibility but not retrieval over derived evidence. The question is not whether to build it but when it earns its keep: today a case is one run and the report is the artifact, so a store buys little. It starts paying the moment a second question is asked of past runs — "which candidates rested on this PMID", "what did we emit for this gene before the paralog scorer changed", or anything cohort-scale (`OQ-3`). Build it before the LGS cohort work, not after.
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **~~Burst tolerance against upstream REST hosts (OQ-11).~~ Resolved 2026-10-23 in `D-029`** — retry with exponential backoff; a concurrency cap was the wrong fix because requests are sequential, and a stale-cache fallback was rejected as it would break invariant 4's meaning. Original text: opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
+- **Whether a non-approved compound may ever be emitted (OQ-15).** Opened by `D-034`. A screening-library ID is clearly not a candidate. A phase-3 investigational drug is arguably a legitimate `proposed_screens` entry rather than an emitted candidate, and an approved drug outside its label is the whole point of the project. The boundary needs drawing before the filter is written: `is_approved()` currently means Open Targets `APPROVAL` or `PHASE_4`, which is a different question from "a clinician could prescribe this today". Decide it alongside `CompoundRef`'s identity vocabulary (ChEMBL, RxNorm or UNII), since the gate and the accession want the same source.
 - **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.
 - **Effect-size extraction from primary literature (OQ-13).** Opened by `D-031`, and it reopens what `D-021` closed. Slot 2 needs a quantitative effect size with a citation. Engine L retrieves the relation and the PMID but cannot extract the number: **1,194 of 1,242** candidates on the generated set failed Slot 2 with "has N paper(s) but no extracted quantitative fold-change / effect size". `D-021` declared the PaperQA2 sidecar moot because Engine L passed its week-one test — but that test ran against two anchors whose papers a human had already read, so it never exercised extraction. The question is whether to build extraction (a sidecar, or a Rust implementation per `ARCHITECTURE.md` §8's Phase 2 note), and if so how an extracted number earns `Provenance::Primary` without an LLM producing a score — invariant 5 permits a model to *propose a claim by citing a retrieved source*, which an effect size read out of a methods table arguably is, but the boundary needs writing down before any code. Until then the pipeline can only emit where a human has read the paper.
-- **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **That re-measurement is still owed** — the live re-run was killed for host memory pressure before it emitted.
+- **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **Re-measured 2026-10-24 by controlled A/B**: with a working comparison, 3 of 16 entries emit and abstention drops to 81.2%, so Slot 3 was blocking far more than the evidence warranted. But the three candidates that came through fail `D-033` and `D-034` — a rank-artifact effect size and no drug identity — so the gap this question names is **not** closed, and the figure to watch is no longer the Slot 3 count alone.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.
