@@ -69,38 +69,25 @@ pub fn context_matches_target_tissues(
     measurement_context: &str,
     target_tissues: &[String],
 ) -> bool {
-    if target_tissues.is_empty() {
-        return true;
+    // `D-032`. Three defects in the string version this replaces:
+    //
+    // 1. An empty `target_tissues` returned `true`, so a case whose target
+    //    tissue we do not know had every measurement context accepted. That
+    //    is `D-020`'s fail-open, and Slot 3 is the gate it matters most at.
+    // 2. The target side tested `contains("cortex")`, which GTEx's
+    //    `Kidney_Cortex` satisfies, so a kidney case wanted neurons.
+    // 3. `wants_muscle` folded in `heart` and `myo`, so a cardiac case was
+    //    satisfied by a skeletal-muscle measurement and the reverse.
+    //
+    // The target side is a vocabulary term, so it resolves through `classify`.
+    // The context side is prose, so it is scanned for unambiguous cell-model
+    // terms. Both sides must name the same tissue.
+    let wanted = dr_core::tissue::resolve_all(target_tissues);
+    if wanted.is_empty() {
+        return false;
     }
-    let ctx = measurement_context.to_ascii_lowercase();
-    let wants_brain = target_tissues.iter().any(|t| {
-        let tl = t.to_ascii_lowercase();
-        tl.contains("brain")
-            || tl.contains("cortex")
-            || tl.contains("hippocampus")
-            || tl.contains("cns")
-    });
-    let wants_muscle = target_tissues.iter().any(|t| {
-        let tl = t.to_ascii_lowercase();
-        tl.contains("muscle") || tl.contains("heart") || tl.contains("myo")
-    });
-
-    let ctx_is_brain = ctx.contains("neuron")
-        || ctx.contains("ngn2")
-        || ctx.contains("brain")
-        || ctx.contains("cortex")
-        || ctx.contains("hippocamp")
-        || ctx.contains("astrocyte")
-        || ctx.contains("microglia");
-    let ctx_is_muscle = ctx.contains("muscle")
-        || ctx.contains("myotube")
-        || ctx.contains("myoblast")
-        || ctx.contains("gastrocnemius")
-        || ctx.contains("soleus")
-        || ctx.contains("cardiac")
-        || ctx.contains("heart");
-
-    (wants_brain && ctx_is_brain) || (wants_muscle && ctx_is_muscle)
+    let measured = dr_core::tissue::mentioned_in(measurement_context);
+    measured.iter().any(|m| wanted.contains(m))
 }
 
 /// Evaluate Slot 3 (`Slot::TissueContext`) for a candidate with a Slot-2 [`MeasuredEffect`].
@@ -149,12 +136,13 @@ pub fn evaluate_tissue_context(
         .iter()
         .find(|p| upper.contains(p.compound_upper));
 
-    let wants_brain = target_tissues
+    // `D-032`: categories, not substrings. `needs_bbb_penetration` is the
+    // property that actually governs the delivery check below.
+    let wanted = dr_core::tissue::resolve_all(target_tissues);
+    let wants_brain = wanted
         .iter()
-        .any(|t| t.to_ascii_lowercase().contains("brain"));
-    let wants_muscle = target_tissues
-        .iter()
-        .any(|t| t.to_ascii_lowercase().contains("muscle"));
+        .any(dr_core::tissue::Tissue::needs_bbb_penetration);
+    let wants_muscle = wanted.contains(&dr_core::tissue::Tissue::SkeletalMuscle);
 
     if let Some(prof) = delivery {
         if wants_brain && !prof.crosses_bbb {

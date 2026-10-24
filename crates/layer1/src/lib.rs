@@ -146,13 +146,11 @@ pub struct ParalogBundle {
 /// Deliberately conservative — unknown tissue counts as *not* relevant, so an
 /// unrecognised context suppresses a negative rather than asserting one.
 fn fitness_readout_is_relevant(target_tissues: &[String]) -> bool {
-    if target_tissues.is_empty() {
-        return false;
-    }
-    target_tissues.iter().all(|t| {
-        let t = t.to_ascii_lowercase();
-        !(t.contains("brain") || t.contains("muscle") || t.contains("nerve") || t.contains("neuro"))
-    })
+    // `D-032`: delegated to `dr_core::tissue`, which classifies by category
+    // rather than substring. The previous rule listed brain, muscle, nerve and
+    // neuro and so missed heart, whose cardiomyocytes are equally post-mitotic;
+    // it also silently accepted a tissue name it could not interpret.
+    dr_core::tissue::fitness_readout_is_relevant(target_tissues)
 }
 
 /// Pure, deterministic Layer 1 evaluation over pre-fetched inputs.

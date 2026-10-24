@@ -22,6 +22,7 @@ pub mod evidence;
 pub mod gene;
 pub mod ids;
 pub mod provenance;
+pub mod tissue;
 
 pub use candidate::{BuildError, Candidate, CandidateBuilder, RiskTier, SafetyVerdict, Slot};
 pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};

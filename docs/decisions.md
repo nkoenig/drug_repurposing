@@ -848,6 +848,67 @@ The reason is worth recording, because it is a blind spot rather than a success.
 
 ---
 
+## D-032 — Tissue is a typed concept, not a string; invariant 3 applies to it and nobody had said so
+
+**Decided 2026-10-24.** Promotes a new invariant 6 in `CLAUDE.md`. Does not resolve `OQ-14`.
+
+### The defect
+
+Three crates each decided "is this evidence from the right tissue?" by comparing two strings, in six places, with four different rules:
+
+| site | rule |
+|---|---|
+| `layer2/src/signature.rs` (screens) | `target.contains(keyword)` over a hand-written `tissue_keywords` list |
+| `layer2/src/signature.rs` (LINCS) | `target.contains(signature_tissue)` |
+| `layer2/src/signature.rs` (`recommend_cell_model`) | `target.contains("brain") \|\| target.contains("cortex") \|\| ...` |
+| `layer1/src/lib.rs` (`fitness_readout_is_relevant`) | substring scan for `brain`/`muscle`/`nerve`/`neuro` |
+| `layer3/src/tissue.rs` (`context_matches_target_tissues`) | substring both directions |
+| `layer3/src/tissue.rs` (delivery profile) | `contains("brain") \|\| contains("cortex")` |
+
+The vocabularies on the two sides of those comparisons are different and were never reconciled. GTEx names a tissue `Organ_Subregion` — `Brain_Cortex`, `Muscle_Skeletal`, `Kidney_Cortex`. SigCom LINCS names it with a UBERON label — `central nervous system`, `skin of body`, `prostate gland`. Nothing in either vocabulary is a substring of the other.
+
+This is invariant 3 — *genes are accessions, not strings* — with the word "gene" swapped out. The project had already paid for that lesson twice (paralog ambiguity, and the `ADSS`→`ADSS2` rename), written it down as an invariant, and enforced it in the type system with `GeneRef`. Tissue had the identical defect, carried the identical risk, and no invariant named it, so six call sites reinvented it badly.
+
+### Three bugs, each verified by direct comparison before being claimed
+
+**1. A brain case could never accept any LINCS measurement.** `"brain_cortex".contains("central nervous system")` is false, and will be false for every brain subregion GTEx names. The cache holds 6 signatures labelled `central nervous system`, 5 of them in cell line `NEU`. They were being filed as unrelated cancer lines.
+
+**2. `Kidney_Cortex` was classified as brain.** Two sites tested `contains("cortex")`. GTEx has a kidney subregion by that name, so a renal case was read as neurological — `recommend_cell_model` would have proposed cortical neurons, and the delivery-profile check would have demanded blood-brain-barrier penetration of a drug that needs to reach a kidney.
+
+**3. Heart was folded into skeletal muscle.** `layer3/src/tissue.rs` computed `wants_muscle` by `contains("muscle")`, which `Heart_Left_Ventricle` does not contain, while `cardiac muscle` evidence would satisfy a `Muscle_Skeletal` case through the reverse containment. One case in the set names `Heart_Left_Ventricle`.
+
+Plus two fail-opens of the `D-020` shape: the screen rule began `target_tissues.is_empty() || ...` and `context_matches_target_tissues` returned `true` on an empty list. **A case whose target tissue we do not know was credited with tissue context.** That is Slot 3 reporting a pass on a check it did not evaluate, which `D-020` fixed in Slot 4 and which had an unnoticed twin in Slot 3.
+
+### The measurement
+
+Counted on the live cache, 2026-10-24: **156** cached SigCom LINCS signature objects carrying **15** distinct `meta.tissue` labels, against the **5** distinct `target_tissues` strings that appear across all 18 case files.
+
+**The old rule matched 0 of 156.** Not rarely — never. Two disjoint vocabularies compared by substring is a check structurally incapable of returning true, and it had been sitting inside the Slot 3 gate that `D-031` measured blocking 1,242 of 1,242 candidates. `crates/core/tests/tissue_is_not_a_string.rs::the_old_rule_could_not_match_one_single_cached_signature` pins the inventory and the zero.
+
+Under the new rule a brain case reaches exactly the 6 `central nervous system` signatures and none of the 33 lung or 26 breast ones. All 15 observed labels are in the vocabulary — 13 resolve to a `Tissue`, and `epithelium` (4) and `connective tissue` (2) resolve to `TooCoarse`, which never matches.
+
+### What changed
+
+`crates/core/src/tissue.rs`: `Tissue` as a closed enum of 17 categories; `classify()` returning `Classified::{Known, TooCoarse, Unknown}`; `match_evidence()` returning `TissueMatch` with **six** states — `Match`, `Mismatch`, `EvidenceTooCoarse`, `UnknownEvidence`, `UnknownTarget`, `NoTargetTissue`. Only `Match` satisfies Slot 3.
+
+Six states rather than a bool because *an unrecognised vocabulary term and a genuine biological mismatch are different claims, and only the second is about biology*. The first is a statement about our table, it is actionable, and collapsing it into "false" is what hid bug 1 for as long as it was hidden. Same reasoning as `D-031`'s `AbstentionStage` and `D-023`'s `NotInformative`, which is now three instances of one pattern.
+
+Matching uses each vocabulary's structure instead of searching for substrings: GTEx's organ is the first underscore-delimited token, so `Kidney_Cortex` resolves by `kidney` and never consults `cortex`. Bare `cortex` in prose resolves to nothing at all, deliberately — it is ambiguous between two organs and a guess there is a wrong answer dressed as an answer. `Tissue::fitness_readout_is_informative()` and `needs_bbb_penetration()` replace the substring scans and now cover heart, which the old brain/muscle/nerve/neuro scan missed; `D-024`'s rule that a fitness null never counts against a post-mitotic target therefore applies to cardiac targets without anyone having to remember to add the word.
+
+### What this does and does not buy
+
+It removes a ceiling we imposed on ourselves, and it is a precondition for `OQ-14`. **It is not an emission.** I checked whether the bug currently costs a specific candidate and could not show that it does: the cached `NEU` signatures identify their perturbations by `BRD-…` broad IDs rather than drug names, so Engine S discards them before the tissue gate is reached, and the three Engine S candidates withheld for Duchenne in `D-031` were genuine cancer lines (NCIH2110, HELA, A549) correctly rejected. The live generated-set re-run that would settle it was killed by the harness for host memory pressure before it produced output, so **this record carries no post-fix generated-set measurement** and the `D-031` breakdown stands as the current one.
+
+The anchor benchmark is byte-identical before and after, which says the working path is undisturbed and nothing more.
+
+### What nothing breaking means here
+
+254 tests pass and **no pre-existing test failed** when three wrong behaviours were corrected. The snapshot suite had nothing exercising a kidney case, a cardiac case, or an empty tissue list, so all three were invisible to it. `crates/core/tests/tissue_is_not_a_string.rs` pins each as a case that cannot come back, including a symmetry test — the original rule was asymmetric containment, where swapping the arguments changed the answer, and that asymmetry is the bug in its purest form.
+
+**Reverses if:** nothing foreseeable for the typed concept. The specific category list will need extending; `Unknown` is loud by design so that extension is prompted by a measurement rather than by a silent false.
+
+---
+
 ## Open, not yet decided
 
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
@@ -862,5 +923,5 @@ The reason is worth recording, because it is a blind spot rather than a success.
 - **~~Burst tolerance against upstream REST hosts (OQ-11).~~ Resolved 2026-10-23 in `D-029`** — retry with exponential backoff; a concurrency cap was the wrong fix because requests are sequential, and a stale-cache fallback was rejected as it would break invariant 4's meaning. Original text: opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
 - **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.
 - **Effect-size extraction from primary literature (OQ-13).** Opened by `D-031`, and it reopens what `D-021` closed. Slot 2 needs a quantitative effect size with a citation. Engine L retrieves the relation and the PMID but cannot extract the number: **1,194 of 1,242** candidates on the generated set failed Slot 2 with "has N paper(s) but no extracted quantitative fold-change / effect size". `D-021` declared the PaperQA2 sidecar moot because Engine L passed its week-one test — but that test ran against two anchors whose papers a human had already read, so it never exercised extraction. The question is whether to build extraction (a sidecar, or a Rust implementation per `ARCHITECTURE.md` §8's Phase 2 note), and if so how an extracted number earns `Provenance::Primary` without an LLM producing a score — invariant 5 permits a model to *propose a claim by citing a retrieved source*, which an effect size read out of a methods table arguably is, but the boundary needs writing down before any code. Until then the pipeline can only emit where a human has read the paper.
-- **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.**
+- **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **That re-measurement is still owed** — the live re-run was killed for host memory pressure before it emitted.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

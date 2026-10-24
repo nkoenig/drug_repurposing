@@ -6,6 +6,39 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-24 (session 9g) — tissue was a string in six places, and it could not match a single cached signature (`D-032`)
+
+Promoted tissue to a typed concept in `crates/core/src/tissue.rs` and replaced six ad-hoc string comparisons across `layer1`, `layer2` and `layer3`. **Verified:** 254 tests pass (24 new), clippy clean under `-D warnings`, fmt clean, anchor benchmark byte-identical to the `D-031` run.
+
+### What it found, measured before it was claimed
+
+GTEx spells a tissue `Organ_Subregion` and SigCom LINCS spells it with a UBERON label. Nothing in one vocabulary is a substring of anything in the other, and the Slot 3 gate was a substring test.
+
+Counted on the live cache: **156** cached LINCS signature objects, **15** distinct `meta.tissue` labels, against the **5** distinct `target_tissues` strings in all 18 case files. **The old rule matched 0 of 156.** Never, not rarely. `crates/core/tests/tissue_is_not_a_string.rs` pins the inventory and the zero, so a future change to either vocabulary trips a test rather than a silent false.
+
+Two more bugs came out of the same rewrite, neither of which I went looking for:
+
+- **`Kidney_Cortex` was read as brain.** Two sites tested `contains("cortex")`; GTEx has a kidney subregion by that name. A renal case would have been told to screen in cortical neurons and to require blood-brain-barrier penetration.
+- **Heart and skeletal muscle were the same tissue** in `layer3/src/tissue.rs`, by `contains("muscle")` in one direction and `cardiac muscle` matching a `Muscle_Skeletal` case in the other. One case in the set names `Heart_Left_Ventricle`.
+
+And two fail-opens of the `D-020` shape: the screen rule began `target_tissues.is_empty() ||` and `context_matches_target_tissues` returned `true` on an empty list, so **a case whose target tissue is unknown was credited with tissue context**. Slot 3 had an unnoticed twin of the Slot 4 defect `D-020` fixed two days earlier.
+
+### Not verified, and it is the thing I most wanted
+
+**No post-fix generated-set measurement.** The live re-run was killed by the harness for host memory pressure before it wrote anything past the redundancy-load line, and the instruction with that kill says not to restart it unasked. So `D-031`'s breakdown — 1,242 candidates, Slot 3 blocking 100% — remains the current figure, and whether a working comparison changes any Slot 3 outcome is **unmeasured**. `OQ-14` now records the measurement as owed.
+
+I also could not show the bug costs a specific emission today, and said so rather than implying otherwise: the cached `NEU` signatures name their perturbations by `BRD-…` broad IDs, so Engine S drops them before the tissue gate, and the three Engine S candidates withheld for Duchenne in `D-031` were genuine cancer lines correctly rejected. This is a verified bug and a precondition, not a win.
+
+### What nothing breaking tells us
+
+**No pre-existing test failed** while three wrong behaviours were corrected. The snapshot suite had no kidney case, no cardiac case and no empty tissue list, so none of the three was visible to it. Worth reading as a statement about the test suite's coverage, not about the change's safety.
+
+### The pattern, now at three instances
+
+`D-028` (Layer 1 inputs defaulted away by an entry-point ladder), `D-031` (abstention reduced to one bit while `missing_slots` existed), `D-032` (tissue identity as strings). Each is information that exists at runtime being discarded, or distinct ways of having no answer collapsed into one value. Each was fixed the same way: a required argument or a multi-state enum, plus a test pinning the specific failure. `CLAUDE.md` gains **invariant 6** so tissue does not need rediscovering — invariant 3 had already said this about genes, and the omission of tissue cost three bugs.
+
+---
+
 ## 2026-10-23 (session 9f) — abstention now says where it stopped, and the answer corrects our own explanation (`D-031`)
 
 **The defect.** The harness reduced every abstention to `abstained: report.emitted_candidates.is_empty()` — one bit. `WithheldCandidate::missing_slots` already recorded which slot failed and `run_live_case` already returned `(l1, l2, l3)` while the CLI kept only `l3`. The diagnosis existed at runtime and was discarded: `D-028` again, one layer up. `D-010` made abstention a first-class verdict and the harness reported it as a verdict that could not say why.
@@ -577,6 +610,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Burst tolerance / retries (OQ-11) | **resolved and verified 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Four live runs of the same 16-entry set ran **0, 14, 15 (no retry) then 16 of 16, 0 failed (with retry)**. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
 | Why the generated set abstains | **measured 2026-10-23** (`D-031`) — 5 `NoTarget`, 0 `NoCompound`, 11 `AllWithheld`; of 1,242 candidates, **Slot 3 blocked 100%** and Slot 2 96.1%, Slots 1 and 4 zero. The previous explanation (positives are unreachable indications) describes the labels, not the run |
 | Effect-size extraction (OQ-13) | **open** (`D-031`) — reopens what `D-021` closed as moot. 1,194 of 1,242 candidates failed Slot 2 for want of a quantitative effect size; Engine L retrieves the relation and PMID but cannot extract the number |
+| Tissue identity across the pipeline | **typed since 2026-10-24** (`D-032`, invariant 6) — was six ad-hoc string comparisons with four different rules. GTEx and UBERON share no spelling, so the Slot 3 comparison matched **0 of 156** cached LINCS signatures for **any** of the 18 cases: structurally incapable of returning true. Also found `Kidney_Cortex` classified as brain, heart folded into skeletal muscle, and two fail-opens crediting tissue context to a case with no known target tissue |
+| Did the tissue fix change any Slot 3 outcome? | **unmeasured.** The live generated-set re-run was killed by the harness for host memory pressure before emitting; `D-031`'s 1,242/1,242 remains the current figure. Anchors byte-identical, so the working path is undisturbed — that is all the anchors say. Owed, and recorded in `OQ-14` |
+| Does the tissue bug cost an emission today? | **could not be shown.** Cached `NEU` signatures identify perturbations by `BRD-…` broad IDs, so Engine S drops them before the tissue gate; the three Engine S candidates withheld for Duchenne were real cancer lines, correctly rejected. A verified bug and a precondition for `OQ-14`, not a win |
 | Tissue-matched signatures (OQ-14) | **open** (`D-031`) — the binding constraint on emission. L1000 has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for these diseases. `D-017`'s withholding is correct; do not relax it to make the benchmark emit |
 | OQ-6 testability | **the benchmark cannot test it** (`D-031`) — the generator admits only brain/muscle cases, which are exactly the two families the hazard table covers |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |

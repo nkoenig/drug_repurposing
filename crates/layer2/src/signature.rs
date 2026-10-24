@@ -16,6 +16,7 @@ use dr_core::evidence::{Direction, EffectError, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
+use dr_core::tissue::Tissue;
 use dr_sources::lincs::{self, L1000Index, LincsError, SigComRankHit, SigComSignature};
 use dr_sources::{CacheKey, Fetcher};
 use serde::{Deserialize, Serialize};
@@ -101,7 +102,10 @@ pub struct ScreenEntry {
     pub cell_model: String,
     pub dose: Option<String>,
     pub timepoint: Option<String>,
-    pub tissue_keywords: Vec<String>,
+    /// Tissues this measurement speaks to, as categories (`D-032`).
+    /// Was `tissue_keywords: Vec<String>` matched by substring, which is how
+    /// `Kidney_Cortex` came to satisfy a `cortex` keyword.
+    pub tissues: Vec<Tissue>,
     pub source_kind: SignatureSourceKind,
     pub pmid: Option<u32>,
     pub dataset_accession: String,
@@ -133,12 +137,7 @@ impl ScreenLibrary {
                             .into(),
                     dose: Some("10 uM".into()),
                     timepoint: Some("24 h".into()),
-                    tissue_keywords: vec![
-                        "brain".into(),
-                        "cortex".into(),
-                        "neuron".into(),
-                        "cns".into(),
-                    ],
+                    tissues: vec![Tissue::Brain],
                     source_kind: SignatureSourceKind::DirectCellScreen,
                     pmid: None,
                     dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
@@ -213,14 +212,14 @@ pub fn evaluate_signatures(
             eff = eff.with_padj(q);
         }
 
-        let tissue_matched = target_tissues.is_empty()
-            || target_tissues.iter().any(|t| {
-                let tl = t.to_ascii_lowercase();
-                entry
-                    .tissue_keywords
-                    .iter()
-                    .any(|kw| tl.contains(&kw.to_ascii_lowercase()))
-            });
+        // A screen entry declares the tissues it speaks to, so the match is
+        // category against category. Previously an empty `target_tissues`
+        // returned `true` here, crediting Slot 3 for a case whose target
+        // tissue is unknown (`D-032`); `resolve_all` of an empty list is
+        // empty, so it now returns false.
+        let case_tissues = dr_core::tissue::resolve_all(target_tissues);
+        let tissue_matched =
+            !case_tissues.is_empty() && entry.tissues.iter().any(|t| case_tissues.contains(t));
 
         hits.push(SignatureCompoundHit {
             compound: entry.compound.clone(),
@@ -277,16 +276,18 @@ pub fn evaluate_signatures(
             if let Some(fdr) = rank_hit.fdr {
                 eff = eff.with_padj(fdr);
             }
-            let tissue_matched = match (&sig.meta.tissue, target_tissues.is_empty()) {
-                (_, true) => false,
-                (Some(sig_tissue), false) => {
-                    let st = sig_tissue.to_ascii_lowercase();
-                    target_tissues
-                        .iter()
-                        .any(|t| t.to_ascii_lowercase().contains(&st))
-                }
-                (None, false) => false,
+            // `D-032`: GTEx spells it `Brain_Cortex` and LINCS spells it
+            // `central nervous system`, so the old substring test could never
+            // be true for a brain case. The match now goes through categories,
+            // and an unrecognised label is reported rather than silently
+            // treated as unrelated.
+            let tissue_match = match &sig.meta.tissue {
+                Some(sig_tissue) => dr_core::tissue::match_evidence(target_tissues, sig_tissue),
+                None => dr_core::tissue::TissueMatch::UnknownEvidence {
+                    label: "(no tissue in signature metadata)".into(),
+                },
             };
+            let tissue_matched = tissue_match.is_match();
 
             hits.push(SignatureCompoundHit {
                 compound: pert_name.trim().to_string(),
@@ -436,11 +437,18 @@ pub async fn run_engine_s(
 }
 
 fn recommend_cell_model(target_tissues: &[String]) -> String {
-    let joined = target_tissues.join(" ").to_ascii_lowercase();
-    if joined.contains("brain") || joined.contains("cortex") || joined.contains("hippocampus") {
+    // `D-032`: the substring version tested `contains("cortex")`, which
+    // GTEx's `Kidney_Cortex` satisfies, so a kidney case was recommended
+    // cortical neurons.
+    let tissues = dr_core::tissue::resolve_all(target_tissues);
+    if tissues.contains(&Tissue::Brain) {
         "Human iPSC-derived NGN2 glutamatergic cortical neurons".into()
-    } else if joined.contains("muscle") || joined.contains("heart") {
+    } else if tissues.contains(&Tissue::SkeletalMuscle) {
         "Human iPSC-derived skeletal myotubes / primary myoblasts".into()
+    } else if tissues.contains(&Tissue::Heart) {
+        "Human iPSC-derived cardiomyocytes".into()
+    } else if tissues.contains(&Tissue::PeripheralNerve) {
+        "Human iPSC-derived peripheral sensory / motor neurons".into()
     } else {
         "Patient-derived iPSC differentiated into disease-relevant primary cell type".into()
     }
