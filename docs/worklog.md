@@ -6,6 +6,20 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-29 (session 9h) — Slot 4 fails closed on a missing label (`D-034` item 1), and all three of yesterday's emissions were resting on it
+
+Added the `else` that `evaluate_safety_direction`'s OpenFDA block never had. A label that was never retrieved now sets `direction_check_passed = false` and records that nothing was scanned, mirroring the empty-keyword branch `D-020` added fifteen lines above it. **Verified:** 255 tests pass (1 new), clippy clean under `-D warnings`, fmt clean.
+
+**The fix found a second defect in the same function.** The guard that back-fills `supporting` was `if supporting.is_empty() && !hazard_keywords.is_empty()` while its own comment read *"when direction check passed"* — it never checked that, so a **failed** check still wrote a "no phenotype-inducing adverse event found" record. `direction_check_passed` was false by then, but anything reading `supporting` saw clearance. That is precisely `D-020`'s objection, and it is why `D-020`'s own sevoflurane case leaves `supporting` empty. Now gated on the flag as well.
+
+**Three existing tests had the defect encoded as their expectation** — each passed `None` for the label and asserted a pass. They were fixed by supplying label fixtures, not by weakening the assertions. The snapshot module doc had justified `None` as "runs offline"; a label fixture is a literal, so determinism was never the reason the label had to be absent.
+
+**Measured on the generated set**, same warm cache as `D-032`'s post-fix arm, this fix the only code change: abstention **81.2% → 100%** (16 of 16 ran, 0 failed), `AllWithheld` 8 → 11, emissions **3 → 0**. All three of `D-032`'s emissions — `BRD-A32241587`, `PD-0325901`, `BRD-K36651625` — die on this gate alone. They are screening-library and tool-compound identifiers with no SPL label, so the only thing that had been clearing them was a check that reported a pass without running. Anchor benchmark byte-identical; neither anchor's Slot 4 ever depended on a missing label, so that is the expected result rather than evidence the fix is inert.
+
+**Not verified:** whether the hazard-keyword table is right for any disease outside the two anchor families (`OQ-6`, unchanged). This fix changes what happens when a label is *absent*; it does not widen what is looked for when one is present.
+
+---
+
 ## 2026-10-24 (session 9g) — tissue was a string in six places, and it could not match a single cached signature (`D-032`)
 
 Promoted tissue to a typed concept in `crates/core/src/tissue.rs` and replaced six ad-hoc string comparisons across `layer1`, `layer2` and `layer3`. **Verified:** 254 tests pass (24 new), clippy clean under `-D warnings`, fmt clean, anchor benchmark byte-identical to the `D-031` run.
@@ -625,7 +639,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Are the 3 new emissions usable candidates? | **no, and this is the run's real finding.** `BRD-A32241587`, `PD-0325901`, `BRD-K36651625` — two are Broad screening-library IDs naming no drug, against a project premise of already-approved drugs. Opening Slot 3 exposed `D-033` and `D-034` |
 | L1000 effect sizes in Slot 2 | **a rank artifact, not a measurement** (`D-033`, **unfixed**). `enrich_rank` is posted a **single gene**; its `zscore` is rank-based and saturates — 348 cached hits, 74 distinct values, all near ±1.73, one recurring **42 times to 16 decimal places**. It is passed into `MeasuredEffect`'s `log2_fold_change` parameter and exponentiated, so **every** L1000 candidate reports ≈3.3x. No endpoint the client speaks to returns a per-gene fold change; 0 cached responses contain one. Invariant 1 and the never-fabricate rule both bar this |
 | Approval status of emitted candidates | **never checked** (`D-034`, **unfixed**). `Candidate.compound` is a bare `String`; `is_approved()` exists only in Engine P and only to weight confidence and sort. Engine S has no clinical-stage field at all |
-| Slot 4 with no FDA label | **reports a pass** (`D-034`, **unfixed**). The OpenFDA block is `if let Some(..)` with **no `else`**, so a missing label leaves `direction_check_passed = true` and logs nothing. The emitted BM-M011 candidate's four Slot 4 source tags are all PubTator *gene* relations — no drug label. `D-020`'s own rule, one branch over in the same function |
+| Slot 4 with no FDA label | **fixed 2026-10-29** (`D-034` item 1). Was `if let Some(..)` with **no `else`**, so a missing label left `direction_check_passed = true` and logged nothing; the emitted BM-M011 candidate's four Slot 4 source tags were all PubTator *gene* relations. Now fails closed with a flag naming the missing label. `D-020`'s own rule, one branch over in the same function |
+| Did the Slot 4 fix change a benchmark outcome? | **yes, and it is the whole of `D-032`'s emission gain.** Same warm cache, this fix as the only change: abstention **81.2% → 100%**, emissions **3 → 0**. All three were screening-library or tool-compound IDs with no SPL label. Anchors byte-identical — neither ever depended on a missing label |
+| A failed direction check still recorded clearance | **fixed 2026-10-29** (`D-034`), found *by* the fix above. The `supporting` back-fill guard omitted `direction_check_passed` despite its own comment naming it, so a failed check wrote a "no adverse event found" record that read as clearance downstream |
 | Tissue-matched signatures (OQ-14) | **open** (`D-031`) — the binding constraint on emission. L1000 has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for these diseases. `D-017`'s withholding is correct; do not relax it to make the benchmark emit |
 | OQ-6 testability | **the benchmark cannot test it** (`D-031`) — the generator admits only brain/muscle cases, which are exactly the two families the hazard table covers |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |

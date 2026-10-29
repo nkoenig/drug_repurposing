@@ -852,14 +852,35 @@ mod tests {
         let when = Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap();
         let kws = derive_phenotype_hazard_keywords(&case);
 
+        // Every compound here is a real marketed drug, so every one gets a
+        // label. Slot 4 fails closed when no label was retrieved (`D-034`), so
+        // passing `None` would make all five fail for a reason that has nothing
+        // to do with what this test is about — and would have let the
+        // withholding reasons below pass for the wrong cause.
         let mut safety_map = BTreeMap::new();
-        for (comp, sym) in [
-            ("ALLOPURINOL", "CDKL2"),
-            ("PINITOL", "CDKL2"),
-            ("CYTARABINE", "CDKL2"),
-            ("OXYPURINOL", "XDH"),
-            ("CLOZAPINE", "CDKL5"),
+        for (comp, sym, boxed) in [
+            ("ALLOPURINOL", "CDKL2", None),
+            ("PINITOL", "CDKL2", None),
+            ("CYTARABINE", "CDKL2", None),
+            ("OXYPURINOL", "XDH", None),
+            // Clozapine's seizure boxed warning is the thing that must fail its
+            // direction check, per the withheld-candidate assertions below.
+            (
+                "CLOZAPINE",
+                "CDKL5",
+                Some("WARNING: SEIZURE AND MYOCARDITIS"),
+            ),
         ] {
+            let lbl = dr_sources::openfda::OpenFdaLabel {
+                id: format!("lbl-{}", comp.to_ascii_lowercase()),
+                boxed_warning: boxed.map(|b| vec![b.to_string()]).unwrap_or_default(),
+                ..Default::default()
+            };
+            let prov = Provenance::database(
+                dr_core::provenance::DbSource::OpenFda,
+                format!("lbl-{}", comp.to_ascii_lowercase()),
+                when,
+            );
             safety_map.insert(
                 (comp.into(), sym.into()),
                 direction::evaluate_safety_direction(
@@ -867,7 +888,7 @@ mod tests {
                     sym,
                     None,
                     &kws,
-                    None,
+                    Some(&(lbl, prov)),
                     &[],
                     &onsides,
                     when,
@@ -1022,7 +1043,33 @@ mod tests {
         // was written to catch.
         let adss_kws = direction::derive_phenotype_hazard_keywords(&l1_adss.case);
         assert!(adss_kws.iter().any(|k| k == "myopathy"));
-        for comp in ["METFORMIN", "2 4 THIAZOLIDINEDIONE"] {
+        // Metformin is a marketed drug and gets its real boxed warning, which
+        // is lactic acidosis — not a myopathy hazard, so it clears Slot 4 on a
+        // label that was read. `2 4 THIAZOLIDINEDIONE` is a bare chemical with
+        // no SPL label, and gets none: under `D-034` it now fails Slot 4 closed,
+        // which is the correct answer for something that is not a drug. It was
+        // already the withheld candidate here, so the count is unchanged.
+        for (comp, lbl) in [
+            (
+                "METFORMIN",
+                Some(dr_sources::openfda::OpenFdaLabel {
+                    id: "lbl-metformin".into(),
+                    boxed_warning: vec!["WARNING: LACTIC ACIDOSIS".into()],
+                    ..Default::default()
+                }),
+            ),
+            ("2 4 THIAZOLIDINEDIONE", None),
+        ] {
+            let labelled = lbl.map(|l| {
+                (
+                    l,
+                    Provenance::database(
+                        dr_core::provenance::DbSource::OpenFda,
+                        "lbl-metformin",
+                        when,
+                    ),
+                )
+            });
             sm_adss.insert(
                 (comp.into(), "ADSS2".into()),
                 direction::evaluate_safety_direction(
@@ -1030,7 +1077,7 @@ mod tests {
                     "ADSS2",
                     None,
                     &adss_kws,
-                    None,
+                    labelled.as_ref(),
                     &[],
                     &onsides,
                     when,

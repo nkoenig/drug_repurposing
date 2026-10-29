@@ -5,9 +5,21 @@ expression: cases
 - - clozapine / CDKL2 / epilepsy
   - risk: high
     flags:
+      - "OpenFDA boxed_warning on CLOZAPINE matches disease phenotype hazard \"seizure\": \"WARNING: SEIZURE AND MYOCARDITIS\""
       - "OnSIDES label extraction (CLOZAPINE [BOXED_WARNING]): Clozapine causes Seizure / Convulsion (dose-dependent; ~5% at high dose)"
     direction_check_passed: false
     supporting:
+      - id: openfda-hazard-clozapine-seizure
+        claim: causes_phenotype
+        subject: Clozapine
+        object: seizure
+        provenance:
+          kind: database
+          source: open_fda
+          accession: lbl-clozapine
+          queried: "2026-10-22T00:00:00Z"
+        confidence: 0.95
+        statement: "OpenFDA boxed_warning on CLOZAPINE matches disease phenotype hazard \"seizure\": \"WARNING: SEIZURE AND MYOCARDITIS\""
       - id: onsides-hazard-clozapine-09231d80-6343-4a34-bd5b-100c547fd3c9
         claim: causes_phenotype
         subject: Clozapine
@@ -24,23 +36,34 @@ expression: cases
     flags: []
     direction_check_passed: true
     supporting:
-      - id: safety-screen-allopurinol
+      - id: openfda-pass-allopurinol
         claim: upregulation_ceiling
         subject: Allopurinol
-        object: CDKL2
+        object: FDA SPL direction check passed
         provenance:
           kind: database
-          source: on_sides
-          accession: "direction-check:ALLOPURINOL"
+          source: open_fda
+          accession: lbl-allopurinol
           queried: "2026-10-22T00:00:00Z"
-        confidence: 0.75
-        statement: "No phenotype-inducing adverse event or target ceiling violation found for Allopurinol on CDKL2 against [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]"
+        confidence: 0.9
+        statement: "OpenFDA SPL label for ALLOPURINOL (lbl-allopurinol) contains no boxed warning, contraindication, or warning for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]"
 - - penicillamine / ADSS2 / myopathy
   - risk: high
     flags:
       - "OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy"
     direction_check_passed: false
     supporting:
+      - id: openfda-pass-penicillamine
+        claim: upregulation_ceiling
+        subject: Penicillamine
+        object: FDA SPL direction check passed
+        provenance:
+          kind: database
+          source: open_fda
+          accession: lbl-penicillamine
+          queried: "2026-10-22T00:00:00Z"
+        confidence: 0.9
+        statement: "OpenFDA SPL label for PENICILLAMINE (lbl-penicillamine) contains no boxed warning, contraindication, or warning for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
       - id: onsides-hazard-penicillamine-3ffa8233-d878-41c1-9da7-7c8ed676b447
         claim: causes_phenotype
         subject: Penicillamine
@@ -54,23 +77,30 @@ expression: cases
         statement: "OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy"
 - - metformin / ADSS2 / myopathy
   - risk: low
-    flags: []
+    flags:
+      - "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING: LACTIC ACIDOSIS..."
     direction_check_passed: true
     supporting:
-      - id: safety-screen-metformin
+      - id: openfda-pass-metformin
         claim: upregulation_ceiling
         subject: Metformin
-        object: ADSS2
+        object: FDA SPL direction check passed
         provenance:
           kind: database
-          source: on_sides
-          accession: "direction-check:METFORMIN"
+          source: open_fda
+          accession: lbl-metformin
           queried: "2026-10-22T00:00:00Z"
-        confidence: 0.75
-        statement: "No phenotype-inducing adverse event or target ceiling violation found for Metformin on ADSS2 against [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
+        confidence: 0.9
+        statement: "OpenFDA SPL label for METFORMIN (lbl-metformin) contains no boxed warning, contraindication, or warning for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
 - - sevoflurane / RYR1 / no derivable hazards
   - risk: low
     flags:
       - "Phenotype direction NOT EVALUATED for Sevoflurane: no hazard keywords could be derived from the case. Slot 4 is unfilled, not satisfied."
+    direction_check_passed: false
+    supporting: []
+- - BRD-A32241587 / CYP27B1 / no label retrieved
+  - risk: low
+    flags:
+      - "Phenotype direction NOT EVALUATED for BRD-A32241587: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
     direction_check_passed: false
     supporting: []

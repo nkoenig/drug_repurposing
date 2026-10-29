@@ -321,6 +321,26 @@ pub fn evaluate_safety_direction(
                 });
             }
         }
+    } else {
+        // No label means the label was never read, not that it was read and
+        // came back clean. Every check in the block above searches *for* the
+        // hazard keywords, so skipping it silently leaves
+        // `direction_check_passed` at its initialised `true` and Slot 4 reads
+        // as a pass earned by evidence that was never retrieved. Same rule as
+        // the empty-keyword branch at the top of this function (`D-020`): an
+        // unevaluated check must never report a pass.
+        //
+        // Observed (`D-034`): `BRD-A32241587` was emitted as a four-slot
+        // candidate for cerebrotendinous xanthomatosis with
+        // `direction_check_passed=true`, its four Slot 4 source tags all
+        // PubTator *gene* relations and not one a drug label. It is a Broad
+        // screening-library identifier, so no label exists and none ever will.
+        direction_check_passed = false;
+        flags.push(format!(
+            "Phenotype direction NOT EVALUATED for {compound}: no OpenFDA SPL drug label was \
+             retrieved, so the label was never scanned for {hazard_keywords:?}. Slot 4 is \
+             unfilled, not satisfied."
+        ));
     }
 
     // 3. Check OnSIDES label-extracted pairs.
@@ -400,7 +420,17 @@ pub fn evaluate_safety_direction(
     // Ensure `supporting` has at least one record when direction check passed and no FDA label was on file.
     // Not when the hazard list was empty: "nothing found against []" is a
     // statement about the query, not about the drug, and it reads as clearance.
-    if supporting.is_empty() && !hazard_keywords.is_empty() {
+    //
+    // And not when the check did not pass. This condition used to read
+    // `supporting.is_empty() && !hazard_keywords.is_empty()`, which contradicted
+    // the first line of its own comment: it fired on *failed* checks too, so a
+    // compound with no retrieved label (`D-034`) came back carrying "No
+    // phenotype-inducing adverse event ... found for BRD-A32241587" — clearance
+    // text for a scan that never happened. `direction_check_passed` was already
+    // false by then, but anything downstream reading `supporting` would see a
+    // clean bill of health. That is `D-020`'s objection exactly, which is why
+    // its own case leaves `supporting` empty.
+    if supporting.is_empty() && !hazard_keywords.is_empty() && direction_check_passed {
         supporting.push(Evidence {
             id: EvidenceId::new(format!("safety-screen-{}", slugify(compound))).unwrap(),
             claim: ClaimType::UpregulationCeiling,
@@ -532,7 +562,39 @@ mod tests {
                 provenance: Provenance::primary(Pmid::new(25187166).unwrap(), None),
             }],
         };
+        // Allopurinol has an SPL label, so the test must supply one: a pass has
+        // to be earned by a label that was read and found clean for the
+        // phenotype, never by a label that was never fetched (`D-034`).
+        let allo_lbl = OpenFdaLabel {
+            id: "allo-1".into(),
+            indications_and_usage: vec![
+                "Management of patients with signs and symptoms of \
+                                         primary or secondary gout."
+                    .into(),
+            ],
+            ..Default::default()
+        };
         let allo_verdict = evaluate_safety_direction(
+            "Allopurinol",
+            "CDKL2",
+            Some(&ceiling),
+            &ep_kws,
+            Some(&(
+                allo_lbl,
+                Provenance::database(DbSource::OpenFda, "lbl-allo", when),
+            )),
+            &[],
+            &onsides,
+            when,
+        );
+        assert!(allo_verdict.direction_check_passed);
+        assert_eq!(allo_verdict.risk, RiskTier::Moderate);
+        assert!(!allo_verdict.supporting.is_empty());
+
+        // The same call with no label must fail closed, and say so. This is the
+        // assertion this test used to get backwards: it passed `None` and
+        // expected a pass, encoding the `D-034` defect as the expectation.
+        let allo_no_label = evaluate_safety_direction(
             "Allopurinol",
             "CDKL2",
             Some(&ceiling),
@@ -542,9 +604,18 @@ mod tests {
             &onsides,
             when,
         );
-        assert!(allo_verdict.direction_check_passed);
-        assert_eq!(allo_verdict.risk, RiskTier::Moderate);
-        assert!(!allo_verdict.supporting.is_empty());
+        assert!(
+            !allo_no_label.direction_check_passed,
+            "a compound with no retrieved label must not clear Slot 4"
+        );
+        assert!(
+            allo_no_label
+                .flags
+                .iter()
+                .any(|f| f.contains("NOT EVALUATED") && f.contains("no OpenFDA SPL drug label")),
+            "the verdict must record that the label was never read, not merely fail: {:?}",
+            allo_no_label.flags
+        );
 
         // Penicillamine must fail direction check for ADSS1 myopathy
         let adss1_case = CaseInput {
@@ -569,13 +640,25 @@ mod tests {
         );
         assert!(!pen_verdict.direction_check_passed);
 
-        // Metformin must pass direction check for ADSS1 myopathy
+        // Metformin must pass direction check for ADSS1 myopathy — and, like
+        // allopurinol above, it must pass on a label that was actually read.
+        // Metformin's boxed warning is lactic acidosis, which is not a myopathy
+        // hazard keyword, so this exercises the "read it, found nothing for
+        // this phenotype" branch rather than the "never read it" one.
+        let met_lbl_clean = OpenFdaLabel {
+            id: "met-clean-1".into(),
+            boxed_warning: vec!["WARNING: LACTIC ACIDOSIS".into()],
+            ..Default::default()
+        };
         let met_verdict = evaluate_safety_direction(
             "Metformin",
             "ADSS2",
             None,
             &myo_kws,
-            None,
+            Some(&(
+                met_lbl_clean,
+                Provenance::database(DbSource::OpenFda, "lbl-met-clean", when),
+            )),
             &[],
             &onsides,
             when,
@@ -729,6 +812,83 @@ mod tests {
                 .any(|e| e.statement.contains("No phenotype-inducing adverse event")),
             "must not record reassurance drawn from an empty query: {:?}",
             verdict.supporting
+        );
+    }
+
+    /// `D-034`, the mirror of the test above. There the hazard list was empty;
+    /// here it is fine and the *label* is missing, so the scan still never ran.
+    #[test]
+    fn a_compound_with_no_retrieved_label_blocks_the_slot_and_records_no_clearance() {
+        let kws: Vec<String> = ["seizure", "convulsion", "epilep"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        // A Broad screening-library identifier. No SPL label exists for it, and
+        // one was emitted as a four-slot candidate with
+        // `direction_check_passed=true` before this fix.
+        let verdict = evaluate_safety_direction(
+            "BRD-A32241587",
+            "CYP27B1",
+            None,
+            &kws,
+            None,
+            &[],
+            &OnSidesLibrary::builtin(),
+            Utc::now(),
+        );
+
+        assert!(
+            !verdict.direction_check_passed,
+            "a label that was never retrieved cannot clear Slot 4"
+        );
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.contains("NOT EVALUATED") && f.contains("no OpenFDA SPL drug label")),
+            "the verdict must name the missing label as the reason: {:?}",
+            verdict.flags
+        );
+        // The part that `direction_check_passed` alone does not cover: anything
+        // reading `supporting` must not find a clean bill of health.
+        assert!(
+            !verdict
+                .supporting
+                .iter()
+                .any(|e| e.statement.contains("No phenotype-inducing adverse event")),
+            "must not record clearance for a scan that never happened: {:?}",
+            verdict.supporting
+        );
+
+        // Control: the same call with a label present, holding no seizure
+        // hazard, must pass — so this test pins the missing label as the cause
+        // and not the hazard list or the compound name.
+        let lbl = OpenFdaLabel {
+            id: "lbl-control".into(),
+            openfda: dr_sources::openfda::OpenFdaBlock {
+                generic_name: vec!["CONTROL DRUG".into()],
+                ..Default::default()
+            },
+            indications_and_usage: vec!["For something unrelated.".into()],
+            ..Default::default()
+        };
+        let with_label = evaluate_safety_direction(
+            "BRD-A32241587",
+            "CYP27B1",
+            None,
+            &kws,
+            Some(&(
+                lbl,
+                Provenance::database(DbSource::OpenFda, "lbl-control", Utc::now()),
+            )),
+            &[],
+            &OnSidesLibrary::builtin(),
+            Utc::now(),
+        );
+        assert!(
+            with_label.direction_check_passed,
+            "a label that was read and holds no hazard must clear the slot"
         );
     }
 }
