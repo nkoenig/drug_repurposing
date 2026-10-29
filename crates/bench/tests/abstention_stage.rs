@@ -60,6 +60,9 @@ fn report(
 
 fn withheld(compound: &str, missing: Vec<Slot>) -> WithheldCandidate {
     WithheldCandidate {
+        // Identity is irrelevant to which slot was unfilled, which is what this
+        // file tests; `unresolved` is the honest default for a bare name.
+        compound_ref: dr_core::compound::CompoundRef::unresolved(compound),
         compound: compound.into(),
         target: known::cdkl2().unwrap(),
         source_engine: "test".into(),

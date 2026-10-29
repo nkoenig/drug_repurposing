@@ -20,6 +20,7 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use dr_core::candidate::{RiskTier, SafetyVerdict};
+use dr_core::compound::CompoundRef;
 use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::{DbSource, Provenance};
@@ -458,6 +459,12 @@ pub fn evaluate_safety_direction(
 }
 
 /// Run the live Layer 3 direction & safety check for `compound` and `target_symbol`.
+///
+/// Returns the safety verdict **and** the compound's resolved identity
+/// (`D-036`). They come back together because both are read from the same
+/// OpenFDA SPL label: the hazard scan and the approval check are two questions
+/// asked of one retrieval, so resolving identity costs no additional request
+/// and cannot disagree with what Slot 4 saw.
 pub async fn run_direction_check(
     fetcher: &Fetcher,
     compound: &str,
@@ -465,8 +472,19 @@ pub async fn run_direction_check(
     ceiling: Option<&CeilingAssessment>,
     hazard_keywords: &[String],
     onsides: &OnSidesLibrary,
-) -> Result<SafetyVerdict, DirectionError> {
+) -> Result<(SafetyVerdict, CompoundRef), DirectionError> {
     let fda_lbl = openfda::fetch_drug_label(fetcher, compound).await?;
+    let compound_ref = match &fda_lbl {
+        // The *queried* name stays the key -- it is what every evidence record
+        // and benchmark label uses, and switching to the label's `generic_name`
+        // would silently re-key a report (and turn `Metformin` into `METFORMIN
+        // HYDROCHLORIDE`). The label's own name is recorded alongside.
+        Some((lbl, _)) => CompoundRef::new(compound, lbl.regulatory_status(compound))
+            .resolved_as(lbl.primary_name()),
+        // No label came back, so there is nothing to resolve against. This is
+        // the same retrieval whose absence makes Slot 4 fail closed (`D-034`).
+        None => CompoundRef::unresolved(compound),
+    };
 
     let chem_handle = format!(
         "@CHEMICAL_{}",
@@ -487,15 +505,18 @@ pub async fn run_direction_check(
         .from_local_datetime(&Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap())
         .unwrap();
 
-    Ok(evaluate_safety_direction(
-        compound,
-        target_symbol,
-        ceiling,
-        hazard_keywords,
-        fda_lbl.as_ref(),
-        &cause_rels,
-        onsides,
-        now,
+    Ok((
+        evaluate_safety_direction(
+            compound,
+            target_symbol,
+            ceiling,
+            hazard_keywords,
+            fda_lbl.as_ref(),
+            &cause_rels,
+            onsides,
+            now,
+        ),
+        compound_ref,
     ))
 }
 
@@ -729,7 +750,12 @@ mod tests {
                     DbSource::OpenFda,
                     openfda::urls::label_by_generic_name("Allopurinol", 3),
                 ),
-                r#"{"results":[{"id":"allo-1","openfda":{"generic_name":["ALLOPURINOL"],"substance_name":["ALLOPURINOL"]},"boxed_warning":["BOXED WARNING"]}]}"#,
+                // The `openfda` block mirrors the real cached payload for
+                // allopurinol, including the identity fields `D-036` reads.
+                // A fixture that omitted them would make the compound resolve
+                // to `Unresolved` here while resolving fine in production,
+                // which is the wrong direction for a fixture to be wrong in.
+                r#"{"results":[{"id":"allo-1","openfda":{"generic_name":["ALLOPURINOL"],"substance_name":["ALLOPURINOL"],"unii":["63CZ7GJN5I"],"rxcui":["197320"],"application_number":["ANDA075798"]},"boxed_warning":["BOXED WARNING"]}]}"#,
             )
             .unwrap();
         cache
@@ -757,7 +783,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(verdict.direction_check_passed);
+        assert!(verdict.0.direction_check_passed);
+        // `D-036`: the same retrieval resolves identity. Allopurinol is approved
+        // under ANDA075798, so the live path yields an emittable compound.
+        assert!(verdict.1.is_approved(), "{:?}", verdict.1.status());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

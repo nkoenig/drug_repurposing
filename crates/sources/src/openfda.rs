@@ -14,6 +14,7 @@
 
 use crate::cache::CacheKey;
 use crate::http::{FetchError, Fetcher};
+use dr_core::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
 use dr_core::provenance::{DbSource, Provenance};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,17 @@ pub struct OpenFdaBlock {
     pub substance_name: Vec<String>,
     #[serde(default)]
     pub rxcui: Vec<String>,
+    /// FDA Unique Ingredient Identifier. Present on 1,678 of the 1,705 cached
+    /// labels that carry results, which makes it the best available substance
+    /// identity (`D-036`).
+    #[serde(default)]
+    pub unii: Vec<String>,
+    /// `NDA…`, `ANDA…`, `BLA…`, or a monograph reference like `M005` /
+    /// `part331`. **Present on only 1,276 of 1,705** — its absence is a fact
+    /// about the product, not a gap in the payload, and is what distinguishes
+    /// an approved drug from a lawfully marketed homeopathic preparation.
+    #[serde(default)]
+    pub application_number: Vec<String>,
 }
 
 /// One FDA SPL drug label record from `/drug/label.json`.
@@ -106,6 +118,72 @@ impl OpenFdaLabel {
             .or_else(|| self.openfda.substance_name.first())
             .map(String::as_str)
             .unwrap_or("unknown")
+    }
+
+    /// Resolve this label to a compound identity and regulatory standing
+    /// (`D-036`, implementing `OQ-15`).
+    ///
+    /// Costs no network call: the label is already fetched for the Slot 4
+    /// direction check, and every field read here came back in that same
+    /// response.
+    ///
+    /// The ordering matters. A monograph reference (`M005`, `part331`) is a
+    /// route to *lawful marketing*, not an approval, so it is checked before
+    /// the pathway classification and never reported as one. A label with
+    /// neither an application number nor a monograph is
+    /// `MarketedWithoutApproval` — 429 of the 1,705 cached labels, mostly
+    /// homeopathic products, every one of which used to clear Slot 4 exactly
+    /// as allopurinol does.
+    pub fn regulatory_status(&self, queried_as: &str) -> RegulatoryStatus {
+        // A fixed-dose combination's `unii[0]` names one of several
+        // ingredients, so it is not this compound's identity.
+        // `parse_best_label` already prefers a single-ingredient result; this
+        // handles the case where none of the three was one.
+        if !self.is_single_ingredient() {
+            return RegulatoryStatus::AmbiguousCombination {
+                label_name: self.primary_name().to_string(),
+                substance_count: self.openfda.substance_name.len().max(1),
+            };
+        }
+        // UNII identifies the substance, RxCUI a clinical drug concept, so
+        // UNII first. Exactly one cached label has neither.
+        let accession = self
+            .openfda
+            .unii
+            .first()
+            .and_then(|u| CompoundAccession::unii(u).ok())
+            .or_else(|| {
+                self.openfda
+                    .rxcui
+                    .first()
+                    .and_then(|r| CompoundAccession::rxcui(r).ok())
+            });
+        let Some(accession) = accession else {
+            return RegulatoryStatus::Unresolved {
+                queried_as: queried_as.to_string(),
+            };
+        };
+
+        for app in &self.openfda.application_number {
+            let upper = app.trim().to_ascii_uppercase();
+            if upper.is_empty() {
+                continue;
+            }
+            if ApprovalPathway::is_monograph_reference(&upper) {
+                return RegulatoryStatus::MarketedUnderMonograph {
+                    reference: app.trim().to_string(),
+                    accession,
+                };
+            }
+            if let Some(pathway) = ApprovalPathway::from_application_number(&upper) {
+                return RegulatoryStatus::Approved {
+                    pathway,
+                    application_number: app.trim().to_string(),
+                    accession,
+                };
+            }
+        }
+        RegulatoryStatus::MarketedWithoutApproval { accession }
     }
 
     /// True if this label is for a single-ingredient product rather than a fixed-dose combination.

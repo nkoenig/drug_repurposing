@@ -1013,6 +1013,78 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-036 — A candidate is a resolved, approved drug, not a string
+
+**Decided and implemented 2026-10-29**, closing `D-034` item 2 and implementing `OQ-15`. Extends invariant 3 from genes to compounds.
+
+### What was wrong
+
+`Candidate.compound` was a `String`. Nothing anywhere asked whether the string named a drug. `D-034` found the consequence: `BRD-A32241587`, `PD-0325901` and `BRD-K36651625` emitted as full four-slot candidates, two of them Broad screening-library identifiers naming no marketed substance, against a project premise of **already-approved drugs**. The only predicate called `is_approved` lived in `dr_layer2::pathway`, where it weighted a confidence score and sorted a list; it gated nothing, and Engine S had no clinical-stage field at all.
+
+### "Has an FDA label" is not "is approved", and that was the surprise
+
+The expectation going in was that this gate mainly rejects `BRD-…` identifiers. Measured over the 1,705 cached OpenFDA SPL responses that carry results:
+
+| | count | share |
+|---|---|---|
+| `ANDA…` approved generic | 769 | |
+| `NDA…` approved new drug | 363 | |
+| `BLA…` / `BA…` / `BN…` licensed biologic | 32 | |
+| **approved, total** | **1,164** | 68.3% |
+| `M…` / `part…` / `505G(a)(…)` OTC monograph | 147 | 8.6% |
+| **no application number at all** | **394** | 23.1% |
+
+The 394 with no application number are **overwhelmingly homeopathic preparations** — `LACHESIS MUTA VENOM`, `ARSENICUM`, `AGARICUS MUSCARIUS`, `CINNAMIC ACID, PHLORIDZINUM, ARGENTUM`. They carry real SPL labels, so Slot 4 scans them for hazard keywords, finds none, and passes them exactly as it passes allopurinol. **Slot 4 cannot tell a homeopathic product from a drug and was never meant to.** Nothing else was looking.
+
+A monograph is a third thing again: lawfully marketed, genuinely a drug, and not approved via an application. Conflating it with either neighbour is the error this whole class of fix is about, so it gets its own state and its own rejection text.
+
+### The types
+
+`dr_core::compound`, mirroring `gene`:
+
+- **`CompoundAccession`** — `Unii` (10 uppercase alphanumerics), `RxCui` (digits), `Chembl` (`CHEMBL` + digits), each validated. UNII is preferred when resolving because it identifies the *substance*; RxCUI names a clinical drug concept. Measured: 1,215 cached labels carry both, 463 UNII only, 26 RxCUI only, and exactly **1 carries neither** — that one resolves to `Unresolved` rather than being given a product code standing in for a substance identity.
+- **`RegulatoryStatus`** — five states, because they are five different claims and four of them are not "no": `Approved { pathway, application_number, accession }`, `MarketedUnderMonograph`, `MarketedWithoutApproval`, `AmbiguousCombination`, `Unresolved { queried_as }`. **Every state that claims the compound exists as a regulated substance holds an accession**, so "resolved" cannot be said without one. `Unresolved` carries the queried string, so "we asked and found nothing" stays distinguishable from "we never asked".
+- **`CompoundRef { name, resolved_as, status }`** — `name` is the queried string and stays the pipeline key; `resolved_as` is the matched label's own `generic_name`. Kept apart for the reason `GeneRef` keeps `prior_symbols` apart from `symbol`: what another source calls a thing is useful for matching and is not what the thing is. This also keeps a salt-form match visible — querying `Metformin` matches a label named `METFORMIN HYDROCHLORIDE` — instead of silently re-keying the report, which is what the first cut of this change did.
+
+The gate is in `CandidateBuilder::build`, alongside `ProhibitiveRisk` and `DirectionCheckFailed`, returning `BuildError::NotApproved { reason }`. **It is deliberately not a fifth slot**: invariant 1 is a four-slot contract and an unapproved compound is not missing evidence — the evidence can be complete and the thing still not be a drug. `missing()` is therefore untouched, and a test asserts an unapproved candidate with four full slots reports *no* missing slots.
+
+Ordering is a correctness property, checked last of the three non-slot rejections: a missing slot, a prohibitive risk and a failed direction check are all statements about the evidence or the biology, and must be reported ahead of a statement about the compound's paperwork. A test pins all four orderings.
+
+### Resolution costs nothing extra
+
+`run_direction_check` already fetches the OpenFDA label for Slot 4 and was discarding everything except the warning sections. It now returns `(SafetyVerdict, CompoundRef)` from that same retrieval, so the hazard scan and the approval check are two questions asked of one response and cannot disagree about what the label said. `OpenFdaBlock` gained `unii` and `application_number`, which it had never parsed — `D-034` asserted these were "already in hand" and they were in the *payload*, not in the struct.
+
+A name with no entry in the resolved map becomes `CompoundRef::unresolved`, which cannot be emitted. That is the correct reading and needs no pattern list: a screening-library identifier is not recognised by a rule about its shape, it simply fails to resolve to a drug record. Compare invariant 6's prohibition on hand-rolled keyword lists.
+
+### The combination-product state earns its keep, measured
+
+`parse_best_label` prefers a single-ingredient label among its three results and falls back to a combination when none is. 561 of 1,705 cached labels (32.9%) are combinations, so the fallback is live. In that case `unii[0]` names *one of several* ingredients.
+
+This is not a hypothetical imprecision. Querying **`Cholecalciferol`** matches a 10-ingredient prenatal multivitamin, `ASCORBIC ACID, CHOLECALCIFEROL, .ALPHA.-TOCOPHEROL ACETATE, …`, whose `unii[0]` is `PQ6CK8PD0R` — **ascorbic acid**. Cholecalciferol's own UNII, `1C6V77QF41`, sits at index 1. Taking `unii[0]` would have stamped **vitamin C's accession, with the multivitamin's approval, onto a vitamin D candidate**: a false identity, not a vague one. `AmbiguousCombination` records the label name and ingredient count, blocks emission, and says which substance the approval fails to pin down.
+
+### Measured
+
+**Anchor benchmark byte-identical.** Both anchors still emit, 0% abstention, allopurinol still recovered at rank 1, recall @1 50% / MRR 0.500 unchanged. The anchors resolve from their real cached labels: allopurinol `ANDA075798` / UNII `63CZ7GJN5I`, metformin `NDA208026` / UNII `786Z46389E`. A test asserts both survive the gate, because if that ever fails the gate is wrong rather than the anchors.
+
+Two reporting defects were found by the first run of this change and fixed before measuring anything:
+
+1. `CompoundRef`'s `Display` appends the accession, and `dr_bench` was computing unlabeled emissions from `compound().to_string()`. `ALLOPURINOL [UNII:63CZ7GJN5I]` matches no label, so **allopurinol was simultaneously counted as a recovered positive and as an unlabeled emission**. Now matched on `.name()`.
+2. The first cut used the label's `primary_name()` as the compound name, which renamed `Metformin` to `METFORMIN HYDROCHLORIDE` throughout the report and re-keyed it against the labeled set. Hence `resolved_as`.
+
+**On the generated set the gate has long reach.** Of BM-M011's 59 candidates: **16 approved, 34 unresolved, 6 ambiguous combination, 3 monograph** — so **43 of 59 (73%) are not approved drugs**, and 19 of 59 carry a resolved accession at all. Every one of those 43 had been eligible for emission on identity grounds before today.
+
+279 tests pass (7 new in `crates/core/tests/a_candidate_must_be_a_drug.rs`, 10 in the module), clippy clean under `-D warnings`, fmt clean. The guard file pins the three compounds that were actually emitted, both anchors, a homeopathic product, both monograph forms, and the rejection ordering.
+
+### What this does not do
+
+- **"Approved" means US-approved**, because OpenFDA is the source. **Imeglimin** is approved in Japan and has no SPL label, so it resolves to `Unresolved`. It appears in Engine L's literature hits for ADSS1 and is not currently emitted for other reasons, so nothing regressed — but the limitation is real and will matter. Opened as `OQ-18`.
+- **It does not decide whether a monograph drug should be emittable.** `OQ-15` said approved only and that is what is implemented; the 147 monograph labels include things a clinician would recognise as ordinary drugs. The state is distinct precisely so that decision can be revisited by changing one predicate. Noted in `OQ-18`.
+- **The abstention breakdown still cannot see a `NotApproved` rejection**, for the same reason it cannot see a Slot 4 failure (`D-035`): the per-slot tally counts `missing_slots`, and this is not a missing slot. The per-candidate CSV and the withheld record both carry the status, so the information exists; only the aggregate is blind. Folded into `D-035`'s scope rather than patched separately.
+
+**Reverses if:** `OQ-15` is revisited. The types do not reverse — identity is not a policy question.
+
+---
+
 ## D-035 — A Slot 4 failure is invisible in the abstention breakdown
 
 **Found 2026-10-29**, while measuring `D-033`. **Not yet fixed.**
@@ -1134,6 +1206,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 - **Hazard keywords for diseases outside the anchors (OQ-6).** Opened by `D-020`. `derive_phenotype_hazard_keywords` covers seizure and myopathy, hand-written for CDKL5 and ADSS1. Slot 4 now abstains outside them rather than falsely clearing, so the gap is safe but it is still a gap: a cardiac, hepatic, renal or haematologic hazard cannot currently be detected at all. The design question is whether to keep a curated table (auditable, narrow, drifts) or derive hazards from the case's own HPO terms through a phenotype→label-term mapping (general, needs its own validation and a source for the mapping). Do not widen the table ad hoc in the meantime — a half-covered table is harder to reason about than an explicit abstention.
 - **~~Burst tolerance against upstream REST hosts (OQ-11).~~ Resolved 2026-10-23 in `D-029`** — retry with exponential backoff; a concurrency cap was the wrong fix because requests are sequential, and a stale-cache fallback was rejected as it would break invariant 4's meaning. Original text: opened by `D-028`. `dr_sources::http` issues requests as fast as the task graph produces them, with no retry, no backoff and no inter-request delay. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, where the same set completed 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. The 2-entry anchor set always completes. Nothing in the report distinguishes "this gene has no paralogs" from "the host dropped the connection" except the `FAILED` status, which is at least honest. The question is which of retry-with-backoff, a concurrency cap, or a politeness delay is appropriate per host, and whether the cache's `(source, query, date)` key should be allowed to serve a stale-but-dated entry when the live host refuses — the latter touches invariant 4 and must not be decided casually. Blocks cohort-scale work (`OQ-3`) and any generated-set result.
 - **~~Whether a non-approved compound may ever be emitted (OQ-15).~~ Decided 2026-10-29: approved only** — a candidate must resolve to a drug with regulatory approval, and anything else routes to `proposed_screens`. What remains is the implementation, not the policy: `is_approved()`'s current meaning (Open Targets `APPROVAL` or `PHASE_4`) is a different question from "a clinician could prescribe this today", so the gate needs its own definition, and it wants deciding alongside `CompoundRef`'s identity vocabulary (ChEMBL, RxNorm or UNII) since the gate and the accession want the same source. Original text: opened by `D-034`. A screening-library ID is clearly not a candidate. A phase-3 investigational drug is arguably a legitimate `proposed_screens` entry rather than an emitted candidate, and an approved drug outside its label is the whole point of the project. The boundary needs drawing before the filter is written: `is_approved()` currently means Open Targets `APPROVAL` or `PHASE_4`, which is a different question from "a clinician could prescribe this today". Decide it alongside `CompoundRef`'s identity vocabulary (ChEMBL, RxNorm or UNII), since the gate and the accession want the same source.
+- **"Approved" currently means US-approved, and the monograph boundary is undecided (OQ-18).** Opened by `D-036`. The approval gate resolves against OpenFDA SPL labels, so a drug approved only outside the US resolves to `Unresolved` and cannot be emitted. **Imeglimin** is the concrete case: approved in Japan, no SPL label, and it already appears in Engine L's ADSS1 literature hits. Nothing regressed today because it was not being emitted for other reasons, but a repurposing project that silently excludes non-US approvals is making a scope claim it has not stated. Options: add a second regulatory source (EMA, PMDA, or a cross-national aggregate), or state the US-only scope explicitly in the report so a reader is not misled by an absence. Related and separable: **whether an OTC monograph drug should be emittable.** 147 of the 1,705 cached labels are monograph products, and they include substances a clinician would treat as ordinary drugs; `OQ-15` said approved only and that is implemented, but `RegulatoryStatus::MarketedUnderMonograph` is a distinct state specifically so this can be revisited by changing one predicate rather than re-deriving identity. Decide the two together, since both are about what "approved" is being asked to mean.
 - **A route to real per-gene L1000 fold changes (OQ-16).** Opened by `D-033`'s fix. Slot 2 no longer accepts the rank statistic, so Engine S can now fill Slot 2 only from a direct screen — which for the anchors means the one Rarebase NGN2 dataset. L1000 level-5 signatures do hold per-gene z-scores, but at no endpoint `dr_sources::lincs` speaks to (`entity_by_symbol`, `enrich_rank`, `signature_by_id`), and 0 cached responses contain a magnitude field of any kind. The question is which route to add — the CLUE API, which needs a key and has its own terms, or bulk GCTx level-5 matrices, which are large but are files and fit `D-029`'s cache contract poorly since they are not per-query. Note the `lm=0,bing=1` tier for our paralog targets applies on top, so even a real number is an inference tier and must be labelled as one. This is `OQ-14`'s sibling: `OQ-14` asks for a tissue L1000 cannot supply, `OQ-16` asks for a magnitude L1000 can supply but not through this door. **Do not reinstate the rank statistic while this is open** — a compile error now prevents it, and the guard test in `crates/layer2/tests/rank_statistic_is_not_an_effect_size.rs` prevents the source from drifting back.
 - **An empty 200 from SigCom is not retried (OQ-17).** Opened by `D-033`'s measurement run. BM-M032 failed with `malformed JSON from SigCom LINCS: EOF while parsing a value at line 1 column 0` — a 200 response with a zero-length body. `D-029` retries transport failures and a fixed status-code list; this is neither, so one empty body costs an entry its run, and the generated-set coverage figure moves for a reason that has nothing to do with the code under test. The question is whether an unparseable body should join the retry set (it is almost certainly transient, but a genuinely malformed payload would then be retried four times for nothing) or whether `FetchError` should gain a variant distinguishing "the host answered with nothing" from "the host answered with something we cannot read" — the latter is our bug, the former is not. The same reasoning as `D-029`'s "a 404 is an answer" applies, in the opposite direction.
 - **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.

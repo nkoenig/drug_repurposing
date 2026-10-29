@@ -45,6 +45,7 @@ use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
 use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, Slot};
+use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
 use dr_layer1::{
@@ -111,6 +112,11 @@ pub struct VerifiedCandidate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WithheldCandidate {
     pub compound: String,
+    /// The resolved identity and regulatory standing (`D-036`). Carried on the
+    /// withheld record because "this is not an approved drug" is a finding
+    /// about the candidate, and the previous bare `compound` string could not
+    /// express it.
+    pub compound_ref: CompoundRef,
     pub target: GeneRef,
     pub source_engine: String,
     pub build_error: String,
@@ -262,12 +268,33 @@ pub fn build_drugmech_path(
     }
 }
 
+/// Resolve a compound name against the pre-resolved identity map.
+///
+/// A name with no entry resolves to [`CompoundRef::unresolved`], which cannot
+/// be emitted (`OQ-15`). That is the correct reading: the map is populated from
+/// OpenFDA SPL labels fetched for the Slot 4 check, so a missing entry means no
+/// drug record came back for that name. Screening-library identifiers
+/// (`BRD-A32241587`), tool compounds, metabolites and dietary supplements all
+/// land here, and so does a drug approved outside the US.
+fn resolve_compound(map: &BTreeMap<String, CompoundRef>, name: &str) -> CompoundRef {
+    map.get(&name.to_ascii_uppercase())
+        .cloned()
+        .unwrap_or_else(|| CompoundRef::unresolved(name))
+}
+
 /// Pure, deterministic Layer 3 verification pass over [`Layer1Report`], [`Layer2Report`],
-/// and a pre-resolved map of `(compound_upper, target_symbol) -> SafetyVerdict`.
+/// a pre-resolved map of `(compound_upper, target_symbol) -> SafetyVerdict`, and a
+/// pre-resolved map of `compound_upper -> CompoundRef` (`D-036`).
+///
+/// The compound map is keyed by name alone because identity does not depend on
+/// the target, and it is a *required* argument rather than an `Option` for the
+/// reason `D-028` records: an input that can be defaulted away gets defaulted
+/// away silently.
 pub fn verify_case(
     l1: &Layer1Report,
     l2: &Layer2Report,
     safety_map: &BTreeMap<(String, String), SafetyVerdict>,
+    compound_map: &BTreeMap<String, CompoundRef>,
 ) -> Layer3Report {
     let hazard_keywords = derive_phenotype_hazard_keywords(&l1.case);
     let mut emitted_candidates = Vec::new();
@@ -302,7 +329,8 @@ pub fn verify_case(
                 &l1.case.target_tissues,
             );
 
-            let mut builder = CandidateBuilder::new(&sh.compound, tr.target.clone());
+            let compound_ref = resolve_compound(compound_map, &sh.compound);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), tr.target.clone());
             if let Some(s1) = &tr.slot1_justification {
                 builder = builder.target_justification(s1.clone());
             }
@@ -331,7 +359,7 @@ pub fn verify_case(
             match builder.build() {
                 Ok(cand) => {
                     let key = (
-                        cand.compound().to_ascii_uppercase(),
+                        cand.compound().name().to_ascii_uppercase(),
                         cand.target().symbol().to_string(),
                     );
                     if seen_emitted.insert(key) {
@@ -357,6 +385,7 @@ pub fn verify_case(
                 Err(err) => {
                     withheld_candidates.push(WithheldCandidate {
                         compound: sh.compound.clone(),
+                        compound_ref: compound_ref.clone(),
                         target: tr.target.clone(),
                         source_engine: format!("Engine S ({:?})", sh.source_kind),
                         build_error: err.to_string(),
@@ -382,7 +411,8 @@ pub fn verify_case(
                 ))
                 .cloned();
 
-            let mut builder = CandidateBuilder::new(&lh.compound, tr.target.clone());
+            let compound_ref = resolve_compound(compound_map, &lh.compound);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), tr.target.clone());
             if let Some(s1) = &tr.slot1_justification {
                 builder = builder.target_justification(s1.clone());
             }
@@ -437,7 +467,7 @@ pub fn verify_case(
             match builder.build() {
                 Ok(cand) => {
                     let key = (
-                        cand.compound().to_ascii_uppercase(),
+                        cand.compound().name().to_ascii_uppercase(),
                         cand.target().symbol().to_string(),
                     );
                     if seen_emitted.insert(key) {
@@ -463,6 +493,7 @@ pub fn verify_case(
                 Err(err) => {
                     withheld_candidates.push(WithheldCandidate {
                         compound: lh.compound.clone(),
+                        compound_ref: compound_ref.clone(),
                         target: tr.target.clone(),
                         source_engine: "Engine L (Literature)".into(),
                         build_error: err.to_string(),
@@ -495,8 +526,10 @@ pub fn verify_case(
                 let safety = safety_map
                     .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
                     .cloned();
-                let mut builder = CandidateBuilder::new(&d.compound, l1.disease_gene.clone())
-                    .target_justification(d.to_evidence(l1.disease_gene.symbol()));
+                let compound_ref = resolve_compound(compound_map, &d.compound);
+                let mut builder =
+                    CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
+                        .target_justification(d.to_evidence(l1.disease_gene.symbol()));
                 if let Some(s4) = safety.clone() {
                     builder = builder.safety(s4);
                 }
@@ -521,6 +554,7 @@ pub fn verify_case(
                     };
                     withheld_candidates.push(WithheldCandidate {
                         compound: d.compound.clone(),
+                        compound_ref: compound_ref.clone(),
                         target: l1.disease_gene.clone(),
                         source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
                         build_error: err.to_string(),
@@ -549,7 +583,8 @@ pub fn verify_case(
             let safety = safety_map
                 .get(&(comp_upper, l1.disease_gene.symbol().to_string()))
                 .cloned();
-            let mut builder = CandidateBuilder::new(&row.drug, l1.disease_gene.clone());
+            let compound_ref = resolve_compound(compound_map, &row.drug);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone());
             if let Some(s4) = safety.clone() {
                 builder = builder.safety(s4);
             }
@@ -575,6 +610,7 @@ pub fn verify_case(
                 };
                 withheld_candidates.push(WithheldCandidate {
                     compound: row.drug.clone(),
+                    compound_ref: compound_ref.clone(),
                     target: l1.disease_gene.clone(),
                     source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
                     build_error: err.to_string(),
@@ -655,13 +691,16 @@ pub async fn run_live_case(
     }
 
     let mut safety_map: BTreeMap<(String, String), SafetyVerdict> = BTreeMap::new();
+    // `D-036`: identity is resolved from the same OpenFDA label the direction
+    // check already fetches, so the approval gate costs no extra request.
+    let mut compound_map: BTreeMap<String, CompoundRef> = BTreeMap::new();
     for (compound, target_sym) in pairs_to_check {
         let key = (compound.to_ascii_uppercase(), target_sym.clone());
         if safety_map.contains_key(&key) {
             continue;
         }
         let ceiling = ceiling_by_target.get(&target_sym);
-        let verdict = run_direction_check(
+        let (verdict, compound_ref) = run_direction_check(
             fetcher,
             &compound,
             &target_sym,
@@ -670,10 +709,11 @@ pub async fn run_live_case(
             &onsides,
         )
         .await?;
+        compound_map.insert(compound.to_ascii_uppercase(), compound_ref);
         safety_map.insert(key, verdict);
     }
 
-    let l3 = verify_case(&l1, &l2, &safety_map);
+    let l3 = verify_case(&l1, &l2, &safety_map, &compound_map);
     Ok((l1, l2, l3))
 }
 
@@ -696,6 +736,41 @@ mod tests {
         EffectEvidence, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
     };
     use dr_sources::pubtator::RelationType;
+
+    /// Compound identities as the live pipeline resolves them, taken from the
+    /// real cached OpenFDA SPL labels so the fixture cannot be kinder than
+    /// production (`D-036`). The four with no cached label resolve to
+    /// `Unresolved`, which is what they are: `PINITOL` is a dietary
+    /// supplement, `OXYPURINOL` is allopurinol's active metabolite and was
+    /// never marketed, and `2 4 THIAZOLIDINEDIONE` is a bare chemical name.
+    fn compound_identities() -> BTreeMap<String, CompoundRef> {
+        use dr_core::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
+        let approved = |name: &str, app: &str, unii: &str| {
+            let pathway = ApprovalPathway::from_application_number(app)
+                .expect("fixture application numbers are real approvals");
+            CompoundRef::new(
+                name,
+                RegulatoryStatus::Approved {
+                    pathway,
+                    application_number: app.into(),
+                    accession: CompoundAccession::unii(unii).unwrap(),
+                },
+            )
+        };
+        let mut m = BTreeMap::new();
+        for c in [
+            approved("Allopurinol", "ANDA075798", "63CZ7GJN5I"),
+            approved("Clozapine", "ANDA201824", "J60AR2IKIC"),
+            approved("Cytarabine", "ANDA206190", "04079A1RDZ"),
+            approved("Metformin", "NDA208026", "786Z46389E"),
+        ] {
+            m.insert(c.name().to_ascii_uppercase(), c);
+        }
+        for unresolved in ["PINITOL", "OXYPURINOL", "2 4 THIAZOLIDINEDIONE"] {
+            m.insert(unresolved.to_string(), CompoundRef::unresolved(unresolved));
+        }
+        m
+    }
 
     #[test]
     fn verify_case_emits_four_slot_allopurinol_with_drugmech_path_and_withholds_clozapine_oxypurinol_and_cancer_line_l1000()
@@ -920,12 +995,17 @@ mod tests {
             );
         }
 
-        let l3 = verify_case(&l1, &l2, &safety_map);
+        let l3 = verify_case(&l1, &l2, &safety_map, &compound_identities());
 
         // Exactly 1 candidate passes all 4 slots: Allopurinol -> CDKL2
         assert_eq!(l3.emitted_candidates.len(), 1);
         let vc = &l3.emitted_candidates[0];
-        assert_eq!(vc.candidate.compound(), "Allopurinol");
+        assert_eq!(vc.candidate.compound().name(), "Allopurinol");
+        assert_eq!(
+            vc.candidate.compound().accession().map(|a| a.to_string()),
+            Some("UNII:63CZ7GJN5I".to_string()),
+            "an emitted candidate carries a resolved accession (`D-036`)"
+        );
         assert_eq!(vc.candidate.target().symbol(), "CDKL2");
         assert_eq!(vc.mechanism_path.nodes.len(), 5);
         assert_eq!(vc.mechanism_path.edges.len(), 4);
@@ -1108,10 +1188,10 @@ mod tests {
                 ),
             );
         }
-        let l3_adss = verify_case(&l1_adss, &l2_adss, &sm_adss);
+        let l3_adss = verify_case(&l1_adss, &l2_adss, &sm_adss, &compound_identities());
         assert_eq!(l3_adss.emitted_candidates.len(), 1);
         assert_eq!(
-            l3_adss.emitted_candidates[0].candidate.compound(),
+            l3_adss.emitted_candidates[0].candidate.compound().name(),
             "Metformin"
         );
         assert_eq!(l3_adss.withheld_candidates.len(), 1);

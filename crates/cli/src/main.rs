@@ -539,6 +539,11 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     &fetcher, &compound, &target, None, &kws, &onsides,
                 )
                 .await?;
+                let (verdict, compound_ref) = verdict;
+                // `D-036`: say what the compound resolved to even on the ad-hoc
+                // path, where no candidate is assembled. A verdict on something
+                // that is not an approved drug is not a finding about a drug.
+                eprintln!("compound identity: {}", compound_ref.status().summary());
                 render_safety_verdict(&compound, &target, &disease, &verdict, cli.format, out)?;
             }
         },
@@ -1562,7 +1567,7 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
         Format::Csv => {
             writeln!(
                 out,
-                "status,compound,target_symbol,target_accession,source_engine,fold_change,log2_fc,risk_tier,direction_check_passed,rests_on_inference,missing_slots_or_path,rationale_or_counter_evidence"
+                "status,compound,compound_accession,regulatory_status,target_symbol,target_accession,source_engine,fold_change,log2_fc,risk_tier,direction_check_passed,rests_on_inference,missing_slots_or_path,rationale_or_counter_evidence"
             )?;
             for vc in &report.emitted_candidates {
                 let c = &vc.candidate;
@@ -1576,8 +1581,13 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     .join(" | ");
                 writeln!(
                     out,
-                    "EMITTED,{},{},{},{},{:.2},{:.3},{:?},{},{},{},{}",
-                    csv_escape(c.compound()),
+                    "EMITTED,{},{},{},{},{},{},{:.2},{:.3},{:?},{},{},{},{}",
+                    csv_escape(c.compound().name()),
+                    c.compound()
+                        .accession()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default(),
+                    csv_escape(&c.compound().status().summary()),
                     c.target().symbol(),
                     c.target().accession(),
                     csv_escape(&vc.source_engine),
@@ -1594,8 +1604,13 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                 let slots: Vec<String> = wc.missing_slots.iter().map(|s| s.to_string()).collect();
                 writeln!(
                     out,
-                    "WITHHELD,{},{},{},{},,,{},{},,{},{}",
+                    "WITHHELD,{},{},{},{},{},{},,,{},{},,{},{}",
                     csv_escape(&wc.compound),
+                    wc.compound_ref
+                        .accession()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default(),
+                    csv_escape(&wc.compound_ref.status().summary()),
                     wc.target.symbol(),
                     wc.target.accession(),
                     csv_escape(&wc.source_engine),
@@ -1645,6 +1660,10 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     vc.rests_on_inference,
                     vc.source_engine
                 )?;
+                // `D-036`: an emitted candidate is an approved drug by
+                // construction, so say which approval it rests on rather than
+                // leaving the reader to assume one.
+                writeln!(out, "     Identity: {}", c.compound().status().summary())?;
                 writeln!(
                     out,
                     "    Slot 1 (TargetJustification): {} [{}]",
@@ -1715,6 +1734,11 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     wc.build_error
                 )?;
                 writeln!(out, "      why: {}", wc.rationale)?;
+                // Only when it blocks, so an approved drug withheld on
+                // evidence grounds does not get a line implying otherwise.
+                if let Some(reason) = wc.compound_ref.status().rejection_reason() {
+                    writeln!(out, "      not a drug we may emit: {reason}")?;
+                }
                 for ce in &wc.counter_evidence.items {
                     writeln!(
                         out,
@@ -2604,7 +2628,15 @@ mod tests {
             supporting: vec![s3.clone()],
             flags: vec!["caution lactic acidosis".into()],
         };
-        let cand = CandidateBuilder::new("Metformin", adss2.clone())
+        let metformin = dr_core::compound::CompoundRef::new(
+            "Metformin",
+            dr_core::compound::RegulatoryStatus::Approved {
+                pathway: dr_core::compound::ApprovalPathway::NewDrug,
+                application_number: "NDA208026".into(),
+                accession: dr_core::compound::CompoundAccession::unii("786Z46389E").unwrap(),
+            },
+        );
+        let cand = CandidateBuilder::new(metformin, adss2.clone())
             .target_justification(s1)
             .compound_to_target(eff)
             .tissue_context(s3)
@@ -2663,6 +2695,7 @@ mod tests {
                 rests_on_inference: false,
             }],
             withheld_candidates: vec![WithheldCandidate {
+                compound_ref: dr_core::compound::CompoundRef::unresolved("Oxypurinol"),
                 compound: "OXYPURINOL".into(),
                 target: adss2.clone(),
                 source_engine: "EngineP".into(),

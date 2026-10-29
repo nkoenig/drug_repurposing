@@ -18,6 +18,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod candidate;
+pub mod compound;
 pub mod evidence;
 pub mod gene;
 pub mod ids;
@@ -25,6 +26,7 @@ pub mod provenance;
 pub mod tissue;
 
 pub use candidate::{BuildError, Candidate, CandidateBuilder, RiskTier, SafetyVerdict, Slot};
+pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};
 pub use gene::GeneRef;
 pub use ids::{Accession, EvidenceId, Pmid};

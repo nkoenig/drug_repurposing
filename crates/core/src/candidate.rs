@@ -10,6 +10,7 @@
 //! make one is [`CandidateBuilder::build`], which returns the list of missing
 //! slots rather than a partially-populated value.
 
+use crate::compound::CompoundRef;
 use crate::evidence::{Evidence, MeasuredEffect};
 use crate::gene::GeneRef;
 use serde::{Deserialize, Serialize};
@@ -83,7 +84,7 @@ pub struct SafetyVerdict {
 /// A candidate that satisfied the contract. Construct via [`CandidateBuilder`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
-    compound: String,
+    compound: CompoundRef,
     target: GeneRef,
     target_justification: Evidence,
     compound_to_target: MeasuredEffect,
@@ -92,7 +93,9 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub fn compound(&self) -> &str {
+    /// The resolved compound. `compound().name()` for display; the accession
+    /// is identity (`D-036`).
+    pub fn compound(&self) -> &CompoundRef {
         &self.compound
     }
     pub fn target(&self) -> &GeneRef {
@@ -123,7 +126,7 @@ impl Candidate {
 /// Accumulates slots. Nothing is emitted until all four are present.
 #[derive(Debug, Clone, Default)]
 pub struct CandidateBuilder {
-    compound: Option<String>,
+    compound: Option<CompoundRef>,
     target: Option<GeneRef>,
     target_justification: Option<Evidence>,
     compound_to_target: Option<MeasuredEffect>,
@@ -142,12 +145,22 @@ pub enum BuildError {
     ProhibitiveRisk,
     #[error("direction check failed: this compound is associated with causing the phenotype")]
     DirectionCheckFailed,
+    /// `OQ-15`: a candidate must resolve to a drug with regulatory approval.
+    /// Anything else is a `proposed_screens` output. This is **not** a missing
+    /// slot — the evidence may be complete and the thing still not be a drug.
+    #[error("compound is not an approved drug: {reason}")]
+    NotApproved { reason: String },
 }
 
 impl CandidateBuilder {
-    pub fn new(compound: impl Into<String>, target: GeneRef) -> Self {
+    /// Both identities are required up front. There is deliberately no
+    /// constructor taking a compound *name*: `D-034` found `BRD-A32241587`
+    /// emitted as a four-slot candidate because `compound` was a bare
+    /// `String`, so a screening-library identifier was indistinguishable from
+    /// a drug. See [`CompoundRef`].
+    pub fn new(compound: CompoundRef, target: GeneRef) -> Self {
         Self {
-            compound: Some(compound.into()),
+            compound: Some(compound),
             target: Some(target),
             ..Default::default()
         }
@@ -209,6 +222,13 @@ impl CandidateBuilder {
         if !safety.direction_check_passed {
             return Err(BuildError::DirectionCheckFailed);
         }
+        // `OQ-15`, decided 2026-10-29: approved only. Checked last of the three
+        // non-slot rejections so that a prohibitive-risk or wrong-direction
+        // finding -- both statements about the biology -- is reported ahead of
+        // a statement about the compound's paperwork.
+        if let Some(reason) = compound.status().rejection_reason() {
+            return Err(BuildError::NotApproved { reason });
+        }
         Ok(Candidate {
             compound,
             target,
@@ -223,6 +243,7 @@ impl CandidateBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
     use crate::evidence::{ClaimType, Confidence};
     use crate::gene::known;
     use crate::ids::{EvidenceId, Pmid};
@@ -261,8 +282,21 @@ mod tests {
         }
     }
 
+    /// Allopurinol as the live pipeline resolves it, from its real cached SPL
+    /// label: UNII `63CZ7GJN5I`, approved under `ANDA075798`.
+    fn allopurinol() -> CompoundRef {
+        CompoundRef::new(
+            "Allopurinol",
+            RegulatoryStatus::Approved {
+                pathway: ApprovalPathway::AbbreviatedNewDrug,
+                application_number: "ANDA075798".into(),
+                accession: CompoundAccession::unii("63CZ7GJN5I").unwrap(),
+            },
+        )
+    }
+
     fn full() -> CandidateBuilder {
-        CandidateBuilder::new("Allopurinol", known::cdkl2().unwrap())
+        CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
             .target_justification(ev("ev-1", "CDKL2 phosphorylates EB2, a CDKL5 substrate"))
             .compound_to_target(effect())
             .tissue_context(ev("ev-2", "CDKL2 is expressed in cortex and hippocampus"))
@@ -271,7 +305,7 @@ mod tests {
 
     #[test]
     fn three_of_four_slots_emits_nothing() {
-        let err = CandidateBuilder::new("Allopurinol", known::cdkl2().unwrap())
+        let err = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
             .target_justification(ev("ev-1", "paralog"))
             .compound_to_target(effect())
             .tissue_context(ev("ev-2", "expressed in cortex"))
@@ -288,7 +322,7 @@ mod tests {
 
     #[test]
     fn an_empty_builder_names_all_four() {
-        let err = CandidateBuilder::new("X", known::cdkl2().unwrap())
+        let err = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
             .build()
             .unwrap_err();
         let BuildError::Missing(MissingSlots(slots)) = err else {
@@ -302,7 +336,12 @@ mod tests {
     #[test]
     fn all_four_slots_emit_a_candidate() {
         let c = full().build().unwrap();
-        assert_eq!(c.compound(), "Allopurinol");
+        assert_eq!(c.compound().name(), "Allopurinol");
+        assert_eq!(
+            c.compound().accession().map(|a| a.to_string()),
+            Some("UNII:63CZ7GJN5I".to_string()),
+            "a candidate carries a resolved accession, not just a name"
+        );
         assert_eq!(c.target().symbol(), "CDKL2");
         assert!((c.compound_to_target().fold_change() - 2.53).abs() < 1e-9);
         assert!(!c.rests_on_inference());
@@ -349,7 +388,8 @@ mod tests {
 
     #[test]
     fn missing_lists_slots_without_consuming_the_builder() {
-        let b = CandidateBuilder::new("X", known::cdkl2().unwrap()).compound_to_target(effect());
+        let b = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .compound_to_target(effect());
         assert_eq!(b.missing().len(), 3);
         assert_eq!(b.missing().len(), 3, "missing() must not be destructive");
 
@@ -366,5 +406,91 @@ mod tests {
             .build()
             .unwrap_err();
         assert_eq!(unid, BuildError::Unidentified);
+    }
+
+    #[test]
+    fn an_unapproved_compound_blocks_emission_even_with_four_full_slots() {
+        // `OQ-15`. The evidence can be complete and the thing still not be a
+        // drug: `BRD-A32241587` was emitted as a four-slot candidate before
+        // `D-036`, and it is a Broad screening-library identifier.
+        let brd = CompoundRef::unresolved("BRD-A32241587");
+        let err = CandidateBuilder::new(brd, known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .compound_to_target(effect())
+            .tissue_context(ev("ev-2", "expressed in cortex"))
+            .safety(safe())
+            .build()
+            .unwrap_err();
+        let BuildError::NotApproved { reason } = err else {
+            panic!("expected NotApproved, got {err:?}");
+        };
+        assert!(reason.contains("BRD-A32241587"), "{reason}");
+        assert!(reason.contains("did not resolve"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_slot_is_reported_ahead_of_an_unapproved_compound() {
+        // Ordering matters for the abstention report: "we had no effect size"
+        // is a statement about the evidence and must not be hidden behind a
+        // statement about the compound's paperwork. `missing()` is also
+        // unaffected by approval, because an unapproved compound is not a
+        // missing slot.
+        let brd = CompoundRef::unresolved("PD-0325901");
+        let builder = CandidateBuilder::new(brd, known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .tissue_context(ev("ev-2", "cortex"))
+            .safety(safe());
+        assert_eq!(builder.missing(), vec![Slot::CompoundToTarget]);
+        assert!(matches!(
+            builder.build().unwrap_err(),
+            BuildError::Missing(_)
+        ));
+    }
+
+    #[test]
+    fn a_marketed_but_unapproved_compound_is_rejected_and_says_which_kind() {
+        // The homeopathic case, measured: 429 of 1,705 cached SPL labels carry
+        // no application number. They have real labels and clear a hazard scan
+        // exactly as allopurinol does, so only this gate separates them.
+        let homeopathic = CompoundRef::new(
+            "LACHESIS MUTA VENOM",
+            RegulatoryStatus::MarketedWithoutApproval {
+                accession: CompoundAccession::unii("U14A832J8D").unwrap(),
+            },
+        );
+        let err = CandidateBuilder::new(homeopathic, known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .compound_to_target(effect())
+            .tissue_context(ev("ev-2", "cortex"))
+            .safety(safe())
+            .build()
+            .unwrap_err();
+        let BuildError::NotApproved { reason } = err else {
+            panic!("expected NotApproved, got {err:?}");
+        };
+        assert!(reason.contains("no application number"), "{reason}");
+
+        // And a monograph drug is rejected for a *different* stated reason,
+        // because "lawfully marketed OTC" and "no approval at all" are not the
+        // same claim.
+        let mono = CompoundRef::new(
+            "HYDROGEN PEROXIDE",
+            RegulatoryStatus::MarketedUnderMonograph {
+                reference: "M003".into(),
+                accession: CompoundAccession::unii("BBX060AN9V").unwrap(),
+            },
+        );
+        let err = CandidateBuilder::new(mono, known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .compound_to_target(effect())
+            .tissue_context(ev("ev-2", "cortex"))
+            .safety(safe())
+            .build()
+            .unwrap_err();
+        let BuildError::NotApproved { reason } = err else {
+            panic!("expected NotApproved, got {err:?}");
+        };
+        assert!(reason.contains("monograph M003"), "{reason}");
+        assert!(reason.contains("proposed_screens"), "{reason}");
     }
 }

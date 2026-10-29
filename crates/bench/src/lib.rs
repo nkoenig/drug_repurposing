@@ -170,7 +170,7 @@ pub fn score_entry(
                 .emitted_candidates
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (normalize(c.candidate.compound()), i + 1))
+                .map(|(i, c)| (normalize(c.candidate.compound().name()), i + 1))
                 .collect();
             let withheld: BTreeMap<String, &dr_layer3::WithheldCandidate> = report
                 .withheld_candidates
@@ -254,7 +254,10 @@ pub fn score_entry(
         EntryRun::Ran(report) => report
             .emitted_candidates
             .iter()
-            .map(|c| c.candidate.compound().to_string())
+            // `.name()`, not the `Display` impl: `Display` appends the
+            // accession (`ALLOPURINOL [UNII:63CZ7GJN5I]`), which matches no
+            // label and would count a recovered positive as unlabeled too.
+            .map(|c| c.candidate.compound().name().to_string())
             .filter(|c| !labeled.contains(&normalize(c)))
             .collect(),
         _ => vec![],
