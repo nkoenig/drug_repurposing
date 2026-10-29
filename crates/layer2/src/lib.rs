@@ -115,9 +115,16 @@ pub fn combine_target_engines(
     let mut slot2_effects = Vec::new();
 
     // 1. Direct cell-screen hits from Engine S (e.g. Rarebase NGN2 neuron screen).
+    //
+    // `quantified()` is `None` for a hit that knows its direction and not its
+    // magnitude (`D-033`), which is every SigCom LINCS hit: the rank statistic
+    // it carries is not an effect size, so it cannot fill Slot 2. Those hits
+    // still reach Layer 3 and still report, they just report the gap.
     for sh in &signature_report.hits {
-        if sh.tissue_matched {
-            slot2_effects.push(sh.effect.clone());
+        if sh.tissue_matched
+            && let Some(eff) = sh.effect.quantified()
+        {
+            slot2_effects.push(eff.clone());
         }
     }
 
@@ -132,8 +139,10 @@ pub fn combine_target_engines(
 
     // 3. Remaining usable L1000 / non-tissue-matched Engine S measurements.
     for sh in &signature_report.hits {
-        if !sh.tissue_matched {
-            slot2_effects.push(sh.effect.clone());
+        if !sh.tissue_matched
+            && let Some(eff) = sh.effect.quantified()
+        {
+            slot2_effects.push(eff.clone());
         }
     }
 
@@ -438,7 +447,15 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert_eq!(rep.signature_report.l1000_tier, L1000Tier::Bing);
         assert_eq!(rep.signature_report.hits.len(), 1);
         assert_eq!(rep.signature_report.hits[0].compound, "resveratrol");
-        assert_eq!(rep.slot2_effects.len(), 3); // Metformin + imeglimin + resveratrol
+        // `D-033`: two, not three. Metformin and imeglimin are Engine L hits
+        // with real primary-literature effect sizes. Resveratrol is a SigCom
+        // LINCS hit, and its rank statistic is not an effect size, so it is
+        // still reported as a hit and contributes nothing to Slot 2.
+        assert_eq!(rep.slot2_effects.len(), 2); // Metformin + imeglimin
+        assert!(
+            rep.signature_report.hits[0].effect.quantified().is_none(),
+            "a LINCS rank statistic must not present as a measured effect"
+        );
 
         // Verify `combine_target_engines` with a primary literature hit too
         let _ = SearchHit {

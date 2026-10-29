@@ -182,16 +182,73 @@ pub struct SigComRankResponse {
     pub results: Vec<SigComRankHit>,
 }
 
+/// The `zscore` returned by `POST /enrich/rank`.
+///
+/// **This is not a fold change and must never be used as one** (`D-033`). It is
+/// a rank-based enrichment statistic over the posted query set, and
+/// `url::enrich_rank_body` posts exactly one gene, so it is a function of where
+/// that gene falls in the signature's ranking and carries no magnitude. Measured
+/// on 348 cached hits: 74 distinct values, every one in a band near ±1.72–1.73
+/// just under √3, with `±1.7319103045625566` recurring 42 times per sign,
+/// identical to 16 decimal places. A continuous quantity does not repeat exactly
+/// unless rank position alone determines it.
+///
+/// It is a distinct type precisely so that it cannot be passed where a
+/// `log2_fold_change` is expected. It was an `f64` and it was, which is how
+/// every L1000 candidate came to report the same ≈3.3x "effect size".
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct EnrichmentZ(f64);
+
+impl EnrichmentZ {
+    /// Build one from the raw API value. Constructing *this* type from a float
+    /// is fine; the defect was the other direction — using it as a fold change.
+    pub const fn new(z: f64) -> Self {
+        Self(z)
+    }
+
+    /// The raw statistic, for display and for its **sign** only.
+    pub fn raw(&self) -> f64 {
+        self.0
+    }
+
+    /// True when the gene was ranked up in the signature.
+    ///
+    /// The sign is the one part of this statistic that means what it appears to
+    /// mean, and `SigComRankHit::direction` says the same thing independently.
+    pub fn is_up(&self) -> bool {
+        self.0 > 0.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct SigComRankHit {
     pub uuid: String,
-    pub zscore: f64,
+    pub zscore: EnrichmentZ,
     #[serde(rename = "p-value")]
     pub p_value: Option<f64>,
     pub fdr: Option<f64>,
     pub direction: i32,
     #[serde(rename = "type")]
     pub hit_type: String,
+}
+
+impl SigComRankHit {
+    /// The direction this hit reports, taken from the API's own `direction` /
+    /// `type` fields rather than inferred from the sign of `zscore`.
+    ///
+    /// Reading direction off the z-score worked, but it worked by treating the
+    /// statistic as a fold change, which is the habit `D-033` is removing.
+    pub fn direction(&self) -> Option<dr_core::evidence::Direction> {
+        use dr_core::evidence::Direction;
+        match (self.direction, self.hit_type.as_str()) {
+            (d, _) if d > 0 => Some(Direction::Up),
+            (d, _) if d < 0 => Some(Direction::Down),
+            (_, "up") => Some(Direction::Up),
+            (_, "down") => Some(Direction::Down),
+            _ => None,
+        }
+    }
 }
 
 /// Signature metadata from `GET /metadata-api/signatures/<uuid>`.

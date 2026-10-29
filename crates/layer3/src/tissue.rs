@@ -14,9 +14,10 @@
 //!    for `Brain_*` CNS targets, or OCT3/`SLC22A3` skeletal muscle uptake for
 //!    `Muscle_Skeletal`).
 
-use dr_core::evidence::{ClaimType, Confidence, Evidence, MeasuredEffect};
+use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::gene::GeneRef;
 use dr_core::ids::EvidenceId;
+use dr_core::provenance::Provenance;
 use dr_layer2::signature::SignatureSourceKind;
 use serde::{Deserialize, Serialize};
 
@@ -90,11 +91,18 @@ pub fn context_matches_target_tissues(
     measured.iter().any(|m| wanted.contains(m))
 }
 
-/// Evaluate Slot 3 (`Slot::TissueContext`) for a candidate with a Slot-2 [`MeasuredEffect`].
+/// Evaluate Slot 3 (`Slot::TissueContext`) for a candidate.
+///
+/// Takes the measurement *context* rather than the effect, because that is all
+/// it ever read — and because a hit with a direction and no magnitude (`D-033`)
+/// still has a context and must still be assessed for tissue plausibility.
 pub fn evaluate_tissue_context(
     compound: &str,
     target: &GeneRef,
-    effect: &MeasuredEffect,
+    measurement_context: &str,
+    // Passed separately now that the effect size is no longer guaranteed to
+    // exist (`D-033`). The retrieval and its query date always do.
+    measurement_provenance: &Provenance,
     source_kind: Option<SignatureSourceKind>,
     tissue_matched_flag: bool,
     target_tissues: &[String],
@@ -107,7 +115,7 @@ pub fn evaluate_tissue_context(
                 "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an unrelated L1000 cancer cell line ({}); demoted to ProposedScreen shortlist per OQ-1.",
                 compound,
                 target.symbol(),
-                effect.context()
+                measurement_context
             ),
             needs_tissue_matched_screen: true,
         };
@@ -115,7 +123,7 @@ pub fn evaluate_tissue_context(
 
     // Rule 3b: Check whether the measurement context matches the disease's target tissues.
     let matches_tissue =
-        tissue_matched_flag || context_matches_target_tissues(effect.context(), target_tissues);
+        tissue_matched_flag || context_matches_target_tissues(measurement_context, target_tissues);
     if !matches_tissue {
         return TissueEvaluation {
             slot3_evidence: None,
@@ -123,7 +131,7 @@ pub fn evaluate_tissue_context(
                 "Withheld on Slot 3 (TissueContext): {} -> {} was measured in '{}', which does not match case target tissues {:?}; requires confirmation in a disease-relevant cell model.",
                 compound,
                 target.symbol(),
-                effect.context(),
+                measurement_context,
                 target_tissues
             ),
             needs_tissue_matched_screen: true,
@@ -180,7 +188,7 @@ pub fn evaluate_tissue_context(
         "{} engages {} in disease-relevant context ({}) matching [{}]. {}",
         compound,
         target.symbol(),
-        effect.context(),
+        measurement_context,
         tissue_list,
         delivery_note
     );
@@ -201,7 +209,7 @@ pub fn evaluate_tissue_context(
         claim: ClaimType::ExpressedIn,
         subject: target.symbol().to_string(),
         object: tissue_list,
-        provenance: effect.provenance().clone(),
+        provenance: measurement_provenance.clone(),
         confidence: Confidence::new(0.85).unwrap(),
         statement: statement.clone(),
     };
@@ -216,6 +224,7 @@ pub fn evaluate_tissue_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_core::evidence::MeasuredEffect;
     use dr_core::gene::known;
     use dr_core::ids::Pmid;
     use dr_core::provenance::Provenance;
@@ -238,7 +247,8 @@ mod tests {
         let eval_pc3 = evaluate_tissue_context(
             "pinitol",
             &cdkl2,
-            &pc3_eff,
+            pc3_eff.context(),
+            pc3_eff.provenance(),
             Some(SignatureSourceKind::SigComLincsL1000),
             false,
             &["Brain_Cortex".into()],
@@ -258,7 +268,8 @@ mod tests {
         let eval_islet = evaluate_tissue_context(
             "imeglimin",
             &adss2,
-            &islet_eff,
+            islet_eff.context(),
+            islet_eff.provenance(),
             None,
             false,
             &["Muscle_Skeletal".into()],
@@ -278,7 +289,8 @@ mod tests {
         let eval_ngn2 = evaluate_tissue_context(
             "Allopurinol",
             &cdkl2,
-            &ngn2_eff,
+            ngn2_eff.context(),
+            ngn2_eff.provenance(),
             Some(SignatureSourceKind::DirectCellScreen),
             true,
             &["Brain_Cortex".into()],
@@ -298,7 +310,8 @@ mod tests {
         let eval_met = evaluate_tissue_context(
             "Metformin",
             &adss2,
-            &met_eff,
+            met_eff.context(),
+            met_eff.provenance(),
             None,
             false,
             &["Muscle_Skeletal".into()],
@@ -318,7 +331,8 @@ mod tests {
         let eval_rib = evaluate_tissue_context(
             "D-ribose",
             &cdkl2,
-            &rib_eff,
+            rib_eff.context(),
+            rib_eff.provenance(),
             None,
             true,
             &["Brain_Cortex".into()],

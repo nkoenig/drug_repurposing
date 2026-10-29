@@ -1130,24 +1130,39 @@ fn write_target_compound_csv_rows(
         )?;
     }
     for sh in &tr.signature_report.hits {
-        let eff = &sh.effect;
-        let tier_str = eff
-            .l1000_tier()
-            .map(|t| format!("{t:?}"))
-            .unwrap_or_else(|| "direct_rnaseq".into());
+        // `D-033`: the effect-size columns are left empty for a hit that has a
+        // direction and no magnitude, rather than filled with a rank statistic
+        // that a reader would take for a fold change. An empty cell is a
+        // truthful answer to "what was the effect size"; 3.32x was not.
+        let (log2fc, foldchange, padj, tier_str) = match sh.effect.quantified() {
+            Some(eff) => (
+                format!("{:.3}", eff.log2_fold_change()),
+                format!("{:.2}", eff.fold_change()),
+                eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
+                eff.l1000_tier()
+                    .map(|t| format!("{t:?}"))
+                    .unwrap_or_else(|| "direct_rnaseq".into()),
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                "direction_only_no_effect_size".into(),
+            ),
+        };
         writeln!(
             out,
-            "{},{},{:?},EngineS,{},{:.3},{:.2},{},{},true,{},{}",
+            "{},{},{:?},EngineS,{},{},{},{},{},true,{},{}",
             tr.target.symbol(),
             tr.target.accession(),
             tr.direction,
             csv_escape(&sh.compound),
-            eff.log2_fold_change(),
-            eff.fold_change(),
-            eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
+            log2fc,
+            foldchange,
+            padj,
             tier_str,
-            csv_escape(eff.context()),
-            csv_escape(&eff.provenance().citation())
+            csv_escape(sh.effect.context()),
+            csv_escape(&sh.effect.provenance().citation())
         )?;
     }
     Ok(())
@@ -1201,16 +1216,14 @@ fn write_target_compound_table(
         writeln!(out, "  [Engine S] No measured perturbation hits returned")?;
     } else {
         for sh in &tr.signature_report.hits {
-            let eff = &sh.effect;
             writeln!(
                 out,
-                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {:+.2} log2FC ({:.2}x) | {}",
+                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}",
                 sh.compound,
                 sh.source_kind,
                 sh.tissue_matched,
-                eff.log2_fold_change(),
-                eff.fold_change(),
-                eff.context()
+                sh.effect.summary(),
+                sh.effect.context()
             )?;
         }
     }
@@ -2409,7 +2422,18 @@ mod tests {
                     dose: Some("1 uM".into()),
                     timepoint: Some("24 h".into()),
                     tissue_matched: false,
-                    effect: eff.clone(),
+                    // A SigCom LINCS hit: direction known, magnitude never
+                    // measured (`D-033`). This fixture exercises the CSV and
+                    // human-readable paths that must leave the effect-size
+                    // columns empty rather than print a rank statistic.
+                    effect: dr_layer2::signature::EffectEvidence::DirectionOnly {
+                        direction: Direction::Up,
+                        statistic: "SigCom LINCS L1000 PC3 single-gene rank enrichment \
+                                    z=1.7319 (not a fold change), L1000 tier Bing, \
+                                    dose=1 uM, time=24 h"
+                            .into(),
+                        provenance: eff.provenance().clone(),
+                    },
                 }],
                 proposed_screen: Some(ProposedScreen {
                     target: g_adss2.clone(),

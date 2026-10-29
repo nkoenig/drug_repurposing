@@ -295,7 +295,8 @@ pub fn verify_case(
             let tissue_eval = evaluate_tissue_context(
                 &sh.compound,
                 &tr.target,
-                &sh.effect,
+                sh.effect.context(),
+                sh.effect.provenance(),
                 Some(sh.source_kind),
                 sh.tissue_matched,
                 &l1.case.target_tissues,
@@ -305,8 +306,14 @@ pub fn verify_case(
             if let Some(s1) = &tr.slot1_justification {
                 builder = builder.target_justification(s1.clone());
             }
-            if iso.is_resolved() && !counter.has_contradiction() {
-                builder = builder.compound_to_target(sh.effect.clone());
+            // `D-033`: only a quantified effect fills Slot 2. A hit carrying a
+            // direction and a rank statistic leaves it unfilled, which blocks
+            // emission by invariant 1 rather than lowering a score.
+            if iso.is_resolved()
+                && !counter.has_contradiction()
+                && let Some(eff) = sh.effect.quantified()
+            {
+                builder = builder.compound_to_target(eff.clone());
             }
             if let Some(s3) = tissue_eval.slot3_evidence.clone() {
                 builder = builder.tissue_context(s3);
@@ -393,7 +400,8 @@ pub fn verify_case(
                 let tissue_eval = evaluate_tissue_context(
                     &lh.compound,
                     &tr.target,
-                    eff,
+                    eff.context(),
+                    eff.provenance(),
                     None,
                     false,
                     &l1.case.target_tissues,
@@ -684,7 +692,9 @@ mod tests {
     use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
     use dr_layer2::literature::LiteratureCompoundHit;
     use dr_layer2::pathway::{PathwayDrugCandidate, PathwayReport};
-    use dr_layer2::signature::{SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport};
+    use dr_layer2::signature::{
+        EffectEvidence, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
+    };
     use dr_sources::pubtator::RelationType;
 
     #[test]
@@ -796,7 +806,9 @@ mod tests {
                             dose: Some("10 uM".into()),
                             timepoint: Some("24 h".into()),
                             tissue_matched: true,
-                            effect: allo_eff.clone(),
+                            // Rarebase NGN2 screen: a real measured fold change,
+                            // which is why this anchor can fill Slot 2 at all.
+                            effect: EffectEvidence::Quantified(allo_eff.clone()),
                         },
                         SignatureCompoundHit {
                             compound: "pinitol".into(),
@@ -805,7 +817,19 @@ mod tests {
                             dose: Some("0.125 uM".into()),
                             timepoint: Some("24 h".into()),
                             tissue_matched: false,
-                            effect: pinitol_eff.clone(),
+                            // `D-033`: a SigCom LINCS hit has a direction and no
+                            // magnitude. The fixture says so, because that is
+                            // what the live path now produces — the previous
+                            // `MeasuredEffect` here was a rank statistic wearing
+                            // a fold change's name.
+                            effect: EffectEvidence::DirectionOnly {
+                                direction: Direction::Up,
+                                statistic: "SigCom LINCS L1000 PC3 single-gene rank enrichment \
+                                            z=1.7319 (not a fold change), L1000 tier Bing, \
+                                            dose=0.125 uM, time=24 h"
+                                    .into(),
+                                provenance: pinitol_eff.provenance().clone(),
+                            },
                         },
                     ],
                     proposed_screen: None,

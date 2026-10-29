@@ -53,6 +53,87 @@ pub enum SignatureSourceKind {
     SigComLincsL1000,
 }
 
+/// What a perturbation hit knows about its own magnitude.
+///
+/// Two states, not an `Option`, because the second one carries something: a
+/// direction we trust and a named statistic that is *not* an effect size
+/// (`D-033`). Collapsing it to `None` would throw away the direction; collapsing
+/// it to a `MeasuredEffect` — which is what the code did — invents a magnitude.
+///
+/// Only [`Self::Quantified`] can fill Slot 2. Invariant 1 wants an effect size
+/// with a citation, and an unfilled slot blocks emission by design, so a
+/// plausible-looking number is strictly worse here than no number at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectEvidence {
+    /// A real measured effect size: a fold change from a screen or an assay.
+    Quantified(MeasuredEffect),
+    /// The perturbation moved the target in this direction, and nothing in the
+    /// retrieved data says by how much. `statistic` names what we do have, so
+    /// the report can say why Slot 2 is unfilled rather than merely that it is.
+    ///
+    /// `provenance` is carried even though no effect size is: the retrieval
+    /// happened, it has a source and a query date, and invariant 4 is about the
+    /// query rather than about whether we liked the answer. Dropping it here
+    /// would make "we asked and got no magnitude" indistinguishable from "we
+    /// never asked".
+    DirectionOnly {
+        direction: Direction,
+        statistic: String,
+        provenance: Provenance,
+    },
+}
+
+impl EffectEvidence {
+    /// The measured effect, if there is one. `None` is Slot 2 unfilled.
+    pub fn quantified(&self) -> Option<&MeasuredEffect> {
+        match self {
+            Self::Quantified(e) => Some(e),
+            Self::DirectionOnly { .. } => None,
+        }
+    }
+
+    pub fn direction(&self) -> Direction {
+        match self {
+            Self::Quantified(e) => e.direction(),
+            Self::DirectionOnly { direction, .. } => *direction,
+        }
+    }
+
+    /// The measurement context — cell line, dose, timepoint — which exists for
+    /// both states. Slot 3 reads this and never needs the magnitude.
+    pub fn context(&self) -> &str {
+        match self {
+            Self::Quantified(e) => e.context(),
+            Self::DirectionOnly { statistic, .. } => statistic,
+        }
+    }
+
+    /// The provenance of the retrieval this came from, in either state.
+    pub fn provenance(&self) -> &Provenance {
+        match self {
+            Self::Quantified(e) => e.provenance(),
+            Self::DirectionOnly { provenance, .. } => provenance,
+        }
+    }
+
+    /// One line for a report, naming the gap where there is one.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Quantified(e) => format!(
+                "{:.2}x (log2FC={:+.2})",
+                e.fold_change(),
+                e.log2_fold_change()
+            ),
+            Self::DirectionOnly {
+                direction,
+                statistic,
+                ..
+            } => format!("{direction:?}, magnitude not measured ({statistic})"),
+        }
+    }
+}
+
 /// One compound perturbation hit from Engine S.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignatureCompoundHit {
@@ -65,7 +146,7 @@ pub struct SignatureCompoundHit {
     /// (e.g. NGN2 neurons for brain, myotubes for skeletal muscle), false when
     /// measured in an unrelated cancer cell line (e.g. PC3 prostate cancer).
     pub tissue_matched: bool,
-    pub effect: MeasuredEffect,
+    pub effect: EffectEvidence,
 }
 
 /// Recommended wet-lab screen when no tissue-matched direct measurement covers a target.
@@ -228,7 +309,10 @@ pub fn evaluate_signatures(
             dose: entry.dose.clone(),
             timepoint: entry.timepoint.clone(),
             tissue_matched,
-            effect: eff,
+            // A direct screen reports a real log2 fold change, so this one is
+            // genuinely quantified. The Rarebase NGN2 entry is why the CDKL5
+            // anchor can fill Slot 2 at all.
+            effect: EffectEvidence::Quantified(eff),
         });
     }
 
@@ -242,8 +326,14 @@ pub fn evaluate_signatures(
             if pert_name.trim().is_empty() {
                 continue;
             }
-            // Convert z-score to an approximate log2 effect direction & magnitude.
-            let Some(dir) = Direction::of_log2_fold_change(rank_hit.zscore) else {
+            // `D-033`: this used to read "convert z-score to an approximate
+            // log2 effect direction & magnitude" and call
+            // `Direction::of_log2_fold_change(rank_hit.zscore)`. The direction
+            // was right and the magnitude was never there — the statistic is a
+            // single-gene rank enrichment, so it has a sign and nothing else.
+            // Direction now comes from the API's own `direction` / `type`
+            // fields, which say the same thing without the pretence.
+            let Some(dir) = rank_hit.direction() else {
                 continue;
             };
             if dir != desired_direction {
@@ -254,28 +344,31 @@ pub fn evaluate_signatures(
                 .cell_line
                 .clone()
                 .unwrap_or_else(|| "L1000 cell line".into());
-            let context = format!(
-                "SigCom LINCS L1000 {} (z={:.2}, dose={}, time={})",
+            // No `MeasuredEffect` is built here, because there is no measured
+            // effect to build one from (`D-033`). The L1000 tier and the FDR
+            // still matter and are named in the statistic string, so the report
+            // says what was retrieved and what was missing from it; they have
+            // nowhere else to live until a route that returns per-gene
+            // fold changes exists (`OQ-14`, and now `OQ-16`).
+            let fdr_note = match rank_hit.fdr {
+                Some(fdr) => format!(", FDR={fdr:.3}"),
+                None => String::new(),
+            };
+            let statistic = format!(
+                "SigCom LINCS L1000 {} single-gene rank enrichment z={:.4} \
+                 (not a fold change){}, L1000 tier {:?}, dose={}, time={}",
                 cell_line,
-                rank_hit.zscore,
+                rank_hit.zscore.raw(),
+                fdr_note,
+                l1000_tier,
                 sig.meta.pert_dose.as_deref().unwrap_or("n/a"),
                 sig.meta.pert_time.as_deref().unwrap_or("n/a")
             );
-            let Ok(base_eff) = MeasuredEffect::new(
-                pert_name.trim(),
-                target.clone(),
-                rank_hit.zscore,
-                context,
-                prov,
-            ) else {
-                continue;
+            let eff = EffectEvidence::DirectionOnly {
+                direction: dir,
+                statistic,
+                provenance: prov,
             };
-            let Ok(mut eff) = base_eff.with_l1000_tier(l1000_tier) else {
-                continue;
-            };
-            if let Some(fdr) = rank_hit.fdr {
-                eff = eff.with_padj(fdr);
-            }
             // `D-032`: GTEx spells it `Brain_Cortex` and LINCS spells it
             // `central nervous system`, so the old substring test could never
             // be true for a brain case. The match now goes through categories,
@@ -458,6 +551,7 @@ fn recommend_cell_model(target_tissues: &[String]) -> String {
 mod tests {
     use super::*;
     use dr_core::gene::known;
+    use dr_sources::lincs::EnrichmentZ;
 
     const SAMPLE_TSV: &str = "\
 pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
@@ -485,7 +579,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert_eq!(report.hits.len(), 1);
         assert_eq!(report.hits[0].compound, "Allopurinol");
         assert!(report.hits[0].tissue_matched);
-        assert!((report.hits[0].effect.fold_change() - 2.53).abs() < 1e-3);
+        // A direct screen really has a fold change, so this one is `Quantified`.
+        let eff = report.hits[0]
+            .effect
+            .quantified()
+            .expect("a direct cell screen reports a real fold change");
+        assert!((eff.fold_change() - 2.53).abs() < 1e-3);
         assert!(report.proposed_screen.is_none());
     }
 
@@ -499,7 +598,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         // and blocks it.
         let fake_hit = SigComRankHit {
             uuid: "u1".into(),
-            zscore: 3.5,
+            zscore: EnrichmentZ::new(3.5),
             p_value: Some(0.001),
             fdr: Some(0.05),
             direction: 1,
@@ -549,7 +648,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
         let hit = SigComRankHit {
             uuid: "u2".into(),
-            zscore: 1.85,
+            zscore: EnrichmentZ::new(1.85),
             p_value: Some(0.03),
             fdr: Some(0.25),
             direction: 1,
@@ -588,7 +687,23 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(report.l1000_queried);
         assert_eq!(report.hits.len(), 1);
         assert_eq!(report.hits[0].compound, "pinitol");
-        assert_eq!(report.hits[0].effect.l1000_tier(), Some(L1000Tier::Bing));
+        // `D-033`: a SigCom LINCS hit carries a direction and no magnitude, so
+        // it cannot fill Slot 2. The L1000 tier must still be recorded — losing
+        // it while removing the bogus effect size would trade one silent gap
+        // for another.
+        assert!(
+            report.hits[0].effect.quantified().is_none(),
+            "a rank statistic must never present as a measured effect"
+        );
+        assert!(
+            matches!(
+                &report.hits[0].effect,
+                EffectEvidence::DirectionOnly { statistic, .. }
+                    if statistic.contains("Bing") && statistic.contains("not a fold change")
+            ),
+            "the statistic must name the L1000 tier and disclaim being a fold change: {:?}",
+            report.hits[0].effect
+        );
         assert!(!report.hits[0].tissue_matched);
 
         let prop = report.proposed_screen.unwrap();

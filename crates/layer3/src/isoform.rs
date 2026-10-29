@@ -170,7 +170,8 @@ mod tests {
             dose: None,
             timepoint: None,
             tissue_matched: true,
-            effect: eff,
+            // A direct NGN2 screen, so a real fold change.
+            effect: dr_layer2::signature::EffectEvidence::Quantified(eff),
         };
         let sig_res = verify_signature_isoform(&sig_hit, &adss2);
         assert!(sig_res.is_resolved());
