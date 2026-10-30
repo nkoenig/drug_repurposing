@@ -1013,6 +1013,72 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-040 — `OQ-13` and `OQ-14` are scoped with numbers, and neither is closed by code
+
+**Measured 2026-10-30.** Asked to work both in parallel. They are the two slots `D-037` found **jointly** binding — Slot 2 and Slot 3 each unfilled on **449 of 449** eligible candidates — so an emission needs both, and this session's job was to find out what each actually requires. The answer is different for each and neither is a code change.
+
+**Nothing in the pipeline changed.** Two throwaway probes were added under `bench/extract/`, which is the third Python exemption; nothing imports them and they produce no score the pipeline consumes.
+
+### `OQ-13` — deterministic extraction gets *what changed* right and *what changed it* wrong
+
+`python3 -I bench/extract/effect_size_ceiling.py`, over 21,086 cached PubTator documents:
+
+| stage | count |
+|---|---|
+| documents carrying title/abstract text | 21,086 |
+| sentences with any quantitative effect statement | 1,147 |
+| where the number modifies a phrase that **is a gene** | **73** |
+| after rejecting negation wording and chemical-free sentences | **60** |
+
+The strict pattern was necessary and is not sufficient. On loose in-sentence co-occurrence, **96.8%** of quantitative sentences name both a gene and a chemical — and the attributions are mostly wrong. PMID 2879843 reads *"**Neither** dibutyryl cAMP **nor** glucocorticoids affected glucagon mRNA, while inducing a 5-fold increase in **somatostatin**"*, from which a co-occurrence extractor reports a 5-fold increase in glucagon: the inverse of the sentence, on a gene the sentence says was unaffected.
+
+Requiring the gene to be the subject of the change fixes the gene side. **It does not fix the agent side**, and that is the finding. Hand-read of 10 of the 60, of which 2 are usable:
+
+- **Correct**: PMID 20109533 `memantine → SERPINF1 3.5-fold` (*"PEDF mRNA expression increased significantly by 3.5-fold at 1 day after the injection of memantine"*), and PMID 22028826 `nabumetone → UTRN 1.2-fold`. The second matters: **UTRN is the target Layer 1 ranked first for BM-M001 (Duchenne)** and nabumetone is an approved NSAID, so that is precisely the Slot 2 evidence that entry is missing.
+- **Wrong, each differently**: PMID 15534073 — *"Renal interstitial Ang II increased by 47-fold in response to **LS**, and increased further in response to valsartan"*; the 47-fold belongs to low sodium and the extractor credits the nearest chemical. PMID 10942735 — *"KCC2 cRNA induced a 20-fold increase in … **furosemide-sensitive** uptake"*; the agent is a cRNA injection, the thing that changed is uptake, and furosemide is an adjective. PMID 9453327 — self-referential, ANG II increased by ANG II infusion. PMID 12560337 — *"a 1.9 **+/-** 0.1-fold increase"* extracted **0.1**, the standard deviation; a parsing bug, now repaired in the probe, and a reminder that the magnitude is as easy to get wrong as the attribution.
+
+**Decided: do not ship this into Slot 2.** At roughly 2 in 10 it would put a fabricated effect size behind about four of every five fills, which is the one thing `CLAUDE.md` says destroys the project's value — and it is `D-033`'s error a third time, a number sitting near the right words taken for the effect that was asked for. The gate holding Slot 2 shut is working.
+
+**What the numbers argue for** is the route invariant 5 already permits: *"models retrieve, extract and critique … may propose a claim only by citing a retrieved source."* Causal attribution inside a sentence is extraction, not scoring. That is what `sidecar/paperqa/` was reserved for and what `D-021` closed as moot — a decision made on two anchors whose papers a human had already read, so it never tested extraction, which is why `D-031` reopened it. `OQ-13` stays open, now with a ceiling and a named first test case: **nabumetone → UTRN on BM-M001**, where the right answer is known and hand-checkable.
+
+### `OQ-14` — the experiment does not exist
+
+`python3 -I bench/extract/tissue_signature_ceiling.py`, over 477 cached SigCom LINCS files and 285 co-located (tissue, cell, perturbation) records:
+
+| tissue | signature records |
+|---|---|
+| lung | 58 |
+| breast | 53 |
+| prostate gland | 37 |
+| blood | 33 |
+| … | … |
+| **central nervous system** | **14** |
+| **skeletal muscle** | **0** |
+
+- **Skeletal muscle: 0 records.** Not scarce — absent.
+- **Brain/CNS: 19 records, 4 distinct perturbations, 1 named compound** (`dehydrocholate`, not a plausible candidate for either anchor phenotype). The other three are screening-library identifiers, which invariant 7 rejects anyway.
+
+The cached LINCS panel is a cancer-cell-line panel, and **the two tissues this project is built around are the two it has least of.** No parser and no gate change closes that; it is the absence of an experiment. `OQ-14` is therefore confirmed as a **data-acquisition project**, and `OQ-9`'s proposed non-fitness paralog assay in a disease-relevant cell model is the thing that would settle it — the same conclusion `D-030` reached from the Layer 1 side, arriving here independently.
+
+`CLAUDE.md`'s standing rule holds and is now measured rather than asserted: **do not relax Slot 3 to make the benchmark emit.** Slot 3 is right and the evidence is missing.
+
+### Why this is a result and not a non-delivery
+
+`D-037` built the eligible-population tally specifically to choose between these two projects, and found they were jointly binding, so the choice was false. This session asked the next question — what does each one cost — and the two answers are not symmetric:
+
+- `OQ-13` has a **method** problem with a reachable answer: one sidecar, one contract, and a first test case whose correct output is already known.
+- `OQ-14` has a **data** problem with no answer short of running an assay.
+
+So they are not two halves of one project and should not be funded as one. **`OQ-13` is the one to do first**, not because it unblocks emission on its own — it cannot, Slot 3 still blocks all 449 — but because it is the only one of the two whose cost is a week rather than a wet lab, and because until Slot 2 can be filled there is no way to tell whether Slot 3 is the *last* thing missing or merely the next.
+
+**Reverses if:** a tissue-matched source other than LINCS turns up for either anchor tissue, which would move `OQ-14` from data acquisition back to integration. Nothing in the cache suggests one.
+
+### Measured
+
+No pipeline change, so no benchmark re-run and no metric claim. 322 tests still pass, clippy clean, fmt clean. Both probes are reproducible from the live cache and print their own funnels; neither writes to the cache or to any report.
+
+---
+
 ## D-039 — A phenotype family is a category, and a treatment is not a trigger
 
 **Decided and implemented 2026-10-30**, resolving `OQ-6` and `OQ-20`. They are one record because neither ships alone: `OQ-6`'s fix is what creates `OQ-20`'s problem.
@@ -1494,7 +1560,9 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 - **~~An empty 200 from SigCom is not retried (OQ-17).~~ Resolved 2026-10-30 in `D-037`:** an empty body on a `200` joins the retry set and, if it never clears, returns `FetchError::EmptyBody { url, attempts }`; a **non-empty** body we cannot parse is still not retried, because that is `Malformed` and almost certainly our own bug. The second variant in the original question is the one that was built. Found while fixing it: `Cache::put` writes whatever it is handed and `Cache::get` serves a zero-length file back as a **hit**, so an empty body would have been frozen into that cache date — the error is what keeps it out, and a test asserts no file is written. Original text: opened by `D-033`'s measurement run. BM-M032 failed with `malformed JSON from SigCom LINCS: EOF while parsing a value at line 1 column 0` — a 200 response with a zero-length body. `D-029` retries transport failures and a fixed status-code list; this is neither, so one empty body costs an entry its run, and the generated-set coverage figure moves for a reason that has nothing to do with the code under test. The question is whether an unparseable body should join the retry set (it is almost certainly transient, but a genuinely malformed payload would then be retried four times for nothing) or whether `FetchError` should gain a variant distinguishing "the host answered with nothing" from "the host answered with something we cannot read" — the latter is our bug, the former is not. The same reasoning as `D-029`'s "a 404 is an answer" applies, in the opposite direction.
 - **Whether an unmeasured dimension should beat a measured-low one (OQ-12).** Opened by `D-030`. `composite_score` excludes unscored dimensions from the denominator, which was the right call against fabricating zeros — but it makes a measured-low dimension strictly worse than an unmeasured one. Measured: CDKL2's `knockout_phenotype_overlap` is 0.125 and CDKL1's was never measured, which alone costs CDKL2 0.0835 and the #1 computed-evidence rank (0.5423 vs 0.6258 had it been unmeasured). The rule rewards ignorance about whichever candidate we investigated hardest, and the effect scales with how many dimensions a candidate has measured. Options, none obviously right: score against the full weight vector so unmeasured dimensions cost their weight (punishes sparse data, and most candidates are sparse); report composite alongside `scored_count` and refuse to compare candidates at different counts (honest, weakens ranking); impute a prior per dimension (fabrication by another name, and barred by invariant 5's spirit). **Do not change the weights to make a preferred candidate win** — that is fitting the scorer to a conclusion. Affects every ranking the system produces, so it wants a decision record before any of it is tuned.
 - **Effect-size extraction from primary literature (OQ-13).** Opened by `D-031`, and it reopens what `D-021` closed. Slot 2 needs a quantitative effect size with a citation. Engine L retrieves the relation and the PMID but cannot extract the number: **1,194 of 1,242** candidates on the generated set failed Slot 2 with "has N paper(s) but no extracted quantitative fold-change / effect size". `D-021` declared the PaperQA2 sidecar moot because Engine L passed its week-one test — but that test ran against two anchors whose papers a human had already read, so it never exercised extraction. The question is whether to build extraction (a sidecar, or a Rust implementation per `ARCHITECTURE.md` §8's Phase 2 note), and if so how an extracted number earns `Provenance::Primary` without an LLM producing a score — invariant 5 permits a model to *propose a claim by citing a retrieved source*, which an effect size read out of a methods table arguably is, but the boundary needs writing down before any code. Until then the pipeline can only emit where a human has read the paper.
+  **Scoped 2026-10-30 (`D-040`), still open.** Deterministic extraction over 21,086 cached PubTator documents: 1,147 quantitative sentences → **73** where the number modifies a phrase that is a gene → **60** after filters. The gene side works and the **agent** side does not — 2 of 10 hand-read are usable, because causal attribution inside a sentence is not a pattern. **Not shipped**, since ~4 of 5 fills would be fabricated. Invariant 5 already permits a model to extract and cite, which is the `sidecar/paperqa/` route `D-021` closed without ever testing extraction. First test case with a known answer: **nabumetone → UTRN 1.2-fold, PMID 22028826**, on BM-M001 whose top Layer 1 target is UTRN. Reproduce: `python3 -I bench/extract/effect_size_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates in the generated set — and so is Slot 3, so this is not separately binding. Closing it alone moves emissions from 0 to 0.
 - **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **Re-measured 2026-10-24 by controlled A/B**: with a working comparison, 3 of 16 entries emit and abstention drops to 81.2%, so Slot 3 was blocking far more than the evidence warranted. But the three candidates that came through fail `D-033` and `D-034` — a rank-artifact effect size and no drug identity — so the gap this question names is **not** closed, and the figure to watch is no longer the Slot 3 count alone. **Re-measured again 2026-10-29** after both gates were fixed: abstention is back to 100% and emissions to 0, with Slot 2 now correctly unfilled for every Engine S candidate (`D-033`). So this question is wide open and its own figure has grown — the Slot 2 count was previously understated because Engine S candidates "had" a number. Note also that the per-slot breakdown this question quotes **undercounts Slot 4 entirely** (`D-035`).
+  **Scoped 2026-10-30 (`D-040`), still open, and confirmed as a data-acquisition project.** Measured over 477 cached SigCom LINCS files: **skeletal muscle 0 signature records** — absent, not scarce — and brain/CNS **19 records across 4 perturbations, of which 1 is a named compound** (`dehydrocholate`). The cached panel is a cancer-cell-line panel and the two tissues this project is built around are the two it has least of. No parser or gate change reaches it; `OQ-9`'s non-fitness assay in a disease-relevant cell model is what would settle it. **Slot 3 is right and the evidence is missing** — do not relax it. Reproduce: `python3 -I bench/extract/tissue_signature_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.

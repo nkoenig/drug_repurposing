@@ -6,6 +6,39 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9l) — `OQ-13` and `OQ-14` scoped with numbers; neither shipped, and that is the result (`D-040`)
+
+Asked to work both in parallel. These are the two slots `D-037` found **jointly** binding — Slot 2 and Slot 3 each unfilled on 449 of 449 eligible — so this session asked what each actually costs. **No pipeline change.** Two throwaway probes under `bench/extract/` (the third Python exemption); nothing imports them.
+
+### `OQ-13`: the gene side works, the agent side does not
+
+`python3 -I bench/extract/effect_size_ceiling.py` over 21,086 cached PubTator documents: **1,147** quantitative sentences → **73** where the number modifies a phrase that *is a gene* → **60** after rejecting negation wording and chemical-free sentences.
+
+The strict pattern was necessary. On loose in-sentence co-occurrence **96.8%** of quantitative sentences name both a gene and a chemical, and the attributions are mostly wrong: PMID 2879843 reads *"**Neither** dibutyryl cAMP **nor** glucocorticoids affected glucagon mRNA, while inducing a 5-fold increase in **somatostatin**"*, from which a co-occurrence extractor reports a 5-fold increase in glucagon — the inverse of the sentence, on a gene it says was unaffected.
+
+Requiring the gene to be the subject fixes the gene side and **not** the agent side. Hand-read of 10 of the 60, 2 usable:
+
+- **Right**: PMID 20109533 `memantine → SERPINF1 3.5-fold`; PMID 22028826 `nabumetone → UTRN 1.2-fold`. The second is the interesting one — UTRN is the target Layer 1 ranked **first** for BM-M001 (Duchenne) and nabumetone is an approved NSAID, so it is exactly the Slot 2 evidence that entry lacks.
+- **Wrong, each differently**: PMID 15534073, the 47-fold belongs to *low sodium* and the extractor credits the nearest chemical, valsartan. PMID 10942735, the agent is a cRNA injection and `furosemide-sensitive` is an adjective. PMID 9453327, self-referential. PMID 12560337, *"1.9 **+/-** 0.1-fold"* extracted **0.1** — the standard deviation; a real parsing bug, repaired in the probe, and a reminder the magnitude is as easy to get wrong as the attribution.
+
+**Not shipped.** At ~2 in 10 it would put a fabricated effect size behind four of every five Slot 2 fills — the one thing `CLAUDE.md` says destroys the project's value, and `D-033`'s error a third time. The gate holding Slot 2 shut is working correctly. What the numbers argue for is the route invariant 5 already permits, a model that extracts and cites while deterministic code scores: the `sidecar/paperqa/` question `D-021` closed on two anchors whose papers a human had already read, so it never tested extraction.
+
+### `OQ-14`: the experiment does not exist
+
+`python3 -I bench/extract/tissue_signature_ceiling.py` over 477 cached SigCom LINCS files, 285 co-located (tissue, cell, perturbation) records:
+
+**skeletal muscle 0 records** — absent, not scarce. **brain/CNS 19 records, 4 distinct perturbations, 1 named compound** (`dehydrocholate`; the other three are screening-library IDs invariant 7 rejects anyway). Meanwhile lung 58, breast 53, prostate 37, blood 33. The cached panel is a cancer-cell-line panel and **the two tissues this project is built around are the two it has least of.**
+
+No parser or gate change reaches that. `OQ-14` is confirmed a **data-acquisition project** and `OQ-9`'s non-fitness assay in a disease-relevant cell model is what would settle it — the same conclusion `D-030` reached from the Layer 1 side, arriving independently. `CLAUDE.md`'s rule is now measured rather than asserted: **Slot 3 is right and the evidence is missing.**
+
+### What follows
+
+They are **not** two halves of one project. `OQ-13` is a method problem with a reachable answer and a first test case whose correct output is already known; `OQ-14` has no answer short of a wet lab. **Do `OQ-13` first** — not because it unblocks emission on its own, which it cannot while Slot 3 blocks all 449, but because until Slot 2 can be filled there is no way to tell whether Slot 3 is the *last* thing missing or only the next.
+
+### Not verified
+
+No benchmark re-run, because nothing in the pipeline changed — no metric is claimed. The 2-of-10 precision figure is a **hand-read of 10 of the 60**, not a full audit, and is deliberately quoted that way; it is enough to decide not to ship and not enough to quote as a precision number. Whether an LLM extraction would do materially better on the same 60 sentences is **untested** — that is the next measurement, and it has a known-answer case to start from.
+
 ## 2026-10-30 (session 9k) — a phenotype family is a category, and a treatment is not a trigger (`D-039`, resolving `OQ-6` and `OQ-20`)
 
 Asked to work both in parallel; they turned out to be one change. **`OQ-6`'s fix is what creates `OQ-20`'s problem**: adding a malignant-hyperthermia vocabulary makes the three canonical triggering agents fail Slot 4 and **also makes dantrolene fail**, which is the treatment for MH and the one labeled positive in BM-M007 that reaches Layer 3. A hazard rule that vetoes the antidote is worse than no rule, so neither shipped alone.
