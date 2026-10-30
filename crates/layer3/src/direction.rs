@@ -19,7 +19,7 @@
 //!    breast cancer -> `RiskTier::Moderate`).
 
 use chrono::{DateTime, TimeZone, Utc};
-use dr_core::candidate::{RiskTier, SafetyVerdict};
+use dr_core::candidate::{RiskTier, SafetyFlag, SafetyVerdict};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::ids::EvidenceId;
@@ -275,19 +275,19 @@ pub fn evaluate_safety_direction(
     //    match on.
     if hazard_keywords.is_empty() {
         direction_check_passed = false;
-        flags.push(format!(
+        flags.push(SafetyFlag::not_performed(format!(
             "Phenotype direction NOT EVALUATED for {compound}: no hazard keywords could be \
              derived from the case. Slot 4 is unfilled, not satisfied."
-        ));
+        )));
     }
 
     // 1. Carry forward Layer 1c target upregulation ceiling flags.
     if let Some(c) = ceiling {
         for f in &c.flags {
-            flags.push(format!(
+            flags.push(SafetyFlag::target_ceiling(format!(
                 "Target {} ceiling [{:?}]: {}",
                 target_symbol, f.tier, f.summary
-            ));
+            )));
             supporting.push(Evidence {
                 id: EvidenceId::new(format!(
                     "safety-ceiling-{}-{}",
@@ -337,7 +337,7 @@ pub fn evaluate_safety_direction(
                 lbl.primary_name(),
                 m.excerpt
             );
-            flags.push(msg.clone());
+            flags.push(SafetyFlag::discounted(msg.clone()));
             supporting.push(Evidence {
                 id: EvidenceId::new(format!(
                     "openfda-indication-context-{}-{}",
@@ -365,7 +365,7 @@ pub fn evaluate_safety_direction(
                     m.keyword,
                     m.excerpt
                 );
-                flags.push(msg.clone());
+                flags.push(SafetyFlag::hazard(msg.clone()));
                 supporting.push(Evidence {
                     id: EvidenceId::new(format!(
                         "openfda-hazard-{}-{}",
@@ -388,10 +388,10 @@ pub fn evaluate_safety_direction(
                 let trimmed = bw.trim();
                 if !trimmed.is_empty() && trimmed != "BOXED WARNING" {
                     let short: String = trimmed.chars().take(120).collect();
-                    flags.push(format!(
+                    flags.push(SafetyFlag::informational(format!(
                         "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): {}...",
                         short
-                    ));
+                    )));
                 }
             }
             // Only a scan that actually had something to look for clears the
@@ -444,11 +444,11 @@ pub fn evaluate_safety_direction(
         // PubTator *gene* relations and not one a drug label. It is a Broad
         // screening-library identifier, so no label exists and none ever will.
         direction_check_passed = false;
-        flags.push(format!(
+        flags.push(SafetyFlag::not_performed(format!(
             "Phenotype direction NOT EVALUATED for {compound}: no OpenFDA SPL drug label was \
              retrieved, so the label was never scanned for {hazard_keywords:?}. Slot 4 is \
              unfilled, not satisfied."
-        ));
+        )));
     }
 
     // 3. Check OnSIDES label-extracted pairs.
@@ -459,7 +459,7 @@ pub fn evaluate_safety_direction(
             "OnSIDES label extraction ({} [{}]): {} causes {}",
             os.ingredient, os.label_section, compound, os.pt_meddra_term
         );
-        flags.push(msg.clone());
+        flags.push(SafetyFlag::hazard(msg.clone()));
         supporting.push(Evidence {
             id: EvidenceId::new(format!(
                 "onsides-hazard-{}-{}",
@@ -503,7 +503,7 @@ pub fn evaluate_safety_direction(
                 "PubTator 3 CAUSE relation: {} -> {} ({} publications, matched {:?})",
                 rel.source, rel.target, rel.publications, kw
             );
-            flags.push(msg.clone());
+            flags.push(SafetyFlag::hazard(msg.clone()));
             supporting.push(Evidence {
                 id: EvidenceId::new(format!(
                     "pubtator-cause-{}-{}",
@@ -642,6 +642,7 @@ fn slugify(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_core::candidate::SafetyFlagKind;
     use dr_core::ids::Pmid;
     use dr_layer1::{CeilingFlag, MolecularConsequence, Zygosity};
 
@@ -737,10 +738,10 @@ mod tests {
             "a compound with no retrieved label must not clear Slot 4"
         );
         assert!(
-            allo_no_label
-                .flags
-                .iter()
-                .any(|f| f.contains("NOT EVALUATED") && f.contains("no OpenFDA SPL drug label")),
+            allo_no_label.flags.iter().any(|f| {
+                f.kind == SafetyFlagKind::CheckNotPerformed
+                    && f.message.contains("no OpenFDA SPL drug label")
+            }),
             "the verdict must record that the label was never read, not merely fail: {:?}",
             allo_no_label.flags
         );
@@ -994,7 +995,10 @@ mod tests {
             "an unevaluated direction check must block emission, not satisfy Slot 4"
         );
         assert!(
-            verdict.flags.iter().any(|f| f.contains("NOT EVALUATED")),
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.kind == SafetyFlagKind::CheckNotPerformed),
             "the verdict must say the check did not run: {:?}",
             verdict.flags
         );
@@ -1036,10 +1040,10 @@ mod tests {
             "a label that was never retrieved cannot clear Slot 4"
         );
         assert!(
-            verdict
-                .flags
-                .iter()
-                .any(|f| f.contains("NOT EVALUATED") && f.contains("no OpenFDA SPL drug label")),
+            verdict.flags.iter().any(|f| {
+                f.kind == SafetyFlagKind::CheckNotPerformed
+                    && f.message.contains("no OpenFDA SPL drug label")
+            }),
             "the verdict must name the missing label as the reason: {:?}",
             verdict.flags
         );

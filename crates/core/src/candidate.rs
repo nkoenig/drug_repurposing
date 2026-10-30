@@ -247,16 +247,163 @@ pub enum RiskTier {
     Prohibitive,
 }
 
+/// What a safety flag is a claim about.
+///
+/// This is a category and not a prefix on a string because a reader — and the
+/// report generator — has to be able to ask *which flag failed the check*.
+/// Before `D-042` every flag was a bare `String` in one list, and the withheld
+/// report quoted `flags.first()` as the reason for a failure. After `D-039`
+/// added discounted matches to that same list, clozapine's report read:
+///
+/// > direction check FAILED: OpenFDA warnings_and_cautions on CLOZAPINE names
+/// > "seizure", which CLOZAPINE is indicated for; **treated as the clinical
+/// > setting, not a hazard** (OQ-20)
+///
+/// — the failure explained by the one match that was explicitly not a hazard,
+/// while the `boxed_warning` that actually failed it went unmentioned. The gate
+/// was right and the report was wrong, which is `D-035`'s shape in the
+/// reporting layer.
+///
+/// The fix is not to sort the strings or to grep them for "hazard". `D-039`'s
+/// own lesson is to ask which section said it rather than to reach for another
+/// keyword rule; this carries that answer in the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyFlagKind {
+    /// The drug can cause or worsen the phenotype being treated — a label
+    /// hazard, an OnSIDES extraction, or a PubTator `CAUSE` edge. This is a
+    /// reason Slot 4 did not pass.
+    BlockingHazard,
+    /// The check could not be run: no hazard vocabulary derived from the case
+    /// (`D-020`), or no SPL label retrieved (`D-034`). An unevaluated check
+    /// must never report a pass, so this blocks too — and it is a different
+    /// claim from a hazard, because it says nothing about the drug.
+    CheckNotPerformed,
+    /// A hazard-keyword match the label's own indication accounts for
+    /// (`OQ-20`, `D-039`) — dantrolene naming malignant hyperthermia because it
+    /// treats it. Reported, never dropped, and **never** a reason for failure.
+    DiscountedClinicalSetting,
+    /// A Layer 1c target upregulation ceiling carried forward. About the
+    /// target, not the compound; allopurinol emits carrying two of these.
+    TargetCeiling,
+    /// Observed, and not about the phenotype being treated — metformin's
+    /// lactic-acidosis boxed warning. Worth printing, does not block.
+    Informational,
+}
+
+impl SafetyFlagKind {
+    /// Whether a flag of this kind is a reason the direction check did not
+    /// pass. Exactly the two states that set `direction_check_passed = false`.
+    pub const fn blocks(self) -> bool {
+        matches!(self, Self::BlockingHazard | Self::CheckNotPerformed)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BlockingHazard => "hazard",
+            Self::CheckNotPerformed => "not evaluated",
+            Self::DiscountedClinicalSetting => "clinical setting, discounted",
+            Self::TargetCeiling => "target ceiling",
+            Self::Informational => "informational",
+        }
+    }
+}
+
+/// One observation from the safety pass, with what kind of claim it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SafetyFlag {
+    pub kind: SafetyFlagKind,
+    pub message: String,
+}
+
+impl SafetyFlag {
+    pub fn new(kind: SafetyFlagKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn hazard(message: impl Into<String>) -> Self {
+        Self::new(SafetyFlagKind::BlockingHazard, message)
+    }
+
+    pub fn not_performed(message: impl Into<String>) -> Self {
+        Self::new(SafetyFlagKind::CheckNotPerformed, message)
+    }
+
+    pub fn discounted(message: impl Into<String>) -> Self {
+        Self::new(SafetyFlagKind::DiscountedClinicalSetting, message)
+    }
+
+    pub fn target_ceiling(message: impl Into<String>) -> Self {
+        Self::new(SafetyFlagKind::TargetCeiling, message)
+    }
+
+    pub fn informational(message: impl Into<String>) -> Self {
+        Self::new(SafetyFlagKind::Informational, message)
+    }
+
+    pub fn blocks(&self) -> bool {
+        self.kind.blocks()
+    }
+}
+
+impl fmt::Display for SafetyFlag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
 /// The outcome of the safety pass for one candidate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SafetyVerdict {
     pub risk: RiskTier,
-    /// e.g. "CDKL2 has a documented EMT role in breast cancer".
-    pub flags: Vec<String>,
+    /// Every observation the pass made, each carrying what kind of claim it is.
+    /// Discounted matches live here too and are never silently dropped
+    /// (`D-039`) — which is exactly why reading this list positionally was
+    /// wrong (`D-042`).
+    pub flags: Vec<SafetyFlag>,
     /// Did the label-based direction check pass? A drug that *causes* the
     /// phenotype we are treating fails here (clozapine for epilepsy).
     pub direction_check_passed: bool,
     pub supporting: Vec<Evidence>,
+}
+
+impl SafetyVerdict {
+    /// The flags that are reasons the direction check did not pass.
+    pub fn blocking_flags(&self) -> impl Iterator<Item = &SafetyFlag> {
+        self.flags.iter().filter(|f| f.blocks())
+    }
+
+    /// What to quote when explaining why Slot 4 failed.
+    ///
+    /// `None` when the check passed — a passing check has no failure to
+    /// explain, and asking for one is the caller's bug.
+    ///
+    /// When the check failed and **no** flag blocks, this says so rather than
+    /// substituting an unrelated flag. That case is a defect in the pass
+    /// itself, and `D-035`'s habit applies: a report must never invent a reason
+    /// it cannot source. `flags_and_verdict_agree` asserts it never happens.
+    pub fn failure_reason(&self) -> Option<String> {
+        if self.direction_check_passed {
+            return None;
+        }
+        let reasons: Vec<&str> = self.blocking_flags().map(|f| f.message.as_str()).collect();
+        if reasons.is_empty() {
+            return Some(
+                "direction check did not pass and no blocking flag was recorded;                  the reason is missing, not absent"
+                    .to_string(),
+            );
+        }
+        Some(reasons.join(" AND "))
+    }
+
+    /// Whether the flag list and the boolean tell the same story: a failed
+    /// check has at least one blocking flag, a passed check has none.
+    pub fn flags_and_verdict_agree(&self) -> bool {
+        self.blocking_flags().next().is_some() != self.direction_check_passed
+    }
 }
 
 /// A candidate that satisfied the contract. Construct via [`CandidateBuilder`].
@@ -476,7 +623,9 @@ mod tests {
     fn safe() -> SafetyVerdict {
         SafetyVerdict {
             risk: RiskTier::Moderate,
-            flags: vec!["CDKL2 has an EMT role in breast cancer".into()],
+            flags: vec![SafetyFlag::target_ceiling(
+                "CDKL2 has an EMT role in breast cancer",
+            )],
             direction_check_passed: true,
             supporting: vec![],
         }

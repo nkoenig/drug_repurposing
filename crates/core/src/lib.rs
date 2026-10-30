@@ -27,8 +27,8 @@ pub mod provenance;
 pub mod tissue;
 
 pub use candidate::{
-    BuildError, Candidate, CandidateBuilder, RiskTier, SafetyVerdict, Slot, SlotFailure,
-    SlotReport, SlotState,
+    BuildError, Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict,
+    Slot, SlotFailure, SlotReport, SlotState,
 };
 pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};

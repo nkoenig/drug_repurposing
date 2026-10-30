@@ -76,6 +76,38 @@ fn label(compound: &str, boxed: &[&str]) -> (OpenFdaLabel, Provenance) {
     )
 }
 
+/// A label whose own indication names the phenotype — the `OQ-20` / `D-039`
+/// case. Real dantrolene text, abbreviated: the hazard term appears in
+/// `warnings`, and the label says the drug treats that very thing.
+fn treatment_label(
+    compound: &str,
+    warnings: &[&str],
+    indications: &[&str],
+) -> (OpenFdaLabel, Provenance) {
+    let id = format!("lbl-{}", compound.to_ascii_lowercase());
+    (
+        OpenFdaLabel {
+            id: id.clone(),
+            openfda: dr_sources::openfda::OpenFdaBlock {
+                generic_name: vec![compound.to_ascii_uppercase()],
+                ..Default::default()
+            },
+            warnings: warnings.iter().map(|s| s.to_string()).collect(),
+            indications_and_usage: indications.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        },
+        Provenance::database(DbSource::OpenFda, id, fixed_date()),
+    )
+}
+
+fn malignant_hyperthermia_hazards() -> Vec<String> {
+    dr_core::PhenotypeFamily::MalignantHyperthermia
+        .hazard_terms()
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 /// `label: None` means the label was never retrieved, which blocks Slot 4
 /// (`D-034`). Every compound that really has a label is given one.
 fn verdict(
@@ -106,6 +138,20 @@ fn safety_direction_verdicts() {
     let pen = label("Penicillamine", &[]);
     let met = label("Metformin", &["WARNING: LACTIC ACIDOSIS"]);
     let sevo = label("Sevoflurane", &[]);
+    // `D-039`: the antidote. The hazard term is in `warnings`, and the label's
+    // own indication names it, so the match is discounted and the check passes.
+    let dant = treatment_label(
+        "Dantrolene",
+        &[
+            "The combination of Dantrolene Sodium and calcium channel blockers is not \
+           recommended during the management of malignant hyperthermia.",
+        ],
+        &[
+            "Dantrolene sodium is indicated for the management of the fulminant \
+           hypermetabolism of skeletal muscle characteristic of malignant hyperthermia \
+           crises.",
+        ],
+    );
 
     let cases = vec![
         // Must fail: clozapine lowers the seizure threshold, and the disease
@@ -151,6 +197,21 @@ fn safety_direction_verdicts() {
         (
             "BRD-A32241587 / CYP27B1 / no label retrieved",
             verdict("BRD-A32241587", "CYP27B1", &epilepsy, None),
+        ),
+        // `D-039` / `OQ-20`, and the case `D-042` exists for: dantrolene names
+        // malignant hyperthermia because it *treats* it. The match is kept and
+        // discounted, so this verdict carries a flag while passing. That
+        // combination — a flag present, nothing blocking — is what made the
+        // withheld report quote a discounted match as a failure reason, so the
+        // snapshot pins the kind as well as the message.
+        (
+            "dantrolene / RYR1 / malignant hyperthermia (the treatment)",
+            verdict(
+                "Dantrolene",
+                "RYR1",
+                &malignant_hyperthermia_hazards(),
+                Some(&dant),
+            ),
         ),
     ];
 

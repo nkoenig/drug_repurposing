@@ -5,8 +5,10 @@ expression: cases
 - - clozapine / CDKL2 / epilepsy
   - risk: high
     flags:
-      - "OpenFDA boxed_warning on CLOZAPINE matches disease phenotype hazard \"seizure\": \"WARNING: SEIZURE AND MYOCARDITIS\""
-      - "OnSIDES label extraction (CLOZAPINE [BOXED_WARNING]): Clozapine causes Seizure / Convulsion (dose-dependent; ~5% at high dose)"
+      - kind: blocking_hazard
+        message: "OpenFDA boxed_warning on CLOZAPINE matches disease phenotype hazard \"seizure\": \"WARNING: SEIZURE AND MYOCARDITIS\""
+      - kind: blocking_hazard
+        message: "OnSIDES label extraction (CLOZAPINE [BOXED_WARNING]): Clozapine causes Seizure / Convulsion (dose-dependent; ~5% at high dose)"
     direction_check_passed: false
     supporting:
       - id: openfda-hazard-clozapine-seizure
@@ -50,7 +52,8 @@ expression: cases
 - - penicillamine / ADSS2 / myopathy
   - risk: high
     flags:
-      - "OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy"
+      - kind: blocking_hazard
+        message: "OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy"
     direction_check_passed: false
     supporting:
       - id: openfda-pass-penicillamine
@@ -78,7 +81,8 @@ expression: cases
 - - metformin / ADSS2 / myopathy
   - risk: low
     flags:
-      - "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING: LACTIC ACIDOSIS..."
+      - kind: informational
+        message: "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING: LACTIC ACIDOSIS..."
     direction_check_passed: true
     supporting:
       - id: openfda-pass-metformin
@@ -95,12 +99,43 @@ expression: cases
 - - sevoflurane / RYR1 / no derivable hazards
   - risk: low
     flags:
-      - "Phenotype direction NOT EVALUATED for Sevoflurane: no hazard keywords could be derived from the case. Slot 4 is unfilled, not satisfied."
+      - kind: check_not_performed
+        message: "Phenotype direction NOT EVALUATED for Sevoflurane: no hazard keywords could be derived from the case. Slot 4 is unfilled, not satisfied."
     direction_check_passed: false
     supporting: []
 - - BRD-A32241587 / CYP27B1 / no label retrieved
   - risk: low
     flags:
-      - "Phenotype direction NOT EVALUATED for BRD-A32241587: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+      - kind: check_not_performed
+        message: "Phenotype direction NOT EVALUATED for BRD-A32241587: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
     direction_check_passed: false
     supporting: []
+- - dantrolene / RYR1 / malignant hyperthermia (the treatment)
+  - risk: low
+    flags:
+      - kind: discounted_clinical_setting
+        message: "OpenFDA warnings on DANTROLENE names \"malignant hyperthermia\", which DANTROLENE is indicated for; treated as the clinical setting, not a hazard (OQ-20): \"The combination of Dantrolene Sodium and calcium channel blockers is not recommended during the management of malignant hyperthermia.\""
+    direction_check_passed: true
+    supporting:
+      - id: openfda-indication-context-dantrolene-malignant-hyperthermia
+        claim: upregulation_ceiling
+        subject: Dantrolene
+        object: malignant hyperthermia
+        provenance:
+          kind: database
+          source: open_fda
+          accession: lbl-dantrolene
+          queried: "2026-10-22T00:00:00Z"
+        confidence: 0.7
+        statement: "OpenFDA warnings on DANTROLENE names \"malignant hyperthermia\", which DANTROLENE is indicated for; treated as the clinical setting, not a hazard (OQ-20): \"The combination of Dantrolene Sodium and calcium channel blockers is not recommended during the management of malignant hyperthermia.\""
+      - id: openfda-pass-dantrolene
+        claim: upregulation_ceiling
+        subject: Dantrolene
+        object: FDA SPL direction check passed
+        provenance:
+          kind: database
+          source: open_fda
+          accession: lbl-dantrolene
+          queried: "2026-10-22T00:00:00Z"
+        confidence: 0.9
+        statement: "OpenFDA SPL label for DANTROLENE (lbl-dantrolene) contains no regulatory prohibition for [\"malignant hyperthermia\", \"malignant hyperpyrexia\", \"hyperthermia\", \"hyperpyrexia\", \"hypermetabolic\"]; 1 match(es) were found in mixed clinical prose for a phenotype DANTROLENE is indicated for and discounted as clinical setting (OQ-20)"

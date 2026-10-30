@@ -451,10 +451,12 @@ pub fn verify_case(
             }
 
             if let Some(s4) = safety.clone() {
-                if !s4.direction_check_passed
-                    && let Some(first_flag) = s4.flags.first()
-                {
-                    rationale = first_flag.clone();
+                // The reason must be a flag that actually blocked (`D-042`).
+                // Reading this list positionally made clozapine's report
+                // explain its failure with the one match that had been
+                // explicitly discounted.
+                if let Some(reason) = s4.failure_reason() {
+                    rationale = reason;
                 }
                 builder = builder.safety(s4);
             }
@@ -584,11 +586,11 @@ pub fn verify_case(
                 let dir_failed = slots.safety_direction.failure().is_some();
                 let reason = if dir_failed
                     && let Some(s4) = &safety
-                    && let Some(flag) = s4.flags.first()
+                    && let Some(why) = s4.failure_reason()
                 {
                     format!(
                         "TxGNN rank #{} ({:.1}%ile): KG scores are structurally barred from filling Slot 2 (Invariant 1 / Scientific Honesty), AND direction check FAILED: {}",
-                        row.rank, row.percentile, flag
+                        row.rank, row.percentile, why
                     )
                 } else {
                     format!(

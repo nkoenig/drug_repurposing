@@ -1400,7 +1400,14 @@ fn render_safety_verdict(
                 csv_escape(disease),
                 verdict.direction_check_passed,
                 verdict.risk,
-                csv_escape(&verdict.flags.join(" | "))
+                csv_escape(
+                    &verdict
+                        .flags
+                        .iter()
+                        .map(|f| format!("[{}] {}", f.kind.label(), f.message))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                )
             )?;
         }
         Format::Table => {
@@ -1414,8 +1421,13 @@ fn render_safety_verdict(
                 "Direction check passed: {} | Risk tier: {:?}",
                 verdict.direction_check_passed, verdict.risk
             )?;
-            for f in &verdict.flags {
-                writeln!(out, "  ! {f}")?;
+            // Blocking flags first and labelled, so the reason for a failure
+            // cannot be read off a discounted match (`D-042`).
+            for f in verdict.flags.iter().filter(|f| f.blocks()) {
+                writeln!(out, "  ! [{}] {f}", f.kind.label())?;
+            }
+            for f in verdict.flags.iter().filter(|f| !f.blocks()) {
+                writeln!(out, "  - [{}] {f}", f.kind.label())?;
             }
             for s in &verdict.supporting {
                 writeln!(out, "  + [{}] {}", s.provenance.citation(), s.statement)?;
@@ -1835,7 +1847,7 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     c.safety().risk
                 )?;
                 for flag in &c.safety().flags {
-                    writeln!(out, "      ! safety flag: {flag}")?;
+                    writeln!(out, "      ! safety flag [{}]: {flag}", flag.kind.label())?;
                 }
                 writeln!(
                     out,
@@ -2836,7 +2848,9 @@ mod tests {
             direction_check_passed: true,
             risk: RiskTier::Low,
             supporting: vec![s3.clone()],
-            flags: vec!["caution lactic acidosis".into()],
+            flags: vec![dr_core::candidate::SafetyFlag::informational(
+                "caution lactic acidosis",
+            )],
         };
         let metformin = dr_core::compound::CompoundRef::new(
             "Metformin",

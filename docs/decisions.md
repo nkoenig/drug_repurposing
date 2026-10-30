@@ -1013,6 +1013,66 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-042 — A withheld report must name the flag that blocked it
+
+**Found 2026-10-30** while running the anchor benchmark to check `D-041` for regressions. Nothing had regressed. This was already there, introduced by `D-039` the same day.
+
+### What the report said
+
+```
+x Clozapine -> CDKL5 | Engine K (TxGNN rank #1) | slot4=failed
+    why: ... AND direction check FAILED: OpenFDA warnings_and_cautions on
+    CLOZAPINE names "seizure", which CLOZAPINE is indicated for; treated as
+    the clinical setting, not a hazard (OQ-20)
+```
+
+It reports the failure and then explains it with the one match that was explicitly held **not** to be a hazard. The `boxed_warning` that actually failed it is not mentioned. A reader auditing the abstention would conclude Slot 4 passed.
+
+**The gate was right the whole time.** `dr layer3 direction Clozapine` listed both the discounted match and the boxed-warning hazard, risk `High`, `direction_check_passed=false`, and emission was correctly blocked. Only the one-line summary in the run report was wrong. Tenth instance of this project's recurring class, and the third in the *reporting* layer specifically after `D-035` and `D-037` — a correct check garbled on the way to the reader.
+
+### Why it appeared when it did
+
+`SafetyVerdict.flags` was `Vec<String>`: one flat list, no way to ask which entry blocked. Two sites in `crates/layer3/src/lib.rs` quoted `flags.first()` as the failure reason — the Engine L/S/P arm and the Engine K arm. That worked by luck while every flag in the list was a hazard.
+
+`D-039` then put **discounted** matches into the same list (`OQ-20`: a label naming the phenotype it treats, so dantrolene is not vetoed for mentioning malignant hyperthermia). Discounted matches are deliberately *reported, never dropped* — which is right, and which made the first element of the list no longer the blocking one. Clozapine is the case that shows it because it carries both at once: one discounted `warnings_and_cautions` match and one `boxed_warning` hazard, with the discounted one first.
+
+So `D-039` was correct and incomplete: it fixed what the gate decides and left the report reading the decision off a list position.
+
+### The fix, and what it is not
+
+Not a sort order, and not a keyword scan of the flag text. `D-039`'s own lesson is **"do not reach for another keyword rule when a hazard looks wrong; ask which section said it"** — so the answer travels in the type.
+
+`SafetyFlagKind` has five states, each already a decision the pass was making:
+
+| kind | blocks | source |
+|---|---|---|
+| `BlockingHazard` | yes | label hazard match, OnSIDES extraction, PubTator `CAUSE` edge |
+| `CheckNotPerformed` | yes | no hazard vocabulary derived (`D-020`) or no SPL label retrieved (`D-034`) |
+| `DiscountedClinicalSetting` | no | the label's own indication accounts for the match (`D-039`) |
+| `TargetCeiling` | no | Layer 1c target ceiling carried forward |
+| `Informational` | no | a boxed warning that is not about this phenotype (metformin's lactic acidosis) |
+
+`blocks()` is exactly the two states that set `direction_check_passed = false`, and `SafetyVerdict::failure_reason()` is built from those. Two further choices matter:
+
+- **A passing check returns `None`.** There is no failure to explain, and asking for one is the caller's bug rather than an invitation to quote something.
+- **A failed check with no blocking flag returns "the reason is missing, not absent".** That state is a defect in the pass itself, and `D-035`'s habit applies: a report must never invent a reason it cannot source. `flags_and_verdict_agree()` asserts it cannot happen, checked over every verdict shape the slot produces.
+
+Renderers now print the kind, blocking flags first (`! [hazard]` / `- [clinical setting, discounted]`), and the CSV carries it so the distinction survives into anything downstream.
+
+### Measured
+
+**No metric moved, on either set.** Anchors byte-identical before and after — recall @1 50.0%, MRR 0.500, allopurinol emitted #1, ganaxolone not surfaced, metformin as the one unlabeled emission. Emission decisions never depended on the summary text. What changed is that the summary is now true.
+
+The snapshot diff was purely structural: every message byte-identical, each flag gaining its kind, no verdict altered. It gained a **dantrolene** case, because the snapshot had no discounted flag at all and therefore could not have caught this — a flag present, `discounted_clinical_setting`, `direction_check_passed: true` is the exact shape that broke the report.
+
+347 tests pass (6 new in `crates/layer3/tests/a_report_names_the_flag_that_blocked.rs`), clippy and fmt clean. `*.snap.new` is now gitignored; a stray pending snapshot in the tree reads as an unreviewed diff.
+
+**Decided 2026-10-30.**
+
+**Reverses if:** nothing foreseeable. The `Vec<String>` form cannot express the distinction the report needs, so going back would reintroduce the defect by construction.
+
+---
+
 ## D-041 — `OQ-13`'s first blocker was retrieval, not extraction: we had never fetched the text
 
 **Measured 2026-10-30.** Asked to start `OQ-13`. `D-040`, written hours earlier, concluded that deterministic effect-size extraction gets the gene right and the agent wrong — "roughly 2 of 10 usable" over "21,086 cached PubTator documents" — and recommended a model that extracts and cites. The recommendation stands. **The measurement behind it was taken over the wrong text, and the funnel it reported has two population errors in its first line.**

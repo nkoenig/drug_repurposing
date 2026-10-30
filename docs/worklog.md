@@ -6,6 +6,32 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9n) — ran the anchors to check `D-041`, found the report lying about why clozapine failed (`D-042`)
+
+Asked to re-run the anchors and the baselines. **Nothing had regressed** — and the run surfaced a defect `D-039` had introduced hours earlier.
+
+### The anchors, unchanged
+
+recall **@1 50.0%** / @5 50.0% / @10 50.0%, **MRR 0.500**, coverage 100%, 2 of 2 ran, 0 failed. Allopurinol **emitted #1** (matrix #56/1748, txgnn #7077/7957); ganaxolone not surfaced (symptomatic, `D-007` assigns it to the formulary baseline); metformin the one unlabeled emission on ADSS1. **0 negatives exist** across the anchor MONDO terms, so specificity is still unmeasurable here. **No differentiating pairs** — allopurinol sits inside MATRIX's top 100, so `OQ-5` stays at zero.
+
+Targets: **CDKL2 #1 of 9, composite 0.653, 6/7 dimensions**; ADSS2 #1 at 0.802, 6/7, in a field of one. Both caveats stand and are worth repeating because the rank alone flatters them: CDKL2's margin over CDKL1 (0.606) is partly `OQ-12`'s artifact — CDKL2's `knockout_phenotype_overlap` is **0.12 measured** where CDKL1's is **unscored**, so the investigated candidate is penalised — and on computed-evidence-only ablation CDKL1 still wins (`D-030`), so §9's criterion remains unmet. Dimension 7 is `unscored` for the CDKL pair because both genes sit under the expression floor in NCI-H1299: no information, not a negative (`D-023`).
+
+Slot 2 for metformin reads **"1.80x mRNA/protein"** — one number for two measurands, which is `D-041`'s measurand finding appearing in the shipped anchor, where a human read the figure.
+
+### The defect
+
+The withheld line for clozapine said: *direction check FAILED: OpenFDA warnings_and_cautions names "seizure", which CLOZAPINE is indicated for; **treated as the clinical setting, not a hazard** (OQ-20)*. It explained a failure with the match that was explicitly not a hazard, and never mentioned the `boxed_warning` that failed it.
+
+`SafetyVerdict.flags` was a flat `Vec<String>` and two sites quoted `flags.first()`. Fine while every flag was a hazard; wrong the moment `D-039` added discounted matches to the same list — correctly, since they must be reported and not dropped. Clozapine carries both at once, discounted first.
+
+Fixed by typing it rather than sorting or grepping it: `SafetyFlagKind` with five states, `blocks()` being exactly the two that set `direction_check_passed = false`, and `failure_reason()` drawn from those. A passing check returns `None`; a failed check with no blocking flag says **"the reason is missing, not absent"** instead of substituting a string. See `D-042`.
+
+### Not verified
+
+**No metric moved and none is claimed** — anchors byte-identical before and after, and emission never depended on the summary text. The snapshot diff was purely structural (messages byte-identical, kinds added, no verdict altered) and I read it line by line before accepting. It gained a **dantrolene** case because the snapshot held no discounted flag at all and so could not have caught this. The generated set was **not** re-run for `D-042`: nothing in the scoring path changed, only report text. 347 tests pass, clippy and fmt clean.
+
+---
+
 ## 2026-10-30 (session 9m) — `OQ-13` started: the blocker was retrieval, and I had measured the wrong corpus (`D-041`)
 
 Asked to start `OQ-13`. Session 9l (`D-040`), hours earlier, measured deterministic extraction at "~2 in 10" over "21,086 cached PubTator documents" and recommended a model that extracts and cites. **The recommendation holds and is now measured against a gold set. The funnel it rested on does not hold** — I had never retrieved the text I claimed to have parsed.
