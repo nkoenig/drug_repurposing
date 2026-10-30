@@ -6,6 +6,43 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9o) — a magnitude without a measurand cannot fill Slot 2, and the type makes it impossible (`D-043`)
+
+Asked for the next development step and told to start it. `D-041` had named this and deliberately not built it; it is the prerequisite for every later extraction change, so it goes first.
+
+### What was built
+
+`dr_core::evidence::Measurand`, seven states, **a required argument of `MeasuredEffect::new`** rather than an `Option` or a `serde`-defaulted field. `Transcript`, `Protein`, `TranscriptAndProtein` and `Activity` fill Slot 2; `PromoterReporter` and `Unspecified` do not; `NotAGeneProduct(String)` is an `EffectError` and cannot be constructed, because a muscle mass or a current amplitude is not a compound's effect on a gene.
+
+`Slot 2 is now the second slot that can be filled and fail` — `SlotFailure::MeasurandCannotAnswerSlot2`, following `D-037`'s contract rather than a parallel mechanism. **The per-slot tally needed no change at all**: it already counts `unfilled` and `failed` separately per slot, so the new state appears in `slot2 N/M` automatically. That is `D-037`'s design paying off, which is worth recording because it is the first time one of this project's reporting fixes has absorbed a new case for free.
+
+`ScreenEntry` and `CuratedPaperMeasurement` both gained the field with **no default**, so a screen library loaded from YAML must state it.
+
+### Measured, over the gold set
+
+| | rows | usable | precision |
+|---|---|---|---|
+| everything the deterministic route proposes | 40 | 18 | **45.0%** |
+| rows stating a Slot-2-eligible measurand | **10** | **8** | **80.0%** |
+
+The requirement trades volume for precision: a quarter of the proposals at nearly double the hit rate. **10 usable readings are blocked**, and they are blocked for not saying what they measured, not for being wrong. **80% is now the figure a model extraction route has to beat, not 45%** — pinned by a test, along with the assertion that the gold set's measurand vocabulary is a subset of the type's so the two cannot drift into measuring different things.
+
+### Measured, over both benchmarks
+
+**Anchors byte-identical.** Allopurinol EMITTED #1, metformin the one unlabeled emission, 0% abstention, recall @1 50.0%, MRR 0.500. **Generated set byte-identical to the pre-change run** — not merely equal in metrics: `diff` over the whole 24 KB report is empty, all 11 withheld entries reporting the same 1,936 considered / 449 eligible and the same per-slot counts.
+
+Both were predicted before running, and the reasons are the point. The anchors never rested on an unstated measurand: allopurinol's Slot 2 is the Rarebase NGN2 RNA-seq screen (`Transcript`) and metformin's is Cheng 2022, which measures ADSS2 by qPCR **and** western blot and reports ~1.8-fold for both (`TranscriptAndProtein`). The generated set had Slot 2 unfilled on 449 of 449 eligible already, so a type that gates a fill cannot move a population where nothing fills.
+
+### Not verified, and the honest limit
+
+**Both production measurands were supplied by hand**, exactly as the magnitudes were. This change makes the field impossible to omit; it does **not** make it possible to obtain automatically. The extraction half of `OQ-13` — a model extraction scored against the 40 gold rows through the `sidecar/paperqa/` contract — is still open and still **blocked in this environment**: no `ANTHROPIC_API_KEY`, no `anthropic` package, and `sidecar/` does not exist yet.
+
+The `Activity`-fills-Slot-2 decision is a judgement, not a measurement. The gold set's two `activity` rows are both `wrong` for unrelated reasons (agent attribution), so the hand-read does not settle it; I allowed it because inhibiting an enzyme is how most approved drugs act on a target and allopurinol on XDH is the project's own example. The sign hazard is documented on the variant rather than guarded: an n-fold increase in *inhibition* is a decrease in activity, whatever verb the sentence uses.
+
+357 tests pass (+10), clippy and fmt clean under `-D warnings`.
+
+---
+
 ## 2026-10-30 (session 9n) — ran the anchors to check `D-041`, found the report lying about why clozapine failed (`D-042`)
 
 Asked to re-run the anchors and the baselines. **Nothing had regressed** — and the run surfaced a defect `D-039` had introduced hours earlier.
@@ -925,7 +962,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`), then **reopened** (`D-031`), and as of 2026-10-30 it has a target (`D-041`). Engine L's week-one test ran on two anchors whose papers a human had already read, so it never exercised extraction. Deterministic extraction over real full text is **18/40 (45%)** against a hand-labeled gold set; the sidecar's job is to beat that, scored by deterministic code |
-| Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. Nothing is wired to Slot 2 and nothing should be until a measured run beats 45% |
+| Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), **measurand prerequisite built the same day** (`D-043`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. `Measurand` is now a required argument of `MeasuredEffect::new` and `Unspecified` cannot fill Slot 2, which raises the bar a model route must clear from **45% to 80%** — the deterministic route's precision on the 10 of 40 gold rows where it states an eligible measurand. Nothing is wired to Slot 2 and nothing should be until a measured run beats 80%. Blocked here for want of an API key |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |
 | MATRIX known-negative rows as a negative set | **usable only with a caveat** (`D-019`, amends `D-018`) — all 38,408 are in the unscored residue with no drug name and no rank; they resolve via `drug-list.translator_id` and can never carry a baseline rank |

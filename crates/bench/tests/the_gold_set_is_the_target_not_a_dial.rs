@@ -275,3 +275,72 @@ fn every_row_is_grounded_in_an_accession_and_a_section() {
         "PS3 and I3C: read correctly, and no accession to carry them into Slot 2"
     );
 }
+
+/// What requiring a measurand costs, and what it buys, over the fixed target.
+///
+/// `dr_core::Measurand` makes the field mandatory and refuses to fill Slot 2
+/// from `Unspecified` (`D-041`). Measured here against the gold set rather than
+/// asserted:
+///
+/// * the deterministic route states a measurand on **10 of 40** rows;
+/// * **8 of those 10 are usable** — 80% precision;
+/// * against **18 of 40** usable overall — 45% precision.
+///
+/// So the requirement trades volume for precision: a quarter of the proposals
+/// at nearly double the hit rate, and the 10 usable rows it blocks are blocked
+/// because the extractor never said what it measured, not because the reading
+/// was wrong. That is the right direction for a gate whose output a clinician
+/// may act on — invariant 1 blocks on an empty slot rather than discounting a
+/// score — and it is the number a model extraction route has to beat.
+#[test]
+fn requiring_a_measurand_trades_volume_for_precision_on_the_gold_set() {
+    let gold = gold();
+
+    // The gold set's own vocabulary must be a subset of the type's, or the two
+    // are measuring different things (`D-038`: check the client against what
+    // the source actually sends).
+    let fills_slot2 = |m: &str| matches!(m, "mrna" | "protein" | "activity");
+    for row in &gold.rows {
+        assert!(
+            matches!(
+                row.extracted.measurand.as_str(),
+                "mrna" | "protein" | "activity" | "unspecified"
+            ),
+            "row {} carries measurand {:?}, which is not in dr_core::Measurand's \
+             vocabulary; widen the type deliberately or fix the row",
+            row.n,
+            row.extracted.measurand
+        );
+    }
+
+    let stated: Vec<&Row> = gold
+        .rows
+        .iter()
+        .filter(|r| fills_slot2(&r.extracted.measurand))
+        .collect();
+    let stated_usable = stated.iter().filter(|r| r.verdict == "usable").count();
+    let usable_total = gold.rows.iter().filter(|r| r.verdict == "usable").count();
+    let blocked_usable = gold
+        .rows
+        .iter()
+        .filter(|r| r.verdict == "usable" && !fills_slot2(&r.extracted.measurand))
+        .count();
+
+    assert_eq!(stated.len(), 10, "rows stating a Slot-2-eligible measurand");
+    assert_eq!(stated_usable, 8, "of those, usable");
+    assert_eq!(usable_total, 18, "usable overall — the published baseline");
+    assert_eq!(
+        blocked_usable, 10,
+        "usable readings blocked for want of a stated measurand"
+    );
+    assert_eq!(
+        stated_usable + blocked_usable,
+        usable_total,
+        "the two populations must partition the usable rows"
+    );
+
+    // Every row the measurand gate blocks is blocked, not silently downgraded.
+    // 30 of 40 is the volume this costs, and naming it here keeps it from being
+    // rediscovered as a surprise.
+    assert_eq!(gold.rows.len() - stated.len(), 30);
+}

@@ -224,7 +224,7 @@ pub fn evaluate_tissue_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dr_core::evidence::MeasuredEffect;
+    use dr_core::evidence::{Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::Pmid;
     use dr_core::provenance::Provenance;
@@ -240,6 +240,7 @@ mod tests {
             "pinitol",
             cdkl2.clone(),
             1.61,
+            Measurand::Transcript,
             "SigCom LINCS L1000 PC3",
             p.clone(),
         )
@@ -261,6 +262,7 @@ mod tests {
             "imeglimin",
             adss2.clone(),
             0.75,
+            Measurand::TranscriptAndProtein,
             "Pancreatic islets (mRNA and protein expression)",
             p.clone(),
         )
@@ -282,6 +284,7 @@ mod tests {
             "Allopurinol",
             cdkl2.clone(),
             1.34,
+            Measurand::Transcript,
             "Human iPSC-derived NGN2 glutamatergic neurons",
             p.clone(),
         )
@@ -303,6 +306,7 @@ mod tests {
             "Metformin",
             adss2.clone(),
             0.85,
+            Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo (qPCR + Western blot)",
             p,
         )
@@ -324,6 +328,7 @@ mod tests {
             "D-ribose",
             cdkl2.clone(),
             0.50,
+            Measurand::Transcript,
             "Brain cortex neuron culture",
             Provenance::primary(Pmid::new(36058289).unwrap(), None),
         )

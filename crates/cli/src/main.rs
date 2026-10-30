@@ -1328,10 +1328,23 @@ fn write_target_compound_table(
         for lh in &tr.literature_hits {
             let pmids: Vec<String> = lh.papers.iter().map(|p| p.pmid.to_string()).collect();
             let slot2_tag = match &lh.measured_effect {
-                Some(eff) => format!(
-                    "SLOT-2 READY ({:.2}x, log2FC={:+.2}, context: {})",
+                // The measurand is printed next to the magnitude, never
+                // omitted: `D-041` found one paper reporting 1.8x, 1.2x and
+                // 3.5x for one compound and gene, so a bare fold change does
+                // not identify which result is being quoted. An effect whose
+                // measurand cannot answer Slot 2 is labelled as such rather
+                // than as ready.
+                Some(eff) if eff.can_fill_slot2() => format!(
+                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {})",
                     eff.fold_change(),
+                    eff.measurand(),
                     eff.log2_fold_change(),
+                    eff.context()
+                ),
+                Some(eff) => format!(
+                    "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {})",
+                    eff.fold_change(),
+                    eff.measurand(),
                     eff.context()
                 ),
                 None => format!(
@@ -2595,7 +2608,7 @@ mod tests {
 
     #[test]
     fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::MeasuredEffect;
+        use dr_core::evidence::{Measurand, MeasuredEffect};
         use dr_core::provenance::L1000Tier;
         use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
         use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
@@ -2611,6 +2624,7 @@ mod tests {
             "Metformin",
             g_adss2.clone(),
             2.12,
+            Measurand::Transcript,
             "C57BL/6J mouse gastrocnemius, RT-qPCR",
             p.clone(),
         )
@@ -2805,7 +2819,7 @@ mod tests {
 
     #[test]
     fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::MeasuredEffect;
+        use dr_core::evidence::{Measurand, MeasuredEffect};
         use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
         use dr_layer2::signature::ProposedScreen;
         use dr_layer3::counter_evidence::{
@@ -2831,6 +2845,7 @@ mod tests {
             "Metformin",
             adss2.clone(),
             0.85,
+            Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
             p.clone(),
         )

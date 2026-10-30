@@ -12,7 +12,7 @@
 //!    [`ProposedScreen`]** rather than a fabricated or weakly-imputed score.
 
 use chrono::{TimeZone, Utc};
-use dr_core::evidence::{Direction, EffectError, MeasuredEffect};
+use dr_core::evidence::{Direction, EffectError, Measurand, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
@@ -179,6 +179,10 @@ pub struct ScreenEntry {
     pub target_symbol: String,
     pub target_ncbi_gene_id: u32,
     pub log2_fold_change: f64,
+    /// What the fold change measures (`D-041`). No serde default: a screen
+    /// library loaded from YAML must state it, because a magnitude whose
+    /// measurand we assumed is the defect this field exists to prevent.
+    pub measurand: Measurand,
     pub padj: Option<f64>,
     pub cell_model: String,
     pub dose: Option<String>,
@@ -212,6 +216,9 @@ impl ScreenLibrary {
                     target_symbol: "CDKL2".into(),
                     target_ncbi_gene_id: 8999,
                     log2_fold_change: 2.53_f64.log2(),
+                    // RNA-seq readout, per `docs/decisions.md` D-010's
+                    // `DirectCellScreenAccession` note.
+                    measurand: Measurand::Transcript,
                     padj: Some(0.059),
                     cell_model:
                         "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)"
@@ -285,6 +292,7 @@ pub fn evaluate_signatures(
             entry.compound.clone(),
             target.clone(),
             entry.log2_fold_change,
+            entry.measurand.clone(),
             entry.cell_model.clone(),
             prov,
         )

@@ -31,7 +31,7 @@ pub use candidate::{
     Slot, SlotFailure, SlotReport, SlotState,
 };
 pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
-pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};
+pub use evidence::{ClaimType, Confidence, Direction, Evidence, Measurand, MeasuredEffect};
 pub use gene::GeneRef;
 pub use ids::{Accession, EvidenceId, Pmid};
 pub use phenotype::PhenotypeFamily;

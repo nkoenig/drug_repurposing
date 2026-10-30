@@ -66,6 +66,12 @@ pub enum SlotFailure {
     /// (`D-020`, `D-034`). The verdict's own `flags` say which; this state says
     /// only that it did not pass.
     DirectionCheckNotPassed,
+    /// An effect size was retrieved and what it measures cannot answer Slot 2:
+    /// a promoter reporter, or no stated measurand at all (`D-041`). The
+    /// effect's own [`crate::Measurand`] says which. This is a *failure* and
+    /// not an absence because the retrieval succeeded — the number is in hand
+    /// and it does not mean what the slot asks.
+    MeasurandCannotAnswerSlot2,
 }
 
 impl fmt::Display for SlotFailure {
@@ -73,6 +79,9 @@ impl fmt::Display for SlotFailure {
         let s = match self {
             Self::ProhibitiveRisk => "risk tier is prohibitive",
             Self::DirectionCheckNotPassed => "direction check did not pass",
+            Self::MeasurandCannotAnswerSlot2 => {
+                "effect size does not measure the gene product's abundance or activity"
+            }
         };
         f.write_str(s)
     }
@@ -470,6 +479,14 @@ pub enum BuildError {
     ProhibitiveRisk,
     #[error("direction check failed: this compound is associated with causing the phenotype")]
     DirectionCheckFailed,
+    /// `D-041`: the effect size is in hand and measures the wrong thing. Kept
+    /// distinct from [`BuildError::Missing`] because "we have no number" and
+    /// "we have a number for something else" are different statements about
+    /// what work would close the gap.
+    #[error(
+        "Slot 2 effect size measures {measurand}, which is not the gene product's abundance or activity"
+    )]
+    MeasurandCannotAnswerSlot2 { measurand: String },
     /// `OQ-15`: a candidate must resolve to a drug with regulatory approval.
     /// Anything else is a `proposed_screens` output. This is **not** a missing
     /// slot — the evidence may be complete and the thing still not be a drug.
@@ -527,12 +544,22 @@ impl CandidateBuilder {
         };
         SlotReport {
             target_justification: filled_or_not(self.target_justification.is_some()),
-            compound_to_target: filled_or_not(self.compound_to_target.is_some()),
+            // Slot 2 can be filled and still fail, since `D-041`: an effect
+            // size whose measurand is a promoter reporter or unstated is
+            // retrieved, present, and unable to answer what the slot asks. It
+            // is reported as this slot's own failure for the same reason
+            // `D-037` gave for Slot 4 — a gate that is right and a tally that
+            // is silent is the defect, not the gate.
+            compound_to_target: match &self.compound_to_target {
+                None => SlotState::Unfilled,
+                Some(e) if !e.can_fill_slot2() => SlotState::FilledButFailed {
+                    failure: SlotFailure::MeasurandCannotAnswerSlot2,
+                },
+                Some(_) => SlotState::Filled,
+            },
             tissue_context: filled_or_not(self.tissue_context.is_some()),
-            // Slot 4 is the only slot that carries a check rather than a
-            // retrieval, so it is the only one that can be filled and still
-            // fail. The ordering matches `build()`: a prohibitive tier is
-            // reported ahead of a failed direction check.
+            // The ordering matches `build()`: a prohibitive tier is reported
+            // ahead of a failed direction check.
             safety_direction: match &self.safety {
                 None => SlotState::Unfilled,
                 Some(v) if v.risk == RiskTier::Prohibitive => SlotState::FilledButFailed {
@@ -557,6 +584,15 @@ impl CandidateBuilder {
         let missing = self.unfilled();
         if !missing.is_empty() {
             return Err(BuildError::Missing(MissingSlots(missing)));
+        }
+        // Slot 2 before Slot 4, matching contract order. `unfilled()` cannot
+        // have caught this: the slot is filled.
+        if let Some(e) = &self.compound_to_target
+            && !e.can_fill_slot2()
+        {
+            return Err(BuildError::MeasurandCannotAnswerSlot2 {
+                measurand: e.measurand().to_string(),
+            });
         }
         let (Some(compound), Some(target)) = (self.compound, self.target) else {
             return Err(BuildError::Unidentified);
@@ -591,7 +627,7 @@ impl CandidateBuilder {
 mod tests {
     use super::*;
     use crate::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
-    use crate::evidence::{ClaimType, Confidence};
+    use crate::evidence::{ClaimType, Confidence, Measurand};
     use crate::gene::known;
     use crate::ids::{EvidenceId, Pmid};
     use crate::provenance::Provenance;
@@ -613,6 +649,7 @@ mod tests {
             "Allopurinol",
             known::cdkl2().unwrap(),
             2.53_f64.log2(),
+            Measurand::Transcript,
             "NGN2 glutamatergic neurons",
             Provenance::primary(Pmid::new(38326557).unwrap(), Some("Rarebase".into())),
         )

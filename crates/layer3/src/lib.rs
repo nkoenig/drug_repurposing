@@ -711,7 +711,7 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
     use dr_core::candidate::{Slot, SlotFailure, SlotState};
-    use dr_core::evidence::{ClaimType, Confidence, Evidence, MeasuredEffect};
+    use dr_core::evidence::{ClaimType, Confidence, Evidence, Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::{EvidenceId, Pmid};
     use dr_core::provenance::{L1000Tier, Provenance};
@@ -820,6 +820,7 @@ mod tests {
             "Allopurinol",
             cdkl2.clone(),
             2.53_f64.log2(),
+            Measurand::Transcript,
             "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
             p_silvestre.clone(),
         )
@@ -830,6 +831,7 @@ mod tests {
             "pinitol",
             cdkl2.clone(),
             1.61,
+            Measurand::Transcript,
             "SigCom LINCS L1000 PC3",
             p_silvestre.clone(),
         )
@@ -1036,6 +1038,7 @@ mod tests {
             "Metformin",
             adss2.clone(),
             0.85,
+            Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo (qPCR + Western blot)",
             p_cheng.clone(),
         )

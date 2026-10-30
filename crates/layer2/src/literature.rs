@@ -9,7 +9,7 @@
 //!    [`dr_core::Pmid`] articles (`Provenance::Primary`), clean supporting
 //!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
 
-use dr_core::evidence::{Direction, EffectError, MeasuredEffect};
+use dr_core::evidence::{Direction, EffectError, Measurand, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
@@ -70,6 +70,10 @@ pub struct CuratedPaperMeasurement {
     pub pmid: u32,
     pub target_ncbi_gene_id: u32,
     pub log2_fold_change: f64,
+    /// What the magnitude measures, read from the paper (`D-041`). Both
+    /// entries below report mRNA *and* protein moving together, which is a
+    /// concordance the source states and not a choice this table made.
+    pub measurand: Measurand,
     pub padj: Option<f64>,
     pub context: &'static str,
     pub locus: &'static str,
@@ -86,6 +90,7 @@ pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
         pmid: 36058289,
         target_ncbi_gene_id: 159,
         log2_fold_change: 0.85,
+        measurand: Measurand::TranscriptAndProtein,
         padj: Some(0.03),
         context: "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
         locus: "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)",
@@ -98,6 +103,7 @@ pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
         pmid: 40638403,
         target_ncbi_gene_id: 159,
         log2_fold_change: 0.75,
+        measurand: Measurand::TranscriptAndProtein,
         padj: Some(0.04),
         context: "Pancreatic islets (mRNA and protein expression)",
         locus: "Abstract & Results",
@@ -169,6 +175,7 @@ pub fn evaluate_literature_relations(
                 compound.clone(),
                 target.clone(),
                 signed_lfc,
+                cur.measurand.clone(),
                 cur.context,
                 prov,
             )

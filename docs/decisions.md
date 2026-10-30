@@ -1013,6 +1013,76 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-043 — A magnitude is not an effect size until it says what it measured
+
+**Built 2026-10-30**, the first half of `OQ-13`'s extraction work. `D-041` named this and deliberately did not build it; the type now exists and the Slot 2 gate reads it.
+
+### The finding this encodes
+
+`D-041` measured it. PMID 22028826 reports nabumetone's effect on utrophin three times and all three are right:
+
+| magnitude | measurand |
+|---|---|
+| **1.8-fold** | mRNA |
+| **1.2-fold** | protein |
+| **3.5-fold** | promoter reporter |
+
+Across the full-text corpus, **152 of 869** distinct (pmid, chemical, gene) pairs carry more than one magnitude and **62 differ only by measurand**. So a Slot 2 fill without one is not *approximately* right — it is ambiguous across numbers that disagree by threefold, and a report quoting one is making a claim the paper does not support. This is `D-033`'s class with a different substitution: a number sitting near the right words is not the quantity the slot asked for.
+
+It also cannot be recovered later by heuristic. `D-041` tried: a keyword rule labelled the 1.2-fold *protein* result "mRNA" because the word appears in the trailing clause.
+
+### What was built
+
+`dr_core::evidence::Measurand`, seven states, and `MeasuredEffect::new` takes it as a required argument rather than an `Option`.
+
+| state | fills Slot 2 | is abundance |
+|---|---|---|
+| `Transcript` | yes | yes |
+| `Protein` | yes | yes |
+| `TranscriptAndProtein` | yes | yes |
+| `Activity` | yes | **no** |
+| `PromoterReporter` | **no** | no |
+| `NotAGeneProduct(String)` | **cannot be built** | no |
+| `Unspecified` | **no** | no |
+
+Four choices in that table are load-bearing:
+
+- **`Activity` fills Slot 2.** Slot 2 asks by how much the compound changed the target, and inhibiting an enzyme is how most approved drugs act on one — allopurinol on xanthine dehydrogenase is the project's own example. It is flagged as the state where the *sign* is easiest to invert: an n-fold increase in **inhibition** is a decrease in activity, whatever verb the sentence uses, which is how gold row 9 reads "enhances" over a falling quantity.
+- **`PromoterReporter` does not.** It measures a construct's promoter, not how much product is present. It is also the largest of nabumetone's three numbers and so the one a ranker would most like to quote.
+- **`NotAGeneProduct` is a construction error, not a weak result.** A muscle mass, a current amplitude or a cell count is not a compound's effect on a gene, so `MeasuredEffect` is the wrong home for it and `EffectError::MeasurandIsNotAGeneProduct` names what was measured instead. This is the largest error class in the hand-read gold set: 5 of 40 rows. It carries a `String` because that is a rejected label for the trace and never an identity — the same shape as `Section::Unknown`, and not a violation of invariant 3.
+- **`Unspecified` is constructible and does not fill.** It is an honest reading of 30 of the 40 gold rows and must stay recordable; what it must not do is satisfy invariant 1. Same shape as `EffectEvidence::DirectionOnly` after `D-033`.
+
+**Slot 2 is now the second slot that can be filled and fail.** `SlotFailure::MeasurandCannotAnswerSlot2` and `BuildError::MeasurandCannotAnswerSlot2 { measurand }`, following `D-037`'s contract exactly: the number was retrieved, it is in hand, and reporting that as "no effect size found" would send the next session after a paper we already have. The per-slot tally needed no change — it counts `unfilled` and `failed` per slot generically, which is `D-037`'s design paying off rather than being re-litigated.
+
+### Measured against the gold set
+
+The cost and the benefit are both real and both numbers are now pinned by a test:
+
+| | rows | usable | precision |
+|---|---|---|---|
+| everything the deterministic route proposes | 40 | 18 | **45.0%** |
+| rows where it states a Slot-2-eligible measurand | **10** | **8** | **80.0%** |
+
+So the requirement trades volume for precision: a quarter of the proposals at nearly double the hit rate. **10 usable readings are blocked**, and they are blocked because the extractor never said what it measured, not because the reading was wrong. That is the right direction for a gate whose output a clinician may act on — invariant 1 blocks an empty slot rather than discounting a score — and 80% is the figure a model extraction route now has to beat, not 45%.
+
+The gold set's own vocabulary (`mrna`, `protein`, `activity`, `unspecified`) is asserted to be a subset of the type's, so the ground truth and the pipeline cannot drift into measuring different things — `D-038`'s habit of checking a declaration against what the source actually sends.
+
+### Measured against both benchmarks
+
+**Anchors byte-identical.** Allopurinol EMITTED #1, metformin the one unlabeled emission, 0% abstention, recall @1 50.0%, MRR 0.500. Predicted before running, and the reason is worth recording: allopurinol's Slot 2 comes from the Rarebase NGN2 screen, which is RNA-seq (`D-010`'s `DirectCellScreenAccession` note), so it is `Transcript`; metformin's comes from Cheng 2022, which measures ADSS2 by qPCR **and** western blot and reports ~1.8-fold for both, so it is `TranscriptAndProtein`. Neither anchor ever rested on an unstated measurand, because a human read both papers.
+
+That is also the honest limit of this result: **the two measurands in the production tables were supplied by hand-reading, exactly as the magnitudes were.** This change makes the field impossible to omit; it does not make it possible to obtain automatically. That is the extraction half of `OQ-13`, still open and still blocked here for want of API access.
+
+**Generated set: no change expected and none found.** Slot 2 was already unfilled on 449 of 449 eligible candidates (`D-037`), because `D-033` left Engine S unable to fill it from a rank statistic and Engine L fills it only from the two curated ADSS2 rows, neither of which is in this set. A type that gates a fill cannot change a population where nothing was filling.
+
+### Why it is a required argument and not a defaulted field
+
+A `serde` default or an `Option` would have made the 30 unlabelled gold rows compile into Slot 2 fills, which is the defect. `ScreenEntry` and `CuratedPaperMeasurement` both gained the field with no default, so a screen library loaded from YAML must state it. This is the `D-038` lesson at the type level: a field that can be silently absent is a field that will be silently wrong.
+
+**Reverses if:** a route appears that obtains the measurand reliably without a measurand-aware extractor, which would make the requirement free rather than a trade. Nothing in `D-041`'s measurements suggests one.
+
+---
+
 ## D-042 — A withheld report must name the flag that blocked it
 
 **Found 2026-10-30** while running the anchor benchmark to check `D-041` for regressions. Nothing had regressed. This was already there, introduced by `D-039` the same day.
@@ -1710,6 +1780,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
   **Scoped 2026-10-30 (`D-040`), still open.** Deterministic extraction over 21,086 cached PubTator documents: 1,147 quantitative sentences → **73** where the number modifies a phrase that is a gene → **60** after filters. The gene side works and the **agent** side does not — 2 of 10 hand-read are usable, because causal attribution inside a sentence is not a pattern. **Not shipped**, since ~4 of 5 fills would be fabricated. Invariant 5 already permits a model to extract and cite, which is the `sidecar/paperqa/` route `D-021` closed without ever testing extraction. First test case with a known answer: **nabumetone → UTRN 1.2-fold, PMID 22028826**, on BM-M001 whose top Layer 1 target is UTRN. Reproduce: `python3 -I bench/extract/effect_size_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates in the generated set — and so is Slot 3, so this is not separately binding. Closing it alone moves emissions from 0 to 0.
   **Scoped 2026-10-30 (`D-040`), then half-closed the same day (`D-041`).** `D-040` measured a deterministic parser at "2 of 10" and blamed the method. It was reading the wrong text: `text_hl` is one query-matched sentence, **0** of 21,086 cached records carry an abstract, and the 21,086 are **4,134** distinct papers. **The retrieval half is now built** — `publications/export/biocjson?pmids=…&full=true`, `crates/sources/src/bioc.rs`, `dr pubtator fulltext`, cached by date — and it yields **407** candidate effect statements from 666 papers against 60 from 4,134. **The extraction half is open with a target**: `bench/extract/effect_size_gold.yaml` is 40 hand-read rows, deterministic precision **18/40 (45%)**, and the 22 failures are five flat classes that are all questions about experimental structure rather than about words near a number (agent/measurand swap, another agent owns the number, not an effect size, measurand is not a gene product, agent is a control). Next step is a measured model-extraction run against those 40 rows via the `sidecar/paperqa/` contract — **not** wiring any of this to Slot 2, which at 45% would fabricate the majority of its fills. Reproduce: `python3 -I bench/extract/fetch_fulltext.py .dr-cache <dir>` then `python3 -I bench/extract/fulltext_funnel.py <dir>`.
+  **Prerequisite built 2026-10-30 (`D-043`).** `Measurand` is a required argument of `MeasuredEffect::new`, `Unspecified` cannot fill Slot 2, and a reading about something that is not the gene's product is a construction error. **This moves the bar a model route must clear from 45% to 80%**: over the 10 of 40 gold rows where the deterministic route states an eligible measurand, 8 are usable, so the honest comparison for an extractor that states its measurand is 80%, not the 45% it scores over everything it proposes. It blocks 10 usable readings for not saying what they measured — the trade is a quarter of the volume for nearly double the precision, which is the right direction for a gate a clinician may act on. **Neither benchmark moved** (anchors byte-identical; generated-set report byte-identical, since Slot 2 was already unfilled on 449 of 449). The extraction half remains blocked in this environment: no `ANTHROPIC_API_KEY`, no `anthropic` package, `sidecar/` not yet created.
 - **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **Re-measured 2026-10-24 by controlled A/B**: with a working comparison, 3 of 16 entries emit and abstention drops to 81.2%, so Slot 3 was blocking far more than the evidence warranted. But the three candidates that came through fail `D-033` and `D-034` — a rank-artifact effect size and no drug identity — so the gap this question names is **not** closed, and the figure to watch is no longer the Slot 3 count alone. **Re-measured again 2026-10-29** after both gates were fixed: abstention is back to 100% and emissions to 0, with Slot 2 now correctly unfilled for every Engine S candidate (`D-033`). So this question is wide open and its own figure has grown — the Slot 2 count was previously understated because Engine S candidates "had" a number. Note also that the per-slot breakdown this question quotes **undercounts Slot 4 entirely** (`D-035`).
   **Scoped 2026-10-30 (`D-040`), still open, and confirmed as a data-acquisition project.** Measured over 477 cached SigCom LINCS files: **skeletal muscle 0 signature records** — absent, not scarce — and brain/CNS **19 records across 4 perturbations, of which 1 is a named compound** (`dehydrocholate`). The cached panel is a cancer-cell-line panel and the two tissues this project is built around are the two it has least of. No parser or gate change reaches it; `OQ-9`'s non-fitness assay in a disease-relevant cell model is what would settle it. **Slot 3 is right and the evidence is missing** — do not relax it. Reproduce: `python3 -I bench/extract/tissue_signature_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.
