@@ -6,6 +6,42 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9j) — the hazard scan was reading a field openFDA does not send (`D-038`, resolving `OQ-19`, opening `OQ-20`)
+
+`OpenFdaLabel` declared `warnings_and_precautions`. openFDA calls that section **`warnings_and_cautions`**. No serde alias, so the field deserialized empty on every modern-format label and `find_warning_matches` iterated an always-empty vector — while its own doc comment listed the section as scanned and the module doc listed it as a basis for establishing causal drug-induced phenotypes.
+
+**Why nothing caught it.** No test, no lint, no type. A hazard scan returning no matches is indistinguishable from a clean label, and every fixture in the suite was a **struct literal** — which cannot be misspelled against the API, so the tests exercised the scan and never the key. The lesson is narrow and transferable: **when a client declares a field, check it against a response the API actually sent.**
+
+**Measured over 5,902 cached label records**, and the gap was wider than `OQ-19` recorded. The declared field is present on **0**. `warnings_and_cautions` on **2,301 (39.0%)**, `precautions` on **1,620 (27.4%)**, `general_precautions` on **813 (13.8%)** — the last two never read either, because pre-PLR labels split hazards across WARNINGS and PRECAUTIONS and the second is not a weaker claim. **1,472 records (24.9%) carried a seizure or myopathy hazard keyword the old field list could not see.**
+
+**Built.** Every warning-bearing section openFDA actually sends is read and attributed to its real name; `LabelSection` gains `WarningsAndCautions`, `Warnings`, `Precautions` and `SafeHandlingWarning`, replacing one variant that conflated two formats under a name belonging to neither. `safe_handling_warning` is read but kept distinct, because a hazard to the person preparing a dose is not a hazard to the patient taking it. `indications_and_usage` stays unscanned — that exclusion is the one thing this scan exists to guarantee. **310 tests** (16 new), clippy clean under `-D warnings`, fmt clean.
+
+**The second defect, in the same function.** `derive_phenotype_hazard_keywords` decided whether Slot 4 is evaluable at all by testing `tissues.contains("brain")` / `contains("muscle")` on the joined raw case labels — the `contains` **invariant 6** forbids. `D-032` named that invariant and fixed the Slot 3 gate; this site sat in the same crate. It is the more dangerous of the two: a `central nervous system` case derived **no keywords at all** and so failed Slot 4 closed on every compound, and `cardiac muscle` derived the myopathy family. Now classified through `dr_core::tissue`; a bare `muscle` is `TooCoarse` and derives nothing, where the substring test promoted it.
+
+### The controlled A/B, which `D-032` demanded and this one could finally have
+
+Both arms on the **same cache date**, only the binary differing — pre-fix 04:32–06:22 cold, post-fix **9 minutes** warm. Population identical in every entry (1,936 considered, 449 eligible), so none of this is retrieval drift.
+
+**Every headline metric unchanged**: 16/16 ran, 0 failed, 100% abstention, 0 emissions, 19 negatives rejected, 0 false positives.
+
+**Slot 4's eligible failure rate: 8.5% → 32.5%** — 38 of 449 approved drugs to **146**. It moved in 10 of the 11 withheld entries; BM-M020 14→46, BM-M032 7→40, BM-M011 1→9. No other slot moved. **108 approved drugs whose label warns about the phenotype being treated were being cleared by a check reading a field that does not exist.**
+
+**And no metric moved, which is the uncomfortable part.** Slots 2 and 3 already block all 449, so Slot 4 failing four times as often changes no emission decision — only what the report says is wrong. The defect was harmless *only* because of an unrelated upstream blockage, and would cost a third of eligible candidates the moment `OQ-13`/`OQ-14` closed. `D-034` found two gates broken so as to cancel out; this is that shape with the sign flipped — a broken gate concealed by a working one.
+
+**The labeled pair that moved** is BM-M032's **haloperidol**, a curated MATRIX *negative*: `filled` → `filled_but_failed`, risk tier **High**, on a `precautions` hit reading *"haloperidol may lower the convulsive threshold"*. A known negative now rejected by the safety gate on its own merits rather than only by Slots 2 and 3 — specificity the aggregate cannot show while emissions are 0.
+
+### Predicted and confirmed: the MH case did not change
+
+BM-M007 still withholds desflurane, isoflurane and sevoflurane with Slot 4 **`filled`**. Isoflurane's label names malignant hyperthermia 13 times in `contraindications` and `warnings_and_cautions`, both now read; it passes because the scan is searching for `myopathy` and `rhabdomyolysis`. **The section was the wrong place and the words are still the wrong words.** That half is `OQ-6`, now measured rather than inferred, and "19 negatives rejected, 0 false positives" is still earned by Slots 2 and 3 on that entry.
+
+### What the fix exposed and I did not patch (`OQ-20`)
+
+With the section readable, `epilep` immediately matched **`antiepileptic`** — a drug class name, the opposite of a hazard. 19 of the 1,381 newly-exposed records are that and nothing else; a match preceded by `anti`/`anti-` is now skipped. Deliberately **not** a word-boundary rule, which would also drop `leukoencephalopathy`, `dermatomyositis` and `cardiomyopathy` — trading 19 measured false hazards for an unknown number of missed real ones.
+
+The deeper confound is not fixable this way. **47 records (3.4%, 6 drugs — cannabidiol, phenytoin, phenytoin sodium, pregabalin, two topiramate labels) name the hazard keyword in their own `indications_and_usage` too.** Cannabidiol is the worked case: its hit is *"withdrawal of EPIDIOLEX should be gradual to minimize the risk of increased seizure frequency and status epilepticus"* — a real labeled risk, not evidence the drug causes seizures. Skipping the `anti`-compound just moved the match onto a table row labelled `Epilepsy`, the indication population. That is the keyword-list treadmill `CLAUDE.md` warns about, so the next attempt should not be another string rule. Opened as `OQ-20` with options, to decide beside `OQ-6`.
+
+**Not verified:** how many of the 146 eligible Slot 4 failures are `OQ-20` confounds. None of the 6 drugs appears in the generated set's labeled pairs, but the bench report carries per-slot aggregates and not the withheld candidate names, so the 3.4% bound is over cached label records and is **not** a claim about this run. Also unmeasured: whether enabling `adverse_reactions` in production would help the MH case — isoflurane's `rhabdomyolysis` mention sits there, and Layer 3 passes `false`.
+
 ## 2026-10-30 (session 9i) — the abstention tally is repaired before it is used to choose the next project (`D-037`, fixing `D-035` and resolving `OQ-17`)
 
 `OQ-13` (effect-size extraction) and `OQ-14` (tissue-matched signatures) are the two things actually blocking emission, both weeks of work, and the per-slot abstention tally is the only instrument for choosing between them. It was wrong in three ways at once, so this session fixed the instrument rather than picking a project on a bad reading of it.

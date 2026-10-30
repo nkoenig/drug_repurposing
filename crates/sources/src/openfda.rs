@@ -3,10 +3,19 @@
 //! Used by Layer 3's label-based direction check (`ARCHITECTURE.md` §5):
 //!
 //! - Regulatory drug labels (`boxed_warning`, `contraindications`,
-//!   `warnings_and_precautions`, `warnings`, `adverse_reactions`) establish
-//!   causal drug-induced phenotypes by regulation (the upstream corpus of
-//!   OnSIDES), whereas raw FAERS spontaneous reports confound a drug's own
-//!   indications with adverse reactions.
+//!   `warnings_and_cautions`, `warnings`, `precautions`, `adverse_reactions`)
+//!   establish causal drug-induced phenotypes by regulation (the upstream
+//!   corpus of OnSIDES), whereas raw FAERS spontaneous reports confound a
+//!   drug's own indications with adverse reactions.
+//! - **The section names are the API's, not SPL's prose names** (`OQ-19`).
+//!   This module declared `warnings_and_precautions` for a year; openFDA calls
+//!   that section `warnings_and_cautions`, so the field deserialized empty on
+//!   every modern label and the scan read a vector that was always empty.
+//!   Measured over 5,902 cached label records: `warnings_and_precautions`
+//!   present on **0**, `warnings_and_cautions` on **2,301 (39.0%)**, and
+//!   **1,472 (24.9%)** carrying a seizure or myopathy keyword that the old
+//!   field list could not see. A field here is only as real as the key the
+//!   API actually sends.
 //! - Crucially, this module **never** searches `indications_and_usage` when
 //!   checking whether a drug *causes* a phenotype, preventing the classic
 //!   pharmacovigilance trap where an anti-epileptic's indication text mentions
@@ -63,13 +72,45 @@ pub struct OpenFdaLabel {
     #[serde(default)]
     pub boxed_warning: Vec<String>,
     #[serde(default)]
-    pub contraindications: Vec<String>,
+    pub boxed_warning_table: Vec<String>,
     #[serde(default)]
-    pub warnings_and_precautions: Vec<String>,
+    pub contraindications: Vec<String>,
+    /// The PLR-format warnings section. The openFDA key is
+    /// `warnings_and_cautions`; `warnings_and_precautions`, which this struct
+    /// declared until `OQ-19`, is not a key openFDA sends (0 of 5,902 cached
+    /// records) and scanning it read an always-empty vector.
+    #[serde(default)]
+    pub warnings_and_cautions: Vec<String>,
+    #[serde(default)]
+    pub warnings_and_cautions_table: Vec<String>,
+    /// The pre-PLR warnings section. Present on 57.6% of cached records, so
+    /// both formats have to be read; neither supersedes the other in practice.
     #[serde(default)]
     pub warnings: Vec<String>,
     #[serde(default)]
+    pub warnings_table: Vec<String>,
+    /// Pre-PLR labels split hazards across WARNINGS and PRECAUTIONS. The
+    /// second is not a weaker claim, it is the other half of the same one:
+    /// `precautions` alone hides a hazard keyword on 371 cached records.
+    #[serde(default)]
+    pub precautions: Vec<String>,
+    #[serde(default)]
+    pub precautions_table: Vec<String>,
+    #[serde(default)]
+    pub general_precautions: Vec<String>,
+    #[serde(default)]
+    pub general_precautions_table: Vec<String>,
+    /// Occupational handling (cytotoxics, mostly). Scanned, but reported as
+    /// its own section: a hazard to the person preparing a dose is a different
+    /// claim from a hazard to the patient taking it, and a reader of a Slot 4
+    /// verdict has to be able to tell which one matched.
+    #[serde(default)]
+    pub safe_handling_warning: Vec<String>,
+    #[serde(default)]
     pub adverse_reactions: Vec<String>,
+    #[serde(default)]
+    pub adverse_reactions_table: Vec<String>,
+    /// **Never scanned for a causal hazard.** See the module doc.
     #[serde(default)]
     pub indications_and_usage: Vec<String>,
 }
@@ -86,7 +127,13 @@ struct OpenFdaEnvelope {
 pub enum LabelSection {
     BoxedWarning,
     Contraindications,
-    WarningsAndPrecautions,
+    /// PLR format: `warnings_and_cautions`.
+    WarningsAndCautions,
+    /// Pre-PLR format: `warnings`.
+    Warnings,
+    /// Pre-PLR format: `precautions` / `general_precautions`.
+    Precautions,
+    SafeHandlingWarning,
     AdverseReactions,
 }
 
@@ -95,7 +142,10 @@ impl LabelSection {
         match self {
             Self::BoxedWarning => "boxed_warning",
             Self::Contraindications => "contraindications",
-            Self::WarningsAndPrecautions => "warnings_and_precautions",
+            Self::WarningsAndCautions => "warnings_and_cautions",
+            Self::Warnings => "warnings",
+            Self::Precautions => "precautions",
+            Self::SafeHandlingWarning => "safe_handling_warning",
             Self::AdverseReactions => "adverse_reactions",
         }
     }
@@ -192,11 +242,17 @@ impl OpenFdaLabel {
             && !self.primary_name().to_ascii_uppercase().contains(" AND ")
     }
 
-    /// Scan `boxed_warning`, `contraindications`, `warnings_and_precautions` / `warnings`
-    /// (and optionally `adverse_reactions` if `include_adverse_reactions` is true) for any
-    /// of the case-insensitive `keywords`.
+    /// Scan every warning-bearing section of the label for any of the
+    /// case-insensitive `keywords`, optionally including `adverse_reactions`.
     ///
-    /// Deliberately **never** scans `indications_and_usage`.
+    /// Deliberately **never** scans `indications_and_usage`: that is the one
+    /// exclusion this method exists to guarantee, and the reason is in the
+    /// module doc.
+    ///
+    /// Every other `Vec<String>` section on [`OpenFdaLabel`] must appear here.
+    /// `crates/sources/tests/every_warning_section_is_read.rs` fails the build
+    /// if one is declared and not scanned, which is the defect `OQ-19` was:
+    /// a section the struct named, the doc comment promised, and nothing read.
     pub fn find_warning_matches(
         &self,
         keywords: &[&str],
@@ -205,15 +261,33 @@ impl OpenFdaLabel {
         let mut out = Vec::new();
         let mut sections: Vec<(LabelSection, &[String])> = vec![
             (LabelSection::BoxedWarning, &self.boxed_warning),
+            (LabelSection::BoxedWarning, &self.boxed_warning_table),
             (LabelSection::Contraindications, &self.contraindications),
             (
-                LabelSection::WarningsAndPrecautions,
-                &self.warnings_and_precautions,
+                LabelSection::WarningsAndCautions,
+                &self.warnings_and_cautions,
             ),
-            (LabelSection::WarningsAndPrecautions, &self.warnings),
+            (
+                LabelSection::WarningsAndCautions,
+                &self.warnings_and_cautions_table,
+            ),
+            (LabelSection::Warnings, &self.warnings),
+            (LabelSection::Warnings, &self.warnings_table),
+            (LabelSection::Precautions, &self.precautions),
+            (LabelSection::Precautions, &self.precautions_table),
+            (LabelSection::Precautions, &self.general_precautions),
+            (LabelSection::Precautions, &self.general_precautions_table),
+            (
+                LabelSection::SafeHandlingWarning,
+                &self.safe_handling_warning,
+            ),
         ];
         if include_adverse_reactions {
             sections.push((LabelSection::AdverseReactions, &self.adverse_reactions));
+            sections.push((
+                LabelSection::AdverseReactions,
+                &self.adverse_reactions_table,
+            ));
         }
 
         for (section, paragraphs) in sections {
@@ -221,9 +295,10 @@ impl OpenFdaLabel {
                 let lower = para.to_ascii_lowercase();
                 for &kw in keywords {
                     let kw_lower = kw.to_ascii_lowercase();
-                    if !kw_lower.is_empty()
-                        && let Some(pos) = lower.find(&kw_lower)
-                    {
+                    if kw_lower.is_empty() {
+                        continue;
+                    }
+                    if let Some(pos) = find_hazard_mention(&lower, &kw_lower) {
                         let excerpt = excerpt_around(para, pos, kw.len(), 140);
                         out.push(LabelWarningMatch {
                             section,
@@ -237,6 +312,33 @@ impl OpenFdaLabel {
         }
         out
     }
+}
+
+/// First occurrence of `needle` in `haystack` that is not an `anti-` compound.
+///
+/// `OQ-19`: once `warnings_and_cautions` became readable, the keyword `epilep`
+/// started matching **`antiepileptic`** — a drug *class name*, the opposite of
+/// a hazard. Measured over the 1,381 cached label records the section fix newly
+/// exposes, 19 are this artifact and nothing else.
+///
+/// Deliberately **not** a word-boundary rule. A boundary test would also reject
+/// `leukoencephalopathy`, `dermatomyositis` and `cardiomyopathy`, which are real
+/// hazards named by a longer word, so it would trade 19 false hazards for an
+/// unknown number of missed ones. `anti` is the only prefix observed to negate.
+///
+/// Both arguments must already be lowercase.
+fn find_hazard_mention(haystack: &str, needle: &str) -> Option<usize> {
+    let mut from = 0usize;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let pos = from + rel;
+        let preceded_by_anti =
+            haystack[..pos].ends_with("anti") || haystack[..pos].ends_with("anti-");
+        if !preceded_by_anti {
+            return Some(pos);
+        }
+        from = pos + needle.len();
+    }
+    None
 }
 
 fn excerpt_around(text: &str, byte_pos: usize, match_len: usize, radius: usize) -> String {

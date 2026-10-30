@@ -5,7 +5,7 @@
 //!
 //! Combines four sources:
 //! 1. **OpenFDA SPL Drug Labels (`openfda`):** Regulatory label text
-//!    (`boxed_warning`, `contraindications`, `warnings_and_precautions`,
+//!    (`boxed_warning`, `contraindications`, `warnings_and_cautions`, `warnings`,
 //!    `warnings` — never `indications_and_usage`). Catches `Clozapine`
 //!    (`BOXED WARNING: ... SEIZURE`) for epilepsy and `Penicillamine`
 //!    (`WARNINGS: ... myasthenia gravis`) for myopathy.
@@ -24,6 +24,7 @@ use dr_core::compound::CompoundRef;
 use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::{DbSource, Provenance};
+use dr_core::tissue::{self, Classified, Tissue};
 use dr_layer1::{CaseInput, CeilingAssessment};
 use dr_sources::openfda::{self, OpenFdaError, OpenFdaLabel};
 use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType};
@@ -146,14 +147,35 @@ pub fn derive_phenotype_hazard_keywords(case: &CaseInput) -> Vec<String> {
     let mut kws = Vec::new();
     let dn = case.disease_name.to_ascii_lowercase();
     let sym = case.gene_symbol.to_ascii_uppercase();
-    let tissues = case.target_tissues.join(" ").to_ascii_lowercase();
+    // Invariant 6: tissue is a category, never a string. This site tested
+    // `tissues.contains("brain")` and `contains("muscle")` on the joined raw
+    // labels until `OQ-19`. `D-032` fixed the Slot 3 gate and missed this one,
+    // which is the more dangerous of the two: it decides whether Slot 4 is
+    // *evaluable at all*, and an empty keyword list makes the check fail closed
+    // on a drug it never read (`D-020`).
+    //
+    // Two behaviours change with the vocabulary, both toward correctness:
+    // `Brain_Cortex` and `central nervous system` now both classify as
+    // `Tissue::Brain` where only the first matched `contains("brain")`; and
+    // cardiac tissue no longer derives myopathy keywords, because
+    // `contains("muscle")` matched `cardiac muscle` and `Tissue::Heart` is a
+    // different organ. `TooCoarse` and `Unknown` terms derive nothing and are
+    // the gap `OQ-6` tracks.
+    let tissues: Vec<Tissue> = case
+        .target_tissues
+        .iter()
+        .filter_map(|t| match tissue::classify(t) {
+            Classified::Known(x) => Some(x),
+            Classified::TooCoarse | Classified::Unknown => None,
+        })
+        .collect();
 
     if dn.contains("cdkl5")
         || dn.contains("epilep")
         || dn.contains("seizure")
         || dn.contains("encephalopath")
         || sym == "CDKL5"
-        || tissues.contains("brain")
+        || tissues.contains(&Tissue::Brain)
         || case
             .phenotypes_hpo
             .iter()
@@ -175,7 +197,7 @@ pub fn derive_phenotype_hazard_keywords(case: &CaseInput) -> Vec<String> {
         || dn.contains("adss1")
         || sym == "ADSS1"
         || sym == "ADSSL1"
-        || tissues.contains("muscle")
+        || tissues.contains(&Tissue::SkeletalMuscle)
         || case
             .phenotypes_hpo
             .iter()
