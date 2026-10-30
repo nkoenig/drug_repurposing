@@ -22,6 +22,7 @@ pub mod compound;
 pub mod evidence;
 pub mod gene;
 pub mod ids;
+pub mod phenotype;
 pub mod provenance;
 pub mod tissue;
 
@@ -33,6 +34,7 @@ pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatorySt
 pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};
 pub use gene::GeneRef;
 pub use ids::{Accession, EvidenceId, Pmid};
+pub use phenotype::PhenotypeFamily;
 pub use provenance::{DbSource, EvidenceTier, L1000Tier, Provenance};
 
 /// What the platform concluded for one case.

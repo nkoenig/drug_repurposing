@@ -6,6 +6,48 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9k) — a phenotype family is a category, and a treatment is not a trigger (`D-039`, resolving `OQ-6` and `OQ-20`)
+
+Asked to work both in parallel; they turned out to be one change. **`OQ-6`'s fix is what creates `OQ-20`'s problem**: adding a malignant-hyperthermia vocabulary makes the three canonical triggering agents fail Slot 4 and **also makes dantrolene fail**, which is the treatment for MH and the one labeled positive in BM-M007 that reaches Layer 3. A hazard rule that vetoes the antidote is worse than no rule, so neither shipped alone.
+
+### `OQ-6`: the typed signal had been in the case files all along
+
+The gate covered seizure and myopathy, keyed off disease-name substrings, gene symbol, tissue, and **4 HPO codes**. Across this repo's case files there are **155 distinct HPO accessions**. `bench/cases/bench_ryr1_0018493.yaml` line 29 has carried `HP:0002047 # Malignant hyperthermia` since the generator wrote it, while the gate searched isoflurane's label for `myopathy`. The cases name their phenotypes in a controlled ontology and the gate guessed from prose — invariant 3 never applied to phenotypes.
+
+**Built.** `dr_core::phenotype::PhenotypeFamily`, seven families the corpus actually asks for, each owning its hazard terms; `derive_phenotype_families` reads HPO accessions first, `Tissue` categories second, prose last. Keywords are derived from the families and never assembled beside them, with a guard asserting the delegation. MH is **its own family**, not a myopathy, because the triggering agents name it in `contraindications` and say nothing of `myopathy`; `HP:0003552` (muscle stiffness) maps to `Myopathy` and deliberately not to MH, or every myopathy case would become an MH case.
+
+**Every term is grounded in a cached label with its record count in the source.** `hypercoagulable` and `prothrombotic` were in my first draft and appear in **0 of 5,902** records, so they are not in the vocabulary and a test stops them returning. Bare `rigidity` (316 records) is also out: its commonest use is `nuchal rigidity`, which is meningeal.
+
+### `OQ-20`: my own proposed rule was wrong, and measuring it is the finding
+
+The record opening `OQ-20` proposed consulting the indication to discount a hazard. **Clozapine kills that rule.** Its `indications_and_usage` reads *"because of the risks of severe neutropenia and of seizure associated with its use"* — a risk statement inside indication text — so indication overlap is true for clozapine and the rule would have **cleared this project's canonical seizure hazard**. The **3.4% / 47-record figure I recorded yesterday is withdrawn**: it measured keyword co-occurrence, which conflates at least three unrelated things.
+
+Withdrawal attribution was the other candidate and fits the cannabidiol case that motivated the question. **Measured: 4 records, 0.2%, one drug.** Cannabidiol has several seizure mentions and only one is withdrawal-related; skipping the `anti-` compound just moved the match onto a table row labelled `Epilepsy`. Two string rules, two dead ends — which is what told me the answer is not a string rule.
+
+**The rule that works is about sections.** Discount only a match that is **not** a regulatory prohibition (`boxed_warning`/`contraindications`) **and** whose keyword the label's own indication names. Both halves are load-bearing, and clozapine shows it twice: the same label yields one discounted `warnings_and_cautions` match and one `boxed_warning` hazard, and the hazard wins. Discounted matches are **reported, not dropped**, and the pass evidence now says a prohibition was absent rather than claiming a clean read it did not perform.
+
+### Measured — third arm of the same-cache A/B
+
+All three arms on cache date 2026-10-30, only the binary differing, population identical in every entry (1,936 considered, 449 eligible).
+
+| arm | slot 4 failed / 449 eligible |
+|---|---|
+| `D-037` | 38 — 8.5% |
+| `D-038` | 146 — 32.5% |
+| **`D-039`** | **185 — 41.2%** |
+
+**Every headline metric identical across all three.** Slots 1–3 unmoved. Anchor benchmark unchanged: both emit, allopurinol rank 1, recall @1 50.0%, MRR 0.500.
+
+**BM-M007's labeled pairs came out exactly right, and they are the only labeled pairs in the set whose Slot 4 changed:** desflurane, isoflurane and sevoflurane (all curated negatives) `filled` → `filled_but_failed` on their `contraindications`; **dantrolene** (the positive) `filled` throughout. 322 tests (18 new), clippy clean, fmt clean.
+
+This closes the thread `D-020` opened two weeks ago, whose worked example was `dr layer3 direction Sevoflurane --disease "Malignant hyperthermia of anesthesia"` returning *passed, Low risk* for a canonical triggering agent. It took a fail-closed fix (`D-020`), a section fix (`D-038`) and a vocabulary (`D-039`), and the first two were necessary and silent.
+
+### Not verified / the honest headline
+
+**The benchmark cannot show any of this.** Emissions are 0 in all three arms because Slots 2 and 3 block all 449 regardless, and `negatives_rejected` was already 19 of 19 with 0 false positives — earned by the missing-evidence slots, not by Slot 4. Slot 4 is now four to five times more discriminating than the instrument could see two days ago and **the aggregate is blind to it**. `OQ-5` is unchanged: still no differentiating result against MATRIX.
+
+Also unmeasured: whether `heart failure` (1,298 cached records) and `arrhythmia` (1,042) over-trigger. They are the two broadest terms in the new vocabulary and no case in the current corpus exercises the `Cardiomyopathy` or `Arrhythmia` families as its primary phenotype, so their precision is untested. First place to look if the eligible tally starts reading wrong.
+
 ## 2026-10-30 (session 9j) — the hazard scan was reading a field openFDA does not send (`D-038`, resolving `OQ-19`, opening `OQ-20`)
 
 `OpenFdaLabel` declared `warnings_and_precautions`. openFDA calls that section **`warnings_and_cautions`**. No serde alias, so the field deserialized empty on every modern-format label and `find_warning_matches` iterated an always-empty vector — while its own doc comment listed the section as scanned and the module doc listed it as a basis for establishing causal drug-induced phenotypes.

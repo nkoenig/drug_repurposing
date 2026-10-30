@@ -140,9 +140,13 @@ fn no_tissue_string_comparison_survives_in_the_hazard_gate() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/direction.rs"))
         .expect("read crates/layer3/src/direction.rs");
 
+    // `D-039` moved tissue classification into `derive_phenotype_families`,
+    // which `derive_phenotype_hazard_keywords` now delegates to. Scan the
+    // function that does the work, or this guard passes by looking in the
+    // wrong place.
     let start = src
-        .find("pub fn derive_phenotype_hazard_keywords")
-        .expect("derive_phenotype_hazard_keywords still exists");
+        .find("pub fn derive_phenotype_families")
+        .expect("derive_phenotype_families still exists");
     let whole = &src[start..start + src[start..].find("\n}\n").expect("function has an end")];
 
     // Code only. The comments in this function quote the banned forms in order
@@ -174,5 +178,17 @@ fn no_tissue_string_comparison_survives_in_the_hazard_gate() {
     assert!(
         body.contains("tissue::classify"),
         "the hazard gate must classify tissue through the single vocabulary"
+    );
+
+    // And the keyword list must be derived from the families rather than
+    // rebuilt alongside them, or the two can disagree.
+    let kw_start = src
+        .find("pub fn derive_phenotype_hazard_keywords")
+        .expect("derive_phenotype_hazard_keywords still exists");
+    let kw_body =
+        &src[kw_start..kw_start + src[kw_start..].find("\n}\n").expect("function has an end")];
+    assert!(
+        kw_body.contains("derive_phenotype_families"),
+        "hazard keywords must come from the families, not a second list"
     );
 }

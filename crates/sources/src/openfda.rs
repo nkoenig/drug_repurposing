@@ -149,6 +149,30 @@ impl LabelSection {
             Self::AdverseReactions => "adverse_reactions",
         }
     }
+
+    /// Whether this section is a **regulatory prohibition** rather than mixed
+    /// clinical prose (`OQ-20`, `D-039`).
+    ///
+    /// A boxed warning and a contraindication state that the drug must not be
+    /// used in a situation. The warnings and precautions sections state that
+    /// plus management advice, drug interactions and efficacy prose, all inside
+    /// the clinical setting the drug is *used in*. The distinction is what
+    /// separates the three cases that decided `OQ-20`:
+    ///
+    /// - **Isoflurane** names malignant hyperthermia in `contraindications` —
+    ///   a hazard, and nothing about its indications may explain that away.
+    /// - **Clozapine** names seizure in its `boxed_warning` — likewise, and
+    ///   this is why the rule is not "the indication mentions it": clozapine's
+    ///   own `indications_and_usage` says *"because of the risks of severe
+    ///   neutropenia and of seizure associated with its use"*, so an
+    ///   indication-overlap rule would have **cleared the project's canonical
+    ///   seizure hazard**.
+    /// - **Dantrolene** names malignant hyperthermia only in `warnings`, in the
+    ///   sentence *"during the management of malignant hyperthermia"*, and in
+    ///   its `indications_and_usage`. It is the treatment, not the trigger.
+    pub const fn is_regulatory_prohibition(self) -> bool {
+        matches!(self, Self::BoxedWarning | Self::Contraindications)
+    }
 }
 
 /// A match of a phenotype/hazard keyword inside a warning or adverse-reaction section.
@@ -240,6 +264,22 @@ impl OpenFdaLabel {
     pub fn is_single_ingredient(&self) -> bool {
         self.openfda.substance_name.len() <= 1
             && !self.primary_name().to_ascii_uppercase().contains(" AND ")
+    }
+
+    /// Whether the label's **own indication** names this term.
+    ///
+    /// Used only to *discount* a hazard found in mixed prose, never to create
+    /// one, and never on its own — see
+    /// [`LabelSection::is_regulatory_prohibition`] for why the conjunction
+    /// matters and what it would otherwise clear.
+    pub fn indication_mentions(&self, keyword: &str) -> bool {
+        let kw = keyword.trim().to_ascii_lowercase();
+        if kw.is_empty() {
+            return false;
+        }
+        self.indications_and_usage
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains(&kw))
     }
 
     /// Scan every warning-bearing section of the label for any of the

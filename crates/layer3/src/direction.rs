@@ -23,6 +23,7 @@ use dr_core::candidate::{RiskTier, SafetyVerdict};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::ids::EvidenceId;
+use dr_core::phenotype::PhenotypeFamily;
 use dr_core::provenance::{DbSource, Provenance};
 use dr_core::tissue::{self, Classified, Tissue};
 use dr_layer1::{CaseInput, CeilingAssessment};
@@ -143,24 +144,36 @@ impl OnSidesLibrary {
 ///
 /// If a candidate drug causes any of these phenotypes in regulatory labels or
 /// PubTator `CAUSE` edges, `SafetyVerdict.direction_check_passed` is set to `false`.
-pub fn derive_phenotype_hazard_keywords(case: &CaseInput) -> Vec<String> {
-    let mut kws = Vec::new();
-    let dn = case.disease_name.to_ascii_lowercase();
-    let sym = case.gene_symbol.to_ascii_uppercase();
-    // Invariant 6: tissue is a category, never a string. This site tested
-    // `tissues.contains("brain")` and `contains("muscle")` on the joined raw
-    // labels until `OQ-19`. `D-032` fixed the Slot 3 gate and missed this one,
-    // which is the more dangerous of the two: it decides whether Slot 4 is
-    // *evaluable at all*, and an empty keyword list makes the check fail closed
-    // on a drug it never read (`D-020`).
-    //
-    // Two behaviours change with the vocabulary, both toward correctness:
-    // `Brain_Cortex` and `central nervous system` now both classify as
-    // `Tissue::Brain` where only the first matched `contains("brain")`; and
-    // cardiac tissue no longer derives myopathy keywords, because
-    // `contains("muscle")` matched `cardiac muscle` and `Tissue::Heart` is a
-    // different organ. `TooCoarse` and `Unknown` terms derive nothing and are
-    // the gap `OQ-6` tracks.
+/// The phenotype families a case asks Slot 4 about (`D-039`, resolving `OQ-6`).
+///
+/// Ordered by how much the signal is worth, which is the point of the rewrite:
+///
+/// 1. **HPO accessions.** A case names its phenotypes in a controlled ontology
+///    and this function read **4 of the 155** accessions present across the
+///    repo's case files, inferring the rest from prose. `HP:0002047`
+///    (malignant hyperthermia) sat in the RYR1 bench case while the gate
+///    searched three canonical triggering agents for `myopathy` (`D-038`).
+/// 2. **Tissue categories**, through the single vocabulary (invariant 6).
+/// 3. **Disease name and gene symbol substrings**, kept because they are the
+///    only signal when a case carries no HPO terms, and last because they are
+///    the weakest. These cannot reach the families that have no name test.
+pub fn derive_phenotype_families(case: &CaseInput) -> Vec<PhenotypeFamily> {
+    let mut fams: Vec<PhenotypeFamily> = Vec::new();
+    let mut push = |f: PhenotypeFamily| {
+        if !fams.contains(&f) {
+            fams.push(f);
+        }
+    };
+
+    // 1. The accessions the case already carries.
+    for h in &case.phenotypes_hpo {
+        if let Some(f) = PhenotypeFamily::from_hpo(h) {
+            push(f);
+        }
+    }
+
+    // 2. Tissue, as a category (invariant 6; the `contains` this replaced is
+    //    recorded in `D-038`).
     let tissues: Vec<Tissue> = case
         .target_tissues
         .iter()
@@ -169,52 +182,64 @@ pub fn derive_phenotype_hazard_keywords(case: &CaseInput) -> Vec<String> {
             Classified::TooCoarse | Classified::Unknown => None,
         })
         .collect();
+    if tissues.contains(&Tissue::Brain) {
+        push(PhenotypeFamily::Seizure);
+    }
+    if tissues.contains(&Tissue::SkeletalMuscle) {
+        push(PhenotypeFamily::Myopathy);
+    }
 
+    // 3. Prose, last and weakest.
+    let dn = case.disease_name.to_ascii_lowercase();
+    let sym = case.gene_symbol.to_ascii_uppercase();
     if dn.contains("cdkl5")
         || dn.contains("epilep")
         || dn.contains("seizure")
         || dn.contains("encephalopath")
         || sym == "CDKL5"
-        || tissues.contains(&Tissue::Brain)
-        || case
-            .phenotypes_hpo
-            .iter()
-            .any(|h| h == "HP:0001250" || h == "HP:0002376")
     {
-        for w in [
-            "seizure",
-            "convulsion",
-            "epilep",
-            "status epilepticus",
-            "encephalopathy",
-        ] {
-            kws.push(w.to_string());
-        }
+        push(PhenotypeFamily::Seizure);
     }
-
     if dn.contains("myopath")
         || dn.contains("muscular")
         || dn.contains("adss1")
         || sym == "ADSS1"
         || sym == "ADSSL1"
-        || tissues.contains(&Tissue::SkeletalMuscle)
-        || case
-            .phenotypes_hpo
-            .iter()
-            .any(|h| h == "HP:0003198" || h == "HP:0001324")
     {
-        for w in [
-            "myopathy",
-            "rhabdomyolysis",
-            "myasthenia",
-            "polymyositis",
-            "myositis",
-            "muscle necrosis",
-        ] {
-            kws.push(w.to_string());
-        }
+        push(PhenotypeFamily::Myopathy);
+    }
+    if dn.contains("malignant hyperthermia") || dn.contains("malignant hyperpyrexia") {
+        push(PhenotypeFamily::MalignantHyperthermia);
+    }
+    if dn.contains("parkinson") {
+        push(PhenotypeFamily::Parkinsonism);
+    }
+    if dn.contains("thrombo") || dn.contains("antithrombin") {
+        push(PhenotypeFamily::Thrombosis);
+    }
+    if dn.contains("cardiomyopath") {
+        push(PhenotypeFamily::Cardiomyopathy);
     }
 
+    fams.sort();
+    fams
+}
+
+/// Hazard terms for every family [`derive_phenotype_families`] finds.
+///
+/// Still a `Vec<String>` because that is what the label scan takes; the
+/// families are the identity and these are derived from them, never the other
+/// way round.
+pub fn derive_phenotype_hazard_keywords(case: &CaseInput) -> Vec<String> {
+    let mut kws: Vec<String> = Vec::new();
+    for f in derive_phenotype_families(case) {
+        for t in f.hazard_terms() {
+            let s = (*t).to_string();
+            if !kws.contains(&s) {
+                kws.push(s);
+            }
+        }
+    }
     kws
 }
 
@@ -284,7 +309,51 @@ pub fn evaluate_safety_direction(
 
     // 2. Check OpenFDA SPL drug label (Boxed Warning, Contraindications, Warnings & Precautions).
     if let Some((lbl, prov)) = openfda_label {
-        let matches = lbl.find_warning_matches(&kw_refs, false);
+        let all_matches = lbl.find_warning_matches(&kw_refs, false);
+
+        // `OQ-20`: a hazard named in mixed clinical prose, where the drug's own
+        // indication names the same phenotype, is the setting the drug is used
+        // in rather than a hazard it causes. Dantrolene's label says "during
+        // the management of malignant hyperthermia"; it is the treatment.
+        //
+        // The conjunction is load-bearing. A regulatory prohibition is never
+        // discounted, because clozapine's `indications_and_usage` reads
+        // "because of the risks of severe neutropenia and of seizure
+        // associated with its use" — so discounting on indication overlap
+        // alone would clear the canonical seizure hazard. And the discounted
+        // matches are **reported, not dropped**: a reason that exists only as
+        // an absence cannot be counted (`D-037`).
+        let (matches, indication_contextual): (Vec<_>, Vec<_>) =
+            all_matches.into_iter().partition(|m| {
+                m.section.is_regulatory_prohibition() || !lbl.indication_mentions(&m.keyword)
+            });
+
+        for m in &indication_contextual {
+            let msg = format!(
+                "OpenFDA {} on {} names {:?}, which {} is indicated for; treated as the clinical setting, not a hazard (OQ-20): \"{}\"",
+                m.section.as_str(),
+                lbl.primary_name(),
+                m.keyword,
+                lbl.primary_name(),
+                m.excerpt
+            );
+            flags.push(msg.clone());
+            supporting.push(Evidence {
+                id: EvidenceId::new(format!(
+                    "openfda-indication-context-{}-{}",
+                    slugify(compound),
+                    slugify(&m.keyword)
+                ))
+                .unwrap(),
+                claim: ClaimType::UpregulationCeiling,
+                subject: compound.to_string(),
+                object: m.keyword.clone(),
+                provenance: prov.clone(),
+                confidence: Confidence::new(0.70).unwrap(),
+                statement: msg,
+            });
+        }
+
         if !matches.is_empty() {
             direction_check_passed = false;
             risk = risk.max(RiskTier::High);
@@ -335,12 +404,28 @@ pub fn evaluate_safety_direction(
                     object: "FDA SPL direction check passed".into(),
                     provenance: prov.clone(),
                     confidence: Confidence::new(0.90).unwrap(),
-                    statement: format!(
-                        "OpenFDA SPL label for {} ({}) contains no boxed warning, contraindication, or warning for {:?}",
-                        lbl.primary_name(),
-                        lbl.id,
-                        hazard_keywords
-                    ),
+                    statement: if indication_contextual.is_empty() {
+                        format!(
+                            "OpenFDA SPL label for {} ({}) contains no boxed warning, contraindication, or warning for {:?}",
+                            lbl.primary_name(),
+                            lbl.id,
+                            hazard_keywords
+                        )
+                    } else {
+                        // It did contain one; we discounted it. Saying "no
+                        // warning" here would be the `D-034` defect \u2014 a check
+                        // reporting a clean read it did not perform.
+                        format!(
+                            "OpenFDA SPL label for {} ({}) contains no regulatory prohibition for {:?}; \
+                             {} match(es) were found in mixed clinical prose for a phenotype {} is \
+                             indicated for and discounted as clinical setting (OQ-20)",
+                            lbl.primary_name(),
+                            lbl.id,
+                            hazard_keywords,
+                            indication_contextual.len(),
+                            lbl.primary_name()
+                        )
+                    },
                 });
             }
         }
@@ -814,18 +899,75 @@ mod tests {
     }
 
     #[test]
-    fn an_underivable_hazard_list_blocks_the_slot_instead_of_clearing_it() {
-        // `derive_phenotype_hazard_keywords` covers the seizure and myopathy
-        // families. A disease outside both yields no keywords, and every scan
-        // in the direction check searches *for* keywords — so the verdict used
-        // to come back "passed, Low" having tested nothing. The live example
-        // was sevoflurane against malignant hyperthermia, the canonical
-        // triggering agent for that disease.
-        let mh_case = CaseInput {
-            case_id: "mh".into(),
-            disease_name: "Malignant hyperthermia of anesthesia".into(),
+    fn the_malignant_hyperthermia_case_now_derives_its_own_family() {
+        // `D-039`, resolving `OQ-6`. Two routes, and the first is the one that
+        // matters: the RYR1 bench case has carried `HP:0002047` the whole
+        // time while the gate read four accessions and searched three
+        // canonical triggering agents' labels for `myopathy` (`D-038`).
+        let by_accession = CaseInput {
+            case_id: "mh-hpo".into(),
+            disease_name: "an inert disease name".into(),
             disease_id: None,
+            gene_symbol: "XYZ1".into(),
+            variant_hgvs: None,
+            consequence: MolecularConsequence::DeletionNoTranscript,
+            zygosity: Zygosity::Heterozygous,
+            sex: None,
+            target_tissues: vec![],
+            phenotypes_hpo: vec!["HP:0002047".into()],
+            current_medications_rxnorm: vec![],
+        };
+        let fams = derive_phenotype_families(&by_accession);
+        assert_eq!(fams, vec![PhenotypeFamily::MalignantHyperthermia]);
+        let kws = derive_phenotype_hazard_keywords(&by_accession);
+        assert!(kws.iter().any(|k| k == "malignant hyperthermia"), "{kws:?}");
+
+        // And by disease name, for a case carrying no HPO terms.
+        let by_name = CaseInput {
+            disease_name: "Malignant hyperthermia of anesthesia".into(),
             gene_symbol: "RYR1".into(),
+            ..by_accession.clone()
+        };
+        assert!(
+            derive_phenotype_families(&by_name).contains(&PhenotypeFamily::MalignantHyperthermia)
+        );
+
+        // The myopathy family must not be what answers for it: the triggering
+        // agents name MH in `contraindications` and say nothing of `myopathy`.
+        let myo = CaseInput {
+            disease_name: "an inert disease name".into(),
+            phenotypes_hpo: vec!["HP:0003198".into()],
+            ..by_accession.clone()
+        };
+        assert_eq!(
+            derive_phenotype_families(&myo),
+            vec![PhenotypeFamily::Myopathy]
+        );
+        assert!(
+            !derive_phenotype_hazard_keywords(&myo)
+                .iter()
+                .any(|k| k == "malignant hyperthermia")
+        );
+    }
+
+    #[test]
+    fn an_underivable_hazard_list_blocks_the_slot_instead_of_clearing_it() {
+        // Every scan in the direction check searches *for* keywords, so a
+        // case the vocabulary cannot reach must block Slot 4 rather than clear
+        // it (`D-020`).
+        //
+        // This test used to use malignant hyperthermia, which `D-039` now
+        // covers — the fix broke the test's *precondition*, which is the fix
+        // working. `the_malignant_hyperthermia_case_now_derives_its_own_family`
+        // below asserts the new behaviour. The case here is deliberately one
+        // the vocabulary genuinely does not reach: `PhenotypeFamily` is seven
+        // families this corpus asks for, not a taxonomy, so this state is
+        // permanent and not a gap to close.
+        let mh_case = CaseInput {
+            case_id: "outside-the-vocabulary".into(),
+            disease_name: "Congenital sucrase-isomaltase deficiency".into(),
+            disease_id: None,
+            gene_symbol: "SI".into(),
             variant_hgvs: None,
             consequence: MolecularConsequence::DeletionNoTranscript,
             zygosity: Zygosity::Heterozygous,
