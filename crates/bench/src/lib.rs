@@ -23,12 +23,11 @@ pub mod metrics;
 
 use baseline::{BaselineRank, MatrixArm, TxgnnArm};
 use chrono::{DateTime, Utc};
-use dr_core::candidate::Slot;
 use dr_layer3::Layer3Report;
 use labels::{BenchmarkEntry, LabeledSet};
 use metrics::{
     AbstentionStage, BenchmarkMetrics, EntryStatus, PairOutcome, RunOutcome, ScoredEntry,
-    ScoredPair, aggregate,
+    ScoredPair, SlotTally, aggregate,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -139,19 +138,24 @@ pub fn classify_abstention(report: &dr_layer3::Layer3Report) -> AbstentionStage 
         };
     }
 
-    let count_missing = |slot: Slot| {
-        report
-            .withheld_candidates
-            .iter()
-            .filter(|w| w.missing_slots.contains(&slot))
-            .count()
-    };
+    // Two populations, deliberately (`D-037`). The slot tally over everything
+    // considered answers "what did the gates do"; the tally over approved
+    // drugs only answers "what evidence is missing", and they are different
+    // questions because a compound that is not a drug was never eligible. On
+    // BM-M011 43 of 59 considered candidates were not approved drugs, so the
+    // undifferentiated tally is mostly a tally over things we would not emit
+    // whatever the evidence said.
+    let eligible: Vec<&dr_layer3::WithheldCandidate> = report
+        .withheld_candidates
+        .iter()
+        .filter(|w| w.compound_ref.is_approved())
+        .collect();
+
     AbstentionStage::AllWithheld {
         considered: report.withheld_candidates.len(),
-        missing_target_justification: count_missing(Slot::TargetJustification),
-        missing_compound_to_target: count_missing(Slot::CompoundToTarget),
-        missing_tissue_context: count_missing(Slot::TissueContext),
-        missing_safety_direction: count_missing(Slot::SafetyDirection),
+        eligible: eligible.len(),
+        slots: SlotTally::of(report.withheld_candidates.iter().map(|w| &w.slots)),
+        eligible_slots: SlotTally::of(eligible.iter().map(|w| &w.slots)),
         hazard_keywords_missing: report.hazard_keywords.is_empty(),
     }
 }
@@ -225,7 +229,7 @@ pub fn score_entry(
                     Some(rank) => PairOutcome::Emitted { rank: *rank },
                     None => match withheld.get(&key) {
                         Some(w) => PairOutcome::Withheld {
-                            missing_slots: w.missing_slots.clone(),
+                            slots: w.slots,
                             rationale: w.rationale.clone(),
                         },
                         None => PairOutcome::NotSurfaced,

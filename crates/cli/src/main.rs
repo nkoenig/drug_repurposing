@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use dr_bench::labels::LabeledSet;
-use dr_bench::metrics::{AbstentionStage, EntryStatus, PairOutcome, RunOutcome};
+use dr_bench::metrics::{AbstentionStage, EntryStatus, PairOutcome, RunOutcome, SlotTally};
 use dr_bench::{Baselines, BenchmarkReport, EntryRun};
 use dr_core::evidence::Direction;
 use dr_core::provenance::DbSource;
@@ -1306,9 +1306,15 @@ fn pct(v: Option<f64>) -> String {
 fn outcome_label(outcome: &PairOutcome) -> String {
     match outcome {
         PairOutcome::Emitted { rank } => format!("EMITTED #{rank}"),
-        PairOutcome::Withheld { missing_slots, .. } => {
-            let slots: Vec<String> = missing_slots.iter().map(|s| s.to_string()).collect();
-            format!("WITHHELD [{}]", slots.join("; "))
+        PairOutcome::Withheld { slots, .. } => {
+            // Every blocked slot, with its state. A pair withheld on a failed
+            // Slot 4 used to render as `WITHHELD []` (`D-037`).
+            let blocked: Vec<String> = slots
+                .blocked()
+                .iter()
+                .map(|(slot, state)| format!("{slot}: {state}"))
+                .collect();
+            format!("WITHHELD [{}]", blocked.join("; "))
         }
         PairOutcome::NotSurfaced => "NOT SURFACED".to_string(),
         PairOutcome::NotRun { .. } => "NOT RUN".to_string(),
@@ -1567,7 +1573,7 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
         Format::Csv => {
             writeln!(
                 out,
-                "status,compound,compound_accession,regulatory_status,target_symbol,target_accession,source_engine,fold_change,log2_fc,risk_tier,direction_check_passed,rests_on_inference,missing_slots_or_path,rationale_or_counter_evidence"
+                "status,compound,compound_accession,regulatory_status,target_symbol,target_accession,source_engine,fold_change,log2_fc,risk_tier,slot4_state,rests_on_inference,blocked_slots_or_path,rationale_or_counter_evidence"
             )?;
             for vc in &report.emitted_candidates {
                 let c = &vc.candidate;
@@ -1601,7 +1607,12 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                 )?;
             }
             for wc in &report.withheld_candidates {
-                let slots: Vec<String> = wc.missing_slots.iter().map(|s| s.to_string()).collect();
+                let slots: Vec<String> = wc
+                    .slots
+                    .blocked()
+                    .iter()
+                    .map(|(slot, state)| format!("{slot} [{}]", state.label()))
+                    .collect();
                 writeln!(
                     out,
                     "WITHHELD,{},{},{},{},{},{},,,{},{},,{},{}",
@@ -1615,7 +1626,7 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     wc.target.accession(),
                     csv_escape(&wc.source_engine),
                     csv_escape(&wc.build_error),
-                    wc.direction_check_passed,
+                    wc.slots.safety_direction.label(),
                     csv_escape(&slots.join("; ")),
                     csv_escape(&wc.rationale)
                 )?;
@@ -1726,13 +1737,14 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
             for wc in &report.withheld_candidates {
                 writeln!(
                     out,
-                    "  x {:<24} -> {:<8} | {:<30} | dir_ok={} | {}",
+                    "  x {:<24} -> {:<8} | {:<30} | slot4={} | {}",
                     wc.compound,
                     wc.target.symbol(),
                     wc.source_engine,
-                    wc.direction_check_passed,
+                    wc.slots.safety_direction.label(),
                     wc.build_error
                 )?;
+                writeln!(out, "      slots: {}", wc.slots)?;
                 writeln!(out, "      why: {}", wc.rationale)?;
                 // Only when it blocks, so an approved drug withheld on
                 // evidence grounds does not get a line implying otherwise.
@@ -1778,6 +1790,21 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
     Ok(())
 }
 
+/// `slot1 0/0, slot2 16/0, ...` as `unfilled/failed` per slot.
+///
+/// Both numbers are printed for every slot, always. A single "missing" column
+/// is what `D-035` was: Slot 4 blocked 36 of 59 candidates on BM-M011 by
+/// failing, and failing is not missing, so the column read zero.
+fn tally_line(t: &SlotTally) -> String {
+    let parts: Vec<String> = t
+        .all()
+        .iter()
+        .enumerate()
+        .map(|(i, (_, c))| format!("slot{} {}/{}", i + 1, c.unfilled, c.failed))
+        .collect();
+    format!("{} (unfilled/failed)", parts.join(", "))
+}
+
 /// One line saying what an abstention actually means, so a reader does not
 /// have to infer it from an empty candidate list (`D-031`).
 fn describe_abstention(stage: &AbstentionStage) -> String {
@@ -1791,16 +1818,19 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
         ),
         AbstentionStage::AllWithheld {
             considered,
-            missing_target_justification,
-            missing_compound_to_target,
-            missing_tissue_context,
-            missing_safety_direction,
+            eligible,
+            slots,
+            eligible_slots,
             hazard_keywords_missing,
         } => {
             let mut s = format!(
-                "{considered} compound(s) considered, all rejected by the four-slot contract \
-                 (missing: slot1 {missing_target_justification}, slot2 {missing_compound_to_target}, \
-                 slot3 {missing_tissue_context}, slot4 {missing_safety_direction})"
+                "{considered} compound(s) considered, all rejected. {} of them are not approved \
+                 drugs and were never eligible (invariant 7), leaving {eligible} eligible.\n      \
+                 slots over the {eligible} ELIGIBLE: {}\n      \
+                 slots over all {considered} considered: {}",
+                stage.not_approved(),
+                tally_line(eligible_slots),
+                tally_line(slots),
             );
             if *hazard_keywords_missing {
                 s.push_str(
@@ -1841,6 +1871,52 @@ async fn fetch(fetcher: &Fetcher, url: &str) -> Result<String> {
 mod tests {
     use super::*;
     use dr_core::ids::{Accession, Pmid};
+
+    /// The abstention line is the reader-facing artifact that `D-035` broke:
+    /// it printed `slot4 0` while Slot 4 was blocking 36 of 59 candidates.
+    /// It must now show both blocking states, both populations, and the
+    /// identity rejections that are not slots at all.
+    #[test]
+    fn the_abstention_line_shows_both_states_and_both_populations() {
+        use dr_bench::metrics::{SlotCounts, SlotTally};
+
+        let stage = AbstentionStage::AllWithheld {
+            considered: 59,
+            eligible: 16,
+            slots: SlotTally {
+                population: 59,
+                compound_to_target: SlotCounts {
+                    unfilled: 59,
+                    failed: 0,
+                },
+                safety_direction: SlotCounts {
+                    unfilled: 0,
+                    failed: 36,
+                },
+                ..Default::default()
+            },
+            eligible_slots: SlotTally {
+                population: 16,
+                tissue_context: SlotCounts {
+                    unfilled: 16,
+                    failed: 0,
+                },
+                ..Default::default()
+            },
+            hazard_keywords_missing: false,
+        };
+        let text = describe_abstention(&stage);
+
+        // The failure that used to be invisible.
+        assert!(text.contains("slot4 0/36"), "{text}");
+        // The population that used to be silently folded in.
+        assert!(text.contains("43 of them are not approved drugs"), "{text}");
+        assert!(text.contains("16 eligible"), "{text}");
+        // Both tallies, each labelled with which population it is over.
+        assert!(text.contains("over the 16 ELIGIBLE"), "{text}");
+        assert!(text.contains("over all 59 considered"), "{text}");
+        assert!(text.contains("(unfilled/failed)"), "{text}");
+    }
     use dr_core::{Confidence, Direction, GeneRef, Provenance, RiskTier};
     use dr_layer1::{
         CeilingAssessment, CeilingFlag, DroppedParalog, ParalogDimensions, TargetCandidate,
@@ -2584,7 +2660,7 @@ mod tests {
     #[test]
     fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
         use dr_core::evidence::MeasuredEffect;
-        use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict, Slot};
+        use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
         use dr_layer2::signature::ProposedScreen;
         use dr_layer3::counter_evidence::{
             CounterEvidenceItem, CounterEvidenceReport, CounterEvidenceSeverity, SourceType,
@@ -2703,8 +2779,12 @@ mod tests {
                     symbol_queried: "ADSS".into(),
                     reason: "pathway".into(),
                 },
-                missing_slots: vec![Slot::CompoundToTarget],
-                direction_check_passed: true,
+                slots: dr_core::SlotReport {
+                    target_justification: dr_core::SlotState::Filled,
+                    compound_to_target: dr_core::SlotState::Unfilled,
+                    tissue_context: dr_core::SlotState::Filled,
+                    safety_direction: dr_core::SlotState::Filled,
+                },
                 build_error: "missing slots".into(),
                 rationale: "no measured effect".into(),
                 counter_evidence: ce,

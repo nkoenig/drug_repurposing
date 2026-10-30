@@ -25,10 +25,13 @@
 //!    `CuratedDatabase`, `ComputationalPrediction`, `ExpertCorrespondence`).
 //!
 //! Only candidates that pass [`CandidateBuilder::build()`] with all four slots
-//! populated and `direction_check_passed == true` are emitted as
+//! populated and whose Slot 4 verdict passed are emitted as
 //! [`VerifiedCandidate`]s with a **DrugMechDB** mechanism path. All other
 //! compounds are recorded as [`WithheldCandidate`]s with their exact
-//! [`BuildError`] and missing slots.
+//! [`BuildError`] and the state of all four slots — `Unfilled`, `Filled`, or
+//! `FilledButFailed` (`D-037`), because a check that ran and failed blocks the
+//! slot just as firmly as one nothing ever filled, and used to be reported as
+//! a fill.
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
@@ -44,7 +47,7 @@ use counter_evidence::{
 use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
-use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, Slot};
+use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotReport};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
@@ -120,8 +123,11 @@ pub struct WithheldCandidate {
     pub target: GeneRef,
     pub source_engine: String,
     pub build_error: String,
-    pub missing_slots: Vec<Slot>,
-    pub direction_check_passed: bool,
+    /// The state of all four slots (`D-037`). Replaces `missing_slots`, which
+    /// listed only the empty ones, and `direction_check_passed`, which was
+    /// `unwrap_or(true)` on an absent verdict and so reported a pass for the
+    /// one case `D-034` existed to catch.
+    pub slots: SlotReport,
     pub isoform_resolution: IsoformResolution,
     pub rationale: String,
     pub counter_evidence: CounterEvidenceReport,
@@ -350,11 +356,7 @@ pub fn verify_case(
                 builder = builder.safety(s4);
             }
 
-            let missing = builder.missing();
-            let dir_passed = safety
-                .as_ref()
-                .map(|s| s.direction_check_passed)
-                .unwrap_or(true);
+            let slots = builder.slot_report();
 
             match builder.build() {
                 Ok(cand) => {
@@ -389,8 +391,7 @@ pub fn verify_case(
                         target: tr.target.clone(),
                         source_engine: format!("Engine S ({:?})", sh.source_kind),
                         build_error: err.to_string(),
-                        missing_slots: missing,
-                        direction_check_passed: dir_passed,
+                        slots,
                         isoform_resolution: iso,
                         rationale: tissue_eval.rationale,
                         counter_evidence: counter,
@@ -458,11 +459,7 @@ pub fn verify_case(
                 builder = builder.safety(s4);
             }
 
-            let missing = builder.missing();
-            let dir_passed = safety
-                .as_ref()
-                .map(|s| s.direction_check_passed)
-                .unwrap_or(true);
+            let slots = builder.slot_report();
 
             match builder.build() {
                 Ok(cand) => {
@@ -497,8 +494,7 @@ pub fn verify_case(
                         target: tr.target.clone(),
                         source_engine: "Engine L (Literature)".into(),
                         build_error: err.to_string(),
-                        missing_slots: missing,
-                        direction_check_passed: dir_passed,
+                        slots,
                         isoform_resolution: iso,
                         rationale,
                         counter_evidence: counter,
@@ -533,11 +529,7 @@ pub fn verify_case(
                 if let Some(s4) = safety.clone() {
                     builder = builder.safety(s4);
                 }
-                let missing = builder.missing();
-                let dir_passed = safety
-                    .as_ref()
-                    .map(|s| s.direction_check_passed)
-                    .unwrap_or(true);
+                let slots = builder.slot_report();
                 if let Err(err) = builder.build() {
                     let why = if let Some(first_ce) = counter.items.first() {
                         format!(
@@ -558,8 +550,7 @@ pub fn verify_case(
                         target: l1.disease_gene.clone(),
                         source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
                         build_error: err.to_string(),
-                        missing_slots: missing,
-                        direction_check_passed: dir_passed,
+                        slots,
                         isoform_resolution: IsoformResolution::Resolved {
                             accession: l1.disease_gene.accession().clone(),
                             symbol: d.pathway_node_symbol.clone(),
@@ -588,13 +579,10 @@ pub fn verify_case(
             if let Some(s4) = safety.clone() {
                 builder = builder.safety(s4);
             }
-            let missing = builder.missing();
-            let dir_passed = safety
-                .as_ref()
-                .map(|s| s.direction_check_passed)
-                .unwrap_or(true);
+            let slots = builder.slot_report();
             if let Err(err) = builder.build() {
-                let reason = if !dir_passed
+                let dir_failed = slots.safety_direction.failure().is_some();
+                let reason = if dir_failed
                     && let Some(s4) = &safety
                     && let Some(flag) = s4.flags.first()
                 {
@@ -614,8 +602,7 @@ pub fn verify_case(
                     target: l1.disease_gene.clone(),
                     source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
                     build_error: err.to_string(),
-                    missing_slots: missing,
-                    direction_check_passed: dir_passed,
+                    slots,
                     isoform_resolution: IsoformResolution::Unresolved {
                         symbol_queried: l1.disease_gene.symbol().to_string(),
                         reason: "Knowledge-graph disease-node prediction carries no target gene or isoform".into(),
@@ -721,6 +708,7 @@ pub async fn run_live_case(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+    use dr_core::candidate::{Slot, SlotFailure, SlotState};
     use dr_core::evidence::{ClaimType, Confidence, Evidence, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::{EvidenceId, Pmid};
@@ -1022,8 +1010,14 @@ mod tests {
             .iter()
             .find(|w| w.compound == "Clozapine")
             .unwrap();
-        assert!(!cloz.direction_check_passed);
-        assert!(cloz.missing_slots.contains(&Slot::CompoundToTarget));
+        assert_eq!(
+            cloz.slots.safety_direction,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::DirectionCheckNotPassed
+            },
+            "a failed direction check is a slot-4 event, not an absence (D-037)"
+        );
+        assert!(cloz.slots.state(Slot::CompoundToTarget).is_unfilled());
 
         let oxy = l3
             .withheld_candidates

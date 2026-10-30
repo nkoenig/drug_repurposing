@@ -25,7 +25,10 @@ pub mod ids;
 pub mod provenance;
 pub mod tissue;
 
-pub use candidate::{BuildError, Candidate, CandidateBuilder, RiskTier, SafetyVerdict, Slot};
+pub use candidate::{
+    BuildError, Candidate, CandidateBuilder, RiskTier, SafetyVerdict, Slot, SlotFailure,
+    SlotReport, SlotState,
+};
 pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 pub use evidence::{ClaimType, Confidence, Direction, Evidence, MeasuredEffect};
 pub use gene::GeneRef;

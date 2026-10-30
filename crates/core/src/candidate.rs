@@ -7,8 +7,16 @@
 //! filled only slot 2 and reported validation rates of 5-11%.
 //!
 //! [`Candidate`] has private fields and no public constructor. The only way to
-//! make one is [`CandidateBuilder::build`], which returns the list of missing
-//! slots rather than a partially-populated value.
+//! make one is [`CandidateBuilder::build`], which returns why it refused
+//! rather than a partially-populated value.
+//!
+//! A slot has **three** states, not two ([`SlotState`]). "Nothing filled this
+//! slot" and "something filled it and the check failed" both block emission
+//! and are different claims — the first about what we could retrieve, the
+//! second about the candidate. Collapsing them is `D-035`: the gate was right
+//! and the report said `slot4 0` while Slot 4 was blocking 36 of 59
+//! candidates. Read a slot through [`CandidateBuilder::slot_report`];
+//! [`CandidateBuilder::unfilled`] answers the narrower question and says so.
 
 use crate::compound::CompoundRef;
 use crate::evidence::{Evidence, MeasuredEffect};
@@ -39,6 +47,176 @@ impl fmt::Display for Slot {
             Self::SafetyDirection => "safety direction",
         };
         f.write_str(s)
+    }
+}
+
+/// Why a slot that *was* filled nevertheless blocks emission.
+///
+/// Typed rather than a prose string because a reason that exists only as prose
+/// cannot be counted, and `D-035` is exactly what that costs: the reason was
+/// on the record as text and every tally read past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotFailure {
+    /// The safety verdict's risk tier is [`RiskTier::Prohibitive`].
+    ProhibitiveRisk,
+    /// The direction check returned a negative verdict — either the compound is
+    /// associated with causing the phenotype being treated (clozapine for
+    /// epilepsy), or the check could not be evaluated and fails closed
+    /// (`D-020`, `D-034`). The verdict's own `flags` say which; this state says
+    /// only that it did not pass.
+    DirectionCheckNotPassed,
+}
+
+impl fmt::Display for SlotFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::ProhibitiveRisk => "risk tier is prohibitive",
+            Self::DirectionCheckNotPassed => "direction check did not pass",
+        };
+        f.write_str(s)
+    }
+}
+
+/// What one slot's evidence amounts to.
+///
+/// Three states, not two, because **a slot that was filled and failed is not a
+/// filled slot** and was indistinguishable from one (`D-035`). The gate was
+/// always right — [`CandidateBuilder::build`] has blocked a failed safety
+/// verdict since `D-020` — but the abstention report asked
+/// `self.safety.is_none()`, so on BM-M011 36 of 59 withheld candidates had a
+/// failed direction check and **none** was counted against Slot 4. A correct
+/// check whose outcome is discarded on the way to the reader is the same defect
+/// class as `D-028`, `D-031`, `D-032`, `D-033` and `D-034`, one step further
+/// downstream.
+///
+/// Only [`SlotState::Filled`] satisfies invariant 1. The other two block
+/// emission identically and mean different things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SlotState {
+    /// Nothing was supplied. A statement about what we could retrieve.
+    Unfilled,
+    /// Supplied and satisfied.
+    Filled,
+    /// Supplied, and the check it carries came back negative. A statement
+    /// about the candidate.
+    FilledButFailed { failure: SlotFailure },
+}
+
+impl SlotState {
+    pub fn is_filled(&self) -> bool {
+        matches!(self, Self::Filled)
+    }
+    pub fn is_unfilled(&self) -> bool {
+        matches!(self, Self::Unfilled)
+    }
+    pub fn failure(&self) -> Option<SlotFailure> {
+        match self {
+            Self::FilledButFailed { failure } => Some(*failure),
+            _ => None,
+        }
+    }
+    /// One word for a tally column.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unfilled => "unfilled",
+            Self::Filled => "filled",
+            Self::FilledButFailed { .. } => "failed",
+        }
+    }
+}
+
+impl fmt::Display for SlotState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unfilled => f.write_str("unfilled"),
+            Self::Filled => f.write_str("filled"),
+            Self::FilledButFailed { failure } => write!(f, "failed ({failure})"),
+        }
+    }
+}
+
+/// The state of all four slots for one candidate.
+///
+/// Four named fields rather than a map or a `Vec`, so that the contract is
+/// visible in the type and a fifth slot cannot be added by accident — and so
+/// that no slot can be omitted from a report by forgetting to push it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SlotReport {
+    pub target_justification: SlotState,
+    pub compound_to_target: SlotState,
+    pub tissue_context: SlotState,
+    pub safety_direction: SlotState,
+}
+
+impl SlotReport {
+    pub fn state(&self, slot: Slot) -> SlotState {
+        match slot {
+            Slot::TargetJustification => self.target_justification,
+            Slot::CompoundToTarget => self.compound_to_target,
+            Slot::TissueContext => self.tissue_context,
+            Slot::SafetyDirection => self.safety_direction,
+        }
+    }
+
+    /// All four, in contract order.
+    pub fn all(&self) -> [(Slot, SlotState); 4] {
+        [
+            (Slot::TargetJustification, self.target_justification),
+            (Slot::CompoundToTarget, self.compound_to_target),
+            (Slot::TissueContext, self.tissue_context),
+            (Slot::SafetyDirection, self.safety_direction),
+        ]
+    }
+
+    /// The slots that block emission, whether unfilled or failed.
+    pub fn blocked(&self) -> Vec<(Slot, SlotState)> {
+        self.all()
+            .into_iter()
+            .filter(|(_, s)| !s.is_filled())
+            .collect()
+    }
+
+    /// Unfilled only. This is the narrow question [`CandidateBuilder::missing`]
+    /// used to answer under a name that read like the broad one.
+    pub fn unfilled(&self) -> Vec<Slot> {
+        self.all()
+            .into_iter()
+            .filter(|(_, s)| s.is_unfilled())
+            .map(|(slot, _)| slot)
+            .collect()
+    }
+
+    /// Filled-but-failed only.
+    pub fn failed(&self) -> Vec<(Slot, SlotFailure)> {
+        self.all()
+            .into_iter()
+            .filter_map(|(slot, s)| s.failure().map(|f| (slot, f)))
+            .collect()
+    }
+
+    pub fn all_filled(&self) -> bool {
+        self.blocked().is_empty()
+    }
+}
+
+impl fmt::Display for SlotReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let blocked = self.blocked();
+        if blocked.is_empty() {
+            return f.write_str("all four slots filled");
+        }
+        let parts: Vec<String> = blocked
+            .iter()
+            .map(|(slot, state)| format!("{slot}: {state}"))
+            .collect();
+        write!(
+            f,
+            "{} of 4 slots blocked: {}",
+            blocked.len(),
+            parts.join("; ")
+        )
     }
 }
 
@@ -186,36 +364,58 @@ impl CandidateBuilder {
         self
     }
 
-    /// Which slots are still empty. Useful for the abstention report: "we got
-    /// three of four, here is the one we could not fill".
-    pub fn missing(&self) -> Vec<Slot> {
-        let mut m = Vec::new();
-        if self.target_justification.is_none() {
-            m.push(Slot::TargetJustification);
+    /// The state of all four slots.
+    ///
+    /// This is what an abstention report must read. The predecessor,
+    /// `missing()`, returned only the empty ones and was the whole of `D-035`:
+    /// a safety verdict that *existed* and *failed* satisfied it, so the report
+    /// said `slot4 0` while `build()` was correctly refusing to emit.
+    pub fn slot_report(&self) -> SlotReport {
+        let filled_or_not = |present: bool| {
+            if present {
+                SlotState::Filled
+            } else {
+                SlotState::Unfilled
+            }
+        };
+        SlotReport {
+            target_justification: filled_or_not(self.target_justification.is_some()),
+            compound_to_target: filled_or_not(self.compound_to_target.is_some()),
+            tissue_context: filled_or_not(self.tissue_context.is_some()),
+            // Slot 4 is the only slot that carries a check rather than a
+            // retrieval, so it is the only one that can be filled and still
+            // fail. The ordering matches `build()`: a prohibitive tier is
+            // reported ahead of a failed direction check.
+            safety_direction: match &self.safety {
+                None => SlotState::Unfilled,
+                Some(v) if v.risk == RiskTier::Prohibitive => SlotState::FilledButFailed {
+                    failure: SlotFailure::ProhibitiveRisk,
+                },
+                Some(v) if !v.direction_check_passed => SlotState::FilledButFailed {
+                    failure: SlotFailure::DirectionCheckNotPassed,
+                },
+                Some(_) => SlotState::Filled,
+            },
         }
-        if self.compound_to_target.is_none() {
-            m.push(Slot::CompoundToTarget);
-        }
-        if self.tissue_context.is_none() {
-            m.push(Slot::TissueContext);
-        }
-        if self.safety.is_none() {
-            m.push(Slot::SafetyDirection);
-        }
-        m
+    }
+
+    /// Which slots are still empty — the narrow question, under a name that
+    /// says so. [`CandidateBuilder::slot_report`] is what a report wants.
+    pub fn unfilled(&self) -> Vec<Slot> {
+        self.slot_report().unfilled()
     }
 
     /// Emit the candidate, or say exactly why not.
     pub fn build(self) -> Result<Candidate, BuildError> {
-        let missing = self.missing();
+        let missing = self.unfilled();
         if !missing.is_empty() {
             return Err(BuildError::Missing(MissingSlots(missing)));
         }
         let (Some(compound), Some(target)) = (self.compound, self.target) else {
             return Err(BuildError::Unidentified);
         };
-        // Unwraps are sound: `missing()` just proved all four are present.
-        let safety = self.safety.expect("checked by missing()");
+        // Unwraps are sound: `unfilled()` just proved all four are present.
+        let safety = self.safety.expect("checked by unfilled()");
         if safety.risk == RiskTier::Prohibitive {
             return Err(BuildError::ProhibitiveRisk);
         }
@@ -232,9 +432,9 @@ impl CandidateBuilder {
         Ok(Candidate {
             compound,
             target,
-            target_justification: self.target_justification.expect("checked by missing()"),
-            compound_to_target: self.compound_to_target.expect("checked by missing()"),
-            tissue_context: self.tissue_context.expect("checked by missing()"),
+            target_justification: self.target_justification.expect("checked by unfilled()"),
+            compound_to_target: self.compound_to_target.expect("checked by unfilled()"),
+            tissue_context: self.tissue_context.expect("checked by unfilled()"),
             safety,
         })
     }
@@ -387,11 +587,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_lists_slots_without_consuming_the_builder() {
+    fn unfilled_lists_slots_without_consuming_the_builder() {
         let b = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
             .compound_to_target(effect());
-        assert_eq!(b.missing().len(), 3);
-        assert_eq!(b.missing().len(), 3, "missing() must not be destructive");
+        assert_eq!(b.unfilled().len(), 3);
+        assert_eq!(b.unfilled().len(), 3, "unfilled() must not be destructive");
 
         let c = full().build().unwrap();
         assert_eq!(c.target_justification().subject, "CDKL2");
@@ -440,7 +640,7 @@ mod tests {
             .target_justification(ev("ev-1", "paralog"))
             .tissue_context(ev("ev-2", "cortex"))
             .safety(safe());
-        assert_eq!(builder.missing(), vec![Slot::CompoundToTarget]);
+        assert_eq!(builder.unfilled(), vec![Slot::CompoundToTarget]);
         assert!(matches!(
             builder.build().unwrap_err(),
             BuildError::Missing(_)

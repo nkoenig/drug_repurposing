@@ -228,13 +228,13 @@ fn the_evidence_gates_are_reported_before_the_paperwork_gate() {
 
 #[test]
 fn an_unapproved_compound_is_not_a_missing_slot() {
-    // `missing()` feeds the abstention breakdown. An unapproved compound with
-    // complete evidence must not show up there as an unfilled slot, or the
-    // report would claim the evidence was short when it was not. This is the
-    // distinction `D-035` found collapsed for Slot 4.
+    // The slot report feeds the abstention breakdown. An unapproved compound
+    // with complete evidence must not show up there as a blocked slot, or the
+    // report would claim the evidence was short when it was not. This is why
+    // `D-037` counts it as its own population rather than as a slot.
     let builder = four_full_slots(CompoundRef::unresolved("BRD-A32241587"));
     assert!(
-        builder.missing().is_empty(),
+        builder.slot_report().all_filled(),
         "all four slots are filled; the compound is the problem"
     );
     assert!(matches!(

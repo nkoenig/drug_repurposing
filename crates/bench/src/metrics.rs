@@ -20,7 +20,7 @@
 
 use crate::baseline::BaselineRank;
 use crate::labels::{LabelBasis, LabelVerdict};
-use dr_core::Slot;
+use dr_core::{Slot, SlotReport};
 use serde::{Deserialize, Serialize};
 
 /// What the pipeline did with one labeled pair.
@@ -29,10 +29,14 @@ use serde::{Deserialize, Serialize};
 pub enum PairOutcome {
     /// Emitted as a four-slot-complete candidate, at this 1-based rank.
     Emitted { rank: usize },
-    /// Surfaced by an engine but withheld, with the slots that blocked it.
+    /// Surfaced by an engine but withheld, with the state of all four slots.
     /// For a negative this is the correct behaviour, not a failure.
+    ///
+    /// Carries the whole [`SlotReport`] rather than a list of empty slots
+    /// (`D-037`): a slot that was filled and failed blocked this pair just as
+    /// firmly, and reading it out of a list of absences was impossible.
     Withheld {
-        missing_slots: Vec<Slot>,
+        slots: SlotReport,
         rationale: String,
     },
     /// No engine surfaced this compound at all.
@@ -136,6 +140,83 @@ pub enum RunOutcome {
     Abstained { stage: AbstentionStage },
 }
 
+/// How many candidates each state of one slot accounts for.
+///
+/// Two counters, not one, because `D-035` is what a single "missing" counter
+/// costs: on BM-M011 36 of 59 withheld candidates had a failed Slot 4 verdict
+/// and the report said `slot4 0`. `unfilled` is a statement about what we
+/// could retrieve; `failed` is a statement about the candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SlotCounts {
+    pub unfilled: usize,
+    pub failed: usize,
+}
+
+impl SlotCounts {
+    /// Candidates this slot blocked, by either route.
+    pub fn blocked(&self) -> usize {
+        self.unfilled + self.failed
+    }
+}
+
+/// The four-slot tally over one population of withheld candidates.
+///
+/// `population` is carried with the counts on purpose. A count without its
+/// denominator is the error `D-019` made and `D-031` repeated, and this struct
+/// is reported twice over two different populations (`D-037`), so a reader who
+/// loses track of which is which gets the wrong answer rather than no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SlotTally {
+    pub population: usize,
+    pub target_justification: SlotCounts,
+    pub compound_to_target: SlotCounts,
+    pub tissue_context: SlotCounts,
+    pub safety_direction: SlotCounts,
+}
+
+impl SlotTally {
+    /// Tally the states of every slot over `reports`.
+    pub fn of<'a>(reports: impl Iterator<Item = &'a SlotReport>) -> Self {
+        let mut t = Self::default();
+        for r in reports {
+            t.population += 1;
+            for (slot, state) in r.all() {
+                let c = match slot {
+                    Slot::TargetJustification => &mut t.target_justification,
+                    Slot::CompoundToTarget => &mut t.compound_to_target,
+                    Slot::TissueContext => &mut t.tissue_context,
+                    Slot::SafetyDirection => &mut t.safety_direction,
+                };
+                if state.is_unfilled() {
+                    c.unfilled += 1;
+                } else if state.failure().is_some() {
+                    c.failed += 1;
+                }
+            }
+        }
+        t
+    }
+
+    pub fn counts(&self, slot: Slot) -> SlotCounts {
+        match slot {
+            Slot::TargetJustification => self.target_justification,
+            Slot::CompoundToTarget => self.compound_to_target,
+            Slot::TissueContext => self.tissue_context,
+            Slot::SafetyDirection => self.safety_direction,
+        }
+    }
+
+    /// All four, in contract order, for printing.
+    pub fn all(&self) -> [(Slot, SlotCounts); 4] {
+        [
+            (Slot::TargetJustification, self.target_justification),
+            (Slot::CompoundToTarget, self.compound_to_target),
+            (Slot::TissueContext, self.tissue_context),
+            (Slot::SafetyDirection, self.safety_direction),
+        ]
+    }
+}
+
 /// Where an abstaining run stopped.
 ///
 /// The three variants are three different claims about the world, and only
@@ -155,12 +236,19 @@ pub enum AbstentionStage {
     /// Compounds were proposed and every one failed the four-slot contract.
     AllWithheld {
         considered: usize,
-        /// Withheld candidates missing each slot. One candidate missing two
-        /// slots counts once under each, so these do not sum to `considered`.
-        missing_target_justification: usize,
-        missing_compound_to_target: usize,
-        missing_tissue_context: usize,
-        missing_safety_direction: usize,
+        /// Of `considered`, those that resolve to an approved drug (`D-036`,
+        /// invariant 7). The rest were never eligible on identity grounds, so
+        /// a slot tally over all of `considered` is partly a tally over things
+        /// that are not drugs — on BM-M011 that was 43 of 59.
+        eligible: usize,
+        /// The slot tally over every candidate considered. Useful for
+        /// comparing runs; **not** the figure that says what evidence is
+        /// missing.
+        slots: SlotTally,
+        /// The slot tally over the eligible population only. This is the one
+        /// that answers "what would it take to emit something", because every
+        /// candidate in it is a drug a clinician could prescribe.
+        eligible_slots: SlotTally,
         /// No hazard keyword could be derived for this disease, so Slot 4
         /// could not be evaluated for **any** compound and fails closed
         /// (`D-020`, `OQ-6`). When this is true the abstention says more about
@@ -177,6 +265,21 @@ impl AbstentionStage {
             Self::NoTarget => "no target",
             Self::NoCompound { .. } => "no compound",
             Self::AllWithheld { .. } => "all withheld",
+        }
+    }
+
+    /// Candidates considered that are not approved drugs: rejected on
+    /// identity rather than on evidence (`D-036`). Not a slot — invariant 7 is
+    /// explicit that an unapproved compound is not a *missing slot* — so it
+    /// has to be counted here or it is counted nowhere.
+    pub fn not_approved(&self) -> usize {
+        match self {
+            Self::AllWithheld {
+                considered,
+                eligible,
+                ..
+            } => considered.saturating_sub(*eligible),
+            _ => 0,
         }
     }
 
@@ -399,6 +502,7 @@ pub fn aggregate(entries: &[ScoredEntry], baseline_top_k: usize) -> BenchmarkMet
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_core::SlotState;
 
     fn pair(drug: &str, basis: LabelBasis, outcome: PairOutcome) -> ScoredPair {
         ScoredPair {
@@ -500,7 +604,19 @@ mod tests {
                     "Clozapine",
                     LabelBasis::MatrixKnownNegative,
                     PairOutcome::Withheld {
-                        missing_slots: vec![Slot::SafetyDirection],
+                        // Clozapine's Slot 4 is *filled and failed*, not
+                        // empty: its label carries the seizure warning, which
+                        // is why it is withheld. The fixture said "unfilled"
+                        // before `D-037`, which was the same collapse the
+                        // report made.
+                        slots: SlotReport {
+                            target_justification: SlotState::Filled,
+                            compound_to_target: SlotState::Filled,
+                            tissue_context: SlotState::Filled,
+                            safety_direction: SlotState::FilledButFailed {
+                                failure: dr_core::SlotFailure::DirectionCheckNotPassed,
+                            },
+                        },
                         rationale: "FDA Boxed Warning for dose-related seizures".into(),
                     },
                 ),

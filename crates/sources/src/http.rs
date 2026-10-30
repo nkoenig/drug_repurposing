@@ -22,7 +22,10 @@
 //!   a response is filed as, and a failed attempt is never written to the cache.
 //! - **A real answer is never retried.** 404 means "no such record" and is a
 //!   result, not a failure; `openfda` depends on that. Only transport failures
-//!   and the statuses in [`status_is_retryable`] are retried.
+//!   and the statuses in [`status_is_retryable`] are retried — plus a `200`
+//!   with a zero-length body, which is the host answering with nothing
+//!   (`OQ-17`). An unparseable *non-empty* body is not retried: that is
+//!   [`FetchError::Malformed`] and almost certainly our bug.
 //! - **No stale-cache fallback.** Serving yesterday's response because today's
 //!   host is down would make a run's provenance silently disagree with its
 //!   query date. If the host is unreachable, the run fails and says so.
@@ -57,6 +60,25 @@ pub enum FetchError {
     /// Distinct from a transport failure because the fix is different.
     #[error("{url} returned a body this client cannot use: {reason}")]
     Malformed { url: String, reason: String },
+    /// A `200` with a zero-length body, after the retries (`OQ-17`).
+    ///
+    /// Deliberately separate from [`FetchError::Malformed`]. "The host
+    /// answered with nothing" is the host's problem and is transient; "the
+    /// host answered with something we cannot read" is very likely ours, and
+    /// re-sending the same request four times cannot fix it. That is `D-029`'s
+    /// "a 404 is an answer" argument run in the other direction.
+    ///
+    /// Found by `D-033`'s measurement run: BM-M032 died on
+    /// `malformed JSON from SigCom LINCS: EOF while parsing a value at line 1
+    /// column 0`, which is an empty body reaching a JSON parser, and the entry
+    /// was simply absent from that run's coverage. Worse than it looked —
+    /// [`crate::cache::Cache::put`] would have stored the empty string and
+    /// [`crate::cache::Cache::get`] serves it back as a hit, so the failure
+    /// was sticky for the whole of that cache date. Returning an error here
+    /// means nothing is cached, because `get` and `post_json` only reach `put`
+    /// on success.
+    #[error("{url} returned an empty body after {attempts} attempt(s)")]
+    EmptyBody { url: String, attempts: u32 },
 }
 
 /// Statuses worth retrying: the host is saying "not now", not "no".
@@ -206,19 +228,34 @@ impl Fetcher {
                         // A body-read failure is not retried: the request was
                         // processed and re-sending it answers a different
                         // question than "did this work".
-                        return resp.text().await.map_err(FetchError::Http);
+                        let body = resp.text().await.map_err(FetchError::Http)?;
+                        // An empty `200` is retried (`OQ-17`). Restricted to
+                        // 200 on purpose: a `204 No Content` is an answer and
+                        // its empty body is the answer, so retrying it would
+                        // be the mistake `status_is_retryable` avoids.
+                        if status.as_u16() != 200 || !body.trim().is_empty() {
+                            return Ok(body);
+                        }
+                        if attempt >= self.retry.max_attempts {
+                            return Err(FetchError::EmptyBody {
+                                url: url.to_string(),
+                                attempts: attempt,
+                            });
+                        }
+                        self.retry.backoff_after(attempt)
+                    } else {
+                        let code = status.as_u16();
+                        if !status_is_retryable(code) || attempt >= self.retry.max_attempts {
+                            return Err(FetchError::Status {
+                                url: url.to_string(),
+                                status: code,
+                                attempts: attempt,
+                            });
+                        }
+                        retry_after_seconds(resp.headers())
+                            .map(|d| d.min(self.retry.max_backoff))
+                            .unwrap_or_else(|| self.retry.backoff_after(attempt))
                     }
-                    let code = status.as_u16();
-                    if !status_is_retryable(code) || attempt >= self.retry.max_attempts {
-                        return Err(FetchError::Status {
-                            url: url.to_string(),
-                            status: code,
-                            attempts: attempt,
-                        });
-                    }
-                    retry_after_seconds(resp.headers())
-                        .map(|d| d.min(self.retry.max_backoff))
-                        .unwrap_or_else(|| self.retry.backoff_after(attempt))
                 }
                 Err(e) => {
                     if !transport_is_retryable(&e) {
@@ -431,6 +468,69 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 3, "tried exactly max_attempts");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn an_empty_200_is_retried_and_the_run_survives_it() {
+        // `OQ-17`. SigCom LINCS answered BM-M032 with a 200 and a zero-length
+        // body during `D-033`'s measurement run; the JSON parser reported
+        // "EOF while parsing a value at line 1 column 0" and the entry was
+        // dropped from that run's coverage, moving the generated-set
+        // denominator for a reason that had nothing to do with the code under
+        // test.
+        let root = scratch("retry-empty");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) =
+            serve_script(vec![("200 OK", "", ""), ("200 OK", "", r#"{"ok":true}"#)]).await;
+        let key = CacheKey::today(DbSource::SigComLincs, &url);
+
+        let got = f.get(&key).await.expect("second attempt answers");
+        assert_eq!(got.body, r#"{"ok":true}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn an_empty_200_that_never_clears_is_an_error_and_is_never_cached() {
+        // The second half matters more than the first. `Cache::put` writes
+        // whatever it is handed and `Cache::get` serves a zero-length file
+        // back as a hit, so caching one empty body would make the failure
+        // permanent for that cache date -- a transient outage frozen into the
+        // provenance record. `get` reaches `put` only on success, so the error
+        // is what keeps the cache clean; this asserts it stays that way.
+        let root = scratch("retry-empty-exhaust");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![("200 OK", "", "")]).await;
+        let key = CacheKey::today(DbSource::SigComLincs, &url);
+
+        let err = f.get(&key).await.unwrap_err();
+        assert!(
+            matches!(err, FetchError::EmptyBody { attempts: 3, .. }),
+            "{err}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "tried exactly max_attempts");
+        assert!(
+            !f.cache().path_for(&key).exists(),
+            "an empty body must not be cached: it would be served as a hit              for the rest of the day"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_non_empty_body_we_cannot_parse_is_not_retried() {
+        // The other side of the `OQ-17` line. An HTML error page where JSON
+        // was expected is `Malformed` at the caller, and re-sending the same
+        // request cannot change it -- that is `D-029`'s "a 400 is our own bug"
+        // argument. Only *nothing* is treated as weather.
+        let root = scratch("retry-html");
+        let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
+        let (url, hits) = serve_script(vec![("200 OK", "", "<html>error</html>")]).await;
+        let key = CacheKey::today(DbSource::SigComLincs, &url);
+
+        let got = f.get(&key).await.expect("a body is a body");
+        assert_eq!(got.body, "<html>error</html>");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry");
         let _ = std::fs::remove_dir_all(&root);
     }
 
