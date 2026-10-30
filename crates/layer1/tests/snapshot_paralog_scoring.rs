@@ -177,6 +177,7 @@ fn silvestre_hit() -> SearchHit {
         authors: vec![],
         date: None,
         doi: None,
+        pmcid: None,
         text_hl: "CDKL2 phosphorylates CDKL5 substrates in the brain.".into(),
     }
 }

@@ -619,6 +619,7 @@ mod tests {
             authors: vec![],
             date: None,
             doi: None,
+            pmcid: None,
             text_hl: "CDKL2 phosphorylates CDKL5 substrates in the brain.".into(),
         }];
         let ot = TargetProfile {

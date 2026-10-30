@@ -6,6 +6,61 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-30 (session 9m) — `OQ-13` started: the blocker was retrieval, and I had measured the wrong corpus (`D-041`)
+
+Asked to start `OQ-13`. Session 9l (`D-040`), hours earlier, measured deterministic extraction at "~2 in 10" over "21,086 cached PubTator documents" and recommended a model that extracts and cites. **The recommendation holds and is now measured against a gold set. The funnel it rested on does not hold** — I had never retrieved the text I claimed to have parsed.
+
+### The corpus was 4,134 single sentences
+
+`/search/` returns `text_hl`: one query-matched highlight per paper. Measured on the live cache: 21,086 result records are **4,134 distinct PMIDs** (the same papers re-returned by different queries), **0** carry an abstract, and **666 (16.1%)** have a PMCID. So `D-040`'s denominator double-counted papers and its numerator counted relevance highlights, not documents. "0.6% of sentences carry a magnitude" is a fact about highlighting. `D-019`'s population error, fifth instance, committed inside the record that warns about it.
+
+The field that would have shown this — `pmcid` — was in every response and in none of our structs. `D-038` with the sign reversed: there the struct named a key the API never sends; here the API sent a key the struct never named. **Ninth instance** of the project's recurring class.
+
+### Over real full text
+
+`publications/export/biocjson?pmids=…&full=true`. All 666 fetched, 0 failures, 178 MB. (`pmcids=` is not a parameter — 400, `["pmids is a mandatory parameter."]`.)
+
+| | snippet | full text |
+|---|---|---|
+| papers | 4,134 | 666 |
+| sentences | 4,134 | **213,096** |
+| with a magnitude | 126 | **8,028** |
+| candidate effect statements | 60 | **407** |
+
+6.8× the candidates from 16% of the corpus. **The text was never the limit.**
+
+PMID 22028826 shows why in one paper: the **abstract** says nabumetone "is able to upregulate endogenous utrophin mRNA and protein" — direction, no number. The **body** reports 1.8-fold (mRNA), 1.2-fold (protein) and 3.5-fold (promoter). The **discussion** reports a 2-fold figure borrowed from earlier work as a therapeutic threshold. `METHODS` alone holds 4,307 of the 8,028 magnitudes and none is an effect, which is why `Section` is a category with `reports_a_measured_result()` and an unknown section answers `false`.
+
+### Measured precision, and a gold set
+
+`bench/extract/effect_size_gold.yaml`: 40 candidates drawn deterministically from the 177 single-chemical single-gene ones, **read by hand**. There was no ground truth before, so every prior claim about extraction quality here — including my own "2 of 10" — was an unreproducible sample.
+
+**18/40 (45%)** carry the right (agent, gene, magnitude, direction); **16/40** also get the measurand right. Double the snippet route, still unshippable. The 22 failures are five near-flat classes: `agent_measurand_swap` 5, `another_agent_owns_the_number` 5, `not_an_effect_size` 5, `measurand_is_not_a_gene_product` 5, `agent_is_a_control_or_not_a_compound` 2. Every one is a question about the sentence's experimental structure — which noun was administered, which number is a standard deviation, whether muscle mass is a gene product. No pattern answers those, because the answer is not near the number. `crates/bench/tests/the_gold_set_is_the_target_not_a_dial.rs` pins the counts so the target cannot be edited into agreement with a future extractor.
+
+### Three defects found by tests failing on a real fixture
+
+The fixture is raw API JSON (`D-038`'s lesson). All three would have passed against struct literals.
+
+1. **The tagger missed the gene in the sentence carrying the number.** In PMID 22028826's figure caption `utrophin` occurs at offsets 154, 441, 586, 733 and is annotated at 441, 586, 733 — **not 154**, the one in "1.8-fold increase in utrophin A mRNA". Every chemical in the same caption was annotated. A gate requiring an annotated gene in the sentence **discards the known-answer case for `OQ-13`**. Hence `Grounding::{AnnotatedHere, SameFormInPassage}`: the weaker tier resolves an unannotated occurrence against a mention PubTator itself normalised in the same passage with the same surface form, and never passes for the stronger. Aggregate recovery is small (36 gene, 62 chemical of 407) and includes the case that matters most; both figures are reported because the average and the case disagree.
+2. **One word, one paper, two species.** `Utrophin` in the title is NCBI 7402 (human *UTRN*); every body mention is 22288 (mouse *Utrn*) — the experiments are in C2C12 mouse myoblasts. Resolving by symbol returns the human accession for a mouse assay. Invariant 3 sharpened: a symbol is not an identity *even within one paper*. Resolution is passage-scoped for exactly this reason.
+3. **`-` is not an accession.** PubTator writes the string `"-"` for a mention it recognised and could not normalise: **148 of 741 (20.0%)** chemical mentions in candidate sentences. The parser passed it through, which is how `ss-adrenergic` — not a compound — gets an identifier. Fixed to `None`; the funnel drops 458 → **407**. Five gold rows stop being proposed, **two of them labelled usable**: a correct reading with no accession is still unemittable, because invariant 7 says a name is not a fallback. Both readings are kept and agree — 18/40 (45.0%) sampled, 16/35 (45.7%) still-proposed.
+
+### Shipped
+
+`crates/sources/src/bioc.rs` (`Section`, `AnnotationKind`, `Grounding`, offset-grounded mentions, `locate_verbatim`), `pmcid` on `SearchHit`, `urls::export_biocjson`, `dr pubtator fulltext <PMID> --full [--all-sections]`, the gold set, two probes, 19 new tests. **341 tests pass**, clippy and fmt clean. Responses cache under `.dr-cache/pubtator/<date>/` like every other retrieval.
+
+`parse_biocjson` **fails** rather than degrades when a mention is not at its recorded offset or the reported length disagrees with the byte length. Across 68,385 annotations in 120 articles the offsets matched in 100% of cases and **0** passages held a non-ASCII byte (PubTator normalises `μM`→`muM`, `±`→`+-`), so character and byte offsets coincide — a measured property of today's responses, not a guarantee. A silent drift would attach a valid accession to whatever words sit at that index, which is the worst shape of bug available here.
+
+### Not shipped, deliberately
+
+**Nothing touches Slot 2.** At 45% this route would fabricate the majority of its fills. `MeasuredEffect` is unchanged and no `Candidate` can be built from an extracted sentence. A `Measurand` type is now *justified* — 152 of 869 (pmid, chemical, gene) pairs carry more than one magnitude, 62 differing only by measurand — and is not built, because it must come from an extractor's quote and there is no extractor yet. The probe's keyword guess is itself the argument: it labelled the 1.2-fold **protein** result "mrna" because the word appears in a trailing clause, and it did that on the known-answer case.
+
+### Not verified
+
+No benchmark re-run — nothing in the scoring path changed, so **no metric is claimed** and the 449/449 figures stand. The 45% is a hand-read of 40 rows by one reader (me), on the single-chemical single-gene subset, which is the *easiest* subset — precision over the 2+-chemical candidates (37% of the pool) is **unmeasured** and should be assumed worse. Whether a model does better on these 40 rows is **untested**; that is the next measurement and the gold set exists to make it checkable. Three utrophin upregulators surfaced in the corpus (nabumetone, SMT C1100, anisomycin), which is encouraging for BM-M001 and proves nothing: two are not approved, and the nabumetone result is mouse *Utrn* in C2C12 cells, so Slot 3 still has to judge the tissue. No approval status was checked for any gold row — that is invariant 7's job and it was not run.
+
+---
+
 ## 2026-10-30 (session 9l) — `OQ-13` and `OQ-14` scoped with numbers; neither shipped, and that is the result (`D-040`)
 
 Asked to work both in parallel. These are the two slots `D-037` found **jointly** binding — Slot 2 and Slot 3 each unfilled on 449 of 449 eligible — so this session asked what each actually costs. **No pipeline change.** Two throwaway probes under `bench/extract/` (the third Python exemption); nothing imports them.
@@ -843,7 +898,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | OQ-6 testability | **the benchmark cannot test it** (`D-031`) — the generator admits only brain/muscle cases, which are exactly the two families the hazard table covers |
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
-| PaperQA2 sidecar | **moot** (`D-021`) — Engine L passed its falsification test without it; no Python in the critical path |
+| PaperQA2 sidecar | **moot** (`D-021`), then **reopened** (`D-031`), and as of 2026-10-30 it has a target (`D-041`). Engine L's week-one test ran on two anchors whose papers a human had already read, so it never exercised extraction. Deterministic extraction over real full text is **18/40 (45%)** against a hand-labeled gold set; the sidecar's job is to beat that, scored by deterministic code |
+| Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. Nothing is wired to Slot 2 and nothing should be until a measured run beats 45% |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |
 | MATRIX known-negative rows as a negative set | **usable only with a caveat** (`D-019`, amends `D-018`) — all 38,408 are in the unscored residue with no drug name and no rank; they resolve via `drug-list.translator_id` and can never carry a baseline rank |

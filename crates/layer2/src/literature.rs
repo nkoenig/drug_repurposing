@@ -304,6 +304,7 @@ mod tests {
             authors: vec!["Cheng X".into()],
             date: Some("2022-11-05".into()),
             doi: None,
+            pmcid: None,
             text_hl: "Therefore, we proposed a novel mechanism that @<m>CHEMICAL_Metformin</m> @CHEMICAL_MESH:D008687 @@@metformin@@@ activated @GENE_78975 @@@AMPK@@@ via increasing AMP by regulating the expression of @GENE_25028 @@@AMPD1@@@ and @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in PNC pathway.".into(),
         };
 
@@ -320,6 +321,7 @@ mod tests {
             authors: vec!["Inoue R".into()],
             date: Some("2025-07-10".into()),
             doi: None,
+            pmcid: None,
             text_hl: "Both the mRNA and protein levels of @<m>GENE_ADSS2</m> @GENE_159 @@@ADSS@@@ were elevated following @<m>CHEMICAL_imeglimin</m> @@@imeglimin@@@ treatment in islets.".into(),
         };
 
@@ -377,6 +379,7 @@ mod tests {
             authors: vec![],
             date: None,
             doi: None,
+            pmcid: None,
             text_hl: "Compound increased @GENE_289276 @@@ADSS@@@ in tissue.".into(),
         };
 

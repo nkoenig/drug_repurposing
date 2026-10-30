@@ -1,0 +1,722 @@
+//! PubTator 3 BioC JSON: annotated **full text**, not a query snippet.
+//!
+//! # Why this module exists
+//!
+//! Engine L could establish that a compound regulates a target and never an
+//! effect size (`OQ-13`). `D-040` read that as a failure of *extraction method*
+//! and measured a deterministic parser at roughly 2 usable attributions in 10.
+//! That measurement was taken over the wrong text.
+//!
+//! The `/search/` endpoint this crate already speaks returns `text_hl`: **one
+//! query-matched highlight sentence per paper**, and nothing else. Measured on
+//! the live cache 2026-10-30: of 21,086 cached result records — **4,134
+//! distinct PMIDs**, the rest the same papers re-returned by other queries —
+//! **0 carry an abstract**. So the corpus the ceiling probe parsed was 4,134
+//! single sentences, each chosen by the search engine for matching the *query*
+//! rather than for containing a number. A funnel that starts at "21,086
+//! documents" and ends at 60 sentences is not measuring extraction; it is
+//! measuring how often a relevance highlight happens to hold a magnitude.
+//!
+//! `publications/export/biocjson?pmids=…&full=true` returns the whole annotated
+//! article. Measured on the same corpus: 101 papers yield **27,779 sentences**
+//! and **72 candidate effect statements** — against 60 from all 4,134 papers by
+//! the old route. The text was never the limit; the retrieval was.
+//!
+//! # What the format gives that a snippet cannot
+//!
+//! Every mention carries its **identifier and its character span**: an NCBI
+//! gene id, a MeSH chemical id. So "is there a gene in this sentence" is
+//! answered by PubTator's own NER at an offset, never by a regex over prose —
+//! invariant 3 for genes and invariant 7 for compounds, at the point of
+//! extraction. The markup in `text_hl` cannot do this; it has no offsets.
+//!
+//! Offsets are also the reason this module verifies rather than trusts. Across
+//! 68,385 annotations in 120 cached articles, the recorded text matched the
+//! slice at the recorded offset in **100%** of cases, and **0** passages held a
+//! non-ASCII byte (PubTator normalises `μM` to `muM` and `±` to `+-`), so
+//! character and byte offsets coincide for this source. That is a measured
+//! property of today's responses, not a guarantee, and a silent drift in it
+//! would attach the wrong accession to the right words — so [`parse_biocjson`]
+//! checks each annotation against its own span and fails loudly instead.
+
+use crate::pubtator::PubTatorError;
+use dr_core::gene::GeneRef;
+use dr_core::ids::Accession;
+use serde::{Deserialize, Serialize};
+
+/// Which part of an article a passage came from.
+///
+/// This is a category and not a string for the same reason [`dr_core::tissue`]
+/// is (invariant 6): the decision that hangs off it is whether a number in the
+/// text is a **result of this paper's own experiment**. Two sections carrying
+/// numbers that are not that:
+///
+/// - `INTRO` / `DISCUSS` quote magnitudes from *other* papers. Measured in this
+///   corpus: PMID 22028826's discussion says an "increase of approximately
+///   2-fold in utrophin protein in muscle is sufficient for correction", which
+///   is a threshold borrowed from earlier work, not a measurement of anything
+///   the paper did.
+/// - `METHODS` carries protocol quantities — concentrations, dilutions,
+///   centrifuge speeds. It is the single largest source of magnitudes in the
+///   corpus (522 of 1,141 in the first 101 articles) and none of them is an
+///   effect.
+///
+/// `REF` is worse than useless: it is 42% of all passages and every cited title
+/// that happens to contain "3-fold" reads as a finding of the citing paper.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Section {
+    Title,
+    Abstract,
+    Introduction,
+    Methods,
+    Results,
+    /// A figure caption. Captions report the paper's own measurements and are
+    /// kept, but see [`Section::reports_a_measured_result`] — a caption also
+    /// carries axis and normalisation references ("100% indicated by the dotted
+    /// line"), which are not effects.
+    FigureCaption,
+    TableCaption,
+    Discussion,
+    Conclusion,
+    Supplementary,
+    /// The bibliography. Never a source of this paper's results.
+    Reference,
+    /// Abbreviation lists, competing interests, author contributions, funding.
+    FrontOrBackMatter,
+    /// A section type this table does not know. A claim about our vocabulary,
+    /// not about the article — the same distinction `TissueMatch::UnknownTerm`
+    /// draws, and the reason this is not silently folded into `Other`-as-false.
+    Unknown(String),
+}
+
+impl Section {
+    /// Resolve from BioC `infons`. `section_type` is present on full-text
+    /// responses; the abstract-only response carries only `type`.
+    pub fn parse(section_type: Option<&str>, infon_type: Option<&str>) -> Self {
+        if let Some(s) = section_type {
+            return match s.trim().to_ascii_uppercase().as_str() {
+                "TITLE" => Self::Title,
+                "ABSTRACT" => Self::Abstract,
+                "INTRO" => Self::Introduction,
+                "METHODS" => Self::Methods,
+                "RESULTS" => Self::Results,
+                "FIG" => Self::FigureCaption,
+                "TABLE" => Self::TableCaption,
+                "DISCUSS" => Self::Discussion,
+                "CONCL" => Self::Conclusion,
+                "SUPPL" => Self::Supplementary,
+                "REF" => Self::Reference,
+                "ABBR" | "COMP_INT" | "AUTH_CONT" | "ACK_FUND" | "FRONT" | "KEYWORD" => {
+                    Self::FrontOrBackMatter
+                }
+                other => Self::Unknown(other.to_string()),
+            };
+        }
+        match infon_type.map(str::trim) {
+            Some("title") | Some("front") => Self::Title,
+            Some("abstract") => Self::Abstract,
+            Some(other) => Self::Unknown(other.to_string()),
+            None => Self::Unknown(String::new()),
+        }
+    }
+
+    /// Whether a magnitude in this section can be *this paper's own* measured
+    /// result. An unknown section type answers `false`: failing closed is the
+    /// preferred error for the same reason `D-020` gives.
+    pub fn reports_a_measured_result(&self) -> bool {
+        matches!(
+            self,
+            Self::Abstract
+                | Self::Results
+                | Self::FigureCaption
+                | Self::TableCaption
+                | Self::Supplementary
+        )
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Title => "title",
+            Self::Abstract => "abstract",
+            Self::Introduction => "introduction",
+            Self::Methods => "methods",
+            Self::Results => "results",
+            Self::FigureCaption => "figure_caption",
+            Self::TableCaption => "table_caption",
+            Self::Discussion => "discussion",
+            Self::Conclusion => "conclusion",
+            Self::Supplementary => "supplementary",
+            Self::Reference => "reference",
+            Self::FrontOrBackMatter => "front_or_back_matter",
+            Self::Unknown(s) => s,
+        }
+    }
+}
+
+/// What kind of entity a mention is. PubTator 3 emits exactly these six across
+/// the cached corpus (68,385 annotations): Gene 8,004, Chemical 6,269, Species
+/// 2,071, Disease 2,062, CellLine 719, Variant 17 in the first 40 articles.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AnnotationKind {
+    Gene,
+    Chemical,
+    Disease,
+    Species,
+    CellLine,
+    Variant,
+    Unknown(String),
+}
+
+impl AnnotationKind {
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "Gene" => Self::Gene,
+            "Chemical" => Self::Chemical,
+            "Disease" => Self::Disease,
+            "Species" => Self::Species,
+            "CellLine" => Self::CellLine,
+            "Variant" | "Mutation" | "DNAMutation" | "ProteinMutation" => Self::Variant,
+            other => Self::Unknown(other.to_string()),
+        }
+    }
+}
+
+/// A single entity mention, with the identifier PubTator resolved it to and the
+/// span it occupies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BiocAnnotation {
+    pub kind: AnnotationKind,
+    /// `22288` for a gene, `MESH:D000077430` for a chemical. `None` when
+    /// PubTator recognised the mention but could not normalise it — which is a
+    /// statement about the mention, not a licence to fall back to the surface
+    /// string.
+    pub identifier: Option<String>,
+    pub text: String,
+    /// Byte offset into the owning passage's `text`, already converted from the
+    /// document-absolute offset the API reports and checked against `text`.
+    pub offset_in_passage: usize,
+    /// Document-absolute offset, as reported. Carried for provenance.
+    pub document_offset: usize,
+}
+
+impl BiocAnnotation {
+    pub fn end_in_passage(&self) -> usize {
+        self.offset_in_passage + self.text.len()
+    }
+
+    /// The NCBI gene accession, for a gene mention.
+    ///
+    /// Note what this does **not** do: resolve orthology. PMID 22028826
+    /// annotates `utrophin` as NCBI **22288**, which is *mouse* Utrn, not human
+    /// `UTRN` (7402) — the paper's experiments are in mouse C2C12 cells. An
+    /// extraction route that treats the two as the same gene would claim human
+    /// evidence from a mouse assay, so the species belongs in the candidate's
+    /// context and the accession stays exactly what the source said
+    /// (invariant 3).
+    pub fn to_gene_ref(&self) -> Result<GeneRef, PubTatorError> {
+        if self.kind != AnnotationKind::Gene {
+            return Err(PubTatorError::NotAnNcbiGene {
+                db: format!("{:?}", self.kind),
+            });
+        }
+        let id = self
+            .identifier
+            .as_deref()
+            .ok_or_else(|| PubTatorError::NotAnNcbiGene {
+                db: "unnormalised gene mention".to_string(),
+            })?;
+        // PubTator reports a bare NCBI gene id. A mention it could not
+        // normalise has no accession, and there is no fallback to the surface
+        // symbol: invariant 3 makes the accession the identity.
+        let numeric: u32 = id
+            .trim()
+            .parse()
+            .map_err(|_| PubTatorError::NotAnNcbiGene { db: id.to_string() })?;
+        let acc = Accession::ncbi_gene(numeric)?;
+        Ok(GeneRef::new(acc, self.text.clone()))
+    }
+
+    /// The MeSH identifier, for a chemical mention.
+    pub fn mesh_id(&self) -> Option<&str> {
+        if self.kind != AnnotationKind::Chemical {
+            return None;
+        }
+        self.identifier.as_deref()
+    }
+
+    /// Whether this chemical is a vehicle or buffer rather than a candidate
+    /// agent. Measured: DMSO is the third most frequent chemical in candidate
+    /// sentences in this corpus and it is always the *comparator*, so counting
+    /// it as an agent inflates the "one unambiguous chemical" population.
+    ///
+    /// Note this keys on the **MeSH identifier**, not the name — a vehicle is
+    /// recognised by what it resolved to, which is invariant 7's argument
+    /// against name-shape rules.
+    pub fn is_vehicle(&self) -> bool {
+        matches!(
+            self.mesh_id(),
+            Some("MESH:D004121")      // dimethyl sulfoxide
+                | Some("MESH:D000431") // ethanol
+                | Some("MESH:D014867") // water
+                | Some("MESH:D012965") // sodium chloride
+                | Some("MESH:D002713") // chloroform
+        )
+    }
+}
+
+/// A sentence, with its span inside the owning passage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sentence {
+    pub text: String,
+    pub start_in_passage: usize,
+    pub end_in_passage: usize,
+}
+
+/// One passage of an article: a paragraph, a caption, a reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BiocPassage {
+    pub section: Section,
+    /// Document-absolute offset of `text`.
+    pub document_offset: usize,
+    pub text: String,
+    pub annotations: Vec<BiocAnnotation>,
+}
+
+impl BiocPassage {
+    /// Split into sentences, keeping byte spans so annotations can be located.
+    ///
+    /// Deliberately crude — a sentence splitter that is clever about `et al.`
+    /// and `Fig. 5B` would be a project of its own, and the consumer of this is
+    /// an extractor that reads the text, not a parser that trusts the split.
+    /// The spans are what matter.
+    pub fn sentences(&self) -> Vec<Sentence> {
+        let bytes = self.text.as_bytes();
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if matches!(bytes[i], b'.' | b';' | b'?' | b'!') {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j > i + 1 || j == bytes.len() {
+                    if self.text.is_char_boundary(start) && self.text.is_char_boundary(i + 1) {
+                        let text = self.text[start..i + 1].trim().to_string();
+                        if !text.is_empty() {
+                            out.push(Sentence {
+                                text,
+                                start_in_passage: start,
+                                end_in_passage: i + 1,
+                            });
+                        }
+                    }
+                    start = j;
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if start < bytes.len() && self.text.is_char_boundary(start) {
+            let text = self.text[start..].trim().to_string();
+            if !text.is_empty() {
+                out.push(Sentence {
+                    text,
+                    start_in_passage: start,
+                    end_in_passage: self.text.len(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The mentions whose span begins inside this sentence.
+    ///
+    /// This is the whole point of using BioC over `text_hl`: membership is an
+    /// offset comparison against PubTator's own NER, so "a gene is named here"
+    /// is not a regex result.
+    pub fn annotations_in(&self, sentence: &Sentence) -> Vec<&BiocAnnotation> {
+        self.annotations
+            .iter()
+            .filter(|a| {
+                a.offset_in_passage >= sentence.start_in_passage
+                    && a.offset_in_passage < sentence.end_in_passage
+            })
+            .collect()
+    }
+
+    /// Mentions of `kind` in this sentence, including occurrences the tagger
+    /// missed whose surface form it normalised elsewhere in this passage.
+    ///
+    /// See [`Grounding`] for why the second tier exists and what it does not
+    /// relax. Results are ordered by position in the sentence, and an
+    /// occurrence annotated here is never reported as the weaker tier.
+    pub fn resolve_in_sentence<'a>(
+        &'a self,
+        sentence: &Sentence,
+        kind: &AnnotationKind,
+    ) -> Vec<ResolvedMention<'a>> {
+        let mut out: Vec<ResolvedMention<'a>> = self
+            .annotations_in(sentence)
+            .into_iter()
+            .filter(|a| &a.kind == kind)
+            .map(|a| ResolvedMention {
+                annotation: a,
+                grounding: Grounding::AnnotatedHere,
+                offset_in_sentence: a.offset_in_passage - sentence.start_in_passage,
+            })
+            .collect();
+
+        // Distinct normalised surface forms of this kind anywhere in the
+        // passage. Longest first, so `utrophin A` would win over `utrophin`.
+        let mut forms: Vec<&BiocAnnotation> = self
+            .annotations
+            .iter()
+            .filter(|a| &a.kind == kind && a.identifier.is_some())
+            .collect();
+        forms.sort_by_key(|a| std::cmp::Reverse(a.text.len()));
+
+        let lower = sentence.text.to_ascii_lowercase();
+        for form in forms {
+            if form.text.is_empty() {
+                continue;
+            }
+            let needle = form.text.to_ascii_lowercase();
+            let mut from = 0usize;
+            while let Some(rel) = lower[from..].find(&needle) {
+                let pos = from + rel;
+                from = pos + needle.len();
+                let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+                let after = pos + needle.len();
+                let after_ok =
+                    after >= lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
+                if !before_ok || !after_ok {
+                    continue;
+                }
+                let already = out.iter().any(|m| {
+                    m.offset_in_sentence <= pos
+                        && pos < m.offset_in_sentence + m.annotation.text.len()
+                });
+                if already {
+                    continue;
+                }
+                out.push(ResolvedMention {
+                    annotation: form,
+                    grounding: Grounding::SameFormInPassage,
+                    offset_in_sentence: pos,
+                });
+            }
+        }
+        out.sort_by_key(|m| m.offset_in_sentence);
+        out
+    }
+}
+
+/// How a mention in a sentence came by its accession.
+///
+/// Two tiers because they are two different claims, and the weaker one must not
+/// pass for the stronger (invariant 2's argument, one layer down).
+///
+/// The weaker tier exists because of a measured miss. In PMID 22028826's figure
+/// caption, `utrophin` occurs at passage offsets 154, 441, 586 and 733, and
+/// PubTator annotated **441, 586 and 733 — not 154**, which is the one inside
+/// "1.8-fold increase in utrophin A mRNA": the single most important gene
+/// mention in the paper, in the sentence that carries the effect size, in the
+/// known-answer case for `OQ-13`. Every chemical mention in the same caption
+/// was annotated. So a gate that requires an annotated gene *in the sentence*
+/// discards the one case this work exists to recover — the project's recurring
+/// defect class (information present, dropped on the way to a decision) with a
+/// new cause: the upstream tagger's recall, not our code.
+///
+/// Resolving it is not a keyword list and not a symbol lookup. The accession
+/// still comes from PubTator, from a mention PubTator itself normalised, in the
+/// **same passage**, with the **same surface form**. What is relaxed is only
+/// the requirement that the tagger marked this particular occurrence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Grounding {
+    /// PubTator annotated this occurrence, at this offset.
+    AnnotatedHere,
+    /// This occurrence is unannotated, but the identical surface form is
+    /// annotated elsewhere in the same passage.
+    SameFormInPassage,
+}
+
+impl Grounding {
+    /// Whether the tagger marked this exact occurrence.
+    pub const fn is_annotated_here(self) -> bool {
+        matches!(self, Self::AnnotatedHere)
+    }
+}
+
+/// A mention located in a sentence, with how it was grounded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMention<'a> {
+    pub annotation: &'a BiocAnnotation,
+    pub grounding: Grounding,
+    /// Byte offset of this occurrence within the sentence.
+    pub offset_in_sentence: usize,
+}
+
+/// Where a verbatim quote was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteLocation {
+    pub section: Section,
+    pub passage_index: usize,
+    pub offset_in_passage: usize,
+}
+
+/// One article: title, abstract, and body when PMC carries the full text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BiocDocument {
+    pub pmid: dr_core::Pmid,
+    pub pmcid: Option<String>,
+    pub passages: Vec<BiocPassage>,
+}
+
+impl BiocDocument {
+    /// Locate a quote that must appear **verbatim** in the retrieved text.
+    ///
+    /// This is the structural half of `CLAUDE.md`'s "never fabricate a
+    /// citation". Invariant 5 lets a model propose a claim only by citing a
+    /// retrieved source; a citation nobody checked is indistinguishable from an
+    /// invented one, and every defect in this project's history has been of
+    /// that shape. So an extracted claim carries the sentence it came from, and
+    /// deterministic code answers whether those exact characters are in the
+    /// article. Whitespace is normalised because a JSON round-trip through a
+    /// model reflows it; nothing else is.
+    ///
+    /// Returns the **first** passage the quote occurs in, which is enough to
+    /// establish that the article says it. A claim often appears twice — PMID
+    /// 22028826 states its 1.2-fold result in both the Figure 5 caption and the
+    /// results paragraph — and in that case the caption comes first.
+    pub fn locate_verbatim(&self, quote: &str) -> Option<QuoteLocation> {
+        let needle = normalize_whitespace(quote);
+        if needle.is_empty() {
+            return None;
+        }
+        for (i, p) in self.passages.iter().enumerate() {
+            let hay = normalize_whitespace(&p.text);
+            if let Some(pos) = hay.find(&needle) {
+                return Some(QuoteLocation {
+                    section: p.section.clone(),
+                    passage_index: i,
+                    offset_in_passage: pos,
+                });
+            }
+        }
+        None
+    }
+
+    /// Whether this document carries body text, as opposed to title plus
+    /// abstract. Measured: of 4,134 distinct cached PMIDs only **666 (16.1%)**
+    /// have a PMCID at all, so the addressable corpus for a magnitude is a
+    /// sixth of the corpus for a relation.
+    pub fn has_body_text(&self) -> bool {
+        self.passages.iter().any(|p| {
+            !matches!(
+                p.section,
+                Section::Title | Section::Abstract | Section::FrontOrBackMatter
+            )
+        })
+    }
+
+    pub fn passages_reporting_results(&self) -> impl Iterator<Item = &BiocPassage> {
+        self.passages
+            .iter()
+            .filter(|p| p.section.reports_a_measured_result())
+    }
+}
+
+fn normalize_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `None` for a mention PubTator recognised but could not normalise.
+///
+/// The API writes that as the **string `"-"`**, not as a missing key or a JSON
+/// null, and 148 of 741 chemical mentions in candidate sentences (20.0%) are in
+/// that state. Passing `"-"` through as an identifier would hand downstream code
+/// a value that looks resolved and is not — which is how a tagged phrase like
+/// `ss-adrenergic`, which is not a compound at all, acquires an accession.
+/// Invariant 7 is explicit that a compound either resolves or does not, so this
+/// collapses every spelling of "it did not" into `None`.
+fn normalised_identifier(s: String) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() || t == "-" || t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("null")
+    {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Deserialization
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RawEnvelope {
+    #[serde(rename = "PubTator3", default)]
+    docs: Vec<RawDoc>,
+}
+
+#[derive(Deserialize)]
+struct RawDoc {
+    #[serde(default)]
+    pmid: Option<serde_json::Value>,
+    #[serde(default)]
+    pmcid: Option<String>,
+    #[serde(default)]
+    passages: Vec<RawPassage>,
+}
+
+#[derive(Deserialize)]
+struct RawPassage {
+    #[serde(default)]
+    infons: RawInfons,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    annotations: Vec<RawAnnotation>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawInfons {
+    #[serde(default)]
+    section_type: Option<String>,
+    #[serde(rename = "type", default)]
+    infon_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAnnotation {
+    #[serde(default)]
+    infons: RawAnnInfons,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    locations: Vec<RawLocation>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawAnnInfons {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    identifier: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct RawLocation {
+    offset: usize,
+    #[serde(default)]
+    length: usize,
+}
+
+/// Parse a `publications/export/biocjson` response.
+///
+/// Fails rather than degrades when an annotation's recorded text does not match
+/// the span it claims. A mismatch means the offsets moved — and the failure
+/// would otherwise be silent and attach a resolved accession to whatever words
+/// happen to sit at that index, which is the most dangerous shape of bug this
+/// project has: a confident claim built from a correct source read wrongly.
+pub fn parse_biocjson(body: &str) -> Result<Vec<BiocDocument>, PubTatorError> {
+    let env: RawEnvelope = serde_json::from_str(body)?;
+    let mut out = Vec::with_capacity(env.docs.len());
+    for d in env.docs {
+        let pmid_raw = d
+            .pmid
+            .as_ref()
+            .map(|v| match v {
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        let pmid = dr_core::Pmid::new(pmid_raw.trim().parse::<u32>().unwrap_or(0))?;
+
+        let mut passages = Vec::with_capacity(d.passages.len());
+        for p in d.passages {
+            let section = Section::parse(
+                p.infons.section_type.as_deref(),
+                p.infons.infon_type.as_deref(),
+            );
+            let mut annotations = Vec::with_capacity(p.annotations.len());
+            for a in p.annotations {
+                let Some(loc) = a.locations.first() else {
+                    continue;
+                };
+                let rel = loc.offset.checked_sub(p.offset).ok_or_else(|| {
+                    PubTatorError::OffsetOutsidePassage {
+                        pmid: pmid.get(),
+                        offset: loc.offset,
+                        passage_offset: p.offset,
+                        mention: a.text.clone(),
+                    }
+                })?;
+                // The verification the module docs promise: the recorded text
+                // must be exactly what sits at the recorded span, and the
+                // reported length must agree with it. The second half is the
+                // non-ASCII guard — `length` is a character count, `text.len()`
+                // is bytes, and they coincide only because PubTator normalises
+                // `μM` to `muM`. If that ever stops being true this fails
+                // instead of sliding every later offset in the passage.
+                if loc.length != a.text.len() {
+                    return Err(PubTatorError::AnnotationOffsetMismatch {
+                        pmid: pmid.get(),
+                        mention: a.text.clone(),
+                        offset: rel,
+                        found: format!(
+                            "reported length {} but the mention is {} bytes",
+                            loc.length,
+                            a.text.len()
+                        ),
+                    });
+                }
+                let end = rel + a.text.len();
+                let slice_matches = end <= p.text.len()
+                    && p.text.is_char_boundary(rel)
+                    && p.text.is_char_boundary(end)
+                    && p.text[rel..end] == a.text;
+                if !slice_matches {
+                    return Err(PubTatorError::AnnotationOffsetMismatch {
+                        pmid: pmid.get(),
+                        mention: a.text.clone(),
+                        offset: rel,
+                        found: p
+                            .text
+                            .get(rel..end.min(p.text.len()))
+                            .unwrap_or("<out of range>")
+                            .to_string(),
+                    });
+                }
+                let identifier = a.infons.identifier.and_then(|v| match v {
+                    serde_json::Value::String(s) => normalised_identifier(s),
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+                annotations.push(BiocAnnotation {
+                    kind: AnnotationKind::parse(a.infons.kind.as_deref().unwrap_or_default()),
+                    identifier,
+                    text: a.text,
+                    offset_in_passage: rel,
+                    document_offset: loc.offset,
+                });
+            }
+            passages.push(BiocPassage {
+                section,
+                document_offset: p.offset,
+                text: p.text,
+                annotations,
+            });
+        }
+        out.push(BiocDocument {
+            pmid,
+            pmcid: d.pmcid.filter(|s| !s.trim().is_empty()),
+            passages,
+        });
+    }
+    Ok(out)
+}

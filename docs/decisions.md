@@ -1013,6 +1013,82 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-041 — `OQ-13`'s first blocker was retrieval, not extraction: we had never fetched the text
+
+**Measured 2026-10-30.** Asked to start `OQ-13`. `D-040`, written hours earlier, concluded that deterministic effect-size extraction gets the gene right and the agent wrong — "roughly 2 of 10 usable" over "21,086 cached PubTator documents" — and recommended a model that extracts and cites. The recommendation stands. **The measurement behind it was taken over the wrong text, and the funnel it reported has two population errors in its first line.**
+
+### What the corpus actually was
+
+`crates/sources/src/pubtator.rs` speaks `/search/`, and a search hit carries `text_hl`: **one query-matched highlight sentence**. Measured on the live cache:
+
+| | |
+|---|---|
+| cached result records | 21,086 |
+| **distinct PMIDs among them** | **4,134** |
+| records carrying an `abstract` | **0** |
+| distinct PMIDs with a PMCID | **666 (16.1%)** |
+
+So `D-040`'s denominator counted the same paper up to five times, and its numerator was not documents but single sentences — each chosen by the search engine for matching the *query*, not for containing a number. "126 of 21,086 sentences carry a quantitative statement (0.6%)" is not a fact about biomedical prose; it is a fact about relevance highlighting. That is `D-019`'s population error for the fifth time, and this time I made it while writing the record that warns about it.
+
+**And the field that would have shown this was in every response and in none of our structs.** `SearchHit` never declared `pmcid`. It is the one field that says whether full text — and therefore any magnitude at all — is reachable for a paper. This is `D-038` with the sign reversed: there the struct named a key the API never sends, here the API sent a key the struct never named. Ninth instance of the class.
+
+### What the text contains
+
+`publications/export/biocjson?pmids=…&full=true` returns the whole annotated article. (`pmcids=` is not a parameter; the API answers `["pmids is a mandatory parameter."]` with a 400. Address a PMC article by its PMID.) All 666 fetched, 0 failures, 178 MB.
+
+| | snippet route | full-text route |
+|---|---|---|
+| papers | 4,134 | 666 |
+| sentences | 4,134 | **213,096** |
+| sentences with a magnitude | 126 | **8,028** |
+| candidate effect statements | 60 | **407** |
+
+**The text was never the limit; the retrieval was.** 6.8× the candidates from 16% of the corpus.
+
+The known-answer case shows why in one paper. PMID 22028826's **abstract** says nabumetone "is able to upregulate endogenous utrophin mRNA and protein" — a direction, no number, so `EffectEvidence::DirectionOnly`, which by design does not fill Slot 2. Its **body** reports **1.8-fold (mRNA)**, **1.2-fold (protein)** and **3.5-fold (promoter)** for the same compound and the same gene, and its **discussion** reports a 2-fold figure that belongs to earlier work and is a therapeutic threshold. An extractor reading abstracts finds nothing; one reading the body finds three different right answers; one ignoring sections reports a borrowed number as a result.
+
+That is now structural. `Section` is a category with `reports_a_measured_result()`, and an unknown section type answers `false` — `METHODS` alone holds 4,307 of the 8,028 magnitudes and not one of them is an effect.
+
+### The measured precision, and a gold set so the next claim is checkable
+
+40 candidates were drawn deterministically from the 177 single-chemical single-gene candidates and **read by hand**: `bench/extract/effect_size_gold.yaml`. There was no ground truth before, so every previous claim about extraction quality here — `D-040`'s "2 of 10" included — was an unreproducible sample.
+
+**18 of 40 (45%) carry the right (agent, gene, magnitude, direction); 16 of 40 also get the measurand right.** Roughly double the snippet route, and nowhere near a gate: shipping it would fabricate a majority of Slot 2 fills. The 22 wrong rows fall into five classes, and the distribution is nearly flat:
+
+| class | n | example |
+|---|---|---|
+| `agent_measurand_swap` | 5 | PMID 36290749: Ang II is the agent, urinary 8-OHdG the measurand; the extractor reverses them |
+| `another_agent_owns_the_number` | 5 | PMID 36164564: AngII causes the 400% rise in MAPK phosphorylation, losartan blocks it |
+| `not_an_effect_size` | 5 | PMID 25048368: 32 is the standard deviation of `201+-32%`; PMID 33546433: 90% is the D2O concentration |
+| `measurand_is_not_a_gene_product` | 5 | PMID 33568757: the measurand is gastrocnemius muscle mass and `PDK1KO` is a genotype |
+| `agent_is_a_control_or_not_a_compound` | 2 | PMID 24555568: `Scr` is the scramble-siRNA **control**; the agent is WNK1 siRNA |
+
+**Every one of those is a question about the sentence's experimental structure** — which noun was administered, which number is a dispersion statistic, whether the thing measured is a gene product. No pattern answers them, because the answer is not near the number. A model reading the sentence can, and the checks that make it safe are deterministic. So `D-040`'s recommendation is confirmed *with a baseline to beat* rather than asserted.
+
+### Three things found by tests failing on a real fixture
+
+The fixture is raw API JSON, per `D-038`. All three would have shipped against struct literals.
+
+1. **PubTator's tagger missed the gene in the sentence that carries the number.** In PMID 22028826's figure caption `utrophin` occurs at offsets 154, 441, 586, 733 and is annotated at **441, 586, 733 — not 154**, the one inside "1.8-fold increase in utrophin A mRNA". Every chemical mention in the same caption was annotated. A gate requiring an annotated gene in the sentence **discards the known-answer case for `OQ-13`**. Hence `Grounding`: `AnnotatedHere` or `SameFormInPassage`, where the weaker tier resolves an unannotated occurrence against a mention PubTator itself normalised **in the same passage with the same surface form**. The accession still comes from PubTator; what is relaxed is only that it marked this occurrence. Aggregate recovery is small — 36 gene and 62 chemical cases of 407 — and it includes the one case we most care about. Both figures are reported because the average and the case disagree.
+2. **One word in one paper resolves to two species' accessions.** `Utrophin` in the title is NCBI **7402** (human *UTRN*); `utrophin` in the abstract, figure, results and discussion is **22288** (mouse *Utrn*), because the experiments are in C2C12 mouse myoblasts. Resolving the gene by symbol returns the human accession for a mouse assay. The accession has to come from the mention that was quoted — invariant 3, sharpened: not merely "a symbol is not an identity" but "a symbol is not an identity *even within one paper*". Resolution is therefore passage-scoped.
+3. **`-` is not an accession.** PubTator writes the string `"-"` for a mention it recognised and could not normalise: **148 of 741 chemical mentions in candidate sentences (20.0%)**. The parser was passing it through as an identifier, which is how a tagged phrase like `ss-adrenergic` — not a compound at all — acquires one. Now `None`, and the funnel drops from 458 candidates to **407**. Five gold rows stop being proposed, **two of them labelled usable**: a correct extraction with no compound accession is still unemittable, because invariant 7 says a name is not a fallback. Both readings of the baseline are kept and they agree: 18/40 (45.0%) over everything sampled, 16/35 (45.7%) over what the corrected funnel still proposes.
+
+### What shipped, and what deliberately did not
+
+Shipped: `crates/sources/src/bioc.rs` (the BioC full-text client: `Section`, `AnnotationKind`, `Grounding`, offset-grounded mentions, `locate_verbatim`), `pmcid` on `SearchHit`, `urls::export_biocjson`, `dr pubtator fulltext <PMID> --full`, the hand-labeled gold set, two probes under `bench/extract/`, and 19 tests. Responses cache under `.dr-cache/pubtator/<date>/` like every other retrieval (invariant 4).
+
+`parse_biocjson` **fails** rather than degrades when a mention's recorded text is not at its recorded offset, or when the reported length disagrees with the byte length. Across 68,385 annotations in 120 articles the offsets matched in 100% of cases and **0** passages held a non-ASCII byte — PubTator normalises `μM` to `muM` and `±` to `+-`, so character and byte offsets coincide. That is a measured property of today's responses, not a guarantee, and a silent drift would attach a valid accession to whatever words sit at that index: a confident claim built from a correct source read wrongly, which is the most dangerous shape of bug this project has.
+
+**Not shipped: nothing touches Slot 2.** At 45% precision this route would fabricate the majority of its fills, and `CLAUDE.md` is explicit that a fabricated effect size is the single easiest way to destroy the project's value. `MeasuredEffect` is unchanged and no `Candidate` can be built from an extracted sentence. Also unmeasured: whether a model does better on these 40 rows. That is the next measurement, not a prediction.
+
+**A `Measurand` type is now justified and is not yet built.** 152 of 869 distinct (pmid, chemical, gene) pairs carry more than one magnitude and 62 of those differ only by measurand, so a pair without one has contradictory effect sizes — and the probe's keyword guess gets the known-answer case wrong, calling 1.2-fold protein "mrna" because the word appears in a trailing clause. It belongs on `MeasuredEffect` as a builder, taken from the extractor's quote and checked against it, when there is an extractor to take it from.
+
+**Decided 2026-10-30.** `OQ-13` stays open. The retrieval half is closed; the extraction half has a target, a gold set and five named failure classes.
+
+**Reverses if:** PubTator's export endpoint changes its offset convention or starts emitting non-ASCII (the parser fails loudly, by design); or a measured model-extraction run on the gold set lands low enough that the whole extract-and-cite route is the wrong answer, in which case `OQ-13` becomes "a human reads the paper", which is what the two anchors already are.
+
+---
+
 ## D-040 — `OQ-13` and `OQ-14` are scoped with numbers, and neither is closed by code
 
 **Measured 2026-10-30.** Asked to work both in parallel. They are the two slots `D-037` found **jointly** binding — Slot 2 and Slot 3 each unfilled on **449 of 449** eligible candidates — so an emission needs both, and this session's job was to find out what each actually requires. The answer is different for each and neither is a code change.
@@ -1020,6 +1096,17 @@ The headline metrics do not move because `D-034` had already taken the emissions
 **Nothing in the pipeline changed.** Two throwaway probes were added under `bench/extract/`, which is the third Python exemption; nothing imports them and they produce no score the pipeline consumes.
 
 ### `OQ-13` — deterministic extraction gets *what changed* right and *what changed it* wrong
+
+> **Corrected 2026-10-30 by `D-041`, same day.** The conclusion below — that the
+> agent side fails and the answer is a model that extracts and cites — survives
+> and is now measured against a hand-labeled gold set. **The funnel below does
+> not.** "21,086 cached PubTator documents" is 21,086 result *records* holding
+> **4,134 distinct PMIDs**, of which **0** carry an abstract: every sentence it
+> parsed was a one-sentence relevance highlight. The corpus had never been
+> retrieved. Over real full text the same filters yield **407** candidates from
+> **666** papers rather than 60 from 4,134, and hand-reading 40 of them puts
+> deterministic precision at **45%**, not 20%. Read the numbers below as a
+> measurement of `text_hl`, which is what they are.
 
 `python3 -I bench/extract/effect_size_ceiling.py`, over 21,086 cached PubTator documents:
 
@@ -1562,6 +1649,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 - **Effect-size extraction from primary literature (OQ-13).** Opened by `D-031`, and it reopens what `D-021` closed. Slot 2 needs a quantitative effect size with a citation. Engine L retrieves the relation and the PMID but cannot extract the number: **1,194 of 1,242** candidates on the generated set failed Slot 2 with "has N paper(s) but no extracted quantitative fold-change / effect size". `D-021` declared the PaperQA2 sidecar moot because Engine L passed its week-one test — but that test ran against two anchors whose papers a human had already read, so it never exercised extraction. The question is whether to build extraction (a sidecar, or a Rust implementation per `ARCHITECTURE.md` §8's Phase 2 note), and if so how an extracted number earns `Provenance::Primary` without an LLM producing a score — invariant 5 permits a model to *propose a claim by citing a retrieved source*, which an effect size read out of a methods table arguably is, but the boundary needs writing down before any code. Until then the pipeline can only emit where a human has read the paper.
   **Scoped 2026-10-30 (`D-040`), still open.** Deterministic extraction over 21,086 cached PubTator documents: 1,147 quantitative sentences → **73** where the number modifies a phrase that is a gene → **60** after filters. The gene side works and the **agent** side does not — 2 of 10 hand-read are usable, because causal attribution inside a sentence is not a pattern. **Not shipped**, since ~4 of 5 fills would be fabricated. Invariant 5 already permits a model to extract and cite, which is the `sidecar/paperqa/` route `D-021` closed without ever testing extraction. First test case with a known answer: **nabumetone → UTRN 1.2-fold, PMID 22028826**, on BM-M001 whose top Layer 1 target is UTRN. Reproduce: `python3 -I bench/extract/effect_size_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates in the generated set — and so is Slot 3, so this is not separately binding. Closing it alone moves emissions from 0 to 0.
+  **Scoped 2026-10-30 (`D-040`), then half-closed the same day (`D-041`).** `D-040` measured a deterministic parser at "2 of 10" and blamed the method. It was reading the wrong text: `text_hl` is one query-matched sentence, **0** of 21,086 cached records carry an abstract, and the 21,086 are **4,134** distinct papers. **The retrieval half is now built** — `publications/export/biocjson?pmids=…&full=true`, `crates/sources/src/bioc.rs`, `dr pubtator fulltext`, cached by date — and it yields **407** candidate effect statements from 666 papers against 60 from 4,134. **The extraction half is open with a target**: `bench/extract/effect_size_gold.yaml` is 40 hand-read rows, deterministic precision **18/40 (45%)**, and the 22 failures are five flat classes that are all questions about experimental structure rather than about words near a number (agent/measurand swap, another agent owns the number, not an effect size, measurand is not a gene product, agent is a control). Next step is a measured model-extraction run against those 40 rows via the `sidecar/paperqa/` contract — **not** wiring any of this to Slot 2, which at 45% would fabricate the majority of its fills. Reproduce: `python3 -I bench/extract/fetch_fulltext.py .dr-cache <dir>` then `python3 -I bench/extract/fulltext_funnel.py <dir>`.
 - **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **Re-measured 2026-10-24 by controlled A/B**: with a working comparison, 3 of 16 entries emit and abstention drops to 81.2%, so Slot 3 was blocking far more than the evidence warranted. But the three candidates that came through fail `D-033` and `D-034` — a rank-artifact effect size and no drug identity — so the gap this question names is **not** closed, and the figure to watch is no longer the Slot 3 count alone. **Re-measured again 2026-10-29** after both gates were fixed: abstention is back to 100% and emissions to 0, with Slot 2 now correctly unfilled for every Engine S candidate (`D-033`). So this question is wide open and its own figure has grown — the Slot 2 count was previously understated because Engine S candidates "had" a number. Note also that the per-slot breakdown this question quotes **undercounts Slot 4 entirely** (`D-035`).
   **Scoped 2026-10-30 (`D-040`), still open, and confirmed as a data-acquisition project.** Measured over 477 cached SigCom LINCS files: **skeletal muscle 0 signature records** — absent, not scarce — and brain/CNS **19 records across 4 perturbations, of which 1 is a named compound** (`dehydrocholate`). The cached panel is a cancer-cell-line panel and the two tissues this project is built around are the two it has least of. No parser or gate change reaches it; `OQ-9`'s non-fitness assay in a disease-relevant cell model is what would settle it. **Slot 3 is right and the evidence is missing** — do not relax it. Reproduce: `python3 -I bench/extract/tissue_signature_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.

@@ -36,6 +36,26 @@ pub enum PubTatorError {
     NotAnNcbiGene { db: String },
     #[error("bad accession: {0}")]
     Accession(#[from] IdError),
+    /// A BioC annotation claims a span that is not inside its own passage.
+    #[error(
+        "PMID {pmid}: annotation {mention:?} reports offset {offset}, before its passage at {passage_offset}"
+    )]
+    OffsetOutsidePassage {
+        pmid: u32,
+        offset: usize,
+        passage_offset: usize,
+        mention: String,
+    },
+    /// The recorded mention text is not what sits at the recorded offset. Never
+    /// repaired or skipped: see [`crate::bioc`] for why a silent mismatch is
+    /// the worst available outcome.
+    #[error("PMID {pmid}: annotation {mention:?} is not at offset {offset}; found {found:?}")]
+    AnnotationOffsetMismatch {
+        pmid: u32,
+        mention: String,
+        offset: usize,
+        found: String,
+    },
 }
 
 /// A PubTator entity handle, e.g. `@GENE_CDKL2`.
@@ -293,8 +313,27 @@ pub struct SearchHit {
     pub date: Option<String>,
     #[serde(default)]
     pub doi: Option<String>,
+    /// PubMed Central identifier, when the article is in PMC.
+    ///
+    /// This field was in every response and in none of our structs until
+    /// 2026-10-30 (`D-041`), which is the same defect class as `D-038` with the
+    /// sign reversed: there the struct named a key the API never sends, here the
+    /// API sent a key the struct never named. It is the one field that says
+    /// whether full text — and therefore any effect size at all — is reachable
+    /// for this paper. Measured: 666 of 4,134 distinct cached PMIDs (16.1%).
+    #[serde(default)]
+    pub pmcid: Option<String>,
     /// Highlighted sentence(s) containing PubTator's inline entity tags, e.g.
     /// `@<m>CHEMICAL_Metformin</m> @CHEMICAL_MESH:D008687 @@@metformin@@@`.
+    ///
+    /// **This is one query-matched sentence, and when the paper is in PMC it is
+    /// drawn from the full text rather than the abstract.** PMID 22028826's
+    /// highlight is "Nabumetone treatment resulted in a 1.2-fold increase in
+    /// utrophin protein", a sentence that appears nowhere in the abstract. So a
+    /// magnitude found here is real but un-attributable: the surrounding
+    /// clause, the measurand and the comparator are all outside the snippet,
+    /// and the same paper reports 1.8-fold for mRNA and 3.5-fold for the
+    /// promoter. Use [`crate::bioc`] to extract; use this only to rank.
     #[serde(default, deserialize_with = "null_to_default")]
     pub text_hl: String,
 }
@@ -422,6 +461,31 @@ pub mod urls {
         let mut u = format!("{API_ROOT}/search/?text={}", urlencoding::encode(text));
         if let Some(p) = page {
             u.push_str(&format!("&page={p}"));
+        }
+        u
+    }
+
+    /// Annotated article text for a set of PMIDs.
+    ///
+    /// `full` asks for the PMC body as well as the title and abstract. It is
+    /// the difference between 60 candidate effect statements across 4,134
+    /// papers and 72 across 101 of them (`D-041`), because an abstract states
+    /// a direction and the body carries the number: PMID 22028826's abstract
+    /// says nabumetone "is able to upregulate endogenous utrophin mRNA and
+    /// protein" and never says by how much.
+    ///
+    /// `pmcids=` is **not** an accepted parameter — the API answers
+    /// `["pmids is a mandatory parameter."]` with a 400. Address a PMC article
+    /// by its PMID.
+    pub fn export_biocjson(pmids: &[dr_core::Pmid], full: bool) -> String {
+        let ids = pmids
+            .iter()
+            .map(|p| p.get().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut u = format!("{API_ROOT}/publications/export/biocjson?pmids={ids}");
+        if full {
+            u.push_str("&full=true");
         }
         u
     }

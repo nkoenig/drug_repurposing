@@ -341,6 +341,33 @@ enum PubTatorCmd {
         #[arg(long)]
         exact_symbol: bool,
     },
+    /// Annotated article text for one or more PMIDs (`OQ-13`, `D-041`).
+    ///
+    /// The `/search/` endpoint returns one query-matched highlight sentence per
+    /// paper and no abstract, which is why `D-040` measured extraction against
+    /// 4,134 single sentences and concluded the method was the problem. This
+    /// fetches the article: with `--full` the PMC body, where the magnitudes
+    /// actually live. An abstract states a direction — PMID 22028826's says
+    /// nabumetone "is able to upregulate endogenous utrophin mRNA and protein"
+    /// and never says by how much.
+    ///
+    /// Prints, per passage, the sentences carrying a magnitude together with
+    /// the gene and chemical mentions grounded at those offsets.
+    Fulltext {
+        /// One or more PMIDs.
+        #[arg(required = true)]
+        pmids: Vec<u32>,
+        /// Request the PMC full text, not just title and abstract.
+        #[arg(long)]
+        full: bool,
+        /// Also show sections that cannot hold this paper's own result —
+        /// methods (protocol quantities), introduction and discussion (numbers
+        /// quoted from other papers). Off by default because methods is the
+        /// largest single source of magnitudes in the corpus and none of them
+        /// is an effect.
+        #[arg(long)]
+        all_sections: bool,
+    },
     /// Step-2 search: resolve a relation or entity pair into cited papers (PMIDs).
     ///
     /// Either provide `--e1` and `--e2` (e.g. `--e1 @CHEMICAL_Metformin --e2 @GENE_ADSS`)
@@ -604,6 +631,22 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let parsed = pubtator::parse_search(&resp).context("parsing search response")?;
                 render_search(&parsed, cli.format, out)?;
             }
+            PubTatorCmd::Fulltext {
+                pmids,
+                full,
+                all_sections,
+            } => {
+                let ids = pmids
+                    .into_iter()
+                    .map(dr_core::Pmid::new)
+                    .collect::<Result<Vec<_>, _>>()
+                    .context("a PMID must be a positive integer")?;
+                let url = pubtator::urls::export_biocjson(&ids, full);
+                let resp = fetch(&fetcher, &url).await?;
+                let docs = dr_sources::bioc::parse_biocjson(&resp)
+                    .context("parsing BioC JSON full-text response")?;
+                render_fulltext(&docs, all_sections, cli.format, out)?;
+            }
         },
         Command::Bench { what } => match what {
             BenchCmd::Run {
@@ -753,6 +796,96 @@ fn render_relations(
                  Database-tier claims and cannot fill the compound->target slot. \
                  Run `dr pubtator search --e1 <SOURCE> --e2 <TARGET>` for PMIDs."
             );
+        }
+    }
+    Ok(())
+}
+
+/// Per-passage view of an article, with the mentions grounded at each offset.
+///
+/// The `grounding` column is the point: `annotated` means PubTator marked that
+/// occurrence, `same-form` means it did not and the identical surface form is
+/// normalised elsewhere in the passage. In PMID 22028826 the gene in the
+/// sentence that carries the 1.8-fold result is `same-form`, which is why the
+/// weaker tier exists and why it stays visible.
+fn render_fulltext(
+    docs: &[dr_sources::bioc::BiocDocument],
+    all_sections: bool,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_sources::bioc::AnnotationKind;
+
+    if format == Format::Json {
+        writeln!(out, "{}", serde_json::to_string_pretty(docs)?)?;
+        return Ok(());
+    }
+
+    let magnitude = |s: &str| -> bool {
+        let b = s.as_bytes();
+        s.split_whitespace().any(|tok| {
+            tok.trim_end_matches([',', ';', ')', '.'])
+                .strip_suffix("-fold")
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some()
+        }) || b
+            .windows(1)
+            .enumerate()
+            .any(|(i, _)| s[i..].starts_with('%') && i > 0 && b[i - 1].is_ascii_digit())
+    };
+
+    for d in docs {
+        writeln!(
+            out,
+            "{}  pmcid {}  passages {}  body_text {}",
+            d.pmid,
+            d.pmcid.as_deref().unwrap_or("-"),
+            d.passages.len(),
+            d.has_body_text()
+        )?;
+        for p in &d.passages {
+            if matches!(p.section, dr_sources::bioc::Section::Reference)
+                || (!all_sections && !p.section.reports_a_measured_result())
+            {
+                continue;
+            }
+            for s in p.sentences() {
+                if !magnitude(&s.text) {
+                    continue;
+                }
+                let genes = p.resolve_in_sentence(&s, &AnnotationKind::Gene);
+                let chems: Vec<_> = p
+                    .resolve_in_sentence(&s, &AnnotationKind::Chemical)
+                    .into_iter()
+                    .filter(|m| !m.annotation.is_vehicle())
+                    .collect();
+                writeln!(
+                    out,
+                    "  [{}{}] {}",
+                    p.section.as_str(),
+                    if p.section.reports_a_measured_result() {
+                        ""
+                    } else {
+                        " NOT-A-RESULT"
+                    },
+                    s.text.trim()
+                )?;
+                for (label, set) in [("gene", &genes), ("chem", &chems)] {
+                    for m in set.iter() {
+                        writeln!(
+                            out,
+                            "      {label}: {:?} {} grounding={}",
+                            m.annotation.text,
+                            m.annotation.identifier.as_deref().unwrap_or("unnormalised"),
+                            if m.grounding.is_annotated_here() {
+                                "annotated"
+                            } else {
+                                "same-form"
+                            }
+                        )?;
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -2026,6 +2159,7 @@ mod tests {
                 authors: vec![],
                 date: Some("2022-10-15".into()),
                 doi: Some("10.1016/test".into()),
+                pmcid: None,
                 text_hl: "regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in muscle.".into(),
             }],
             count: 1,

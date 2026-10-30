@@ -1,0 +1,277 @@
+//! `bench/extract/effect_size_gold.yaml` is ground truth for `OQ-13`, so it
+//! must not be editable into agreement with whatever extractor we build next.
+//!
+//! The measured baseline is 18 usable of 40. That number is the thing a model
+//! extraction route has to beat, and the cheapest way to "beat" it is to
+//! relabel a few rows. These tests pin the counts and the shape so that
+//! changing a verdict is a deliberate, visible act with a failing test attached
+//! — the same reasoning as `D-030`'s "do not tune weights until CDKL2 wins".
+//!
+//! They also check the one thing a hand-read can get wrong by accident: that
+//! each recorded magnitude actually occurs in the quote it came from.
+
+use std::collections::BTreeMap;
+
+#[derive(Debug, serde::Deserialize)]
+struct GoldSet {
+    rows: Vec<Row>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Row {
+    n: usize,
+    pmid: u32,
+    section: String,
+    chemical: Entity,
+    gene: Entity,
+    extracted: Extracted,
+    still_proposed: bool,
+    verdict: String,
+    error_class: Option<String>,
+    note: String,
+    quote: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Entity {
+    #[serde(default)]
+    mesh: Option<String>,
+    #[serde(default)]
+    ncbi: Option<u32>,
+    text: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Extracted {
+    magnitude: f64,
+    unit: String,
+    measurand: String,
+}
+
+/// The closed vocabulary. A new class is a new finding and belongs in
+/// `docs/decisions.md`, not in a quietly widened enum.
+const ERROR_CLASSES: [&str; 6] = [
+    "agent_measurand_swap",
+    "another_agent_owns_the_number",
+    "not_an_effect_size",
+    "measurand_is_not_a_gene_product",
+    "agent_is_a_control_or_not_a_compound",
+    // Not a wrong row: the quadruple is right and only the measurand label is
+    // wrong, which is why it is tracked separately.
+    "measurand_label_wrong",
+];
+
+fn gold() -> GoldSet {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bench/extract/effect_size_gold.yaml");
+    let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+    serde_yml::from_str(&raw).expect("gold set must parse")
+}
+
+#[test]
+fn the_measured_baseline_is_pinned() {
+    let g = gold();
+    assert_eq!(g.rows.len(), 40, "the sample is 40 rows");
+
+    let usable = g.rows.iter().filter(|r| r.verdict == "usable").count();
+    let wrong = g.rows.iter().filter(|r| r.verdict == "wrong").count();
+    assert_eq!(usable, 18, "18 of 40 usable — the number to beat");
+    assert_eq!(wrong, 22);
+    assert_eq!(usable + wrong, g.rows.len(), "verdict is usable or wrong");
+
+    // Of the usable rows, two carry the right quadruple and the wrong
+    // measurand. Slot 2 needs both, so the figure that matters for emission is
+    // 16, not 18, and both are reported rather than the flattering one.
+    let measurand_wrong = g
+        .rows
+        .iter()
+        .filter(|r| {
+            r.verdict == "usable" && r.error_class.as_deref() == Some("measurand_label_wrong")
+        })
+        .count();
+    assert_eq!(measurand_wrong, 2);
+    assert_eq!(usable - measurand_wrong, 16);
+
+    // The second reading. Five rows are no longer proposed by the corrected
+    // funnel, because their only chemical carried no accession. Keeping them
+    // labelled rather than deleting them is the point: a sample that silently
+    // loses its hardest rows reports a better baseline than it earned.
+    let dropped: Vec<usize> = g
+        .rows
+        .iter()
+        .filter(|r| !r.still_proposed)
+        .map(|r| r.n)
+        .collect();
+    assert_eq!(dropped, vec![7, 8, 15, 30, 34]);
+    let live: Vec<&Row> = g.rows.iter().filter(|r| r.still_proposed).collect();
+    let live_usable = live.iter().filter(|r| r.verdict == "usable").count();
+    assert_eq!(live.len(), 35);
+    assert_eq!(live_usable, 16, "16 of 35 — the two readings agree at ~45%");
+}
+
+#[test]
+fn every_error_class_is_in_the_closed_vocabulary() {
+    let g = gold();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &g.rows {
+        if let Some(c) = &r.error_class {
+            assert!(
+                ERROR_CLASSES.contains(&c.as_str()),
+                "row {}: unknown error class {c:?}; a new class is a new finding",
+                r.n
+            );
+            *counts.entry(c.clone()).or_default() += 1;
+        } else {
+            assert_eq!(
+                r.verdict, "usable",
+                "row {}: a wrong row must say why it is wrong",
+                r.n
+            );
+        }
+    }
+    // The distribution is nearly flat, which is the argument of `D-041`: there
+    // is no single dominant bug to patch, there are five different questions
+    // about experimental structure.
+    assert_eq!(counts.get("agent_measurand_swap"), Some(&5));
+    assert_eq!(counts.get("another_agent_owns_the_number"), Some(&5));
+    assert_eq!(counts.get("not_an_effect_size"), Some(&5));
+    assert_eq!(counts.get("measurand_is_not_a_gene_product"), Some(&5));
+    assert_eq!(counts.get("agent_is_a_control_or_not_a_compound"), Some(&2));
+}
+
+#[test]
+fn the_measurand_is_a_closed_vocabulary_and_a_keyword_guess_gets_it_wrong() {
+    let g = gold();
+    const MEASURANDS: [&str; 5] = [
+        "mrna",
+        "protein",
+        "promoter_reporter",
+        "activity",
+        "unspecified",
+    ];
+    for r in &g.rows {
+        assert!(
+            MEASURANDS.contains(&r.extracted.measurand.as_str()),
+            "row {}: measurand {:?}",
+            r.n,
+            r.extracted.measurand
+        );
+    }
+
+    // Both `measurand_label_wrong` rows fail the same way: the probe's keyword
+    // heuristic read "mRNA" from a neighbouring clause while the sentence
+    // reports protein. One of them is the known-answer case for `OQ-13`.
+    //
+    // This is why `Measurand` cannot be inferred from words near the number.
+    // It has to come from the extractor's own quote and be checked against it,
+    // which is the same argument as `D-039`'s "ask which section said it".
+    for r in g
+        .rows
+        .iter()
+        .filter(|r| r.error_class.as_deref() == Some("measurand_label_wrong"))
+    {
+        assert_eq!(r.extracted.measurand, "mrna", "row {}", r.n);
+        assert!(
+            r.quote.to_lowercase().contains("protein"),
+            "row {}: the sentence reports protein: {:?}",
+            r.n,
+            r.quote
+        );
+    }
+
+    // And the measurand actually disagrees with the magnitude often enough to
+    // matter: PMID 22028826 reports 1.8-fold for mRNA and 1.2-fold for protein
+    // on the same compound and gene, so a pair without a measurand is a pair
+    // with two contradictory effect sizes.
+    let nabumetone: Vec<&Row> = g.rows.iter().filter(|r| r.pmid == 22028826).collect();
+    assert_eq!(nabumetone.len(), 1);
+    assert_eq!(nabumetone[0].extracted.magnitude, 1.2);
+}
+
+#[test]
+fn every_recorded_magnitude_occurs_in_its_own_quote() {
+    // The check a hand-read can fail by accident. A magnitude that is not in
+    // the quote means the label was transcribed, not read.
+    let g = gold();
+    for r in &g.rows {
+        let whole = format!("{}", r.extracted.magnitude);
+        let trimmed = whole.trim_end_matches(".0").to_string();
+        assert!(
+            r.quote.contains(&whole) || r.quote.contains(&trimmed),
+            "row {} (PMID {}): magnitude {} is not in its quote {:?}",
+            r.n,
+            r.pmid,
+            r.extracted.magnitude,
+            r.quote
+        );
+    }
+}
+
+#[test]
+fn every_row_is_grounded_in_an_accession_and_a_section() {
+    let g = gold();
+    let mut seen = Vec::new();
+    let mut unresolved: Vec<usize> = Vec::new();
+    for r in &g.rows {
+        assert!(r.n >= 1 && r.n <= 40);
+        assert!(!seen.contains(&r.n), "duplicate row number {}", r.n);
+        seen.push(r.n);
+        assert!(r.pmid > 0, "row {}: a PMID is a positive integer", r.n);
+        assert!(
+            r.gene.ncbi.is_some_and(|i| i > 0),
+            "row {}: the gene is an NCBI accession, not a symbol (invariant 3)",
+            r.n
+        );
+        // A chemical is a MeSH identifier or explicitly nothing. `-`, the
+        // string the API actually sends for an unnormalised mention, must never
+        // survive as if it were an accession (invariant 7).
+        match r.chemical.mesh.as_deref() {
+            Some(m) => assert!(
+                m.starts_with("MESH:"),
+                "row {}: chemical identifier {m:?} is neither a MeSH id nor absent",
+                r.n
+            ),
+            None => unresolved.push(r.n),
+        }
+        assert!(!r.gene.text.is_empty() && !r.chemical.text.is_empty());
+        assert!(
+            !r.note.trim().is_empty(),
+            "row {}: every label has a reason",
+            r.n
+        );
+        assert!(
+            matches!(r.extracted.unit.as_str(), "fold" | "percent"),
+            "row {}: unit {:?}",
+            r.n,
+            r.extracted.unit
+        );
+        // Only sections that can hold the paper's own result were sampled.
+        assert!(
+            matches!(
+                r.section.as_str(),
+                "results" | "fig" | "table" | "abstract" | "suppl"
+            ),
+            "row {}: section {:?} cannot report this paper's own measurement",
+            r.n,
+            r.section
+        );
+    }
+
+    // Five mentions PubTator could not normalise, two of them on usable rows.
+    // A correct extraction with no compound accession is still unemittable, so
+    // "usable" and "reachable" are different counts and both are pinned.
+    assert_eq!(
+        unresolved,
+        vec![7, 8, 15, 30, 34],
+        "the unnormalised chemicals are a measured property of the sample"
+    );
+    let usable_but_unreachable = g
+        .rows
+        .iter()
+        .filter(|r| r.verdict == "usable" && r.chemical.mesh.is_none())
+        .count();
+    assert_eq!(
+        usable_but_unreachable, 2,
+        "PS3 and I3C: read correctly, and no accession to carry them into Slot 2"
+    );
+}

@@ -1,0 +1,504 @@
+# Hand-labeled ground truth for OQ-13 effect-size extraction (`D-041`).
+#
+# WHAT THIS IS. Forty candidate effect statements drawn deterministically
+# (every 4th, sorted by PMID then quote) from the 177 single-chemical,
+# single-gene candidates that `fulltext_funnel.py` found in 666 cached
+# PubTator full-text articles. Each was read by hand on 2026-10-30, with the
+# surrounding passage consulted where the sentence alone was ambiguous.
+#
+# WHY IT EXISTS. `OQ-13` cannot be answered by building an extractor; it can
+# only be answered by measuring one. There was no ground truth to measure
+# against, so every previous claim about extraction quality in this repo —
+# including `D-040`'s '2 of 10' — was an unreproducible sample. This file is
+# the fixed target: the next extractor is scored against these labels, not
+# against a fresh hand-read that can drift to meet it.
+#
+# A LABEL IS NOT A SCORE. `verdict: usable` means the quadruple (agent, gene,
+# magnitude, direction) is what the sentence says. It does NOT mean the row
+# may fill Slot 2. Invariant 7 still has to resolve the compound and find it
+# approved, Slot 3 still asks about tissue, and several usable rows measure
+# an activity or a serum peptide rather than gene product abundance. Nothing
+# here asserts an approval: that is invariant 7's check and it has not been
+# run over these rows.
+#
+# What IS measured about identity: 5 of the 40 chemicals carry no MeSH id at
+# all (`mesh: ~`), because PubTator recognised the mention and could not
+# normalise it — `ss-adrenergic`, `Scr` (a scramble-siRNA control), `PS3`,
+# `I3C`, `ZT-1a`. Two of those sit on *usable* rows, so a correct extraction
+# can still be unreachable: with no accession there is no compound, and
+# invariant 7 is explicit that a name is not a fallback. Across the whole
+# candidate pool that state is 148 of 741 chemical mentions (20.0%).
+#
+# TWO POOL FIGURES, and the difference is a fixed bug. The sample was drawn
+# from 177 single-chemical single-gene candidates of 458, before the probe
+# learned that PubTator writes `-` for a chemical it could not normalise.
+# With that fixed the pool is 172 of 407, and rows 7, 8, 15, 30 and 34 are no
+# longer proposed at all, because their only chemical had no accession. They
+# are kept here with `still_proposed: false`: the labels are real readings of
+# real sentences, and dropping them would quietly raise the baseline. Both
+# readings are reported because they are two different questions, and they
+# agree: 18/40 (45.0%) over everything sampled, 16/35 (45.7%) over what the
+# corrected funnel still proposes.
+#
+# MEASURED. usable 18/40 (45%); of those, 16 also carry the right
+# measurand. The deterministic route that produced these candidates is
+# therefore right about 45% of the time — roughly double the snippet route's
+# 2-in-10 and nowhere near a gate. Error classes among the 22 wrong rows:
+#   agent_measurand_swap                       5
+#   another_agent_owns_the_number              5
+#   not_an_effect_size                         5
+#   measurand_is_not_a_gene_product            5
+#   agent_is_a_control_or_not_a_compound       2
+#
+# Every one of those classes is a question about the sentence's experimental
+# structure — which noun was administered, which number is a dispersion
+# statistic, whether the thing measured is a gene product. That is what a
+# model can judge and a pattern cannot, and it is why `D-041` recommends the
+# extract-and-cite route rather than a better regex.
+
+source: pubtator3 publications/export/biocjson?pmids=<pmid>&full=true
+retrieved: 2026-10-30
+hand_read: 2026-10-30
+sampled_from: 177 single-chemical single-gene candidates of 458 total (pre-fix)
+corrected_pool: 172 single-chemical single-gene candidates of 407 total
+rows:
+  - n: 1
+    pmid: 8972391
+    section: abstract
+    chemical: { mesh: MESH:D012964, text: "Na+" }
+    gene: { ncbi: 24179, text: "AII" }
+    extracted: { magnitude: 40, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_measurand_swap
+    note: "AII is the agent and Na+i the measurand; the roles are reversed. The 40% is channel NPo, neither entity."
+    quote: "Addition of 50 pM AII reversibly reduced NPo, a product of channel open probability (Po) and channel number (N), to 40% of the control value and reduced the Na+i by 26%."
+  - n: 2
+    pmid: 17178007
+    section: results
+    chemical: { mesh: MESH:D000077237, text: "As2O3" }
+    gene: { ncbi: 3497, text: "IgE" }
+    extracted: { magnitude: 4.8, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "As2O3 pretreatment, 4.8-fold decrease in OVA-specific IgE. Mouse study carrying a human IGHE accession."
+    quote: "Serum levels of OVA-specific IgE were elevated in OVA-challenged mice compared with the naive control mice (p < 0.01), whereas pretreatment with As2O3 resulted in a 4.8-fold decrease to the levels of the OVA mice (p < 0.01;"
+  - n: 3
+    pmid: 19074984
+    section: results
+    chemical: { mesh: MESH:D014280, text: "triglyceride" }
+    gene: { ncbi: 11606, text: "AngII" }
+    extracted: { magnitude: 78, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_measurand_swap
+    note: "AngII is the agent; muscle triglyceride is the measurand."
+    quote: "We then examined the muscle triglyceride level in the quadriceps of the mice and found that they were higher in the AngII group (78% increase, n = 8, P < 0.01, Fig."
+  - n: 4
+    pmid: 21188136
+    section: abstract
+    chemical: { mesh: MESH:D009638, text: "norepinephrine" }
+    gene: { ncbi: 403424, text: "endothelin-1" }
+    extracted: { magnitude: 2, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: another_agent_owns_the_number
+    note: "endothelin-1 and norepinephrine are both applied agonists; the measurand is the P-CF/CF ratio."
+    quote: "With comparable contraction responses in PA, endothelin-1 (100 nM) and norepinephrine (1 muM) induced a 2-fold increase of P-CF/CF, while angiotensin II (1 muM) induced none."
+  - n: 5
+    pmid: 22028826
+    section: results
+    chemical: { mesh: MESH:D000077430, text: "nabumetone" }
+    gene: { ncbi: 22288, text: "utrophin" }
+    extracted: { magnitude: 1.2, unit: fold, measurand: mrna }
+    still_proposed: true
+    verdict: usable
+    error_class: measurand_label_wrong
+    note: "Attribution, magnitude and direction right. The sentence says PROTEIN; the keyword heuristic read 'mRNA' from the trailing clause. Known-answer case for OQ-13."
+    quote: "5B-C, nabumetone treatment resulted in a 1.2-fold increase in utrophin protein, confirming that the observed upregulation of utrophin mRNA led to an increase in protein levels."
+  - n: 6
+    pmid: 22723832
+    section: results
+    chemical: { mesh: MESH:D004958, text: "E2" }
+    gene: { ncbi: 24835, text: "TNF-alpha" }
+    extracted: { magnitude: 21, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: another_agent_owns_the_number
+    note: "TNF-alpha is the agent and NFkappaB p65 promoter occupancy the measurand; E2 is a second agent that reverses it."
+    quote: "At 1 hr post TNF-alpha treatment, the levels of NFkappaB p65 at these promoters were increased (14- and 21-fold), and these levels were reduced nearly to the control levels in the presence of pretreatment with E2, suggesting that E2 inhibits the ability of NFkappaB p65 to bind the promoters of these genes."
+  - n: 7
+    pmid: 23533585
+    section: abstract
+    chemical: { mesh: ~, text: "ss-adrenergic" }
+    gene: { ncbi: 689560, text: "RyR" }
+    extracted: { magnitude: 83, unit: percent, measurand: activity }
+    still_proposed: false
+    verdict: wrong
+    error_class: not_an_effect_size
+    note: "'increased to 83%' is a residual level, not a change, and beta-adrenergic stimulation is not a compound."
+    quote: "These levels were increased to 83% and 60%, respectively, after 60 s of ss-adrenergic stimulation consistent with other reports that ss-adrenergic stimulation of the heart can phosphorylate RyRs at specific residues including S2808 and S2814 causing an increase in RyR activity."
+  - n: 8
+    pmid: 24555568
+    section: results
+    chemical: { mesh: ~, text: "Scr" }
+    gene: { ncbi: 65125, text: "WNK1" }
+    extracted: { magnitude: 50, unit: percent, measurand: unspecified }
+    still_proposed: false
+    verdict: wrong
+    error_class: agent_is_a_control_or_not_a_compound
+    note: "Scr is the scramble-siRNA CONTROL; the agent is WNK1 siRNA, which is not a drug."
+    quote: "Compared to scramble siRNA (Scr)-treated cells, expression of t-WNK1 in the WNK1 siRNA-treated cells was reduced by ~ 50% (48.3 +- 5.3% scr, p < 0.05, Figure 4A)."
+  - n: 9
+    pmid: 24840053
+    section: results
+    chemical: { mesh: MESH:D006497, text: "heparan sulfate" }
+    gene: { ncbi: 2147, text: "thrombin" }
+    extracted: { magnitude: 360, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: measurand_is_not_a_gene_product
+    note: "360-fold describes a rate of thrombin inhibition by antithrombin, not thrombin abundance, and the direction of thrombin activity is down while the sentence word is 'enhances'."
+    quote: "Figure 1 indicates that heparan sulfate, at 100 microg/ml, enhances thrombin inhibition about 360-fold with a bell-shaped dose-response curve."
+  - n: 10
+    pmid: 25048368
+    section: results
+    chemical: { mesh: MESH:D000068698, text: "TDF" }
+    gene: { ncbi: 24179, text: "angiotensinogen" }
+    extracted: { magnitude: 32, unit: percent, measurand: protein }
+    still_proposed: true
+    verdict: wrong
+    error_class: not_an_effect_size
+    note: "32 is the standard deviation of the VDD group (201+-32%). TDF's value is 222+-18%."
+    quote: "Renal protein expression of angiotensinogen (Figure 2) was up-regulated in groups VDD (201+-32%), TDF (222+-18%) and VDD+TDF (244+-26%) compared to control (104+-45%)."
+  - n: 11
+    pmid: 25651188
+    section: abstract
+    chemical: { mesh: MESH:C000610115, text: "SMT C1100" }
+    gene: { ncbi: 7402, text: "utrophin" }
+    extracted: { magnitude: 50, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "SMT C1100, 50% increase in utrophin. A second utrophin upregulator, not approved."
+    quote: "SMT C1100 was safe and well tolerated with plasma concentrations achieved sufficient to cause a 50% increase in concentrations of utrophin in cells in vitro."
+  - n: 12
+    pmid: 27016371
+    section: results
+    chemical: { mesh: MESH:D002118, text: "calcium" }
+    gene: { ncbi: 1594, text: "CYP27B1" }
+    extracted: { magnitude: 1.3, unit: fold, measurand: mrna }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "High calcium increased CYP27B1 mRNA 1.3-fold. Agent is an ion, not a drug."
+    quote: "High calcium concentrations increased CYP27B1 mRNA levels by 1.3-fold (p < 0.01;"
+  - n: 13
+    pmid: 27196318
+    section: results
+    chemical: { mesh: MESH:D014807, text: "vitamin D" }
+    gene: { ncbi: 4792, text: "IkappaBalpha" }
+    extracted: { magnitude: 28, unit: percent, measurand: mrna }
+    still_proposed: true
+    verdict: usable
+    error_class: measurand_label_wrong
+    note: "vitamin D, +28% IkappaBalpha. The sentence says protein; the heuristic said mRNA from the leading clause."
+    quote: "In addition to increased IkappaBalpha transcript levels, protein expression of IkappaBalpha was also increased by 28% following 24 hours of vitamin D treatment (Fig."
+  - n: 14
+    pmid: 27385784
+    section: results
+    chemical: { mesh: MESH:D013739, text: "testosterone" }
+    gene: { ncbi: 24182, text: "Agtr2" }
+    extracted: { magnitude: 60, unit: percent, measurand: mrna }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Prenatal testosterone exposure, Agtr2 mRNA down 60%."
+    quote: "P < 0.05), whereas mRNA expression of Agtr2 was significantly decreased by 60% in the prenatal testosterone-exposed group compared to controls (Fig."
+  - n: 15
+    pmid: 27783665
+    section: results
+    chemical: { mesh: ~, text: "PS3" }
+    gene: { ncbi: 716, text: "C1s" }
+    extracted: { magnitude: 90, unit: percent, measurand: unspecified }
+    still_proposed: false
+    verdict: usable
+    error_class: ~
+    note: "PS3, 90% C1s inhibition. Activity, not abundance, but the agent and the direction are right."
+    quote: "In presence of PS3 (final concentration: 1.25 mug/ml), about 90% C1s inhibition was achieved already after an incubation time of 5 min (Fig 1)."
+  - n: 16
+    pmid: 27806331
+    section: results
+    chemical: { mesh: MESH:C585161, text: "selinexor" }
+    gene: { ncbi: 4792, text: "IkappaBalpha" }
+    extracted: { magnitude: 9.5, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_measurand_swap
+    note: "Inverted: IkappaBalpha siRNA knockdown is the agent and the selinexor IC50 is the measurand."
+    quote: "SiRNA knockdown of IkappaBalpha in IM-9 and 8226 MM cells produced a 9.5-fold (P = 0.023) and 25.4-fold (P = 0.0062) increase in selinexor IC50 values, making these cells less sensitive to selinexor (Figure 8A)."
+  - n: 17
+    pmid: 28344559
+    section: abstract
+    chemical: { mesh: MESH:D009569, text: "nitric oxide" }
+    gene: { ncbi: 1906, text: "endothelin-1" }
+    extracted: { magnitude: 115, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_is_a_control_or_not_a_compound
+    note: "No agent in the sentence; endothelin-1 and nitric oxide metabolites are both measured outcomes."
+    quote: "Furthermore, levels of endothelin-1 levels were significantly increased (+115%) and nitric oxide metabolites were significantly decreased (-20%)."
+  - n: 18
+    pmid: 28886036
+    section: results
+    chemical: { mesh: MESH:D000077185, text: "RSV" }
+    gene: { ncbi: 23411, text: "Sirt1" }
+    extracted: { magnitude: 1.3, unit: fold, measurand: activity }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Resveratrol increased Sirt1 activity 1.3-fold."
+    quote: "RSV significantly increased the activity of Sirt1 by up to 1.3-fold comparing with the control (Fig 1A, p < 0.01)."
+  - n: 19
+    pmid: 29393391
+    section: results
+    chemical: { mesh: MESH:D016686, text: "MCT" }
+    gene: { ncbi: 25105, text: "BNP" }
+    extracted: { magnitude: 65.39, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Monocrotaline exposure, BNP up 65.39% at week 6."
+    quote: "In agreement with previous hemodynamic results, the ventricular response to persistent high pressure caused a time-dependent increase of the BNP in MCT-exposed rats by weeks 3-6, which was already notably increased by 65.39% at week 6 compared with the CON group (Fig."
+  - n: 20
+    pmid: 29877606
+    section: results
+    chemical: { mesh: MESH:D000841, text: "anisomycin" }
+    gene: { ncbi: 22288, text: "utrophin" }
+    extracted: { magnitude: 1.4, unit: fold, measurand: protein }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Anisomycin, 1.4-fold induction of utrophin protein. A third utrophin upregulator, not approved."
+    quote: "A more modest, 1.4-fold, induction was observed in utrophin protein with 1 nM anisomycin treatment (Figure 1 b)."
+  - n: 21
+    pmid: 29877606
+    section: results
+    chemical: { mesh: MESH:D000841, text: "anisomycin" }
+    gene: { ncbi: 22288, text: "utrophin" }
+    extracted: { magnitude: 1.5, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Anisomycin, ~1.5-fold utrophin upregulation in mdx diaphragm. Same pair as 20 at a different dose, route and tissue."
+    quote: "With the addition of nine biological replicates (thus 12 in all), ~1.5-fold utrophin upregulation was observed in mdx diaphragm with 20 mug/kg anisomycin treatment for 30 days (Figure 3 a)."
+  - n: 22
+    pmid: 30282928
+    section: results
+    chemical: { mesh: MESH:D019331, text: "L-NAME" }
+    gene: { ncbi: 305843, text: "Ang 1" }
+    extracted: { magnitude: 60, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "L-NAME reduced serum Ang 1-8 by 60%."
+    quote: "After four weeks of treatment, the serum equilibrium level of Ang 1-8 was 1773.46 +- 192.61 pg/mL in the control group and was reduced by L-NAME to 717.23 +- 158.90 pg/mL (60%, p < 0.05) (Figure 3B);"
+  - n: 23
+    pmid: 30633770
+    section: results
+    chemical: { mesh: MESH:C000228, text: "AAI" }
+    gene: { ncbi: 17228, text: "chymase" }
+    extracted: { magnitude: 2.4, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "AAI treatment, renal chymase up 2.4-fold."
+    quote: "Renal chymase level was significantly increased 2.4-fold after AAI treatment (p < 0.01)."
+  - n: 24
+    pmid: 32533462
+    section: results
+    chemical: { mesh: MESH:D000077185, text: "resveratrol" }
+    gene: { ncbi: 25426, text: "CYP1B1" }
+    extracted: { magnitude: 2, unit: fold, measurand: protein }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Resveratrol increased CYP1B1 protein ~2-fold. One of three dose levels; the dose is not captured."
+    quote: "Intriguingly, 2, 10 or 50 muM resveratrol alone increased CYP1B1 protein expression by approximately 1.7-, 1.6- or 2-folds, respectively."
+  - n: 25
+    pmid: 32792955
+    section: results
+    chemical: { mesh: MESH:D013311, text: "STZ" }
+    gene: { ncbi: 24248, text: "catalase" }
+    extracted: { magnitude: 57.66, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: not_an_effect_size
+    note: "'reduced to 57.66%' is a residual level, and the sentence attributes it to STZ-induced diabetes across three enzymes read positionally."
+    quote: "As illustrated in Table 5 , GPx, SOD, and catalase activities were significantly reduced to 57.34, 67.43, and 57.66%, respectively, due to depletion of antioxidant enzymes in STZ-induced diabetic rats compared to normal rats."
+  - n: 26
+    pmid: 32848856
+    section: results
+    chemical: { mesh: MESH:D000077204, text: "TMZ" }
+    gene: { ncbi: 6558, text: "NKCC1" }
+    extracted: { magnitude: 28.3, unit: percent, measurand: protein }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Temozolomide, p-NKCC1 protein up ~28.3%. Approved drug."
+    quote: "Incubation of GL26 glioma cells with TMZ for 48 h also triggered an increase of p-NKCC1 protein expression by ~28.3% and t-NKCC1 protein by ~32.0%, compared to Veh controls (Figures 4A,B)."
+  - n: 27
+    pmid: 33242364
+    section: results
+    chemical: { mesh: MESH:D000629, text: "BAPN" }
+    gene: { ncbi: 183, text: "AngII" }
+    extracted: { magnitude: 7, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: another_agent_owns_the_number
+    note: "The measurand is lumen diameter; BAPN's 7% and AngII's 12% are two separate arms."
+    quote: "During the first 4-week period, a slight, but significant, increase in lumen diameter was detected for AADs of the BAPN only (7%, p = .023) and AngII only (12%, p = .001) groups."
+  - n: 28
+    pmid: 33546433
+    section: fig
+    chemical: { mesh: MESH:D017666, text: "D2O" }
+    gene: { ncbi: 836, text: "caspase 3" }
+    extracted: { magnitude: 90, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: not_an_effect_size
+    note: "90% is the D2O concentration, not the induction."
+    quote: "(F) D2O-induced (90%, 24 h) induction of pro-caspase 3 cleavage as examined in A375V600E cells by flow cytometry (left panel: representative histograms;"
+  - n: 29
+    pmid: 33568757
+    section: results
+    chemical: { mesh: MESH:D002976, text: "clenbuterol" }
+    gene: { ncbi: 228026, text: "PDK1KO" }
+    extracted: { magnitude: 7, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: measurand_is_not_a_gene_product
+    note: "The measurand is gastrocnemius muscle mass; PDK1KO is a genotype label, not a measured gene."
+    quote: "Intraperitoneal administration of clenbuterol for 10 days resulted in an ~ 7% increase in gastrocnemius muscle mass in control mice, whereas it had no such effect in M-PDK1KO mice (Fig."
+  - n: 30
+    pmid: 34122103
+    section: results
+    chemical: { mesh: ~, text: "I3C" }
+    gene: { ncbi: 24179, text: "ANG II" }
+    extracted: { magnitude: 4, unit: fold, measurand: unspecified }
+    still_proposed: false
+    verdict: usable
+    error_class: ~
+    note: "I3C induction, kidney ANG II level 4-fold higher."
+    quote: "5 days I3C-induction also resulted in about 4-fold higher kidney ANG II level in comparison to NI and 12 h I3C-induced rats (216.1 +- 9.6 vs."
+  - n: 31
+    pmid: 34439486
+    section: results
+    chemical: { mesh: MESH:D000109, text: "acetylcholine" }
+    gene: { ncbi: 11606, text: "Ang II" }
+    extracted: { magnitude: 5.766, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: not_an_effect_size
+    note: "5.766 is a standard error of 85.20%, and Ang II is the preincubation, acetylcholine the challenge."
+    quote: "The maximum increase in luminal diameter to acetylcholine was 85.20 +- 5.766%, 74.49 +- 8.006%, 59.95 +- 6.326%, and 91.68 +- 4.253% in arteries preincubated with Ang II 10-9 M, Ang II 10-8 M, Ang II 10-7 M or vehicle (* p < 0.05;"
+  - n: 32
+    pmid: 34831329
+    section: results
+    chemical: { mesh: MESH:D016572, text: "CyA" }
+    gene: { ncbi: 490944, text: "PP" }
+    extracted: { magnitude: 30, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: measurand_is_not_a_gene_product
+    note: "CyA's 30% is on ICaL current amplitude; PP is the inhibited enzyme, not the measurand."
+    quote: "Figure 8 shows that PP inhibition by CyA augments the amplitude of ICaL by about 30% and shifts its I-V relationship by ~10 mV leftward (n = 9)."
+  - n: 33
+    pmid: 34831329
+    section: results
+    chemical: { mesh: MESH:D016572, text: "CyA" }
+    gene: { ncbi: 477928, text: "Ca2+" }
+    extracted: { magnitude: 2.2, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: another_agent_owns_the_number
+    note: "2.2-fold is the LCR Ca2+ signal in the unrelated clause; CyA's effect in this sentence is four-fold."
+    quote: "The mean Ca2+ signal of individual LCRs increases 2.2-fold (Panel G), and CyA increased the mean ensemble LCR Ca2+ signal about four-fold (Panel H)."
+  - n: 34
+    pmid: 35413993
+    section: results
+    chemical: { mesh: ~, text: "ZT-1a" }
+    gene: { ncbi: 16409, text: "CD11b" }
+    extracted: { magnitude: 50, unit: percent, measurand: unspecified }
+    still_proposed: false
+    verdict: wrong
+    error_class: measurand_is_not_a_gene_product
+    note: "The measurand is the number of CD11b+CD45hi cells, not CD11b expression."
+    quote: "ZT-1a treatment reduced the number of CD11b+CD45hi cells by 50% (Fig."
+  - n: 35
+    pmid: 35565351
+    section: results
+    chemical: { mesh: MESH:D000077156, text: "Gefitinib" }
+    gene: { ncbi: 23175, text: "LPIN1" }
+    extracted: { magnitude: 5, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_measurand_swap
+    note: "Inverted: LPIN1 knockdown is the agent, gefitinib sensitivity the measurand."
+    quote: "Gefitinib sensitivity of H1650 cells increased more with LPIN1 knockdown (approximately 5-fold) than PLCgamma inhibition (approximately 2.5-fold), and their co-treatment synergistically increased the sensitivity by more than 20-fold (Figure 4A)."
+  - n: 36
+    pmid: 35625705
+    section: results
+    chemical: { mesh: MESH:D014635, text: "VPA" }
+    gene: { ncbi: 160728, text: "SLC5A8" }
+    extracted: { magnitude: 37.3, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "Valproate increased SLC5A8 expression 37.3-fold in PBT24 cells. Approved drug."
+    quote: "treatment with 0.75 mM VPA increased the SLC5A8 expression in PBT24 cells by 37.3-fold and by 3-fold in the SF8628 cells (Figure 5B)."
+  - n: 37
+    pmid: 35703484
+    section: results
+    chemical: { mesh: MESH:C109183, text: "JTV-519" }
+    gene: { ncbi: 6262, text: "RyR2" }
+    extracted: { magnitude: 89, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: usable
+    error_class: ~
+    note: "JTV-519, RyR2 gene expression up 89%."
+    quote: "The effect of JTV-519 treatment was only observed under control conditions, where RyR2 gene expression increased by 89% (1.40 +- 0.36 vs."
+  - n: 38
+    pmid: 35842432
+    section: results
+    chemical: { mesh: MESH:C084273, text: "NS-102" }
+    gene: { ncbi: 11920, text: "Atm" }
+    extracted: { magnitude: 20, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: measurand_is_not_a_gene_product
+    note: "The measurand is eEPSC amplitude; Atm is a genotype."
+    quote: "In wt neurons, eEPSCs were reduced to approximately 20% upon NS-102 delivery, whereas in Atm+/- cells, eEPSCs were more strongly inhibited by the same treatment (about 40%, Fig."
+  - n: 39
+    pmid: 36164564
+    section: abstract
+    chemical: { mesh: MESH:D019808, text: "Losartan" }
+    gene: { ncbi: 183, text: "AngII" }
+    extracted: { magnitude: 400, unit: percent, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: another_agent_owns_the_number
+    note: "AngII is the agent and MAPK phosphorylation the measurand; losartan blocks it."
+    quote: "Also, AngII-induced the MAPK activation, increasing its phosphorylation by 400% (p < 0.0001), an increase that was also blocked by Losartan."
+  - n: 40
+    pmid: 36290749
+    section: results
+    chemical: { mesh: MESH:D000080242, text: "8-OHdG" }
+    gene: { ncbi: 24179, text: "Ang II" }
+    extracted: { magnitude: 2, unit: fold, measurand: unspecified }
+    still_proposed: true
+    verdict: wrong
+    error_class: agent_measurand_swap
+    note: "Ang II is the agent and urinary 8-OHdG the measurand."
+    quote: "Ang II increased urinary 8-OHdG 2-fold (p < 0.05) as compared to 8-OHdG excretion in untreated rats (Figure 2B)."

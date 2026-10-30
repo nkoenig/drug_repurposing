@@ -934,6 +934,7 @@ mod tests {
                 authors: vec!["Silvestre M".into()],
                 date: Some("2024-02-08T00:00:00Z".into()),
                 doi: None,
+                pmcid: None,
                 text_hl: "CDKL2 phosphorylates CDKL5 substrates in the brain.".into(),
             }],
             co_citations_provenance: Some(sample_prov(DbSource::PubTator)),

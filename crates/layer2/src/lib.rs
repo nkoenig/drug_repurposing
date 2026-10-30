@@ -465,6 +465,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             authors: vec![],
             date: None,
             doi: None,
+            pmcid: None,
             text_hl: String::new(),
         };
         let _ = Provenance::primary(Pmid::new(36058289).unwrap(), None);
