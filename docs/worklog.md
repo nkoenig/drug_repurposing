@@ -50,9 +50,17 @@ Near parity — and `context transferred`, because the 2.53× is NGN2 neurons an
 
 **Anchors with curated admitted: byte-identical** to the pre-change run, as predicted.
 
+**The generated set did not move, and that is now measured rather than predicted.** Full live run against `bench/labeled_set_matrix.yaml`, diffed per entry against `data/benchmark/runs/generated_set_2026-10-30_post_D-039.json`: 16 of 16 ran, 100% abstention, 5 `NoTarget` / 0 `NoCompound` / 11 `AllWithheld`, recall 0%, 19 negatives rejected, 0 false positives, 0 emissions — every metric identical. Over the **eligible** population the per-slot tally is identical too: **449 eligible, Slot 1 unfilled 0, Slot 2 unfilled 449, Slot 3 unfilled 449, Slot 4 failed 185.** One cell differs anywhere in the report: BM-M032 considered 569 against 568, one extra unapproved candidate carrying one extra Slot 3 unfilled and one extra Slot 4 failure. That is retrieval drift in the not-approved population, which `D-032` says is not comparable across cache dates; the eligible population is unchanged.
+
+The run is saved as `data/benchmark/runs/generated_set_2026-10-31_post_D-044.json` so the next change has something to diff against.
+
+Two figures the diff produced that nothing else records, both belonging to earlier decisions rather than to this one, because the artifact diffed against predates `D-042`:
+
+- **`D-042`'s defect was not rare.** Of the 5 withheld labeled pairs carrying a rationale, **3 named a non-blocking `TargetCeiling` flag** as the reason Slot 4 failed — desflurane and sevoflurane on BM-M007 and haloperidol on BM-M032 each explained a `contraindications` failure with a PubTator oncogenic relation on an unrelated target. **0 of 5 do now.** `D-042` recorded clozapine's shape and that no metric moved; this is the frequency it did not have. Added to that record.
+- **Slot 4 fails 185 of 449 eligible (41.2%)** post-`D-039`. `D-038`'s A/B measured 8.5% → 32.5%; the phenotype-family rewrite took it further.
+
 ### Not verified / limitations
 
-- **The generated-set run had not finished when this was written.** Nothing in the change can move it — the ceiling labels, levels are additive, abundance sits outside the composite, and Slot 2 is unfilled on 449/449 regardless — but that is a prediction, not a measurement, until the report is diffed. **Check it before quoting any generated-set figure from today.**
 - **`age_at_onset`, `prior_treatments` and `AbundancePrecision::CellType` are carried and unread.** Nothing resolves a developmental window or a cell type.
 - **Levels are hand-supplied for the one anchor that has them.** The type forbids omitting the field; it does not obtain the numbers. Same limit as `D-043`.
 - **`prior_treatments` holds names, not accessions.** Only cannabidiol and phenobarbital resolve to a single-ingredient OpenFDA label in cache; inventing RxCUIs for the other five was refused.

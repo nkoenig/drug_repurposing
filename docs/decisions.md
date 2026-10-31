@@ -1276,6 +1276,8 @@ Renderers now print the kind, blocking flags first (`! [hazard]` / `- [clinical 
 
 **No metric moved, on either set.** Anchors byte-identical before and after — recall @1 50.0%, MRR 0.500, allopurinol emitted #1, ganaxolone not surfaced, metformin as the one unlabeled emission. Emission decisions never depended on the summary text. What changed is that the summary is now true.
 
+**Measured over the generated set 2026-10-31**, diffing the full live run against `data/benchmark/runs/generated_set_2026-10-30_post_D-039.json`: of the 5 withheld labeled pairs carrying a rationale, **3 named a non-blocking `TargetCeiling` flag** as the reason Slot 4 failed — desflurane and sevoflurane on BM-M007 and haloperidol on BM-M032 each explained a malignant-hyperthermia or Parkinson's `contraindications` failure with a PubTator oncogenic relation on an unrelated target. All 3 now name the contraindication; isoflurane gained its second matching section; dantrolene is unchanged. **0 of 5 now cite a non-blocking flag.** Clozapine showed the defect's shape; this is its frequency, and it is not rare.
+
 The snapshot diff was purely structural: every message byte-identical, each flag gaining its kind, no verdict altered. It gained a **dantrolene** case, because the snapshot had no discounted flag at all and therefore could not have caught this — a flag present, `discounted_clinical_setting`, `direction_check_passed: true` is the exact shape that broke the report.
 
 347 tests pass (6 new in `crates/layer3/tests/a_report_names_the_flag_that_blocked.rs`), clippy and fmt clean. `*.snap.new` is now gitignored; a stray pending snapshot in the tree reads as an unreviewed diff.
