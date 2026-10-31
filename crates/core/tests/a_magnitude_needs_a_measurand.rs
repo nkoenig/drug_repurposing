@@ -29,7 +29,7 @@ use dr_core::BuildError;
 use dr_core::candidate::{CandidateBuilder, RiskTier, SafetyVerdict, Slot, SlotFailure, SlotState};
 use dr_core::compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 use dr_core::evidence::{
-    ClaimType, Confidence, Direction, EffectError, Evidence, Measurand, MeasuredEffect,
+    ClaimType, Confidence, Direction, EffectError, Evidence, Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::{GeneRef, known};
 use dr_core::ids::{Accession, EvidenceId, Pmid};
@@ -52,6 +52,7 @@ fn nabumetone(fold: f64, measurand: Measurand) -> Result<MeasuredEffect, EffectE
         fold.log2(),
         measurand,
         "C2C12 myotubes",
+        Levels::NotAvailable,
         nabumetone_paper(),
     )
 }
@@ -279,6 +280,7 @@ fn the_allopurinol_anchor_still_fills_slot_two() {
         2.53_f64.log2(),
         Measurand::Transcript,
         "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+        Levels::NotAvailable,
         Provenance::primary(Pmid::new(38326557).unwrap(), Some("Rarebase".into())),
     )
     .unwrap();
@@ -300,6 +302,7 @@ fn the_metformin_anchor_reports_two_measurands_that_agree() {
         0.85,
         Measurand::TranscriptAndProtein,
         "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
+        Levels::NotAvailable,
         Provenance::primary(Pmid::new(36058289).unwrap(), Some("Fig 4".into())),
     )
     .unwrap();

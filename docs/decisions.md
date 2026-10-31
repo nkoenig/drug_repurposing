@@ -1013,6 +1013,149 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-044 — A ratio is not a quantity, and a measurand is not a readout
+
+**Built 2026-10-31**, from a reading of *"Stage 4 — blinded run packet"* (a team document dated 2026-10-31, `~/Downloads`) against this codebase.
+
+### What the packet is, and what it is not
+
+A stage-by-stage execution spec for one case: §0 supplies the CDKL5 anchor patient, §2–§6 specify Stage 3 and Stages 4a–4d, each emitting named fields before the next begins. It is written in the v0.1 *Stage* vocabulary (`ARCHITECTURE.md` §1), not this repo's Layer 1/2/3, and its imperative address — *"do not fill a field you cannot source"*, *"fixed; do not re-decide these"* — is prompt-shaped: those are guardrails against something that improvises, not against a compiled binary.
+
+It is **not a test set.** It carries no labels, no answer key and no metric, so nothing can be scored against it the way `bench/labeled_set.yaml` is scored. What makes it *blind* is that it never names CDKL2 or allopurinol: it withholds the answer, not the input. Its value is as a field-completeness spec — run it, and the fields we cannot source are the work list.
+
+Five changes follow from that reading. Three of them close gaps the packet is right about; one is a label the packet is right to insist on and wrong to let us gate on yet; one was a defect in our own input contract that the packet exposed by carrying more of the case than we do.
+
+### 1. The anchors' answers are compiled into the binary
+
+`ScreenLibrary::builtin()` carries the Rarebase allopurinol → CDKL2 measurement with its accession; `CURATED_LITERATURE_MEASUREMENTS` carries the two ADSS2 papers. Both are legitimate evidence — a human read those sources, the readings carry provenance — and both make the anchors useless as a test of the *method*, because the result the run is asked to find is one of its inputs. There was no way to turn either off.
+
+`CuratedEvidence::{Admitted, Withheld}` is now a field of `Layer2Config` and the global `--no-curated` flag, resolved once next to `--structures` and `--redundancy` and for `D-028`'s reason: a run mode that reaches some commands and not others reports different answers for the same case without saying so. Under `Withheld` the screen library is **empty, not reduced** — the only built-in entry is the answer — and the curated literature lookup is skipped.
+
+This does not make our existing numbers wrong. It makes it possible to say which kind of run produced one, which could not be said before. **`recall @1 50.0%` on the anchors has always been a measurement of a pipeline that was handed one of its two answers**; that sentence was true yesterday and unwritable.
+
+### 2. The seven dimensions measure resemblance; none measures quantity
+
+Dimension 4 looks closest and is not it: `score_expression_overlap` scores the paralog's own expression against a curve saturating at 31 TPM, combined with the pan-tissue log-TPM cosine against the disease gene's *shape*. Neither is a ratio. A paralog can score well on all seven and be present in amounts too small to compensate.
+
+`ParalogAbundance` is that ratio, computed from the GTEx records dimension 4 already holds — numerator and denominator from one dataset, one tissue, one unit, because a ratio across sources describes neither of them. **Measured for the CDKL5 anchor** (GTEx v8 medians, `.dr-cache/gtex/2026-10-24`):
+
+```
+Brain_Cortex              CDKL2 3.579 / CDKL5  8.111 = 0.441
+Brain_Frontal_Cortex_BA9  CDKL2 4.513 / CDKL5 11.895 = 0.379
+Brain_Hippocampus         CDKL2 1.733 / CDKL5  3.470 = 0.499
+```
+
+So CDKL2 sits at roughly **0.38–0.50× CDKL5** across the case's own target tissues. Perfect resemblance still leaves a quantity question the composite never asked.
+
+**Reported, never weighted.** It is deliberately not a `DimensionStatus` and cannot reach `composite_score`. An eighth weighted dimension walks straight into `OQ-12`: the denominator excludes unscored dimensions, so a candidate measured low scores worse than one never measured, and this measurement exists for some pairs and not others. The packet hits the same wall and says so — *"a missing measurement is not a low value"* — and does not solve it either. `NotMeasured` is an enum state, not `0.0`, for exactly that reason.
+
+The tissue reported is the one where the **disease gene** is highest, because that is where the deficit is largest; taking the maximum ratio would pick the tissue that flatters the paralog. `per_tissue` carries the rest, so the choice is auditable rather than merely stated.
+
+### 3. A fold change alone is uninterpretable
+
+`log2_fold_change` says how much the gene moved and never how much there was. A paralog at 0.001 tripled to 0.003 is a strong relative effect and a negligible absolute one, and nothing in `MeasuredEffect` could tell those two records apart.
+
+`Levels::{Known{baseline, reference, units, source, context_match}, NotAvailable}` is now a **required argument** of `MeasuredEffect::new`, for `D-043`'s reason: a field that can be silently absent is a field that will be silently wrong. `NotAvailable` is constructible and honest — most published fold changes do not report what they were a fold of — and what is impossible is forgetting to say. `ScreenEntry` gained the same field with no serde default.
+
+**The anchor now carries the arithmetic**, and carrying it is what exposes the problem with it:
+
+```
+baseline 3.579 TPM x 2.53 = 9.054 TPM, against reference 8.111  ->  1.116x of reference
+```
+
+Near parity — and `context_match: Transferred`, which is the point. The 2.53× was measured in iPSC-derived NGN2 neurons; the levels are GTEx adult post-mortem bulk cortex. The arithmetic runs either way. What the type adds is that the transfer is now a stated property of the record instead of an assumption each reader has to reconstruct. **That number must not be quoted as a context-matched result**, and a test asserts the `Transferred` tag so it cannot quietly become one.
+
+### 4. A measurand is not a readout — and this one labels, it does not block
+
+The sharpest claim in the packet, and it lands on our flagship result. CDKL5 is a kinase. "Working" means its substrates get phosphorylated. **No transcript measurement shows that, however large** — and the entire CDKL5 anchor Slot 2 is a transcript measurement.
+
+`GeneClass` (7 states, from UniProt keywords via a new `fetch_gene_class`, carrying the keyword that decided it) and `EvidenceCeiling::{Functional, ExpressionProxy, Undetermined}`, joined by `Measurand::ceiling_for(class)`. Abundance is a proxy for **every** class, because how much product exists is not what any of these classes' functional readout asks; `Activity` is functional; an unresolved class or measurand is `Undetermined` and never quietly `Functional`.
+
+**It is reported and does not gate, and that is a deliberate incompleteness.** Gating would withdraw both anchors on the strength of a keyword rule, and what gating costs has not been measured — which is the `D-038` pattern: measure the cost of the fix before applying it. A test pins that a proxy ceiling still fills Slot 2 and still builds a candidate, so the restraint is structural rather than an omission someone later reads as a bug.
+
+`TranscriptReach` is a separate answer from the ceiling and is the planning one: for a kinase **no amount of better literature extraction produces a functional Slot 2 fill**, so such a target is `OQ-14`'s problem and not `OQ-13`'s. That is a sharper statement of the `OQ-13`/`OQ-14` split than `D-040` could make, and it is per-target rather than per-population.
+
+### 5. The case file was discarding the case
+
+The packet's §0 states the anchor patient in more detail than `cases/cdkl5_n1.yaml` did: nine HPO accessions against three, an age at onset, and seven failed antiepileptics. Three of the six added terms — constipation, sleep disturbance, drooling — are quality-of-life targets this project explicitly treats as in scope (`CLAUDE.md`: *"fewer seizures, better motor or GI function"*), and with no term for them **the pipeline could not propose a GI or sleep candidate for this patient however good the evidence was**.
+
+This is the eleventh instance of the recurring class, one step further upstream than `D-042`: not information the code failed to read, but information the input contract never admitted. `CaseInput` gained `age_at_onset` and `prior_treatments`, both documented as carried-not-yet-read.
+
+Checking it found a live Slot 4 blind spot. **`HP:0011097` (epileptic spasms) was not in `PhenotypeFamily`'s seizure table.** A case specified with the clinically specific term rather than the generic `HP:0001250` derived **no seizure family at all**, so the Slot 4 hazard scan would have run with an empty keyword list and failed closed on a label it never read — `D-020`'s defect, reached by a different route. Added. The anchor case now exercises that path, because its seizure term is the specific one.
+
+`prior_treatments` holds names, not accessions, and deliberately: only cannabidiol and phenobarbital resolve to a single-ingredient label in the OpenFDA cache, and inventing RxCUIs for the other five is the fabrication `CLAUDE.md` forbids. Invariant 3 applies the moment anything reads the field.
+
+### What did not move, and why that is the expected result
+
+**Anchors, curated admitted: byte-identical to the pre-change run.** Allopurinol `EMITTED #1`, metformin the one unlabeled emission, `recall @1 50.0% | @5 50.0% | @10 50.0% | MRR 0.500`, abstention 0%, 0 differentiating pairs. Predicted before running, for a reason that holds generally: the ceiling labels and does not gate, levels are additive, and abundance is reported outside the composite, so none of the three can move a ranking.
+
+### The measurement that does move, and it is the point of the change
+
+**Anchors, curated withheld (`--no-curated`), same cache, only the flag differing:**
+
+| | admitted | withheld |
+|---|---|---|
+| recall @1 / @5 / @10 | 50.0% | **0.0%** |
+| MRR | 0.500 | **0.000** |
+| abstention | 0 of 2 | **2 of 2 (100%)** |
+| emissions | 2 | **0** |
+| allopurinol | `EMITTED #1` | `NOT SURFACED` |
+
+Both anchors abstain at `AllWithheld`. The eligible-population tally says exactly where:
+
+```
+BM-001 ADSS1   6 eligible of 13 considered   slot1 3/0  slot2 6/0  slot3 6/0  slot4 0/3
+BM-002 CDKL5   9 eligible of 26 considered   slot1 3/0  slot2 9/0  slot3 9/0  slot4 0/4
+```
+
+**Slot 2 is unfilled on 15 of 15 eligible candidates.** Slot 1 fills. Slot 4 evaluates and fails some. The entire anchor result — the only non-zero recall figure this project has ever produced — rests on two hand-read measurements that were compiled into the binary.
+
+That was knowable before today and it was not measurable, and the difference matters: "the pipeline recovers allopurinol" and "the pipeline was handed allopurinol and reported it" were written the same way. **`recall @1 50.0%` is now a number with a named arm**, and the blinded arm of the same benchmark is 0.0%.
+
+Note what one curated row was doing: the Rarebase entry carries `tissues: vec![Tissue::Brain]`, so it fills **Slot 2 and Slot 3 together**. Withheld, the remaining CDKL2 candidates are SigCom LINCS hits in cancer lines, which have neither. The anchors were never different in kind from the generated set's 449 — only in that a person had read the papers.
+
+### What gating on the ceiling would cost, measured rather than guessed
+
+The reason `EvidenceCeiling` labels instead of blocking:
+
+| population | Slot 2 fills | would become `ExpressionProxy` | cost of gating |
+|---|---|---|---|
+| anchors, admitted | 2 | 2 | **2 of 2 emissions (100%)** |
+| anchors, withheld | 0 | 0 | 0 |
+| generated set | 0 of 449 eligible | 0 | 0 |
+
+Allopurinol → CDKL2 is `Transcript` on a kinase; metformin → ADSS2 is `TranscriptAndProtein` on a metabolic enzyme. **Gating on the ceiling today removes every emission this project has ever produced and changes nothing anywhere else.** That is not an argument that the ceiling is wrong — it is the reason the decision needs a measurement it does not yet have, and the reason this record ships the label and stops.
+
+### A finding from feature 7 that was not in the packet
+
+Running the abundance ratio over all nine CDKL5 paralogs, the composite ranking and the quantity ranking are close to inverted at the top:
+
+```
+#1 CDKL2  composite 0.653   0.379x    #4 CDKL3  composite 0.464   0.253x
+#2 CDKL1  composite 0.606   0.138x    #5 CDK17  composite 0.428   2.076x
+#3 CDK5   composite 0.486   6.996x    #6 CDK20  composite 0.424   1.977x
+```
+
+(GTEx v8 medians in `Brain_Frontal_Cortex_BA9`, the target tissue where CDKL5 is highest.)
+
+The two paralogs that rank first and second on resemblance are present at **0.38x and 0.14x** of the disease gene. The one present at **7x** ranks third. This does **not** say CDK5 is the better target — it has different substrate specificity, which is dimension 3's job and where it scores lower — and it does not say CDKL2 is wrong, since allopurinol's 2.53x carries it to roughly parity. It says the composite was never measuring quantity, that the quantity is available and was being discarded, and that a reader comparing candidates now has the number in front of them. Weighting it is `OQ-12`'s problem and is not done here.
+
+### What is deliberately incomplete
+
+- **The ceiling does not gate**, per the measurement above.
+- **`age_at_onset` and `prior_treatments` are carried and not read.** Nothing resolves a developmental window; nothing checks a candidate against a failed treatment. Both are in the file so a later stage can read them, which is the whole lesson of the eleven instances.
+- **`AbundancePrecision::CellType` is unconstructed.** Nothing resolves a cell type, so every ratio is `Coarse`. The variant exists so that a later resolved-context ratio is a different value rather than the same number with a better reputation.
+- **Levels are supplied by hand for the one anchor that has them.** The type makes the field impossible to omit; it does not make levels obtainable automatically, and `NotAvailable` is what every other effect carries. This is `D-043`'s limit restated, and it has the same answer: the type is the prerequisite, not the solution.
+- **Stage 4a is not built.** No cell type, no developmental window, no coverage score. The packet's 0.3 coverage threshold is a scalar cutoff on a four-component score with no derivation given, listed under "fixed; do not re-decide these" — which is `OQ-12`'s shape exactly. The four components and the `profile_match` categories are worth taking; the scalar wants a source first.
+
+### Reverses if
+
+- Someone measures what gating on `ExpressionProxy` costs once Slot 2 can be filled without hand-reading, and the answer is small. Then the ceiling should gate, and `EvidenceCeiling::ExpressionProxy` becomes a `SlotFailure` under `D-037`'s contract rather than a label.
+- `OQ-12` is resolved in a way that makes an eighth dimension safe. Then `ParalogAbundance` moves into `ParalogDimensions` and gets a weight.
+- The coworker's packet turns out to have an output half with an answer key, in which case parts of this record are answering the wrong question and the conformance exercise should be redone against theirs.
+
+---
+
 ## D-043 — A magnitude is not an effect size until it says what it measured
 
 **Built 2026-10-30**, the first half of `OQ-13`'s extraction work. `D-041` named this and deliberately did not build it; the type now exists and the Slot 2 gate reads it.

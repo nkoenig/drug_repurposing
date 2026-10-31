@@ -118,7 +118,7 @@ pub fn verify_signature_isoform(hit: &SignatureCompoundHit, target: &GeneRef) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dr_core::evidence::{Direction, Measurand, MeasuredEffect};
+    use dr_core::evidence::{Direction, Levels, Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::Pmid;
     use dr_core::provenance::Provenance;
@@ -134,6 +134,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
+            Levels::NotAvailable,
             prov,
         )
         .unwrap();
@@ -172,7 +173,7 @@ mod tests {
             timepoint: None,
             tissue_matched: true,
             // A direct NGN2 screen, so a real fold change.
-            effect: dr_layer2::signature::EffectEvidence::Quantified(eff),
+            effect: dr_layer2::signature::EffectEvidence::Quantified(Box::new(eff)),
         };
         let sig_res = verify_signature_isoform(&sig_hit, &adss2);
         assert!(sig_res.is_resolved());

@@ -27,6 +27,7 @@
 
 use crate::cache::{CacheKey, CachedResponse};
 use crate::http::{FetchError, Fetcher};
+use dr_core::gene_class::GeneClass;
 use dr_core::provenance::DbSource;
 use serde::Deserialize;
 
@@ -145,6 +146,77 @@ pub fn parse_domains(accession: &str, body: &str) -> Result<DomainAnnotation, St
         sequence_length: entry.sequence.length,
         domains,
     })
+}
+
+/// Keyword lookup URL.
+///
+/// A separate request from [`url`] on purpose: adding a field to that one
+/// would change its cache key and silently orphan every domain response
+/// already cached, which is dimension 2's entire evidence base.
+fn keywords_url(accession: &str) -> String {
+    format!(
+        "https://rest.uniprot.org/uniprotkb/{}.json?fields=keyword",
+        accession.trim().to_ascii_uppercase()
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct KeywordEntry {
+    #[serde(default)]
+    keywords: Vec<Keyword>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Keyword {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    category: String,
+}
+
+/// Parse UniProt keyword names, molecular-function and biological-process
+/// keywords first.
+///
+/// The order decides **which keyword is reported as the basis** when more than
+/// one matches the same classification rule, not which rule fires — rule order
+/// does that. Function keywords sort first so the recorded basis is a
+/// statement about what the protein does rather than where it sits or what is
+/// done to it. Verified against the live responses for `Q92772` (CDKL2),
+/// `O76039` (CDKL5) and `P30520` (ADSS2) on 2026-10-31: the first two carry
+/// `Kinase`, `Serine/threonine-protein kinase` and `Transferase` under
+/// `Molecular function`, the third carries `Ligase` there and
+/// `Purine biosynthesis` under `Biological process`.
+pub fn parse_keywords(body: &str) -> Result<Vec<String>, String> {
+    let entry: KeywordEntry =
+        serde_json::from_str(body).map_err(|e| format!("not a UniProt entry: {e}"))?;
+    let rank = |c: &str| match c {
+        "Molecular function" => 0,
+        "Biological process" => 1,
+        _ => 2,
+    };
+    let mut kws: Vec<&Keyword> = entry.keywords.iter().collect();
+    kws.sort_by_key(|k| rank(&k.category));
+    Ok(kws.iter().map(|k| k.name.clone()).collect())
+}
+
+/// Fetch a gene's UniProt keywords and classify what its product does.
+///
+/// Returns the class, the keyword that decided it, and the cached response so
+/// the caller keeps the provenance. An accession with no matching keyword is
+/// [`GeneClass::Unclassified`], which is an answer and not an error.
+pub async fn fetch_gene_class(
+    fetcher: &Fetcher,
+    accession: &str,
+) -> Result<(GeneClass, Option<String>, CachedResponse), FetchError> {
+    let resp = fetcher
+        .get(&CacheKey::today(source(), keywords_url(accession)))
+        .await?;
+    let kws = parse_keywords(&resp.body).map_err(|reason| FetchError::Malformed {
+        url: keywords_url(accession),
+        reason,
+    })?;
+    let (class, basis) = GeneClass::from_uniprot_keywords(&kws);
+    Ok((class, basis, resp))
 }
 
 /// Fetch domain annotations for a UniProt accession.

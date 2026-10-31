@@ -162,6 +162,7 @@ impl PhenotypeFamily {
         Some(match acc {
             // Seizure
             "HP:0001250" // Seizure
+            | "HP:0011097" // Epileptic spasms
             | "HP:0002353" // EEG abnormality
             | "HP:0011188" // Focal EEG discharges with secondary generalization
             | "HP:0010841" // Multifocal epileptiform discharges

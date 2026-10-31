@@ -2,6 +2,13 @@
 # See ARCHITECTURE.md §3.1a: 10 kB deletion of CDKL5 exon 1, heterozygous female, de novo.
 # Because CDKL5 is X-linked (Xp22.13) and the deletion removes exon 1, affected cells carry
 # no active wild-type allele and produce no PTC-bearing transcript for NMD adaptation.
+#
+# Phenotype, onset and prior treatments are transcribed from "Stage 4 — blinded run packet"
+# §0 (2026-10-31), which states this case in more detail than this file previously carried:
+# nine HPO accessions rather than three, an age at onset, and seven failed antiepileptics.
+# D-044 records why that matters — three of the six added terms (constipation, sleep
+# disturbance, drooling) are quality-of-life targets this project explicitly treats as in
+# scope, and with no term for them the pipeline could not propose a candidate for them.
 case_id: cdkl5_n1
 disease_name: CDKL5 deficiency disorder
 disease_id: MONDO:0010396
@@ -10,12 +17,32 @@ variant_hgvs: "NC_000023.11:g.(?_18443700)_(18453700_?)del (10kb deletion of exo
 consequence: deletion_no_transcript
 zygosity: heterozygous
 sex: female
+age_at_onset: "seizure onset ~20 days of life; patient 5.5 years at assessment"
 target_tissues:
   - Brain_Cortex
   - Brain_Frontal_Cortex_BA9
   - Brain_Hippocampus
 phenotypes_hpo:
-  - HP:0001250 # Seizures
-  - HP:0001263 # Global developmental delay
-  - HP:0001252 # Hypotonia
+  - HP:0011097 # Epileptic spasms
+  - HP:0001344 # Absent speech development
+  - HP:0001290 # Generalized hypotonia
+  - HP:0012758 # Neurodevelopmental delay (global, severe)
+  - HP:0000505 # Visual impairment
+  - HP:0002019 # Constipation
+  - HP:0002360 # Sleep disturbance
+  - HP:0002307 # Drooling
+  - HP:0002371 # Loss of ability to walk / non-ambulatory
+# Names, not accessions, and deliberately so: these were read from a case document,
+# not resolved by a resolver, and invariant 3 applies the moment anything reads them.
+# Of the seven, only cannabidiol and phenobarbital resolve to a single-ingredient
+# label in the current OpenFDA cache; the other five are not cached, and guessing
+# their RxCUIs would be the fabrication CLAUDE.md forbids.
+prior_treatments:
+  - levetiracetam
+  - cannabidiol
+  - soticlestat
+  - clonazepam
+  - vigabatrin
+  - phenobarbital
+  - oxcarbazepine
 current_medications_rxnorm: []

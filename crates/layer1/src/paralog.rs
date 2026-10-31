@@ -195,6 +195,164 @@ pub struct ParalogScoringInput<'a> {
     pub redundancy: RedundancyEvidence,
 }
 
+/// How precisely the abundance ratio's context is known.
+///
+/// Bulk GTEx tissue is a mixture of cell types, so a ratio read from it is a
+/// statement about the tissue and not about the cell the disease manifests in.
+/// Nothing in this repo resolves a cell type yet, so nothing constructs
+/// [`AbundancePrecision::CellType`]; the variant exists so that a later
+/// resolved-context ratio is a different value and not the same number with a
+/// better reputation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbundancePrecision {
+    /// Bulk tissue standing in for an unresolved cell type.
+    Coarse,
+    /// The resolved cell type's own profile.
+    CellType,
+}
+
+/// How much paralog there is, relative to the disease gene it would stand in for.
+///
+/// This is a quantity, not a resemblance, and it is the question none of the
+/// seven dimensions asks. A paralog can score well on every one of them and
+/// still be present in amounts too small to compensate: dimension 4 scores the
+/// paralog's own expression against a saturating curve and its pan-tissue
+/// profile against the disease gene's shape, and neither of those is a ratio.
+///
+/// **Reported, never weighted.** It is deliberately not a [`DimensionStatus`]
+/// and so cannot reach [`ParalogDimensions::composite_score`]. Adding an
+/// eighth weighted dimension would walk into `OQ-12`: a candidate measured low
+/// scores worse than one never measured, and this measurement is available for
+/// some pairs and not others. Until that is settled the number is for a reader.
+///
+/// Numerator and denominator come from the same dataset, the same tissue and
+/// the same units, because a ratio across sources describes neither of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "abundance", rename_all = "snake_case")]
+pub enum ParalogAbundance {
+    Measured {
+        /// Paralog median TPM divided by the disease gene's, in `tissue`.
+        ratio: f64,
+        /// The tissue both were read in: of the case's target tissues, the one
+        /// where the **disease gene** is highest. That is where the deficit is
+        /// largest and so where a paralog has the most work to do; taking the
+        /// maximum ratio instead would pick the tissue that flatters the
+        /// paralog. `per_tissue` carries the rest so the choice is auditable.
+        tissue: String,
+        paralog_tpm: f64,
+        disease_tpm: f64,
+        units: String,
+        precision: AbundancePrecision,
+        /// Every target tissue where both genes were measured, in the order
+        /// the case lists them. The losing lines are recorded, not discarded.
+        per_tissue: Vec<(String, f64)>,
+        provenance: Provenance,
+    },
+    /// No tissue where both genes were measured in one dataset.
+    ///
+    /// Not a ratio of zero and not a low score: an absent measurement. The
+    /// same distinction `DimensionStatus::Unscored` draws, for the same reason.
+    NotMeasured { reason: String },
+}
+
+impl ParalogAbundance {
+    pub fn ratio(&self) -> Option<f64> {
+        match self {
+            Self::Measured { ratio, .. } => Some(*ratio),
+            Self::NotMeasured { .. } => None,
+        }
+    }
+
+    /// One line for a report, stating the basis rather than just the number.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Measured {
+                ratio,
+                tissue,
+                paralog_tpm,
+                disease_tpm,
+                units,
+                precision,
+                ..
+            } => format!(
+                "paralog is {ratio:.3}x the disease gene in {tissue} ({paralog_tpm:.2} vs {disease_tpm:.2} {units}, {})",
+                match precision {
+                    AbundancePrecision::Coarse => "bulk tissue, cell type unresolved",
+                    AbundancePrecision::CellType => "resolved cell type",
+                }
+            ),
+            Self::NotMeasured { reason } => format!("not measured: {reason}"),
+        }
+    }
+}
+
+/// Compute [`ParalogAbundance`] from the same GTEx records dimension 4 reads.
+///
+/// Requires both genes in one tissue from one dataset. Where the disease gene
+/// is absent or zero there is no ratio to take, and the result says that
+/// rather than returning a large number or a small one.
+pub fn score_paralog_abundance(input: &ParalogScoringInput<'_>) -> ParalogAbundance {
+    let Some((p_gtex, prov)) = input.paralog_gtex else {
+        return ParalogAbundance::NotMeasured {
+            reason: "GTEx v8 median expression not retrieved for paralog".into(),
+        };
+    };
+    if input.target_tissues.is_empty() {
+        return ParalogAbundance::NotMeasured {
+            reason: "case states no target tissue, so there is no context to take a ratio in"
+                .into(),
+        };
+    }
+
+    let mut per_tissue: Vec<(String, f64)> = Vec::new();
+    let mut best: Option<(String, f64, f64, f64, String)> = None;
+    for q in input.target_tissues {
+        let Some((p_tissue, p_tpm)) = max_target_tissue_tpm(p_gtex, std::slice::from_ref(q)) else {
+            continue;
+        };
+        // Same tissue, same dataset: look the disease gene up by the exact
+        // tissue id the paralog matched, never by the query string again.
+        let Some(d) = input
+            .disease_gtex
+            .iter()
+            .find(|r| r.tissue_site_detail_id == p_tissue)
+        else {
+            continue;
+        };
+        if d.median <= 0.0 {
+            continue;
+        }
+        let ratio = p_tpm / d.median;
+        per_tissue.push((p_tissue.clone(), ratio));
+        let units = if d.unit.is_empty() {
+            "TPM".to_string()
+        } else {
+            d.unit.clone()
+        };
+        match &best {
+            Some((_, _, cur_disease, _, _)) if *cur_disease >= d.median => {}
+            _ => best = Some((p_tissue, p_tpm, d.median, ratio, units)),
+        }
+    }
+
+    match best {
+        Some((tissue, paralog_tpm, disease_tpm, ratio, units)) => ParalogAbundance::Measured {
+            ratio,
+            tissue,
+            paralog_tpm,
+            disease_tpm,
+            units,
+            precision: AbundancePrecision::Coarse,
+            per_tissue,
+            provenance: prov.clone(),
+        },
+        None => ParalogAbundance::NotMeasured {
+            reason: "no target tissue where both genes carry a non-zero GTEx v8 median".into(),
+        },
+    }
+}
+
 pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
     // 1. Sequence similarity (Ensembl Compara human protein alignment + HGNC family conservation).
     let (hom, hom_prov) = input.homology;

@@ -21,7 +21,7 @@ use dr_core::candidate::{
     CandidateBuilder, MissingSlots, RiskTier, SafetyVerdict, Slot, SlotFailure, SlotState,
 };
 use dr_core::compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
-use dr_core::evidence::{ClaimType, Confidence, Evidence, Measurand, MeasuredEffect};
+use dr_core::evidence::{ClaimType, Confidence, Evidence, Levels, Measurand, MeasuredEffect};
 use dr_core::gene::known;
 use dr_core::ids::{EvidenceId, Pmid};
 use dr_core::provenance::Provenance;
@@ -46,6 +46,7 @@ fn effect() -> MeasuredEffect {
         2.53_f64.log2(),
         Measurand::Transcript,
         "NGN2 glutamatergic neurons",
+        Levels::NotAvailable,
         Provenance::primary(Pmid::new(38326557).unwrap(), Some("Rarebase".into())),
     )
     .unwrap()

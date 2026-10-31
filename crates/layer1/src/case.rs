@@ -86,6 +86,25 @@ pub struct CaseInput {
     pub phenotypes_hpo: Vec<String>,
     #[serde(default)]
     pub current_medications_rxnorm: Vec<String>,
+    /// Age at symptom onset, as the referring clinician stated it.
+    ///
+    /// Carried, not yet read. It is the input a developmental window resolves
+    /// from, and a basal expression profile with no window is matched to the
+    /// wrong life stage without anything in the record saying so -- GTEx is
+    /// adult post-mortem tissue and the anchor case is five years old. Nothing
+    /// in this repo consumes it yet; it is here so the case file stops
+    /// discarding it at the input boundary.
+    #[serde(default)]
+    pub age_at_onset: Option<String>,
+    /// Treatments already tried and failed, by name.
+    ///
+    /// Carried, not yet read, and deliberately **not** an accession list:
+    /// invariant 3 applies the moment anything reads this, and the names below
+    /// came from a case document rather than a resolver. A candidate that is
+    /// pharmacologically a repeat of a failed drug is not a new option, and an
+    /// adjunct is a different proposition from a replacement.
+    #[serde(default)]
+    pub prior_treatments: Vec<String>,
 }
 
 impl CaseInput {
@@ -254,6 +273,8 @@ mod tests {
             target_tissues: vec!["Brain_Cortex".into(), "Brain_Frontal_Cortex_BA9".into()],
             phenotypes_hpo: vec!["HP:0001250".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         }
     }
 

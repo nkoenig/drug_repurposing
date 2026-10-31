@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use dr_bench::labels::LabeledSet;
 use dr_bench::metrics::{AbstentionStage, EntryStatus, PairOutcome, RunOutcome, SlotTally};
 use dr_bench::{Baselines, BenchmarkReport, EntryRun};
-use dr_core::evidence::Direction;
+use dr_core::evidence::{CuratedEvidence, Direction};
 use dr_core::provenance::DbSource;
 use dr_layer1::{
     BiologicalSex, CaseInput, DimensionStatus, Layer1Report, Layer1Verdict, MolecularConsequence,
@@ -49,6 +49,14 @@ struct Cli {
     /// table does not cover stays `Unscored` even with it.
     #[arg(long, global = true)]
     redundancy: Option<PathBuf>,
+
+    /// Withhold this project's hand-curated anchor measurements: the Rarebase
+    /// allopurinol -> CDKL2 screen entry and the two curated ADSS2 papers
+    /// (`D-044`). Both anchors' Slot 2 is otherwise supplied by the binary, so
+    /// a run that finds them has not demonstrated that the method can. Expect
+    /// a withheld run to find less; what it misses is the measurement.
+    #[arg(long, global = true)]
+    no_curated: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -432,6 +440,20 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         redundancy: redundancy.as_ref(),
         structure_dir: structures.as_deref(),
     };
+    // Resolved once, next to the other two global inputs and for the same
+    // reason: a run mode that reaches some commands and not others reports
+    // different answers for the same case without saying so (`D-028`).
+    let curated = if cli.no_curated {
+        CuratedEvidence::Withheld
+    } else {
+        CuratedEvidence::Admitted
+    };
+    if cli.no_curated {
+        eprintln!(
+            "note: {} -- hand-read anchor measurements are not available to this run",
+            CuratedEvidence::Withheld
+        );
+    }
 
     match cli.command {
         Command::Layer1 { what } => {
@@ -457,6 +479,8 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     target_tissues: tissues,
                     phenotypes_hpo: vec![],
                     current_medications_rxnorm: vec![],
+                    age_at_onset: None,
+                    prior_treatments: vec![],
                 },
             };
 
@@ -475,6 +499,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let config = Layer2Config {
                     max_targets,
                     sigcom_limit,
+                    curated,
                     ..Layer2Config::default()
                 };
                 let (_l1, l2) =
@@ -495,7 +520,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 } else {
                     L1000Index::default()
                 };
-                let screens = dr_layer2::signature::ScreenLibrary::builtin();
+                let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
                 let rep = dr_layer2::run_for_target(
                     &fetcher,
                     &target,
@@ -505,6 +530,11 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     &l1000_index,
                     &screens,
                     sigcom_limit,
+                    curated,
+                    // This arm has no Layer 1 report to take a class from and
+                    // no HGNC lookup in hand, so the ceiling reports
+                    // `undetermined` rather than guessing one.
+                    (dr_core::GeneClass::Unclassified, None),
                 )
                 .await?;
                 render_target_compound_report(&rep, cli.format, out)?;
@@ -522,6 +552,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let config = Layer2Config {
                     max_targets,
                     sigcom_limit,
+                    curated,
                     ..Layer2Config::default()
                 };
                 let (_l1, _l2, l3) =
@@ -546,6 +577,8 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     target_tissues: vec![],
                     phenotypes_hpo: vec![],
                     current_medications_rxnorm: vec![],
+                    age_at_onset: None,
+                    prior_treatments: vec![],
                 };
                 let kws = dr_layer3::direction::derive_phenotype_hazard_keywords(&synthetic_case);
                 if kws.is_empty() {
@@ -670,6 +703,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let config = Layer2Config {
                         max_targets,
                         sigcom_limit,
+                        curated,
                         ..Layer2Config::default()
                     };
                     for entry in set.runnable() {
@@ -961,13 +995,13 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
         Format::Csv => {
             writeln!(
                 out,
-                "rank,target_symbol,target_accession,role,direction,composite_score,scored_dimensions,ceiling_risk,slot1_tier,slot1_citation"
+                "rank,target_symbol,target_accession,role,direction,composite_score,scored_dimensions,abundance_ratio,abundance_tissue,ceiling_risk,slot1_tier,slot1_citation"
             )?;
             if let Layer1Verdict::Targets { candidates, .. } = &report.verdict {
                 for (i, c) in candidates.iter().enumerate() {
                     writeln!(
                         out,
-                        "{},{},{},{:?},{:?},{:.4},{},{:?},{:?},{:?}",
+                        "{},{},{},{:?},{:?},{:.4},{},{},{},{:?},{:?},{:?}",
                         i + 1,
                         c.target.symbol(),
                         c.target.accession(),
@@ -975,6 +1009,15 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                         c.direction,
                         c.composite_score,
                         c.scored_dimensions,
+                        // Empty, never 0: a missing ratio is not a ratio of zero.
+                        c.abundance
+                            .ratio()
+                            .map(|r| format!("{r:.4}"))
+                            .unwrap_or_default(),
+                        match &c.abundance {
+                            dr_layer1::ParalogAbundance::Measured { tissue, .. } => tissue.as_str(),
+                            dr_layer1::ParalogAbundance::NotMeasured { .. } => "",
+                        },
                         c.ceiling.risk_tier,
                         c.slot1_evidence.tier(),
                         c.slot1_evidence.provenance.citation()
@@ -1054,6 +1097,14 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                                 }
                             }
                         }
+                        // Printed with `~` rather than `+`, and outside the
+                        // seven, because it is reported and not weighted.
+                        writeln!(
+                            out,
+                            "       ~ {:<28}  n/w   {}",
+                            "paralog_abundance",
+                            c.abundance.summary()
+                        )?;
                         for flag in &c.ceiling.flags {
                             writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
                         }
@@ -1124,6 +1175,53 @@ fn render_target_compound_report(
         }
     }
     Ok(())
+}
+
+/// How close an effect gets to showing the target's product works.
+///
+/// Printed for every Slot-2-ready effect, including the ones that read well.
+/// A ceiling that is only mentioned when it is bad is a ceiling a reader
+/// learns to skip.
+fn ceiling_note(eff: &dr_core::MeasuredEffect, class: dr_core::GeneClass) -> String {
+    use dr_core::EvidenceCeiling;
+    match eff.evidence_ceiling(class) {
+        EvidenceCeiling::Functional => format!(" [ceiling: functional, {class}]"),
+        EvidenceCeiling::ExpressionProxy => format!(
+            " [ceiling: expression_proxy -- {class}, so \"working\" means {}; this measures {}]",
+            class.functional_readout(),
+            eff.measurand()
+        ),
+        EvidenceCeiling::Undetermined => " [ceiling: undetermined -- gene class unresolved]".into(),
+    }
+}
+
+/// Absolute levels, where the effect carries them.
+///
+/// A fold change with no baseline cannot distinguish a meaningful rise from a
+/// large multiple of nearly nothing, so where levels exist the resulting level
+/// and its fraction of the reference are printed next to the ratio.
+fn levels_note(eff: &dr_core::MeasuredEffect) -> String {
+    use dr_core::Levels;
+    match eff.levels() {
+        Levels::Known {
+            baseline,
+            reference,
+            units,
+            source,
+            context_match,
+        } => {
+            let resulting = eff.resulting_level().unwrap_or(f64::NAN);
+            let ratio = eff.reference_ratio();
+            format!(
+                "\n              levels: {baseline:.2} -> {resulting:.2} {units} against reference {reference:.2}{} [{source}; context {context_match}]",
+                match ratio {
+                    Some(r) => format!(" ({r:.2}x of reference)"),
+                    None => String::new(),
+                }
+            )
+        }
+        Levels::NotAvailable => String::new(),
+    }
 }
 
 fn render_layer2(report: &Layer2Report, format: Format, out: &mut dyn Write) -> Result<()> {
@@ -1335,11 +1433,16 @@ fn write_target_compound_table(
                 // measurand cannot answer Slot 2 is labelled as such rather
                 // than as ready.
                 Some(eff) if eff.can_fill_slot2() => format!(
-                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {})",
+                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {}){}{}",
                     eff.fold_change(),
                     eff.measurand(),
                     eff.log2_fold_change(),
-                    eff.context()
+                    eff.context(),
+                    // The ceiling says whether this measurand could ever show
+                    // the target's product *working*, given what the gene does
+                    // (`D-044`). It labels; it does not withhold the hit.
+                    ceiling_note(eff, tr.target_class),
+                    levels_note(eff),
                 ),
                 Some(eff) => format!(
                     "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {})",
@@ -1367,14 +1470,23 @@ fn write_target_compound_table(
         writeln!(out, "  [Engine S] No measured perturbation hits returned")?;
     } else {
         for sh in &tr.signature_report.hits {
+            // The ceiling and the absolute levels belong on this line as much
+            // as on Engine L's: the CDKL5 anchor's Slot 2 comes from here, and
+            // it is the fill whose ceiling the reader most needs to see.
+            let (ceiling, levels) = match sh.effect.quantified() {
+                Some(eff) => (ceiling_note(eff, tr.target_class), levels_note(eff)),
+                None => (String::new(), String::new()),
+            };
             writeln!(
                 out,
-                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}",
+                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}{}{}",
                 sh.compound,
                 sh.source_kind,
                 sh.tissue_matched,
                 sh.effect.summary(),
-                sh.effect.context()
+                sh.effect.context(),
+                ceiling,
+                levels
             )?;
         }
     }
@@ -2231,6 +2343,8 @@ mod tests {
             target_tissues: vec!["Brain_Cortex".into()],
             phenotypes_hpo: vec![],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
         let va = VariantAssessment::evaluate(&case, true);
         let g_cdkl2 = GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2");
@@ -2264,6 +2378,18 @@ mod tests {
                         }],
                     },
                     dimensions: Some(dims),
+                    abundance: dr_layer1::ParalogAbundance::Measured {
+                        ratio: 0.441,
+                        tissue: "Brain_Cortex".into(),
+                        paralog_tpm: 3.57879,
+                        disease_tpm: 8.11125,
+                        units: "TPM".into(),
+                        precision: dr_layer1::AbundancePrecision::Coarse,
+                        per_tissue: vec![("Brain_Cortex".into(), 0.441)],
+                        provenance: p.clone(),
+                    },
+                    class: dr_core::GeneClass::KinaseOrPhosphatase,
+                    class_source: Some("Kinase".into()),
                 }],
                 dropped: vec![DroppedParalog {
                     target: g_cdkl2.clone(),
@@ -2608,7 +2734,7 @@ mod tests {
 
     #[test]
     fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::{Measurand, MeasuredEffect};
+        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
         use dr_core::provenance::L1000Tier;
         use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
         use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
@@ -2626,6 +2752,7 @@ mod tests {
             2.12,
             Measurand::Transcript,
             "C57BL/6J mouse gastrocnemius, RT-qPCR",
+            Levels::NotAvailable,
             p.clone(),
         )
         .unwrap()
@@ -2633,6 +2760,8 @@ mod tests {
 
         let tr = TargetCompoundReport {
             target: g_adss2.clone(),
+            target_class: dr_core::GeneClass::MetabolicEnzyme,
+            class_source: Some("Ligase".into()),
             direction: Direction::Up,
             slot1_justification: None,
             literature_hits: vec![
@@ -2819,7 +2948,7 @@ mod tests {
 
     #[test]
     fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::{Measurand, MeasuredEffect};
+        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
         use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
         use dr_layer2::signature::ProposedScreen;
         use dr_layer3::counter_evidence::{
@@ -2847,6 +2976,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
+            Levels::NotAvailable,
             p.clone(),
         )
         .unwrap();
@@ -2894,6 +3024,8 @@ mod tests {
             target_tissues: vec!["Muscle_Skeletal".into()],
             phenotypes_hpo: vec!["myopathy".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
         let path = build_drugmech_path(&case, &adss1, &cand);
         let ce = CounterEvidenceReport {

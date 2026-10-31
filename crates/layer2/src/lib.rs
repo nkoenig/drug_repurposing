@@ -24,8 +24,9 @@ pub mod literature;
 pub mod pathway;
 pub mod signature;
 
-use dr_core::evidence::{Direction, Evidence, MeasuredEffect};
+use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
+use dr_core::gene_class::GeneClass;
 use dr_layer1::{CaseInput, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict};
 use dr_sources::Fetcher;
 use dr_sources::hgnc::{self, HgncError};
@@ -68,6 +69,10 @@ pub struct Layer2Config {
     pub max_pathway_interactors: usize,
     /// Maximum number of clean Engine K indication/contraindication rows to include.
     pub kg_top_n: usize,
+    /// Whether this run may use the hand-curated anchor measurements
+    /// (`D-044`). `Withheld` is what makes an anchor a test of the method
+    /// rather than a readback of its own input.
+    pub curated: CuratedEvidence,
 }
 
 impl Default for Layer2Config {
@@ -77,6 +82,7 @@ impl Default for Layer2Config {
             sigcom_limit: 5,
             max_pathway_interactors: 4,
             kg_top_n: 5,
+            curated: CuratedEvidence::Admitted,
         }
     }
 }
@@ -85,6 +91,10 @@ impl Default for Layer2Config {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TargetCompoundReport {
     pub target: GeneRef,
+    /// What the target's product does (`D-044`). Sets the ceiling any
+    /// abundance measurement below can reach; reported, never gated.
+    pub target_class: GeneClass,
+    pub class_source: Option<String>,
     pub direction: Direction,
     pub slot1_justification: Option<Evidence>,
     pub literature_hits: Vec<LiteratureCompoundHit>,
@@ -107,6 +117,7 @@ pub struct Layer2Report {
 /// Assemble a [`TargetCompoundReport`] from Engine L and Engine S outputs for one target.
 pub fn combine_target_engines(
     target: GeneRef,
+    target_class: (GeneClass, Option<String>),
     direction: Direction,
     slot1_justification: Option<Evidence>,
     literature_hits: Vec<LiteratureCompoundHit>,
@@ -148,6 +159,8 @@ pub fn combine_target_engines(
 
     TargetCompoundReport {
         target,
+        target_class: target_class.0,
+        class_source: target_class.1,
         direction,
         slot1_justification,
         literature_hits,
@@ -167,8 +180,10 @@ pub async fn run_for_target(
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
     sigcom_limit: usize,
+    curated: CuratedEvidence,
+    target_class: (GeneClass, Option<String>),
 ) -> Result<TargetCompoundReport, Layer2Error> {
-    let lit_hits = literature::run_engine_l(fetcher, target, direction).await?;
+    let lit_hits = literature::run_engine_l(fetcher, target, direction, curated).await?;
     let sig_report = signature::run_engine_s(
         fetcher,
         target,
@@ -182,6 +197,7 @@ pub async fn run_for_target(
 
     Ok(combine_target_engines(
         target.clone(),
+        target_class,
         direction,
         slot1_justification,
         lit_hits,
@@ -212,7 +228,7 @@ pub async fn run_live_case(
     } else {
         L1000Index::default()
     };
-    let screens = ScreenLibrary::builtin();
+    let screens = ScreenLibrary::for_run(config.curated);
 
     let l1_report = dr_layer1::run_live_full(fetcher, case, l1_inputs).await?;
 
@@ -228,6 +244,8 @@ pub async fn run_live_case(
                 &l1000_index,
                 &screens,
                 config.sigcom_limit,
+                config.curated,
+                (cand.class, cand.class_source.clone()),
             )
             .await?;
             target_reports.push(tr);
@@ -314,7 +332,14 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &screens,
             vec![],
         );
-        let combined = combine_target_engines(cdkl2, Direction::Up, None, vec![], sig_report);
+        let combined = combine_target_engines(
+            cdkl2,
+            (GeneClass::KinaseOrPhosphatase, Some("Kinase".into())),
+            Direction::Up,
+            None,
+            vec![],
+            sig_report,
+        );
 
         assert_eq!(combined.slot2_effects.len(), 1);
         assert_eq!(combined.slot2_effects[0].compound(), "Allopurinol");
@@ -429,6 +454,8 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             1,
+            CuratedEvidence::Admitted,
+            (GeneClass::MetabolicEnzyme, Some("Ligase".into())),
         )
         .await
         .unwrap();
