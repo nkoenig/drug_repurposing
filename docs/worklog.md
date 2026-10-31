@@ -52,7 +52,7 @@ Near parity — and `context transferred`, because the 2.53× is NGN2 neurons an
 
 **The generated set did not move, and that is now measured rather than predicted.** Full live run against `bench/labeled_set_matrix.yaml`, diffed per entry against `data/benchmark/runs/generated_set_2026-10-30_post_D-039.json`: 16 of 16 ran, 100% abstention, 5 `NoTarget` / 0 `NoCompound` / 11 `AllWithheld`, recall 0%, 19 negatives rejected, 0 false positives, 0 emissions — every metric identical. Over the **eligible** population the per-slot tally is identical too: **449 eligible, Slot 1 unfilled 0, Slot 2 unfilled 449, Slot 3 unfilled 449, Slot 4 failed 185.** One cell differs anywhere in the report: BM-M032 considered 569 against 568, one extra unapproved candidate carrying one extra Slot 3 unfilled and one extra Slot 4 failure. That is retrieval drift in the not-approved population, which `D-032` says is not comparable across cache dates; the eligible population is unchanged.
 
-The run is saved as `data/benchmark/runs/generated_set_2026-10-31_post_D-044.json` so the next change has something to diff against.
+The run is saved as `data/benchmark/runs/generated_set_2026-10-31_post_D-044.json` so the next change has something to diff against. `/data/` is gitignored, so that file and the three it sits beside are local artifacts, not in a fresh clone — regenerate with `--format json` off a warm cache (about a minute) rather than assuming it is there.
 
 Two figures the diff produced that nothing else records, both belonging to earlier decisions rather than to this one, because the artifact diffed against predates `D-042`:
 
