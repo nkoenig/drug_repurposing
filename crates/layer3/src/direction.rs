@@ -664,6 +664,8 @@ mod tests {
             target_tissues: vec!["Brain_Cortex".into()],
             phenotypes_hpo: vec!["HP:0001250".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
         let ep_kws = derive_phenotype_hazard_keywords(&cdkl5_case);
         assert!(ep_kws.iter().any(|k| k == "seizure"));
@@ -917,6 +919,8 @@ mod tests {
             target_tissues: vec![],
             phenotypes_hpo: vec!["HP:0002047".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
         let fams = derive_phenotype_families(&by_accession);
         assert_eq!(fams, vec![PhenotypeFamily::MalignantHyperthermia]);
@@ -976,6 +980,8 @@ mod tests {
             target_tissues: vec![],
             phenotypes_hpo: vec![],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
         let kws = derive_phenotype_hazard_keywords(&mh_case);
         assert!(kws.is_empty(), "precondition: no keyword family matches");

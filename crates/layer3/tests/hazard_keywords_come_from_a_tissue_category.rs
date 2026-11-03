@@ -33,6 +33,8 @@ fn case_with_tissues(tissues: &[&str]) -> CaseInput {
         target_tissues: tissues.iter().map(|s| s.to_string()).collect(),
         phenotypes_hpo: vec![],
         current_medications_rxnorm: vec![],
+        age_at_onset: None,
+        prior_treatments: vec![],
     }
 }
 

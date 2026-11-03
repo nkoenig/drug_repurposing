@@ -130,6 +130,15 @@ Three things in the report are easy to misread, and are deliberate:
   Specificity is only informative *conditional on emitting something*. A run
   that emits zero candidates scores 0 false positives trivially; read that line
   next to `abstention` and `unlabeled emissions`, never alone.
+- **The anchor arm is handed one of its two answers** (`D-044`). The Rarebase
+  allopurinol -> CDKL2 measurement is compiled into `ScreenLibrary::builtin()`
+  and the two ADSS2 papers into `CURATED_LITERATURE_MEASUREMENTS`. Both are
+  sourced, hand-read evidence and both are legitimate in a normal run; they
+  also mean `recall @1` on `bench/labeled_set.yaml` measures a pipeline that
+  already holds the result. Pass **`--no-curated`** to withhold them. Expect
+  the withheld run to find less — that is the measurement, not a regression —
+  and never compare a withheld number against an admitted one as though they
+  were the same arm.
 
 ## Known limits
 

@@ -12,7 +12,10 @@
 //!    [`ProposedScreen`]** rather than a fabricated or weakly-imputed score.
 
 use chrono::{TimeZone, Utc};
-use dr_core::evidence::{Direction, EffectError, Measurand, MeasuredEffect};
+use dr_core::evidence::{
+    ContextMatch, CuratedEvidence, Direction, EffectError, LevelUnits, Levels, Measurand,
+    MeasuredEffect,
+};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
@@ -67,7 +70,7 @@ pub enum SignatureSourceKind {
 #[serde(rename_all = "snake_case")]
 pub enum EffectEvidence {
     /// A real measured effect size: a fold change from a screen or an assay.
-    Quantified(MeasuredEffect),
+    Quantified(Box<MeasuredEffect>),
     /// The perturbation moved the target in this direction, and nothing in the
     /// retrieved data says by how much. `statistic` names what we do have, so
     /// the report can say why Slot 2 is unfilled rather than merely that it is.
@@ -88,7 +91,7 @@ impl EffectEvidence {
     /// The measured effect, if there is one. `None` is Slot 2 unfilled.
     pub fn quantified(&self) -> Option<&MeasuredEffect> {
         match self {
-            Self::Quantified(e) => Some(e),
+            Self::Quantified(e) => Some(e.as_ref()),
             Self::DirectionOnly { .. } => None,
         }
     }
@@ -183,6 +186,10 @@ pub struct ScreenEntry {
     /// library loaded from YAML must state it, because a magnitude whose
     /// measurand we assumed is the defect this field exists to prevent.
     pub measurand: Measurand,
+    /// Where the target sits in absolute terms (`D-044`). No serde default,
+    /// for `D-043`'s reason: a screen library that does not say what its fold
+    /// change was a fold *of* has stated a ratio and nothing else.
+    pub levels: Levels,
     pub padj: Option<f64>,
     pub cell_model: String,
     pub dose: Option<String>,
@@ -219,6 +226,22 @@ impl ScreenLibrary {
                     // RNA-seq readout, per `docs/decisions.md` D-010's
                     // `DirectCellScreenAccession` note.
                     measurand: Measurand::Transcript,
+                    // CDKL2's and CDKL5's GTEx v8 medians in Brain_Cortex, one
+                    // dataset and one tissue, read from `.dr-cache/gtex/2026-10-24`.
+                    //
+                    // `Transferred`, and that is the point of recording it: the
+                    // 2.53x was measured in iPSC-derived NGN2 neurons and these
+                    // levels are adult post-mortem bulk cortex. The arithmetic
+                    // runs either way; what the type adds is that the transfer
+                    // is now stated next to the number instead of assumed by
+                    // whoever reads it.
+                    levels: Levels::Known {
+                        baseline: 3.57879,
+                        reference: 8.11125,
+                        units: LevelUnits::Tpm,
+                        source: "GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24)".into(),
+                        context_match: ContextMatch::Transferred,
+                    },
                     padj: Some(0.059),
                     cell_model:
                         "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)"
@@ -231,6 +254,19 @@ impl ScreenLibrary {
                     dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
                 },
             ],
+        }
+    }
+
+    /// The screen library a run of this mode may see (`D-044`).
+    ///
+    /// Under [`CuratedEvidence::Withheld`] this is empty, not reduced: the
+    /// only built-in entry *is* the CDKL5 anchor's answer, so a blinded run
+    /// has no curated screens at all. A `--screens` YAML file supplied on the
+    /// command line is a separate input and is unaffected.
+    pub fn for_run(curated: CuratedEvidence) -> Self {
+        match curated {
+            CuratedEvidence::Admitted => Self::builtin(),
+            CuratedEvidence::Withheld => Self::default(),
         }
     }
 
@@ -294,6 +330,7 @@ pub fn evaluate_signatures(
             entry.log2_fold_change,
             entry.measurand.clone(),
             entry.cell_model.clone(),
+            entry.levels.clone(),
             prov,
         )
         .expect("valid screen entry");
@@ -320,7 +357,7 @@ pub fn evaluate_signatures(
             // A direct screen reports a real log2 fold change, so this one is
             // genuinely quantified. The Rarebase NGN2 entry is why the CDKL5
             // anchor can fill Slot 2 at all.
-            effect: EffectEvidence::Quantified(eff),
+            effect: EffectEvidence::Quantified(Box::new(eff)),
         });
     }
 

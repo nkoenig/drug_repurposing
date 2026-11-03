@@ -1,6 +1,7 @@
 //! The atomic unit of the system: a claim with a source attached.
 
 use crate::gene::GeneRef;
+use crate::gene_class::{EvidenceCeiling, GeneClass};
 use crate::ids::EvidenceId;
 use crate::provenance::{EvidenceTier, L1000Tier, Provenance};
 use serde::{Deserialize, Serialize};
@@ -180,6 +181,32 @@ impl Measurand {
         )
     }
 
+    /// How close this measurand gets to showing the gene product works, given
+    /// what the gene does (`D-044`).
+    ///
+    /// Abundance is a proxy for every class, because how much product exists
+    /// is not what any of these classes' functional readout asks. Activity
+    /// reads the product doing its job and so is functional. A promoter
+    /// reporter is further away than abundance, not closer -- it measures a
+    /// construct -- and shares the proxy ceiling rather than earning its own.
+    ///
+    /// Returns [`EvidenceCeiling::Undetermined`] when either side is unknown.
+    /// That is not a quiet `Functional`: a ceiling nobody could compute must
+    /// not read as one that came out well.
+    pub fn ceiling_for(&self, class: GeneClass) -> EvidenceCeiling {
+        if matches!(class, GeneClass::Unclassified) {
+            return EvidenceCeiling::Undetermined;
+        }
+        match self {
+            Self::Activity => EvidenceCeiling::Functional,
+            Self::Transcript
+            | Self::Protein
+            | Self::TranscriptAndProtein
+            | Self::PromoterReporter => EvidenceCeiling::ExpressionProxy,
+            Self::Unspecified | Self::NotAGeneProduct(_) => EvidenceCeiling::Undetermined,
+        }
+    }
+
     /// Whether this measures how much of the gene product is present, as
     /// distinct from what it does. The paralog-compensation route this project
     /// is built on asks for abundance; `Activity` is true of the other case.
@@ -213,6 +240,171 @@ impl fmt::Display for Measurand {
     }
 }
 
+/// Whether a run may use this project's hand-curated anchor measurements.
+///
+/// Both anchors' Slot 2 is hand-read and compiled into the binary:
+/// `ScreenLibrary::builtin()` carries the Rarebase allopurinol -> CDKL2
+/// measurement with its accession, and `CURATED_LITERATURE_MEASUREMENTS`
+/// carries the two ADSS2 papers. That is legitimate for a normal run -- a
+/// human read those papers and the readings are sourced -- and it makes the
+/// anchors useless as a test of the *method*, because the answer the run is
+/// asked to find is an input to it.
+///
+/// `Withheld` removes both, so a result has to come from retrieval. It is not
+/// a quality setting: a withheld run is expected to find less, and what it
+/// fails to find is the measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CuratedEvidence {
+    /// Normal operation: hand-read anchor measurements are available.
+    #[default]
+    Admitted,
+    /// Blinded run: hand-curated entries are withheld.
+    Withheld,
+}
+
+impl CuratedEvidence {
+    pub const fn admits_curated(&self) -> bool {
+        matches!(self, Self::Admitted)
+    }
+
+    /// One word for a report header, so a reader can never mistake which kind
+    /// of run produced a number.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Admitted => "curated evidence admitted",
+            Self::Withheld => "curated evidence withheld (blinded)",
+        }
+    }
+}
+
+impl fmt::Display for CuratedEvidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// The unit absolute levels are expressed in.
+///
+/// Carried rather than assumed because a ratio of a TPM to a protein
+/// concentration is not a number about anything, and because the three are not
+/// interconvertible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelUnits {
+    Tpm,
+    Counts,
+    Protein,
+}
+
+impl LevelUnits {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Tpm => "TPM",
+            Self::Counts => "counts",
+            Self::Protein => "protein",
+        }
+    }
+}
+
+impl fmt::Display for LevelUnits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Whether the absolute levels were read in the same context as the fold change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMatch {
+    /// Levels and fold change come from the same context.
+    Exact,
+    /// Levels come from a different context and are being carried across.
+    /// The anchor is here: a Rarebase NGN2 neuron fold change against GTEx
+    /// adult bulk cortex levels is a transfer, and saying so is the difference
+    /// between a reported number and an unreported assumption.
+    Transferred,
+    /// The two contexts are known not to correspond.
+    Mismatched,
+}
+
+impl ContextMatch {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Transferred => "transferred",
+            Self::Mismatched => "mismatched",
+        }
+    }
+}
+
+impl fmt::Display for ContextMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Where the gene sits in absolute terms, against what it would have to match.
+///
+/// A fold change alone is uninterpretable. A paralog at 0.001 tripled to 0.003
+/// is a strong relative effect and a negligible absolute one, and nothing in
+/// `MeasuredEffect` could tell those apart before this type: `log2_fold_change`
+/// says how much it moved and never how much there was.
+///
+/// Required, and a two-state enum rather than an `Option`, for `D-043`'s
+/// reason: a field that can be silently absent is a field that will be
+/// silently wrong. [`Levels::NotAvailable`] is constructible and honest; what
+/// is not constructible is forgetting to say.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "levels", rename_all = "snake_case")]
+pub enum Levels {
+    Known {
+        /// The gene's level before the compound, in `units`.
+        baseline: f64,
+        /// What it would have to reach: the disease gene's normal level in the
+        /// same context, from the same dataset. Comparability is the only
+        /// reason this field exists, so a reference from another source is
+        /// worse than no reference.
+        reference: f64,
+        units: LevelUnits,
+        /// Dataset identity, e.g. `GTEx v8 median, Brain_Cortex`.
+        source: String,
+        context_match: ContextMatch,
+    },
+    /// No absolute levels for this effect. The common case, and not a defect:
+    /// most published fold changes do not report what they were a fold of.
+    NotAvailable,
+}
+
+impl Levels {
+    /// Where the gene ends up: `baseline * fold_change`.
+    ///
+    /// Takes the linear fold change, not log2, because this is the one place
+    /// the two are easy to confuse and the error is silent.
+    pub fn resulting_level(&self, fold_change: f64) -> Option<f64> {
+        match self {
+            Self::Known { baseline, .. } => Some(baseline * fold_change),
+            Self::NotAvailable => None,
+        }
+    }
+
+    /// The resulting level as a fraction of the reference. `1.0` is parity.
+    pub fn reference_ratio(&self, fold_change: f64) -> Option<f64> {
+        match self {
+            Self::Known {
+                baseline,
+                reference,
+                ..
+            } if *reference > 0.0 => Some((baseline * fold_change) / reference),
+            _ => None,
+        }
+    }
+
+    pub const fn is_known(&self) -> bool {
+        matches!(self, Self::Known { .. })
+    }
+}
+
 /// A compound's measured effect on a gene.
 ///
 /// # The invariant
@@ -237,6 +429,9 @@ pub struct MeasuredEffect {
     /// Cell type or tissue the measurement was made in. Required, because
     /// "measured somewhere" is the failure this project keeps hitting.
     context: String,
+    /// Where the gene sits in absolute terms (`D-044`). Required and not an
+    /// `Option`: see [`Levels`].
+    levels: Levels,
     /// For L1000-derived effects, which measurement tier the target sits in.
     l1000_tier: Option<L1000Tier>,
     provenance: Provenance,
@@ -256,6 +451,8 @@ pub enum EffectError {
     /// measured a muscle mass, a current amplitude or a cell count.
     #[error("measurand is not a gene product, it is {0}; this is not an effect on the target")]
     MeasurandIsNotAGeneProduct(String),
+    #[error("absolute levels are not usable numbers: {0}")]
+    DegenerateLevels(String),
 }
 
 impl MeasuredEffect {
@@ -265,6 +462,7 @@ impl MeasuredEffect {
         log2_fold_change: f64,
         measurand: Measurand,
         context: impl Into<String>,
+        levels: Levels,
         provenance: Provenance,
     ) -> Result<Self, EffectError> {
         if let Measurand::NotAGeneProduct(what) = &measurand {
@@ -281,6 +479,20 @@ impl MeasuredEffect {
         if context.trim().is_empty() {
             return Err(EffectError::NoContext);
         }
+        if let Levels::Known {
+            baseline,
+            reference,
+            ..
+        } = &levels
+            && (!baseline.is_finite()
+                || !reference.is_finite()
+                || *baseline < 0.0
+                || *reference < 0.0)
+        {
+            return Err(EffectError::DegenerateLevels(format!(
+                "baseline {baseline}, reference {reference}"
+            )));
+        }
         Ok(Self {
             compound: compound.into(),
             target,
@@ -289,6 +501,7 @@ impl MeasuredEffect {
             measurand,
             padj: None,
             context,
+            levels,
             l1000_tier: None,
             provenance,
         })
@@ -323,6 +536,22 @@ impl MeasuredEffect {
     }
     pub fn fold_change(&self) -> f64 {
         self.log2_fold_change.exp2()
+    }
+    pub fn levels(&self) -> &Levels {
+        &self.levels
+    }
+    /// Where the gene ends up in absolute terms, if levels are known.
+    pub fn resulting_level(&self) -> Option<f64> {
+        self.levels.resulting_level(self.fold_change())
+    }
+    /// The resulting level as a fraction of the reference; `1.0` is parity.
+    pub fn reference_ratio(&self) -> Option<f64> {
+        self.levels.reference_ratio(self.fold_change())
+    }
+    /// How close this effect gets to showing the target's product works, given
+    /// what the gene does (`D-044`). Reported, never gated.
+    pub fn evidence_ceiling(&self, class: GeneClass) -> EvidenceCeiling {
+        self.measurand.ceiling_for(class)
     }
     pub fn measurand(&self) -> &Measurand {
         &self.measurand
@@ -369,6 +598,7 @@ mod tests {
             0.0,
             Measurand::Transcript,
             "NGN2 glutamatergic neurons",
+            Levels::NotAvailable,
             rarebase_screen(),
         );
         assert!(matches!(e, Err(EffectError::DegenerateEffectSize(_))));
@@ -382,6 +612,7 @@ mod tests {
             1.34,
             Measurand::Transcript,
             "   ",
+            Levels::NotAvailable,
             rarebase_screen(),
         );
         assert_eq!(e, Err(EffectError::NoContext));
@@ -396,6 +627,7 @@ mod tests {
             2.53_f64.log2(),
             Measurand::Transcript,
             "NGN2 glutamatergic neurons",
+            Levels::NotAvailable,
             rarebase_screen(),
         )
         .unwrap()
@@ -415,6 +647,7 @@ mod tests {
             0.8,
             Measurand::Transcript,
             "L1000 panel",
+            Levels::NotAvailable,
             Provenance::computed("l1000", "GSE92742", 0),
         )
         .unwrap()
@@ -431,6 +664,7 @@ mod tests {
             0.8,
             Measurand::Transcript,
             "L1000 panel",
+            Levels::NotAvailable,
             Provenance::computed("l1000", "GSE92742", 0),
         )
         .unwrap()
@@ -458,7 +692,8 @@ mod tests {
                 f64::NAN,
                 Measurand::Transcript,
                 "ctx",
-                rarebase_screen(),
+                Levels::NotAvailable,
+                rarebase_screen()
             )
             .is_err()
         );
@@ -468,6 +703,7 @@ mod tests {
             -1.0,
             Measurand::Transcript,
             "neurons",
+            Levels::NotAvailable,
             rarebase_screen(),
         )
         .unwrap()

@@ -711,7 +711,7 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
     use dr_core::candidate::{Slot, SlotFailure, SlotState};
-    use dr_core::evidence::{ClaimType, Confidence, Evidence, Measurand, MeasuredEffect};
+    use dr_core::evidence::{ClaimType, Confidence, Evidence, Levels, Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::{EvidenceId, Pmid};
     use dr_core::provenance::{L1000Tier, Provenance};
@@ -781,6 +781,8 @@ mod tests {
             target_tissues: vec!["Brain_Cortex".into()],
             phenotypes_hpo: vec!["HP:0001250".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         };
 
         let slot1_ev = Evidence {
@@ -811,6 +813,11 @@ mod tests {
                         flags: vec![],
                     },
                     dimensions: None,
+                    abundance: dr_layer1::ParalogAbundance::NotMeasured {
+                        reason: "test fixture: abundance not measured".into(),
+                    },
+                    class: dr_core::GeneClass::KinaseOrPhosphatase,
+                    class_source: Some("Kinase".into()),
                 }],
                 dropped: vec![],
             },
@@ -822,6 +829,7 @@ mod tests {
             2.53_f64.log2(),
             Measurand::Transcript,
             "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+            Levels::NotAvailable,
             p_silvestre.clone(),
         )
         .unwrap()
@@ -833,6 +841,7 @@ mod tests {
             1.61,
             Measurand::Transcript,
             "SigCom LINCS L1000 PC3",
+            Levels::NotAvailable,
             p_silvestre.clone(),
         )
         .unwrap()
@@ -845,6 +854,8 @@ mod tests {
             disease_gene: cdkl5.clone(),
             target_reports: vec![TargetCompoundReport {
                 target: cdkl2.clone(),
+                target_class: dr_core::GeneClass::KinaseOrPhosphatase,
+                class_source: Some("Kinase".into()),
                 direction: Direction::Up,
                 slot1_justification: Some(slot1_ev),
                 literature_hits: vec![LiteratureCompoundHit {
@@ -875,7 +886,7 @@ mod tests {
                             tissue_matched: true,
                             // Rarebase NGN2 screen: a real measured fold change,
                             // which is why this anchor can fill Slot 2 at all.
-                            effect: EffectEvidence::Quantified(allo_eff.clone()),
+                            effect: EffectEvidence::Quantified(Box::new(allo_eff.clone())),
                         },
                         SignatureCompoundHit {
                             compound: "pinitol".into(),
@@ -1040,6 +1051,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo (qPCR + Western blot)",
+            Levels::NotAvailable,
             p_cheng.clone(),
         )
         .unwrap();
@@ -1079,6 +1091,11 @@ mod tests {
                         flags: vec![],
                     },
                     dimensions: None,
+                    abundance: dr_layer1::ParalogAbundance::NotMeasured {
+                        reason: "test fixture: abundance not measured".into(),
+                    },
+                    class: dr_core::GeneClass::KinaseOrPhosphatase,
+                    class_source: Some("Kinase".into()),
                 }],
                 dropped: vec![],
             },
@@ -1089,6 +1106,8 @@ mod tests {
             disease_gene: adss1.clone(),
             target_reports: vec![TargetCompoundReport {
                 target: adss2.clone(),
+                target_class: dr_core::GeneClass::MetabolicEnzyme,
+                class_source: Some("Ligase".into()),
                 direction: Direction::Up,
                 slot1_justification: Some(s1_adss),
                 literature_hits: vec![

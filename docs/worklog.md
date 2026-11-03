@@ -6,6 +6,71 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-10-31 (session 9p) — the anchors were being handed one of their two answers, and now we can say so (`D-044`)
+
+Asked to review the architecture against a coworker's *"Stage 4 — blinded run packet"*, say what it is for, and then implement five changes drawn from it.
+
+**What the packet is.** A stage-by-stage execution spec for one case — the CDKL5 anchor patient — in the v0.1 *Stage* vocabulary, written imperatively enough to be a model prompt. Not a test set: no labels, no answer key, no metric. What makes it blind is that it never names CDKL2 or allopurinol. Its value is as a field-completeness spec, and three of its four Stage 4 sub-stages have no counterpart in this repo at all.
+
+### What was built
+
+1. **`CuratedEvidence::{Admitted, Withheld}`** and a global `--no-curated`. Both anchors' Slot 2 was compiled into the binary — `ScreenLibrary::builtin()` and `CURATED_LITERATURE_MEASUREMENTS` — with no way to turn either off. Withheld empties the screen library rather than reducing it, because the only built-in entry *is* the answer.
+2. **`ParalogAbundance`** — paralog level over disease-gene level, one dataset, one tissue, one unit. Reported next to the composite, **never inside it** (`OQ-12`).
+3. **`Levels`** on `MeasuredEffect`, a required argument like `Measurand` (`D-043`), carrying baseline, reference, units, source and a `ContextMatch`.
+4. **`GeneClass` + `EvidenceCeiling`**, classified from UniProt keywords with the deciding keyword recorded. **Labels, does not gate.**
+5. **`cases/cdkl5_n1.yaml` enriched** from the packet's §0: nine HPO accessions rather than three, `age_at_onset`, seven failed antiepileptics.
+
+### Measured
+
+**The headline.** Same cache, only `--no-curated` differing:
+
+| | admitted | withheld |
+|---|---|---|
+| recall @1 | 50.0% | **0.0%** |
+| MRR | 0.500 | **0.000** |
+| abstention | 0 of 2 | **2 of 2** |
+| emissions | 2 | **0** |
+
+**Slot 2 unfilled on 15 of 15 eligible candidates** across both anchors (ADSS1 6/6, CDKL5 9/9); Slot 1 fills, Slot 4 evaluates. The only non-zero recall figure this project has produced rests entirely on two hand-read measurements. That was knowable yesterday and not measurable; it is now an arm of the benchmark.
+
+**The cost of gating on the ceiling**, which is why it does not gate: allopurinol → CDKL2 is `Transcript` on a kinase, metformin → ADSS2 is `TranscriptAndProtein` on a metabolic enzyme, so both are `ExpressionProxy`. Gating removes **2 of 2 emissions** and changes nothing on the generated set, where Slot 2 is unfilled on 449/449 anyway.
+
+**Abundance over the CDKL5 paralogs**, which was not in the packet: the composite and the quantity are nearly inverted at the top. CDKL2 ranks #1 at **0.379×** CDKL5, CDKL1 #2 at **0.138×**, and CDK5 — at **6.996×** — ranks #3. It does not make CDK5 a better target (different substrate specificity, which dimension 3 scores) and it does not unseat CDKL2, whose 2.53× carries it to roughly parity. It says the composite was never measuring quantity.
+
+**The anchor's own arithmetic, now visible in the report:**
+
+```
+[ceiling: expression_proxy -- kinase / phosphatase, so "working" means substrate phospho-occupancy; this measures mRNA]
+levels: 3.58 -> 9.05 TPM against reference 8.11 (1.12x of reference) [GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24); context transferred]
+```
+
+Near parity — and `context transferred`, because the 2.53× is NGN2 neurons and the levels are GTEx adult bulk cortex. **That number must not be quoted as a context-matched result.**
+
+**A live Slot 4 blind spot, found by enriching the case file.** `HP:0011097` (epileptic spasms) was not in `PhenotypeFamily`'s seizure table, so a case written with the clinically specific term derived **no seizure family at all** and the hazard scan would fail closed on a label it never read — `D-020` by a different route. Added, and the anchor now exercises that path.
+
+**Anchors with curated admitted: byte-identical** to the pre-change run, as predicted.
+
+**The generated set did not move, and that is now measured rather than predicted.** Full live run against `bench/labeled_set_matrix.yaml`, diffed per entry against `data/benchmark/runs/generated_set_2026-10-30_post_D-039.json`: 16 of 16 ran, 100% abstention, 5 `NoTarget` / 0 `NoCompound` / 11 `AllWithheld`, recall 0%, 19 negatives rejected, 0 false positives, 0 emissions — every metric identical. Over the **eligible** population the per-slot tally is identical too: **449 eligible, Slot 1 unfilled 0, Slot 2 unfilled 449, Slot 3 unfilled 449, Slot 4 failed 185.** One cell differs anywhere in the report: BM-M032 considered 569 against 568, one extra unapproved candidate carrying one extra Slot 3 unfilled and one extra Slot 4 failure. That is retrieval drift in the not-approved population, which `D-032` says is not comparable across cache dates; the eligible population is unchanged.
+
+The run is saved as `data/benchmark/runs/generated_set_2026-10-31_post_D-044.json` so the next change has something to diff against. `/data/` is gitignored, so that file and the three it sits beside are local artifacts, not in a fresh clone — regenerate with `--format json` off a warm cache (about a minute) rather than assuming it is there.
+
+Two figures the diff produced that nothing else records, both belonging to earlier decisions rather than to this one, because the artifact diffed against predates `D-042`:
+
+- **`D-042`'s defect was not rare.** Of the 5 withheld labeled pairs carrying a rationale, **3 named a non-blocking `TargetCeiling` flag** as the reason Slot 4 failed — desflurane and sevoflurane on BM-M007 and haloperidol on BM-M032 each explained a `contraindications` failure with a PubTator oncogenic relation on an unrelated target. **0 of 5 do now.** `D-042` recorded clozapine's shape and that no metric moved; this is the frequency it did not have. Added to that record.
+- **Slot 4 fails 185 of 449 eligible (41.2%)** post-`D-039`. `D-038`'s A/B measured 8.5% → 32.5%; the phenotype-family rewrite took it further.
+
+### Not verified / limitations
+
+- **`age_at_onset`, `prior_treatments` and `AbundancePrecision::CellType` are carried and unread.** Nothing resolves a developmental window or a cell type.
+- **Levels are hand-supplied for the one anchor that has them.** The type forbids omitting the field; it does not obtain the numbers. Same limit as `D-043`.
+- **`prior_treatments` holds names, not accessions.** Only cannabidiol and phenobarbital resolve to a single-ingredient OpenFDA label in cache; inventing RxCUIs for the other five was refused.
+- **The gene-class rule table is a keyword heuristic.** Verified against live UniProt for `Q92772` (CDKL2 → kinase), `O76039` (CDKL5 → kinase) and `P30520` (ADSS2 → ligase); the deciding keyword is recorded on every classification so a wrong one is checkable rather than merely suspected. Rule order decides multi-function genes and is the part most likely to need revisiting.
+- **Stage 4a was not built**, and the packet's 0.3 coverage threshold was deliberately not adopted: a scalar cutoff on a four-component score with no derivation, which is `OQ-12`'s shape.
+
+381 tests pass (24 new), clippy clean under `-D warnings`, `cargo fmt --check` clean.
+
+---
+
 ## 2026-10-30 (session 9o) — a magnitude without a measurand cannot fill Slot 2, and the type makes it impossible (`D-043`)
 
 Asked for the next development step and told to start it. `D-041` had named this and deliberately not built it; it is the prerequisite for every later extraction change, so it goes first.

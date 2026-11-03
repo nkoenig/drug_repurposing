@@ -9,7 +9,9 @@
 //!    [`dr_core::Pmid`] articles (`Provenance::Primary`), clean supporting
 //!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
 
-use dr_core::evidence::{Direction, EffectError, Measurand, MeasuredEffect};
+use dr_core::evidence::{
+    CuratedEvidence, Direction, EffectError, Levels, Measurand, MeasuredEffect,
+};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
@@ -117,6 +119,7 @@ pub fn evaluate_literature_relations(
     target: &GeneRef,
     desired_direction: Direction,
     relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
+    curated: CuratedEvidence,
 ) -> Vec<LiteratureCompoundHit> {
     let mut hits = Vec::new();
 
@@ -155,14 +158,22 @@ pub fn evaluate_literature_relations(
         });
 
         // Check curated full-text measurements (e.g. Cheng 2022 ABclonal A6516 -> ADSS2).
-        let curated = papers.iter().find_map(|p| {
-            CURATED_LITERATURE_MEASUREMENTS.iter().find(|c| {
-                c.pmid == p.pmid.get()
-                    && target.accession() == &Accession::NcbiGene(c.target_ncbi_gene_id)
+        // Withheld under a blinded run (`D-044`): these are hand-read, so they
+        // are the answer rather than a retrieval of it. Guarded before the
+        // search rather than filtered inside it, so the suppression is one
+        // readable condition and not a predicate that ignores its argument.
+        let curated_hit = if curated.admits_curated() {
+            papers.iter().find_map(|p| {
+                CURATED_LITERATURE_MEASUREMENTS.iter().find(|c| {
+                    c.pmid == p.pmid.get()
+                        && target.accession() == &Accession::NcbiGene(c.target_ncbi_gene_id)
+                })
             })
-        });
+        } else {
+            None
+        };
 
-        let (isoform_resolved, isoform_note, measured_effect) = if let Some(cur) = curated {
+        let (isoform_resolved, isoform_note, measured_effect) = if let Some(cur) = curated_hit {
             let signed_lfc = match desired_direction {
                 Direction::Up => cur.log2_fold_change.abs(),
                 Direction::Down => -cur.log2_fold_change.abs(),
@@ -177,6 +188,7 @@ pub fn evaluate_literature_relations(
                 signed_lfc,
                 cur.measurand.clone(),
                 cur.context,
+                Levels::NotAvailable,
                 prov,
             )
             .expect("valid curated MeasuredEffect");
@@ -246,6 +258,7 @@ pub async fn run_engine_l(
     fetcher: &Fetcher,
     target: &GeneRef,
     desired_direction: Direction,
+    curated: CuratedEvidence,
 ) -> Result<Vec<LiteratureCompoundHit>, LiteratureError> {
     let mut relations_with_hits = Vec::new();
 
@@ -278,6 +291,7 @@ pub async fn run_engine_l(
         target,
         desired_direction,
         relations_with_hits,
+        curated,
     ))
 }
 
@@ -355,6 +369,7 @@ mod tests {
                 ("ADSS2".into(), rel_wrong_dir, vec![]),
                 ("ADSS2".into(), rel_non_chem, vec![]),
             ],
+            CuratedEvidence::Admitted,
         );
 
         assert_eq!(out.len(), 2);
@@ -394,6 +409,7 @@ mod tests {
             &adss2,
             Direction::Up,
             vec![("ADSS".into(), rel, vec![hit])],
+            CuratedEvidence::Admitted,
         );
         assert_eq!(out.len(), 1);
         assert!(!out[0].isoform_resolved);

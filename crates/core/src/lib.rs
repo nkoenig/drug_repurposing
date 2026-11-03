@@ -21,6 +21,7 @@ pub mod candidate;
 pub mod compound;
 pub mod evidence;
 pub mod gene;
+pub mod gene_class;
 pub mod ids;
 pub mod phenotype;
 pub mod provenance;
@@ -31,8 +32,12 @@ pub use candidate::{
     Slot, SlotFailure, SlotReport, SlotState,
 };
 pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
-pub use evidence::{ClaimType, Confidence, Direction, Evidence, Measurand, MeasuredEffect};
+pub use evidence::{
+    ClaimType, Confidence, ContextMatch, CuratedEvidence, Direction, Evidence, LevelUnits, Levels,
+    Measurand, MeasuredEffect,
+};
 pub use gene::GeneRef;
+pub use gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
 pub use ids::{Accession, EvidenceId, Pmid};
 pub use phenotype::PhenotypeFamily;
 pub use provenance::{DbSource, EvidenceTier, L1000Tier, Provenance};

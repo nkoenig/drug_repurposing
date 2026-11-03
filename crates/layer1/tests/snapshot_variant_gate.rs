@@ -36,6 +36,8 @@ fn case(
         target_tissues: vec!["Brain_Cortex".into()],
         phenotypes_hpo: vec![],
         current_medications_rxnorm: vec![],
+        age_at_onset: None,
+        prior_treatments: vec![],
     }
 }
 

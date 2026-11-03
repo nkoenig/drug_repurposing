@@ -19,14 +19,14 @@ pub use case::{
 };
 pub use ceiling::{CeilingAssessment, CeilingFlag, evaluate_ceiling};
 pub use paralog::{
-    DimensionStatus, ParalogDimensions, ParalogScoringInput, RedundancyEvidence,
-    StructuralEvidence, score_paralog,
+    AbundancePrecision, DimensionStatus, ParalogAbundance, ParalogDimensions, ParalogScoringInput,
+    RedundancyEvidence, StructuralEvidence, score_paralog, score_paralog_abundance,
 };
 
 use chrono::Utc;
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::DbSource;
-use dr_core::{ClaimType, Confidence, Direction, Evidence, GeneRef, Provenance};
+use dr_core::{ClaimType, Confidence, Direction, Evidence, GeneClass, GeneRef, Provenance};
 use dr_sources::cache::CacheKey;
 use dr_sources::ensembl::{self, ParalogHomology};
 use dr_sources::gtex::{self, TissueExpression};
@@ -81,6 +81,16 @@ pub struct TargetCandidate {
     pub slot1_evidence: Evidence,
     pub ceiling: CeilingAssessment,
     pub dimensions: Option<ParalogDimensions>,
+    /// How much of this paralog there is relative to the disease gene it would
+    /// stand in for (`D-044`). Reported next to `composite_score`, never inside
+    /// it: see [`ParalogAbundance`] for why it is not an eighth dimension.
+    pub abundance: ParalogAbundance,
+    /// What this target's product does (`D-044`), and the UniProt keyword that
+    /// decided it. It sets the ceiling an abundance measurement can reach:
+    /// for a kinase, no transcript measurement shows that substrates got
+    /// phosphorylated, however large it is.
+    pub class: GeneClass,
+    pub class_source: Option<String>,
 }
 
 /// A paralog evaluated by Layer 1 and dropped before Layer 2 due to its upregulation ceiling.
@@ -120,6 +130,10 @@ pub struct Layer1Report {
 /// testable offline.
 #[derive(Debug, Clone)]
 pub struct ParalogBundle {
+    /// What this paralog's product does, and the keyword that decided it
+    /// (`D-044`). `Unclassified` when UniProt had no accession or no matching
+    /// keyword -- an answer, not a failure.
+    pub class: (GeneClass, Option<String>),
     pub gene: GeneRef,
     pub homology: ParalogHomology,
     pub homology_provenance: Provenance,
@@ -201,6 +215,14 @@ pub fn evaluate_case(
                 flags: vec![],
             },
             dimensions: None,
+            // This route targets the disease gene's own residual allele, so
+            // there is no paralog and no ratio to take -- distinct from a
+            // paralog whose abundance we failed to measure.
+            abundance: ParalogAbundance::NotMeasured {
+                reason: "target is the disease gene itself, not a paralog".into(),
+            },
+            class: GeneClass::Unclassified,
+            class_source: None,
         });
     }
 
@@ -233,7 +255,7 @@ pub fn evaluate_case(
                 .as_ref()
                 .map(|p| (b.co_citations.as_slice(), p));
 
-            let dims = score_paralog(&ParalogScoringInput {
+            let scoring_input = ParalogScoringInput {
                 homology: (&b.homology, &b.homology_provenance),
                 disease_hgnc: Some(disease_hgnc),
                 paralog_hgnc: b.hgnc.as_ref().map(|(h, p)| (h, p)),
@@ -245,7 +267,9 @@ pub fn evaluate_case(
                 co_citations: co_cit_arg,
                 structure: b.structure,
                 redundancy: b.redundancy,
-            });
+            };
+            let dims = score_paralog(&scoring_input);
+            let abundance = score_paralog_abundance(&scoring_input);
 
             let score = dims.composite_score();
             let scored_count = dims.scored_count();
@@ -275,8 +299,11 @@ pub fn evaluate_case(
                 )
             };
             let rationale = format!(
-                "Compensating paralog {} for {} ({scored_count}/7 dimensions scored, composite {:.2}; {ceiling_note})",
-                b.gene, disease_gene, score
+                "Compensating paralog {} for {} ({scored_count}/7 dimensions scored, composite {:.2}; {ceiling_note}; {})",
+                b.gene,
+                disease_gene,
+                score,
+                abundance.summary()
             );
             let slot1 = Evidence {
                 id: EvidenceId::new(format!("slot1-paralog-{}", b.gene.symbol())).unwrap(),
@@ -298,6 +325,9 @@ pub fn evaluate_case(
                 slot1_evidence: slot1,
                 ceiling,
                 dimensions: Some(dims),
+                abundance,
+                class: b.class.0,
+                class_source: b.class.1,
             });
         }
     }
@@ -702,6 +732,22 @@ pub async fn run_live_full(
             },
         };
 
+        // What the paralog's product does, which decides what counts as
+        // showing it works (`D-044`). Reported, never gated: a proxy ceiling
+        // is a lower-tier result, not a failed slot.
+        let class = match hgnc_pair
+            .as_ref()
+            .and_then(|(h, _)| h.uniprot_ids.first().map(String::as_str))
+        {
+            Some(acc) => match dr_sources::uniprot::fetch_gene_class(fetcher, acc).await {
+                Ok((c, basis, _)) => (c, basis),
+                // A lookup that failed is not a classification. It reports as
+                // `Unclassified`, which downstream renders `Undetermined`.
+                Err(_) => (GeneClass::Unclassified, None),
+            },
+            None => (GeneClass::Unclassified, None),
+        };
+
         // Dimension 2, when a working directory was supplied.
         let structure = match inputs.structure_dir {
             Some(dir) => {
@@ -719,6 +765,7 @@ pub async fn run_live_full(
         };
 
         bundles.push(ParalogBundle {
+            class,
             gene: paralog_gene,
             homology: hom,
             homology_provenance: hom_resp.provenance.clone(),
@@ -846,6 +893,8 @@ mod tests {
             target_tissues: vec!["Brain_Cortex".into()],
             phenotypes_hpo: vec!["HP:0001250".into()],
             current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
         }
     }
 
@@ -869,6 +918,8 @@ mod tests {
     fn cdkl2_bundle() -> ParalogBundle {
         let p = sample_prov(DbSource::Ensembl);
         ParalogBundle {
+            // CDKL2 is a kinase, which is the whole point of the ceiling.
+            class: (GeneClass::KinaseOrPhosphatase, Some("Kinase".into())),
             gene: GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2"),
             homology: ParalogHomology {
                 homology_type: "other_paralog".into(),
