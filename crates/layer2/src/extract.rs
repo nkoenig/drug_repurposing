@@ -1,0 +1,680 @@
+//! Checking a model's reading against the article it claims to come from.
+//!
+//! This is the deterministic half of `OQ-13`'s extraction route. The model
+//! proposes ([`dr_sources::anthropic`]); nothing it returns reaches a score
+//! without passing through [`verify`], and [`verify`] contains no judgement
+//! about biology — only checks a reader could repeat.
+//!
+//! # What this produces, and what it deliberately does not
+//!
+//! A verified reading is **not** a [`dr_core::evidence::MeasuredEffect`] and
+//! cannot fill Slot 2 on its own. Three things are still missing and none of
+//! them is extraction's to supply:
+//!
+//! - a [`dr_core::compound::CompoundRef`] with an approved status (invariant 7),
+//! - a [`dr_core::GeneRef`] accession (invariant 3), and
+//! - [`dr_core::evidence::Levels`] (`D-044`) — a fold change still says nothing
+//!   about how much there was.
+//!
+//! Returning a [`VerifiedReading`] rather than a `MeasuredEffect` is what keeps
+//! that boundary visible. `D-033` is the warning: a value that *looked* like an
+//! effect size was passed into the parameter named for one, and every candidate
+//! downstream reported the same fabricated number.
+//!
+//! # Which rejections are checkable and which are the model's word
+//!
+//! Only two of these are verified against the article: [`Rejection::QuoteNotInArticle`]
+//! and [`Rejection::SectionCannotReportAResult`]. The rest reject the model's
+//! own structured answer — they are judgements, recorded in fields a reader can
+//! audit rather than folded into a verdict. That distinction is `D-042`'s
+//! lesson: a report has to name what actually decided, so a rejection carries
+//! the role assignment the model committed to and not just an outcome.
+
+use dr_core::evidence::{Direction, Measurand};
+use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
+use dr_sources::bioc::{BiocDocument, QuoteLocation, Section};
+
+/// Why a proposal was not accepted.
+///
+/// Ordered as [`verify`] applies them: the two article checks first, because a
+/// claim whose quote is not in the paper is not worth reasoning about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rejection {
+    /// The quote is not in the retrieved text. The one check that makes
+    /// "never fabricate a citation" structural rather than aspirational.
+    QuoteNotInArticle,
+    /// The quote is real and sits where this paper reports someone else's
+    /// work, or in a section whose type we do not recognise. `METHODS` alone
+    /// holds 4,307 of 8,028 magnitudes in the corpus and none is an effect.
+    SectionCannotReportAResult { section: String },
+    /// The model assigned the candidate gene the agent role and the candidate
+    /// chemical the measured role. `D-041`'s `agent_measurand_swap`, five of
+    /// the 22 wrong rows.
+    RolesSwapped { agent: String, measured: String },
+    /// The agent is neither the candidate chemical nor anything resembling it,
+    /// so the magnitude belongs to a different agent in the same sentence.
+    /// `D-041`'s `another_agent_owns_the_number`.
+    AnotherAgentOwnsTheNumber { agent: String, candidate: String },
+    /// A scrambled-siRNA control, a knockdown, a receptor-class stimulation.
+    AgentIsNotACompound { agent: String },
+    /// A muscle mass, a current amplitude, a cell count.
+    MeasurandIsNotAGeneProduct { measured: String },
+    /// A residual level, a dose, a dispersion statistic. Not a change.
+    MagnitudeIsNotAnEffectSize { kind: MagnitudeKind },
+    /// `supports_effect_size` was true and no number came with it.
+    MagnitudeMissing,
+    /// A magnitude with no direction cannot be signed, and `D-041` records
+    /// that the sign is the easiest thing to get backwards on an activity
+    /// readout: an n-fold increase in *inhibition* is a decrease in activity.
+    DirectionNotStated,
+    /// Zero or a negative fold change. `Direction` is derived from the number,
+    /// so a non-positive one has no reading.
+    MagnitudeNotPositive { magnitude: f64 },
+}
+
+impl Rejection {
+    /// Whether this was decided against the article rather than against the
+    /// model's own answer. Reported, so a precision figure can say how much of
+    /// it rests on the model.
+    pub const fn checked_against_the_article(&self) -> bool {
+        matches!(
+            self,
+            Self::QuoteNotInArticle | Self::SectionCannotReportAResult { .. }
+        )
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::QuoteNotInArticle => "quote is not in the retrieved article".into(),
+            Self::SectionCannotReportAResult { section } => {
+                format!("section `{section}` cannot report this paper's own result")
+            }
+            Self::RolesSwapped { agent, measured } => {
+                format!("roles swapped: agent `{agent}`, measured `{measured}`")
+            }
+            Self::AnotherAgentOwnsTheNumber { agent, candidate } => {
+                format!("the number belongs to `{agent}`, not to `{candidate}`")
+            }
+            Self::AgentIsNotACompound { agent } => format!("`{agent}` is not a compound"),
+            Self::MeasurandIsNotAGeneProduct { measured } => {
+                format!("`{measured}` is not the gene's product")
+            }
+            Self::MagnitudeIsNotAnEffectSize { kind } => {
+                format!("{kind:?} is not a magnitude of change")
+            }
+            Self::MagnitudeMissing => "claimed an effect size with no magnitude".into(),
+            Self::DirectionNotStated => "no direction, so the magnitude cannot be signed".into(),
+            Self::MagnitudeNotPositive { magnitude } => {
+                format!("fold change {magnitude} is not positive")
+            }
+        }
+    }
+}
+
+/// A reading that survived verification.
+///
+/// Carries the model's role assignment as well as the number, because the
+/// assignment is the part a reader has to be able to check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedReading {
+    pub pmid: u32,
+    /// Where the quote was found. Establishes that the article says it.
+    pub location: QuoteLocation,
+    pub quote: String,
+    pub agent: String,
+    pub measured_entity: String,
+    /// Positive, and expressed as a fold change: a percent change is converted
+    /// here so that one type reaches the rest of the pipeline.
+    pub fold_change: f64,
+    pub direction: Direction,
+    pub measurand: Measurand,
+}
+
+impl VerifiedReading {
+    /// log2 of the fold change, signed by the stated direction.
+    ///
+    /// The direction comes from the sentence rather than from the number's
+    /// side of 1.0, because a sentence states a decrease as "a 4.8-fold
+    /// decrease" and the magnitude alone would read as an increase.
+    pub fn log2_fold_change(&self) -> f64 {
+        let lfc = self.fold_change.log2();
+        match self.direction {
+            Direction::Up => lfc,
+            Direction::Down => -lfc,
+        }
+    }
+
+    /// Whether this reading's measurand admits a Slot 2 fill. Identity and
+    /// levels are still required; see this module's documentation.
+    pub fn measurand_can_fill_slot2(&self) -> bool {
+        self.measurand.can_fill_slot2()
+    }
+}
+
+/// The result of reading one candidate pair.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtractionOutcome {
+    /// A claim the article supports.
+    Verified(Box<VerifiedReading>),
+    /// The model read the passage and found no effect size for this pair.
+    ///
+    /// The expected answer for most of a tagger's candidates, and not a
+    /// failure: `CLAUDE.md`'s abstention rule one level down. The reason is
+    /// kept so a run can be read rather than only counted.
+    NoEffectSize { reason: String },
+    /// The model proposed and verification refused it.
+    Rejected { rejection: Rejection },
+}
+
+impl ExtractionOutcome {
+    pub const fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified(_))
+    }
+
+    /// One line naming what decided, for a report. Never a list position
+    /// (`D-042`).
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Verified(r) => format!(
+                "{:.4}x {} on {} ({})",
+                r.fold_change,
+                match r.direction {
+                    Direction::Up => "increase",
+                    Direction::Down => "decrease",
+                },
+                r.measured_entity,
+                r.measurand.label()
+            ),
+            Self::NoEffectSize { reason } => format!("no effect size: {reason}"),
+            Self::Rejected { rejection } => format!("rejected: {}", rejection.label()),
+        }
+    }
+}
+
+/// Whether two surface forms name the same thing, for role checking only.
+///
+/// Deliberately crude and deliberately not an identity test: invariants 3 and 7
+/// say identity is an accession, and this never produces one. All it decides is
+/// whether the model put the candidate chemical in the agent slot, which is a
+/// question about two strings the tagger and the model both saw.
+fn names_the_same_thing(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    let (a, b) = (norm(a), norm(b));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a.contains(&b) || b.contains(&a)
+}
+
+/// Check one proposal against the article.
+///
+/// `chemical` and `gene` are the tagger's mentions — what the model was asked
+/// about — and are compared against the roles the model assigned.
+pub fn verify(
+    proposal: &RawProposal,
+    document: &BiocDocument,
+    chemical: &str,
+    gene: &str,
+) -> ExtractionOutcome {
+    if !proposal.supports_effect_size {
+        let reason = if proposal.rejection_reason.trim().is_empty() {
+            // `D-042`: a report that cannot source its reason says so rather
+            // than substituting the nearest available string.
+            "the model refused and gave no reason".to_string()
+        } else {
+            proposal.rejection_reason.trim().to_string()
+        };
+        return ExtractionOutcome::NoEffectSize { reason };
+    }
+
+    // --- checked against the article -------------------------------------
+    let Some(location) = document.locate_verbatim(&proposal.quote) else {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::QuoteNotInArticle,
+        };
+    };
+    if !location.section.reports_a_measured_result() {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::SectionCannotReportAResult {
+                section: section_label(&location.section),
+            },
+        };
+    }
+
+    // --- checked against the model's own answer ---------------------------
+    // Role assignment first, because every later field is a claim about the
+    // pair these two nouns make.
+    let agent_is_the_gene = names_the_same_thing(&proposal.agent, gene);
+    let measured_is_the_chemical = names_the_same_thing(&proposal.measured_entity, chemical);
+    if agent_is_the_gene && measured_is_the_chemical {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::RolesSwapped {
+                agent: proposal.agent.clone(),
+                measured: proposal.measured_entity.clone(),
+            },
+        };
+    }
+    if !names_the_same_thing(&proposal.agent, chemical) {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::AnotherAgentOwnsTheNumber {
+                agent: proposal.agent.clone(),
+                candidate: chemical.to_string(),
+            },
+        };
+    }
+    if !proposal.agent_is_a_compound {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::AgentIsNotACompound {
+                agent: proposal.agent.clone(),
+            },
+        };
+    }
+    if !proposal.measured_entity_is_the_gene_product
+        || proposal.measurand == ProposedMeasurand::NotAGeneProduct
+    {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::MeasurandIsNotAGeneProduct {
+                measured: proposal.measured_entity.clone(),
+            },
+        };
+    }
+    if !proposal.magnitude_kind.is_a_change() {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::MagnitudeIsNotAnEffectSize {
+                kind: proposal.magnitude_kind,
+            },
+        };
+    }
+    let Some(magnitude) = proposal.magnitude else {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::MagnitudeMissing,
+        };
+    };
+    let direction = match proposal.direction {
+        ProposedDirection::Increase => Direction::Up,
+        ProposedDirection::Decrease => Direction::Down,
+        // "no change" is a real finding and not an effect size; "not stated"
+        // leaves the sign unknown. Both block, for different reasons that the
+        // caller can tell apart from the proposal itself.
+        ProposedDirection::NoChange | ProposedDirection::NotStated => {
+            return ExtractionOutcome::Rejected {
+                rejection: Rejection::DirectionNotStated,
+            };
+        }
+    };
+
+    let Some(fold_change) = as_fold_change(magnitude, proposal.magnitude_kind) else {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::MagnitudeNotPositive { magnitude },
+        };
+    };
+
+    ExtractionOutcome::Verified(Box::new(VerifiedReading {
+        pmid: document.pmid.get(),
+        location,
+        quote: proposal.quote.clone(),
+        agent: proposal.agent.clone(),
+        measured_entity: proposal.measured_entity.clone(),
+        fold_change,
+        direction,
+        measurand: to_measurand(&proposal.measurand, &proposal.measured_entity),
+    }))
+}
+
+/// One magnitude type reaches the rest of the pipeline.
+///
+/// A percent change is a change *from* the control, so 78% becomes 1.78x and
+/// the direction carries the sign. The absolute value is taken because a
+/// sentence states a decrease either as "-26%" or as "a 26% decrease" with the
+/// direction in the words, and both mean the same 1.26x.
+fn as_fold_change(magnitude: f64, kind: MagnitudeKind) -> Option<f64> {
+    let m = magnitude.abs();
+    if !m.is_finite() {
+        return None;
+    }
+    let fold = match kind {
+        MagnitudeKind::Fold => m,
+        MagnitudeKind::PercentChange => 1.0 + m / 100.0,
+        _ => return None,
+    };
+    (fold > 0.0).then_some(fold)
+}
+
+fn to_measurand(proposed: &ProposedMeasurand, measured_entity: &str) -> Measurand {
+    match proposed {
+        ProposedMeasurand::Transcript => Measurand::Transcript,
+        ProposedMeasurand::Protein => Measurand::Protein,
+        ProposedMeasurand::TranscriptAndProtein => Measurand::TranscriptAndProtein,
+        ProposedMeasurand::PromoterReporter => Measurand::PromoterReporter,
+        ProposedMeasurand::Activity => Measurand::Activity,
+        ProposedMeasurand::NotAGeneProduct => {
+            Measurand::NotAGeneProduct(measured_entity.to_string())
+        }
+        ProposedMeasurand::Unspecified => Measurand::Unspecified,
+    }
+}
+
+fn section_label(section: &Section) -> String {
+    match section {
+        Section::Unknown(s) if s.is_empty() => "unknown".to_string(),
+        Section::Unknown(s) => format!("unknown:{s}"),
+        other => other.as_str().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dr_sources::bioc::parse_biocjson;
+    use serde_json::json;
+
+    /// A one-passage article, built as the API sends one.
+    fn article(section_type: &str, text: &str) -> BiocDocument {
+        let body = json!({
+            "PubTator3": [{
+                "pmid": 22028826,
+                "pmcid": "PMC3198810",
+                "passages": [{
+                    "infons": { "section_type": section_type, "type": "paragraph" },
+                    "offset": 0,
+                    "text": text,
+                    "annotations": []
+                }]
+            }]
+        })
+        .to_string();
+        parse_biocjson(&body).expect("fixture must parse").remove(0)
+    }
+
+    const PASSAGE: &str = "In Figure 5B-C, nabumetone treatment resulted in a 1.2-fold increase in utrophin protein, confirming that the observed upregulation of utrophin mRNA led to an increase in protein levels.";
+
+    fn good() -> RawProposal {
+        RawProposal {
+            supports_effect_size: true,
+            agent: "nabumetone".into(),
+            agent_is_a_compound: true,
+            measured_entity: "utrophin protein".into(),
+            measured_entity_is_the_gene_product: true,
+            magnitude: Some(1.2),
+            magnitude_kind: MagnitudeKind::Fold,
+            direction: ProposedDirection::Increase,
+            measurand: ProposedMeasurand::Protein,
+            quote: "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein"
+                .into(),
+            rejection_reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_reading_whose_quote_is_in_the_article_verifies() {
+        let doc = article("RESULTS", PASSAGE);
+        let out = verify(&good(), &doc, "nabumetone", "utrophin");
+        let ExtractionOutcome::Verified(r) = out else {
+            panic!("expected a verified reading, got {out:?}");
+        };
+        assert_eq!(r.pmid, 22028826);
+        assert!((r.fold_change - 1.2).abs() < 1e-9);
+        assert_eq!(r.direction, Direction::Up);
+        assert_eq!(r.measurand, Measurand::Protein);
+        assert!(r.measurand_can_fill_slot2());
+        // The known-answer case for `OQ-13`: the deterministic route labelled
+        // this `mrna` from the trailing clause and the sentence says protein.
+        assert_ne!(r.measurand, Measurand::Transcript);
+    }
+
+    #[test]
+    fn an_invented_quote_is_rejected_against_the_article() {
+        // The structural half of "never fabricate a citation". The claim is
+        // perfectly plausible and the article does not contain it.
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.quote = "nabumetone treatment resulted in a 3.9-fold increase in utrophin protein".into();
+        let out = verify(&p, &doc, "nabumetone", "utrophin");
+        assert_eq!(
+            out,
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::QuoteNotInArticle
+            }
+        );
+        let ExtractionOutcome::Rejected { rejection } = &out else {
+            unreachable!()
+        };
+        assert!(rejection.checked_against_the_article());
+    }
+
+    #[test]
+    fn a_real_quote_in_the_methods_is_not_this_papers_result() {
+        let doc = article("METHODS", PASSAGE);
+        let out = verify(&good(), &doc, "nabumetone", "utrophin");
+        match out {
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::SectionCannotReportAResult { section },
+            } => assert_eq!(section, "methods"),
+            other => panic!("expected a section rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_swapped_pair_is_rejected() {
+        // `D-041`'s `agent_measurand_swap`: the tagger pairs a chemical and a
+        // gene, and the gene is what was administered.
+        let doc = article(
+            "RESULTS",
+            "We found that AngII increased muscle triglyceride by 78% in the quadriceps.",
+        );
+        let p = RawProposal {
+            supports_effect_size: true,
+            agent: "AngII".into(),
+            agent_is_a_compound: true,
+            measured_entity: "muscle triglyceride".into(),
+            measured_entity_is_the_gene_product: true,
+            magnitude: Some(78.0),
+            magnitude_kind: MagnitudeKind::PercentChange,
+            direction: ProposedDirection::Increase,
+            measurand: ProposedMeasurand::Unspecified,
+            quote: "AngII increased muscle triglyceride by 78%".into(),
+            rejection_reason: String::new(),
+        };
+        let out = verify(&p, &doc, "triglyceride", "AngII");
+        assert!(
+            matches!(
+                out,
+                ExtractionOutcome::Rejected {
+                    rejection: Rejection::RolesSwapped { .. }
+                }
+            ),
+            "got {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_number_belonging_to_another_agent_is_rejected() {
+        let doc = article(
+            "RESULTS",
+            "At 1 hr post TNF-alpha treatment, the levels of NFkappaB p65 at these promoters were increased 21-fold.",
+        );
+        let mut p = good();
+        p.agent = "TNF-alpha".into();
+        p.measured_entity = "NFkappaB p65".into();
+        p.magnitude = Some(21.0);
+        p.quote = "the levels of NFkappaB p65 at these promoters were increased 21-fold".into();
+        // The candidate chemical was E2, a second agent in the same experiment.
+        let out = verify(&p, &doc, "E2", "NFkappaB");
+        assert!(
+            matches!(
+                out,
+                ExtractionOutcome::Rejected {
+                    rejection: Rejection::AnotherAgentOwnsTheNumber { .. }
+                }
+            ),
+            "got {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_residual_level_is_not_an_effect_size() {
+        let doc = article(
+            "RESULTS",
+            "Addition of 50 pM AII reversibly reduced NPo to 40% of the control value.",
+        );
+        let mut p = good();
+        p.agent = "AII".into();
+        p.measured_entity = "NPo".into();
+        p.magnitude = Some(40.0);
+        p.magnitude_kind = MagnitudeKind::ResidualLevel;
+        p.direction = ProposedDirection::Decrease;
+        p.quote = "reduced NPo to 40% of the control value".into();
+        let out = verify(&p, &doc, "AII", "NPo");
+        match out {
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MagnitudeIsNotAnEffectSize { kind },
+            } => assert_eq!(kind, MagnitudeKind::ResidualLevel),
+            other => panic!("expected a magnitude rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_measured_entity_that_is_not_the_gene_product_is_rejected() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.measured_entity_is_the_gene_product = false;
+        p.measured_entity = "muscle mass".into();
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MeasurandIsNotAGeneProduct { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn a_control_is_not_a_compound() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.agent_is_a_compound = false;
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::AgentIsNotACompound { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn a_refusal_carries_its_reason_and_is_not_a_rejection() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.supports_effect_size = false;
+        p.rejection_reason = "rule 3: the number is a dose".into();
+        match verify(&p, &doc, "nabumetone", "utrophin") {
+            ExtractionOutcome::NoEffectSize { reason } => {
+                assert_eq!(reason, "rule 3: the number is a dose");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_no_reason_says_so_rather_than_inventing_one() {
+        // `D-042` in miniature: a report that cannot source its reason says
+        // the reason is missing.
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.supports_effect_size = false;
+        p.rejection_reason = "   ".into();
+        match verify(&p, &doc, "nabumetone", "utrophin") {
+            ExtractionOutcome::NoEffectSize { reason } => {
+                assert!(reason.contains("gave no reason"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_percent_change_becomes_a_fold_change_and_the_direction_signs_it() {
+        let doc = article(
+            "RESULTS",
+            "Serum levels fell, with pretreatment resulting in a 26% decrease in utrophin protein.",
+        );
+        let mut p = good();
+        p.magnitude = Some(26.0);
+        p.magnitude_kind = MagnitudeKind::PercentChange;
+        p.direction = ProposedDirection::Decrease;
+        p.quote = "a 26% decrease in utrophin protein".into();
+        let ExtractionOutcome::Verified(r) = verify(&p, &doc, "nabumetone", "utrophin") else {
+            panic!("expected a verified reading");
+        };
+        assert!((r.fold_change - 1.26).abs() < 1e-9);
+        assert_eq!(r.direction, Direction::Down);
+        // The sign comes from the sentence, not from the number's side of 1.0.
+        assert!(r.log2_fold_change() < 0.0);
+    }
+
+    #[test]
+    fn an_unstated_direction_blocks_because_the_sign_is_unknown() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.direction = ProposedDirection::NotStated;
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::DirectionNotStated
+            }
+        ));
+    }
+
+    #[test]
+    fn an_unspecified_measurand_verifies_but_cannot_fill_slot2() {
+        // `D-043`: an honest reading of 30 of the 40 gold rows, and not a fill.
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.measurand = ProposedMeasurand::Unspecified;
+        let ExtractionOutcome::Verified(r) = verify(&p, &doc, "nabumetone", "utrophin") else {
+            panic!("expected a verified reading");
+        };
+        assert_eq!(r.measurand, Measurand::Unspecified);
+        assert!(!r.measurand_can_fill_slot2());
+    }
+
+    #[test]
+    fn only_the_article_checks_claim_to_be_checked_against_the_article() {
+        // Guards the honesty of any precision figure split by this flag.
+        assert!(Rejection::QuoteNotInArticle.checked_against_the_article());
+        assert!(
+            Rejection::SectionCannotReportAResult {
+                section: "methods".into()
+            }
+            .checked_against_the_article()
+        );
+        for r in [
+            Rejection::RolesSwapped {
+                agent: "a".into(),
+                measured: "b".into(),
+            },
+            Rejection::AnotherAgentOwnsTheNumber {
+                agent: "a".into(),
+                candidate: "b".into(),
+            },
+            Rejection::AgentIsNotACompound { agent: "a".into() },
+            Rejection::MeasurandIsNotAGeneProduct {
+                measured: "a".into(),
+            },
+            Rejection::MagnitudeIsNotAnEffectSize {
+                kind: MagnitudeKind::ResidualLevel,
+            },
+            Rejection::MagnitudeMissing,
+            Rejection::DirectionNotStated,
+            Rejection::MagnitudeNotPositive { magnitude: 0.0 },
+        ] {
+            assert!(
+                !r.checked_against_the_article(),
+                "{r:?} is the model's word, not the article's"
+            );
+        }
+    }
+}

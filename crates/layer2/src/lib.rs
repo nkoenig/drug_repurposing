@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod extract;
 pub mod kg_prior;
 pub mod literature;
 pub mod pathway;

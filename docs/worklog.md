@@ -6,6 +6,42 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-03 (session 9q) — `OQ-13`'s extraction half is built and unscored (`D-045`)
+
+Asked to work on `OQ-13`'s extraction half. Built end to end; **the model route has never been run**, because this machine has no `ANTHROPIC_API_KEY` and no `ant` CLI. Every figure below is either from the file or from the retrieval half.
+
+### What was built
+
+`dr_sources::anthropic` (the model proposes), `dr_layer2::extract` (code verifies), `dr_bench::extract_gold` (code scores), `dr extract score` with `--dry-run`, `--rows` and `--verbose`.
+
+Three decisions carry the design, all recorded in `D-045`:
+
+1. **The schema makes the model name the roles before it gives a number.** `agent`, `measured_entity`, `agent_is_a_compound`, `measured_entity_is_the_gene_product` and `magnitude_kind` are required fields, aimed one-for-one at `D-041`'s five error classes. Asking for a magnitude and trusting it reproduces the deterministic route's failure with a larger bill.
+2. **Only two of ten rejection states are checked against the article** — the quote is in the retrieved text, and its section can report this paper's own result. `Rejection::checked_against_the_article()` says which, so a precision figure can state how much of it rests on the model's word.
+3. **A verified reading is not a `MeasuredEffect`.** `VerifiedReading` is its own type: identity (invariants 3 and 7) and `Levels` (`D-044`) are still missing, and `D-033` is what happens when a thing that looks like an effect size reaches the parameter named for one.
+
+The scorer carries a state the obvious design omits: `DisagreedOnMagnitude`, for a row proposed with a number the hand-read does not carry. Never counted correct, always counted against precision, and listed under `NEEDS A HUMAN` in the report. Folding it either way would let a route score better by being unintelligible.
+
+### Measured
+
+**The retrieval half covers the whole target: 40 of 40 gold rows have full text and a locatable quote.** `cargo run -q -p dr-cli -- extract score --dry-run`, no credential needed, no cost. So the model route's denominator is the full 40, its precision will be directly comparable to the 45% baseline, and there is no coverage caveat to attach. It also exercises `locate_verbatim` against 40 hand-typed quotes in live cached full text, and whitespace normalisation holds on all 40.
+
+**`dr_bench::extract_gold` reproduces the published baseline from the file**: 40 rows, 18 usable, 10 stating a Slot-2-eligible measurand, 8 of those usable — 45.0% and 80.0%, matching `tests/the_gold_set_is_the_target_not_a_dial.rs`. The two parsers are deliberately independent: the guard test declares its own row type, because a guard that parses through the code it is guarding would follow a parser that quietly grew lenient.
+
+409 tests pass (28 new), clippy clean under `-D warnings`, `cargo fmt --check` clean.
+
+### Not verified / limitations
+
+- **The model route has never been run.** The request shape is written from the documented wire format and has never received a real response. **No precision figure for it exists and none is claimed here.** To run it: `ANTHROPIC_API_KEY=... cargo run -q -p dr-cli -- extract score --verbose`. Readings cache by request body and date, so a re-score is free and a prompt edit misses the cache by construction.
+- **80% is the bar, not 45%.** `Measurand` is a required argument (`D-043`), so a route that cannot say what it measured cannot fill Slot 2 whatever its precision.
+- **Closing `OQ-13` alone moves generated-set emissions from 0 to 0.** Slot 3 is unfilled on 449 of 449 eligible candidates regardless (`D-044`). The measurable win is the blinded anchor arm.
+- **Whether the anchors are recoverable from literature at all is unknown.** Nothing establishes that a paper reports allopurinol on CDKL2 with a magnitude. If none does, the blinded arm stays at 0.0% however good extraction gets.
+- **Nothing is wired to Slot 2**, and nothing should be until a measured run beats 80%.
+- **The measurand grade skips the two `measurand_label_wrong` rows.** Their hand-read label is known wrong and the correct one is in prose, so there is no machine-readable truth to grade against; they are reported, not scored.
+- **`Fetcher` gained a configurable timeout** because the shared 60 s would have cut a model call at effort `high` mid-answer and the retry policy would then have spent three more attempts on a request that was going to succeed. REST callers are unchanged at `DEFAULT_TIMEOUT`.
+
+---
+
 ## 2026-10-31 (session 9p) — the anchors were being handed one of their two answers, and now we can say so (`D-044`)
 
 Asked to review the architecture against a coworker's *"Stage 4 — blinded run packet"*, say what it is for, and then implement five changes drawn from it.
@@ -1027,7 +1063,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`), then **reopened** (`D-031`), and as of 2026-10-30 it has a target (`D-041`). Engine L's week-one test ran on two anchors whose papers a human had already read, so it never exercised extraction. Deterministic extraction over real full text is **18/40 (45%)** against a hand-labeled gold set; the sidecar's job is to beat that, scored by deterministic code |
-| Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), **measurand prerequisite built the same day** (`D-043`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. `Measurand` is now a required argument of `MeasuredEffect::new` and `Unspecified` cannot fill Slot 2, which raises the bar a model route must clear from **45% to 80%** — the deterministic route's precision on the 10 of 40 gold rows where it states an eligible measurand. Nothing is wired to Slot 2 and nothing should be until a measured run beats 80%. Blocked here for want of an API key |
+| Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), **measurand prerequisite built the same day** (`D-043`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. `Measurand` is now a required argument of `MeasuredEffect::new` and `Unspecified` cannot fill Slot 2, which raises the bar a model route must clear from **45% to 80%** — the deterministic route's precision on the 10 of 40 gold rows where it states an eligible measurand. Nothing is wired to Slot 2 and nothing should be until a measured run beats 80%. **Extraction half built 2026-11-03 and unscored** (`D-045`): `dr_sources::anthropic` proposes, `dr_layer2::extract::verify` checks the quote against the article, `dr_bench::extract_gold` scores. 40 of 40 gold rows are reachable, so the denominator is the full set. **Blocked on `ANTHROPIC_API_KEY`; no precision figure for the model route exists** |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |
 | MATRIX known-negative rows as a negative set | **usable only with a caveat** (`D-019`, amends `D-018`) — all 38,408 are in the unscored residue with no drug name and no rank; they resolve via `drug-list.translator_id` and can never carry a baseline rank |

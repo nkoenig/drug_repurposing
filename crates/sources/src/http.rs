@@ -169,6 +169,9 @@ fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<Duration>
 }
 
 /// Fetches URLs, consulting the cache first.
+/// Request timeout for the REST sources this crate mostly speaks to.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone)]
 pub struct Fetcher {
     client: reqwest::Client,
@@ -185,6 +188,21 @@ impl Fetcher {
     /// which must not spend the default 3.5 s of backoff proving that a
     /// failure is reported.
     pub fn with_retry_policy(cache: Cache, retry: RetryPolicy) -> Result<Self, FetchError> {
+        Self::with_timeout(cache, retry, DEFAULT_TIMEOUT)
+    }
+
+    /// As [`Fetcher::with_retry_policy`] with an explicit request timeout.
+    ///
+    /// [`DEFAULT_TIMEOUT`] suits the REST sources this crate mostly speaks to
+    /// and is far too short for a model call, which runs in minutes. A timeout
+    /// that fires is indistinguishable from a host refusing, so the retry
+    /// policy would then spend three more attempts on a request that was going
+    /// to succeed.
+    pub fn with_timeout(
+        cache: Cache,
+        retry: RetryPolicy,
+        timeout: Duration,
+    ) -> Result<Self, FetchError> {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -194,7 +212,7 @@ impl Fetcher {
             // NCBI and EBI ask for an identifying agent; be honest about who we are.
             .user_agent(concat!("dr-sources/", env!("CARGO_PKG_VERSION")))
             .default_headers(headers)
-            .timeout(Duration::from_secs(60))
+            .timeout(timeout)
             .build()?;
         Ok(Self {
             client,
@@ -299,15 +317,37 @@ impl Fetcher {
         url: &str,
         json_body: &str,
     ) -> Result<CachedResponse, FetchError> {
+        self.post_json_with_headers(key, url, json_body, &[]).await
+    }
+
+    /// As [`Fetcher::post_json`], with extra request headers.
+    ///
+    /// Headers are deliberately **not** part of the cache key: `key.query` has
+    /// to identify the request on its own. Services that authenticate by header
+    /// are the reason this exists, and a credential must never be able to reach
+    /// a cache path — two machines with different keys asking the same question
+    /// are asking the same question.
+    pub async fn post_json_with_headers(
+        &self,
+        key: &CacheKey,
+        url: &str,
+        json_body: &str,
+        headers: &[(&str, String)],
+    ) -> Result<CachedResponse, FetchError> {
         if let Some(hit) = self.cache.get(key)? {
             return Ok(hit);
         }
         let body = self
             .send_retrying(url, || {
-                self.client
+                let mut req = self
+                    .client
                     .post(url)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(json_body.to_string())
+                    .body(json_body.to_string());
+                for (name, value) in headers {
+                    req = req.header(*name, value);
+                }
+                req
             })
             .await?;
         Ok(self.cache.put(key, &body)?)

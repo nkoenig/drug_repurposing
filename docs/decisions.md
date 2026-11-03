@@ -1013,6 +1013,57 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-045 — `OQ-13`'s extraction half: the model names the roles, code checks the quote
+**2026-11-03 · Status: active, unmeasured**
+
+`D-041` put deterministic extraction at **18/40 (45%)** over hand-read full text and sorted the 22 failures into five classes. Every one is a question about a sentence's experimental structure rather than about words near a number:
+
+| class | n | the question it asks |
+|---|---|---|
+| `agent_measurand_swap` | 5 | which noun was administered, and which read out |
+| `another_agent_owns_the_number` | 5 | whose number is it, when two agents appear |
+| `not_an_effect_size` | 5 | is this a change, or a residual level or a dose |
+| `measurand_is_not_a_gene_product` | 5 | is the thing measured this gene's product |
+| `agent_is_a_control_or_not_a_compound` | 2 | is the agent a compound at all |
+
+The distribution is nearly flat, so there is no dominant bug to patch. That is the argument for the model-extracts-and-cites route invariant 5 permits, and this is that route.
+
+### What was built
+
+**`dr_sources::anthropic`** — the model half. One passage and one tagger-proposed `(chemical, gene)` pair in; a `RawProposal` out, constrained by a JSON schema. `claude-opus-5-5`, effort `high` (its default is `medium`), adaptive thinking, `anthropic-version: 2026-10-21`. Cached under `(anthropic-extraction, <the whole request body>, date)`, so a prompt, model or effort change misses the cache by construction and a re-score costs nothing.
+
+**The schema makes the model name the roles before it gives a number.** `agent`, `agent_is_a_compound`, `measured_entity`, `measured_entity_is_the_gene_product`, `magnitude_kind` and `measurand` are all required. That is the design decision: asking for a magnitude and a measurand and trusting them reproduces the deterministic route's failure mode with a larger bill. `MagnitudeKind::ResidualLevel` exists **to be returned and then rejected** — "restored to 83% of control" is a reading worth recording, and not an effect size.
+
+**`dr_layer2::extract::verify`** — the deterministic half. Nothing the model returns reaches a score without it, and it contains no judgement about biology.
+
+**The honesty split is explicit.** `Rejection::checked_against_the_article()` is true for exactly two of the ten rejection states — the quote is in the retrieved text, and its section can report this paper's own result. The other eight reject the model's own structured answer. They are judgements, recorded in fields a reader can audit rather than folded into a verdict, and a precision figure must say how much of it rests on the model. `D-042`'s lesson applied before the defect rather than after it.
+
+**A verified reading is not a `MeasuredEffect` and cannot fill Slot 2.** `VerifiedReading` is its own type because three things are still missing and none is extraction's to supply: a `CompoundRef` with an approved status (invariant 7), a `GeneRef` accession (invariant 3), and `Levels` (`D-044`). `D-033` is the warning — a value that *looked* like an effect size was passed into the parameter named for one, and every candidate downstream reported the same fabricated number.
+
+**`dr_bench::extract_gold`** — the ruler. Offline and deterministic: outcomes are produced first and scored second. `score_row` has a state the obvious design omits — `DisagreedOnMagnitude`, for a row the model proposes with a number the hand-read does not carry. It is **never counted as correct and always counted against precision**, because the model may be reading a second number in the same passage and the scorer must not decide that. Excluding it would let a route improve its score by being unintelligible.
+
+### Measured
+
+**The retrieval half covers the whole target: 40 of 40 gold rows have full text and a locatable quote** (`dr extract score --dry-run`, no credential needed). So the model route's denominator is the full 40 and its precision is directly comparable to the 45% baseline, with no coverage caveat. This also exercises `locate_verbatim` against 40 hand-typed quotes in live cached text — whitespace normalisation holds on all of them.
+
+**`dr_bench::extract_gold` reproduces the published baseline from the file**: 40 rows, 18 usable, 10 stating a Slot-2-eligible measurand, 8 of those usable — 45.0% and 80.0%. A scorecard that cannot reproduce the baseline it prints is measuring something else.
+
+### Not measured
+
+**The model route has never been run.** No `ANTHROPIC_API_KEY` and no `ant` CLI on this machine, so the request shape is written from the documented wire format and has never received a real response. Nothing in this record claims a precision figure for it. The first run is the measurement, and until it happens `OQ-13`'s extraction half is **built and unscored**.
+
+**80% is the bar, not 45%.** `Measurand` has been a required argument since `D-043`, so a route that cannot say what it measured cannot fill Slot 2 whatever its precision. A model route that beats 45% and loses to 80% has not earned a wiring.
+
+**Closing `OQ-13` alone moves generated-set emissions from 0 to 0.** Slot 3 is unfilled on 449 of 449 eligible candidates regardless (`D-044`). The measurable win is on the blinded anchor arm, where `--no-curated` scores recall @1 0.0%.
+
+**Whether the anchors are recoverable from literature at all is unknown.** The blinded arm withholds two hand-read measurements; nothing establishes that a paper reports allopurinol on CDKL2 with a magnitude. If none does, the blinded arm stays at 0.0% however good extraction gets — which is itself a result worth having, because it would say the anchors were never literature-derivable.
+
+**Decided 2026-11-03.**
+
+**Reverses if:** the measured run comes in below 45%, in which case the route is worse than the regex it replaces and the finding is that this task is harder than its error classes suggest. A run between 45% and 80% keeps the route unwired and reopens the question. The scaffolding — the gold scorer, the dry run, the verification gate — stands either way, because it is what makes any future answer checkable.
+
+---
+
 ## D-044 — A ratio is not a quantity, and a measurand is not a readout
 
 **Built 2026-10-31**, from a reading of *"Stage 4 — blinded run packet"* (a team document dated 2026-10-31, `~/Downloads`) against this codebase.

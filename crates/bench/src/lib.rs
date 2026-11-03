@@ -18,6 +18,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod baseline;
+pub mod extract_gold;
 pub mod labels;
 pub mod metrics;
 
