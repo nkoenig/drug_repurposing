@@ -76,8 +76,24 @@ impl EntityId {
         Self(format!("@GENE_{}", symbol.to_ascii_uppercase()))
     }
 
-    pub fn chemical(name: &str) -> Self {
-        Self(format!("@CHEMICAL_{}", name.to_ascii_lowercase()))
+    /// Build a chemical handle from a name **already in PubTator's own
+    /// casing**, which in practice means one that came back from
+    /// [`urls::autocomplete`].
+    ///
+    /// These handles are case-sensitive and PubTator's casing is not
+    /// predictable from the name: `@CHEMICAL_Nabumetone` returns PMID 22028826
+    /// and `@CHEMICAL_nabumetone` returns **nothing**, with a 200 and an empty
+    /// result list. A guessed casing therefore fails exactly like a literature
+    /// that reports nothing, which is the defect class in `D-023` — "I could
+    /// not fetch it" is not evidence about what exists. This constructor used
+    /// to lower-case its argument and so could not match any chemical at all.
+    ///
+    /// Prefer [`EntityHit::entity_id`]: resolve the name, then use the handle
+    /// the API returned. Gene symbols are safe to construct because HGNC
+    /// symbols are upper-case by definition, which is why [`Self::gene`] has
+    /// no such warning.
+    pub fn chemical_in_pubtator_casing(name: &str) -> Self {
+        Self(format!("@CHEMICAL_{}", name.trim()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -107,6 +123,15 @@ pub struct EntityHit {
 }
 
 impl EntityHit {
+    /// This entity's handle, in PubTator's own casing, for use in a
+    /// `relations:` query.
+    ///
+    /// The only safe way to obtain a chemical handle — see
+    /// [`EntityId::chemical_in_pubtator_casing`].
+    pub fn entity_id(&self) -> Result<EntityId, PubTatorError> {
+        EntityId::parse(self.id.clone())
+    }
+
     /// Bridge to the core gene type.
     ///
     /// Only succeeds for NCBI gene entities, because invariant 3 requires an
@@ -764,13 +789,29 @@ mod tests {
             assert_eq!(String::from(rt), s);
         }
 
-        let chem = EntityId::chemical("Metformin");
-        assert_eq!(chem.as_str(), "@CHEMICAL_metformin");
+        // The casing is carried through verbatim. It used to be lower-cased,
+        // which made every chemical relation query return an empty 200:
+        // `@CHEMICAL_Nabumetone` finds PMID 22028826 and
+        // `@CHEMICAL_nabumetone` finds nothing.
+        let chem = EntityId::chemical_in_pubtator_casing("Metformin");
+        assert_eq!(chem.as_str(), "@CHEMICAL_Metformin");
         let u2 = urls::relations(
             &EntityId::gene("ADSS"),
             Some("positive_correlate"),
             Some(&chem),
         );
-        assert!(u2.contains("e2=%40CHEMICAL_metformin"));
+        assert!(u2.contains("e2=%40CHEMICAL_Metformin"));
+    }
+
+    #[test]
+    fn a_resolved_entity_hands_back_its_own_handle() {
+        // The only safe source of a chemical handle is the API's own answer.
+        let body = r#"[{"_id":"@CHEMICAL_Nabumetone","biotype":"chemical",
+            "db_id":"D000077430","db":"mesh","name":"Nabumetone"}]"#;
+        let hits = parse_entities(body).expect("parses");
+        assert_eq!(
+            hits[0].entity_id().expect("a handle").as_str(),
+            "@CHEMICAL_Nabumetone"
+        );
     }
 }

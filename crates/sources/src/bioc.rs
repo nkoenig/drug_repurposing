@@ -526,6 +526,178 @@ impl BiocDocument {
             .iter()
             .filter(|p| p.section.reports_a_measured_result())
     }
+
+    /// Every sentence that states a magnitude, with its grounded gene and
+    /// chemical mentions.
+    ///
+    /// This is the funnel stage between "we retrieved the paper" and "we asked
+    /// a model to read it": the set of sentences that could carry an effect
+    /// size for *some* pair. `all_sections` keeps methods, introduction and
+    /// discussion, which `Section::reports_a_measured_result` otherwise drops
+    /// because a number there is a protocol quantity or another paper's result
+    /// (`D-041`: `METHODS` alone holds 4,307 of 8,028 magnitudes and none is an
+    /// effect).
+    ///
+    /// Selecting a sentence is not identifying anything. The mentions carry
+    /// whatever PubTator normalised them to, 20% of chemicals are unnormalised
+    /// (`identifier()` is `None`), and no accession, compound or measurand is
+    /// established here — that is `verify`'s and invariants 3 and 7's work.
+    pub fn candidate_statements(&self, all_sections: bool) -> Vec<CandidateStatement<'_>> {
+        let mut out = Vec::new();
+        for (i, p) in self.passages.iter().enumerate() {
+            if matches!(p.section, Section::Reference)
+                || (!all_sections && !p.section.reports_a_measured_result())
+            {
+                continue;
+            }
+            for sentence in p.sentences() {
+                if !states_a_magnitude(&sentence.text) {
+                    continue;
+                }
+                let genes = p.resolve_in_sentence(&sentence, &AnnotationKind::Gene);
+                let chemicals = p
+                    .resolve_in_sentence(&sentence, &AnnotationKind::Chemical)
+                    .into_iter()
+                    .filter(|m| !m.annotation.is_vehicle())
+                    .collect();
+                out.push(CandidateStatement {
+                    passage_index: i,
+                    section: p.section.clone(),
+                    sentence,
+                    genes,
+                    chemicals,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A sentence that states a magnitude, with the entities named in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateStatement<'a> {
+    pub passage_index: usize,
+    pub section: Section,
+    pub sentence: Sentence,
+    pub genes: Vec<ResolvedMention<'a>>,
+    pub chemicals: Vec<ResolvedMention<'a>>,
+}
+
+/// How a gene mention was matched to the gene being asked about.
+///
+/// Two tiers for the same reason [`Grounding`] has two: the strong one is an
+/// identifier comparison, the weak one is a surface form that HGNC sanctions
+/// for this gene, and a caller that must not confuse them can tell them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneMatch {
+    /// The mention's NCBI gene id is the one asked for.
+    Accession,
+    /// A different accession — usually a non-human ortholog — or none, under a
+    /// name HGNC lists for this gene. Selects candidate text and asserts no
+    /// identity: the accession is still whatever PubTator tagged.
+    HgncName,
+}
+
+/// The accession and the names a gene may legitimately appear under.
+///
+/// Built from one HGNC record: the approved symbol, the approved **name**,
+/// previous symbols (`D-008`) and aliases, plus the human NCBI gene id.
+///
+/// Both halves are load-bearing and each fails alone. Matching only the
+/// accession misses the result sentence outright — PMID 22028826 writes
+/// "utrophin" and never "UTRN", and the mention PubTator tagged there is
+/// *mouse* utrophin (22288), not human UTRN (7402), because the experiment is
+/// in C2C12 cells and mdx mice. Matching only names is invariant 3's error.
+/// So the accession is the strong tier, an HGNC-sanctioned name is the weak
+/// one, and [`GeneMatch`] says which applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneVocabulary {
+    ncbi_gene: Option<u32>,
+    names: Vec<String>,
+}
+
+impl GeneVocabulary {
+    /// `names` are compared case-insensitively against the whole mention.
+    pub fn new(ncbi_gene: Option<u32>, names: impl IntoIterator<Item = String>) -> Self {
+        let mut names: Vec<String> = names
+            .into_iter()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .filter(|n| !n.is_empty())
+            .collect();
+        names.sort();
+        names.dedup();
+        Self { ncbi_gene, names }
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub const fn ncbi_gene(&self) -> Option<u32> {
+        self.ncbi_gene
+    }
+
+    /// How this annotation matches, or `None` if it does not.
+    pub fn match_of(&self, a: &BiocAnnotation) -> Option<GeneMatch> {
+        if let (Some(want), Ok(g)) = (self.ncbi_gene, a.to_gene_ref()) {
+            if dr_core::ids::Accession::ncbi_gene(want).is_ok_and(|w| *g.accession() == w) {
+                return Some(GeneMatch::Accession);
+            }
+        }
+        let text = a.text.trim().to_ascii_lowercase();
+        // Slice membership — whole-string equality against a closed list, not
+        // the substring test invariant 6 bans. "drp1" must not match "drp10".
+        self.names.contains(&text).then_some(GeneMatch::HgncName)
+    }
+}
+
+impl CandidateStatement<'_> {
+    /// Whether this sentence names both the chemical with this MeSH id and this
+    /// gene, and on what basis the gene matched.
+    ///
+    /// The chemical is matched on its MeSH identifier only — never on the
+    /// word, which is invariant 7's rule that a compound is not recognised by
+    /// the shape of its name.
+    pub fn is_about(&self, mesh: &str, gene: &GeneVocabulary) -> Option<GeneMatch> {
+        let chem = self
+            .chemicals
+            .iter()
+            .any(|m| m.annotation.mesh_id().is_some_and(|id| id == mesh));
+        if !chem {
+            return None;
+        }
+        // The strongest basis any mention in the sentence offers.
+        self.genes
+            .iter()
+            .filter_map(|m| gene.match_of(m.annotation))
+            .min_by_key(|m| match m {
+                GeneMatch::Accession => 0,
+                GeneMatch::HgncName => 1,
+            })
+    }
+}
+
+/// Whether a sentence states a magnitude of change: an `N-fold` or an `N%`.
+///
+/// Deliberately permissive — it is a funnel stage, not a judgement. A rank, a
+/// p-value, a dose and a residual level all pass here and are rejected later
+/// by `dr_layer2::extract::verify`, which is the only place that decides
+/// whether a number is an effect size.
+pub fn states_a_magnitude(s: &str) -> bool {
+    let fold = s.split_whitespace().any(|tok| {
+        tok.trim_end_matches([',', ';', ')', '.'])
+            .strip_suffix("-fold")
+            .and_then(|n| n.parse::<f64>().ok())
+            .is_some()
+    });
+    let percent = s.char_indices().any(|(i, c)| {
+        c == '%'
+            && s[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_ascii_digit())
+    });
+    fold || percent
 }
 
 fn normalize_whitespace(s: &str) -> String {
