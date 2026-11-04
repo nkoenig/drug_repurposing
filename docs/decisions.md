@@ -1014,7 +1014,7 @@ The headline metrics do not move because `D-034` had already taken the emissions
 ---
 
 ## D-045 — `OQ-13`'s extraction half: the model names the roles, code checks the quote
-**2026-11-03 · Status: active, unmeasured**
+**2026-11-03 · measured 2026-11-04 · Status: active**
 
 `D-041` put deterministic extraction at **18/40 (45%)** over hand-read full text and sorted the 22 failures into five classes. Every one is a question about a sentence's experimental structure rather than about words near a number:
 
@@ -1048,11 +1048,41 @@ The distribution is nearly flat, so there is no dominant bug to patch. That is t
 
 **`dr_bench::extract_gold` reproduces the published baseline from the file**: 40 rows, 18 usable, 10 stating a Slot-2-eligible measurand, 8 of those usable — 45.0% and 80.0%. A scorecard that cannot reproduce the baseline it prints is measuring something else.
 
+**The route ran on 2026-11-04, all 40 rows, `claude-opus-5-5` at effort `high`, for $0.61** (85,875 input + 13,206 output tokens). Thinking was adaptive and spent 0 to 454 tokens per row, 3,417 in total — nothing on the easy rows and real effort on the ambiguous ones.
+
+| | deterministic | model route |
+|---|---|---|
+| proposed | 40 | 14 |
+| false positives on the 22 wrong rows | 22 | **0** |
+| precision, strict | 45.0% | 64.3% |
+| precision, as a true reading of the article | — | **92.9%** |
+| measurand right, where checkable | 6 of 10 (60%) | **5 of 5 (100%)** |
+
+**Zero false positives is the result, not precision.** The deterministic route proposes all 22 wrong rows; the model declined all 22, each citing the rule that decides it, and `D-041`'s five error classes — nearly flat at ~5 apiece — are each now zero. For a project whose failure mode is a confident wrong candidate rather than a missed one, this matters more than any precision figure.
+
+**The strict and article-true figures differ by four rows, and reading them is what settled the measurement.** Each of the five magnitude disagreements was checked against the cached full text, both quotes verbatim in the article:
+
+| row | verdict | what separates the two numbers |
+|---|---|---|
+| 20 | both true | 2.5x in C2C12 cells (Fig 1a), 1.4x in *mdx* primary myoblasts (Fig 1b), same 1 nM dose |
+| 21 | **gold right, route wrong** | ~2x is Fig S1b at n=3, superseded by the n=12 replication quoted in Fig 3a — one experiment, not two conditions |
+| 24 | both true | 2.6x in RL-14 cells, 2x in H9c2 cells, two near-identical sentences |
+| 26 | both true | 32.0% is total NKCC1, 28.3% is phospho-NKCC1, one sentence |
+| 36 | both true | 22.9x at 0.5 mM, 37.3x at 0.75 mM, same PBT24 cells |
+
+**The ruler was wrong in three ways and the run found all three.** `D-041` named measurand as the axis along which one triple reports several magnitudes. There is a second axis — **experimental condition**: dose, cell system, figure panel, total versus phosphorylated protein — and nothing in the extraction contract or the gold set carried it, so a true reading of a different condition scored as an extraction error. Four of the five disagreements were that. The gold set now records a `condition` per reading and hand-verified `alternates`, and `RowScore::AgreedOnAnAlternate` is a third outcome that is never folded into agreement. Second, the file recorded the deterministic route's **wrong** measurand on its two `measurand_label_wrong` rows and the correct one nowhere but prose, so the ruler reported "no checkable label" on exactly the two rows where the question was live — while the route had corrected both. `correct_measurand` fixes that. Third, the 80% figure is defined over the quadruple and excludes the measurand, so two of its eight numerator rows carry a wrong label.
+
+**The bar is 60%, not 80%** (correcting this record's own earlier claim and `CLAUDE.md`'s). `verdict: usable` is the quadruple (agent, gene, magnitude, direction) and says nothing about whether the stated measurand was right. Requiring both — which Slot 2 does, since `Measurand` is a required argument (`D-043`) and `D-041` found 62 pairs differing *only* by measurand — the deterministic route is right on **6 of 10, 60%**. 80% answers whether the quadruple is right; 60% is the Slot 2 bar; both are now printed and pinned apart.
+
+**A fully cached re-score needs no credential.** `anthropic::extract` takes `Option<&str>` and serves a cached reading before asking for a key, for the same reason `--dry-run` does: a reading already on disk is the answer, and changing the scorer must not cost money. The re-score that produced the figures above ran at zero cost.
+
 ### Not measured
 
-**The model route has never been run.** No `ANTHROPIC_API_KEY` and no `ant` CLI on this machine, so the request shape is written from the documented wire format and has never received a real response. Nothing in this record claims a precision figure for it. The first run is the measurement, and until it happens `OQ-13`'s extraction half is **built and unscored**.
+**The route has not been run twice.** One run, one cache date, no re-ask with a different prompt. Nothing here establishes variance between runs, and a single measurement of a non-deterministic reader is a point estimate quoted as if it were a rate.
 
-**80% is the bar, not 45%.** `Measurand` has been a required argument since `D-043`, so a route that cannot say what it measured cannot fill Slot 2 whatever its precision. A model route that beats 45% and loses to 80% has not earned a wiring.
+**Row 21 is the only unexplained error and n=1 says nothing about its class.** Picking a preliminary value over its own replication is a plausible failure mode to find more of; one instance is not evidence of one.
+
+**Four usable rows were declined and the declines look right, but they were not adjudicated** (rows 11, 15, 22, 30). All four carry `measurand: unspecified`, so none could fill Slot 2 even if extracted perfectly (`D-043`), and the route's stated reasons are structural — a PK paper citing an in-vitro benchmark from earlier work, a cofactor potentiation, serum Ang 1-8 in pg/mL, a kidney peptide level. Three of those are measurands that are not gene products. **Recall 50% is therefore over a denominator that includes 10 usable rows the pipeline cannot use**; over the 8 usable rows that state a Slot-2-eligible measurand the route attempted 8 of 8. The honest reading is that this gold set's `usable` label and Slot 2's requirements are different questions, which its own header has said since `D-041` and no figure in it reflected.
 
 **Closing `OQ-13` alone moves generated-set emissions from 0 to 0.** Slot 3 is unfilled on 449 of 449 eligible candidates regardless (`D-044`). The measurable win is on the blinded anchor arm, where `--no-curated` scores recall @1 0.0%.
 

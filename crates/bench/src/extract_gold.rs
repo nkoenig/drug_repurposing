@@ -7,14 +7,33 @@
 //! reproducible from a saved run and a model never touches the arithmetic
 //! (invariant 5).
 //!
-//! # The figures to beat
+//! # The figures to beat, and there are three
 //!
 //! The deterministic route proposes all 40 rows and is right on 18 — **45%**.
-//! Requiring a stated measurand leaves 10 proposals of which 8 are right —
-//! **80%**. Both are pinned by `tests/the_gold_set_is_the_target_not_a_dial.rs`
-//! against being edited into agreement, and 80% is the number that matters:
-//! `Measurand` has been a required argument since `D-043`, so a route that
-//! cannot say what it measured cannot fill Slot 2 whatever its precision.
+//! Requiring a stated measurand leaves 10 proposals of which 8 have the right
+//! quadruple — **80%**. Of those 8, two carry a measurand that is known wrong,
+//! so the route states an eligible measurand *and gets it right* on 6 of 10 —
+//! **60%**. All three are pinned by
+//! `tests/the_gold_set_is_the_target_not_a_dial.rs` against being edited into
+//! agreement.
+//!
+//! **60% is the Slot 2 bar.** `Measurand` has been a required argument since
+//! `D-043` and `D-041` found 62 pairs differing *only* by measurand, so a fill
+//! with the right magnitude and the wrong label is ambiguous between
+//! contradictory numbers rather than merely incomplete. 80% answers a
+//! different question — whether the quadruple is right — and quoting it as the
+//! bar credits a route for a label nobody checked.
+//!
+//! # One article, several true answers
+//!
+//! A gold row is one hand-read reading of one (pmid, chemical, gene) triple,
+//! and an article routinely carries more than one: a second dose, a second
+//! cell system, a figure panel, total versus phosphorylated protein. A route
+//! returning one of those has read the paper correctly and has not reproduced
+//! this row. [`RowScore::AgreedOnAnAlternate`] is that third outcome, counted
+//! apart from both `Agreed` and `DisagreedOnMagnitude`, and a row admits only
+//! the alternates a human verified against the retrieved full text and wrote
+//! into the file with their own quote and condition.
 //!
 //! # What a row's label does and does not say
 //!
@@ -55,6 +74,46 @@ pub struct GoldRow {
     pub error_class: Option<String>,
     pub note: String,
     pub quote: String,
+    /// The hand-read measurand where the row's own label is known wrong, so a
+    /// route can be graded against the sentence rather than against the
+    /// heuristic's mistake. Both `measurand_label_wrong` rows carry one.
+    #[serde(default)]
+    pub correct_measurand: Option<String>,
+    /// The experimental condition this reading belongs to — dose, cell system,
+    /// figure panel, phospho versus total. Present where the article reports
+    /// the same compound and gene at more than one.
+    #[serde(default)]
+    pub condition: Option<String>,
+    /// Other readings of this same pair that are *also* true of this article,
+    /// each hand-verified against the retrieved full text.
+    ///
+    /// A route that returns one of these has read the paper correctly and has
+    /// not matched this row. That is a third outcome, not a win and not an
+    /// error, and collapsing it into either would make the ruler lie in one
+    /// direction or the other.
+    #[serde(default)]
+    pub alternates: Vec<Alternate>,
+}
+
+/// A second true reading of the same pair, with the condition that separates it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Alternate {
+    pub magnitude: f64,
+    pub unit: String,
+    pub measurand: String,
+    pub condition: String,
+    pub quote: String,
+}
+
+impl Alternate {
+    /// This reading as a fold change, by the same conversion as [`GoldRow`].
+    pub fn fold_change(&self) -> Option<f64> {
+        fold_change(self.magnitude, &self.unit)
+    }
+
+    pub fn measurand_key(&self) -> Option<&'static str> {
+        measurand_label_key(&self.measurand)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,15 +141,7 @@ impl GoldRow {
     /// route that reports one. A percent change is a change *from* control, so
     /// 78% is 1.78x — the same conversion `dr_layer2::extract` applies.
     pub fn fold_change(&self) -> Option<f64> {
-        match self.unit() {
-            "fold" => Some(self.extracted.magnitude.abs()),
-            "percent" => Some(1.0 + self.extracted.magnitude.abs() / 100.0),
-            _ => None,
-        }
-    }
-
-    fn unit(&self) -> &str {
-        self.extracted.unit.as_str()
+        fold_change(self.extracted.magnitude, &self.extracted.unit)
     }
 
     /// Whether the deterministic route's measurand label is known wrong on this
@@ -112,13 +163,43 @@ impl GoldRow {
     /// `dr_core::Measurand`'s spelling of this row's label, for comparison with
     /// a route's answer. `None` where the row states none.
     pub fn measurand_key(&self) -> Option<&'static str> {
-        match self.extracted.measurand.as_str() {
-            "mrna" => Some("transcript"),
-            "protein" => Some("protein"),
-            "activity" => Some("activity"),
-            "promoter_reporter" => Some("promoter_reporter"),
-            _ => None,
+        measurand_label_key(&self.extracted.measurand)
+    }
+
+    /// The measurand to grade a route against on this row.
+    ///
+    /// `correct_measurand` where the file records one, the row's own label
+    /// otherwise, and `None` where the label is known wrong and no correction
+    /// is recorded — a known-wrong label cannot grade anything, which is why
+    /// `D-045`'s first run reported `measurand n/a` on exactly the two rows
+    /// where the question was live.
+    pub fn measurand_truth_key(&self) -> Option<&'static str> {
+        match self.correct_measurand.as_deref() {
+            Some(c) => measurand_label_key(c),
+            None if self.measurand_label_is_wrong() => None,
+            None => self.measurand_key(),
         }
+    }
+}
+
+/// A percent change is a change *from* control, so 78% is 1.78x — the same
+/// conversion `dr_layer2::extract` applies.
+fn fold_change(magnitude: f64, unit: &str) -> Option<f64> {
+    match unit {
+        "fold" => Some(magnitude.abs()),
+        "percent" => Some(1.0 + magnitude.abs() / 100.0),
+        _ => None,
+    }
+}
+
+/// The gold set's measurand spelling as `dr_core::Measurand`'s.
+fn measurand_label_key(label: &str) -> Option<&'static str> {
+    match label {
+        "mrna" => Some("transcript"),
+        "protein" => Some("protein"),
+        "activity" => Some("activity"),
+        "promoter_reporter" => Some("promoter_reporter"),
+        _ => None,
     }
 }
 
@@ -148,6 +229,10 @@ impl GoldSet {
             usable,
             measurand_stated: stated.len(),
             measurand_stated_usable: stated.iter().filter(|r| r.is_usable()).count(),
+            measurand_stated_and_labelled_right: stated
+                .iter()
+                .filter(|r| r.is_usable() && !r.measurand_label_is_wrong())
+                .count(),
         }
     }
 }
@@ -159,6 +244,8 @@ pub struct Baseline {
     pub usable: usize,
     pub measurand_stated: usize,
     pub measurand_stated_usable: usize,
+    /// Of those, the rows whose measurand label is also right.
+    pub measurand_stated_and_labelled_right: usize,
 }
 
 impl Baseline {
@@ -168,9 +255,27 @@ impl Baseline {
     }
 
     /// Precision over the rows where it states an eligible measurand: 80%.
-    /// The figure a model route has to beat (`D-043`).
+    ///
+    /// This counts a row usable when the *quadruple* is right. It says nothing
+    /// about whether the measurand it stated was the correct one, and two of
+    /// its eight numerator rows carry a measurand that is known wrong.
     pub fn precision_with_measurand(&self) -> f64 {
         ratio(self.measurand_stated_usable, self.measurand_stated)
+    }
+
+    /// Precision over the same rows, requiring the measurand to be right too:
+    /// **60%**. The figure a route has to beat to fill Slot 2.
+    ///
+    /// `Measurand` is a required argument (`D-043`) and `D-041` found 62 pairs
+    /// differing *only* by measurand, so a fill with the right magnitude and
+    /// the wrong label is ambiguous between contradictory numbers rather than
+    /// merely incomplete. 80% is the quadruple figure and this is the Slot 2
+    /// one; they are different questions and both are reported.
+    pub fn precision_measurand_correct(&self) -> f64 {
+        ratio(
+            self.measurand_stated_and_labelled_right,
+            self.measurand_stated,
+        )
     }
 }
 
@@ -186,6 +291,21 @@ pub enum RowScore {
     /// the same passage. Either way it needs a human, and folding it into
     /// either column would be the `D-019` population error in miniature.
     DisagreedOnMagnitude { gold: f64, proposed: f64 },
+    /// Gold says usable; the route proposed a magnitude this article does
+    /// carry, under a condition this row is not about — a different dose, cell
+    /// system, figure panel, or total versus phosphorylated protein.
+    ///
+    /// The route read the paper correctly and did not match this row. Counted
+    /// in its own column and never folded into `Agreed`, so the strict figure
+    /// stays strict; `Scorecard::precision_article_true` reports the other
+    /// reading. Every alternate was hand-verified against the retrieved full
+    /// text before it was written into the file.
+    AgreedOnAnAlternate {
+        gold: f64,
+        proposed: f64,
+        condition: String,
+        measurand_matches: Option<bool>,
+    },
     /// Gold says usable; the route found nothing. A false negative.
     Missed { why: String },
     /// Gold says wrong; the route found nothing. A true negative, and the
@@ -204,7 +324,10 @@ impl RowScore {
     pub const fn was_proposed(&self) -> bool {
         matches!(
             self,
-            Self::Agreed { .. } | Self::DisagreedOnMagnitude { .. } | Self::FalsePositive { .. }
+            Self::Agreed { .. }
+                | Self::AgreedOnAnAlternate { .. }
+                | Self::DisagreedOnMagnitude { .. }
+                | Self::FalsePositive { .. }
         )
     }
 
@@ -225,6 +348,21 @@ impl RowScore {
             } => "agreed".into(),
             Self::DisagreedOnMagnitude { gold, proposed } => {
                 format!("NEEDS A HUMAN: gold {gold:.4}x, proposed {proposed:.4}x")
+            }
+            Self::AgreedOnAnAlternate {
+                gold,
+                proposed,
+                condition,
+                measurand_matches,
+            } => {
+                let m = match measurand_matches {
+                    Some(true) => ", measurand right",
+                    Some(false) => ", measurand wrong",
+                    None => "",
+                };
+                format!(
+                    "alternate reading{m}: proposed {proposed:.4}x ({condition}); this row is {gold:.4}x"
+                )
             }
             Self::Missed { why } => format!("missed: {why}"),
             Self::CorrectlyDeclined { why } => format!("declined: {why}"),
@@ -263,6 +401,9 @@ impl Scorecard {
     pub fn disagreed(&self) -> usize {
         self.count(|s| matches!(s, RowScore::DisagreedOnMagnitude { .. }))
     }
+    pub fn agreed_on_alternate(&self) -> usize {
+        self.count(|s| matches!(s, RowScore::AgreedOnAnAlternate { .. }))
+    }
     pub fn missed(&self) -> usize {
         self.count(|s| matches!(s, RowScore::Missed { .. }))
     }
@@ -283,10 +424,36 @@ impl Scorecard {
         (self.proposed() > 0).then(|| ratio(self.agreed(), self.proposed()))
     }
 
-    /// Of the usable rows it was given, how many it found.
+    /// Of everything it proposed, how much is a true reading of its article —
+    /// counting a hand-verified alternate as read correctly.
+    ///
+    /// Reported *next to* [`Self::precision`] and never instead of it. The
+    /// strict figure answers "did it reproduce the hand-read row"; this one
+    /// answers "did it read the paper". A route that cannot be pinned to a
+    /// condition scores well here and still cannot fill Slot 2, because a
+    /// `MeasuredEffect` needs one number.
+    pub fn precision_article_true(&self) -> Option<f64> {
+        (self.proposed() > 0)
+            .then(|| ratio(self.agreed() + self.agreed_on_alternate(), self.proposed()))
+    }
+
+    /// Of the usable rows it was given, how many it matched exactly.
     pub fn recall(&self) -> Option<f64> {
-        let usable_attempted = self.agreed() + self.disagreed() + self.missed();
-        (usable_attempted > 0).then(|| ratio(self.agreed(), usable_attempted))
+        (self.usable_attempted() > 0).then(|| ratio(self.agreed(), self.usable_attempted()))
+    }
+
+    /// Of the usable rows it was given, how many it read truthfully.
+    pub fn recall_article_true(&self) -> Option<f64> {
+        (self.usable_attempted() > 0).then(|| {
+            ratio(
+                self.agreed() + self.agreed_on_alternate(),
+                self.usable_attempted(),
+            )
+        })
+    }
+
+    fn usable_attempted(&self) -> usize {
+        self.agreed() + self.agreed_on_alternate() + self.disagreed() + self.missed()
     }
 
     /// Of the agreed rows that state a measurand to check against, how many the
@@ -303,6 +470,10 @@ impl Scorecard {
             .filter_map(|(_, s)| match s {
                 RowScore::Agreed {
                     measurand_matches: Some(m),
+                }
+                | RowScore::AgreedOnAnAlternate {
+                    measurand_matches: Some(m),
+                    ..
                 } => Some(*m),
                 _ => None,
             })
@@ -348,19 +519,26 @@ pub fn score_row(row: &GoldRow, outcome: &ExtractionOutcome) -> RowScore {
             if !row.is_usable() {
                 return RowScore::FalsePositive { proposed, why };
             }
+            let proposed_measurand = measurand_key(&reading.measurand);
             if !magnitudes_agree(gold, proposed) {
+                // A number this article carries under another condition is a
+                // correct reading of the paper and a miss against this row.
+                if let Some(alt) = row.alternates.iter().find(|a| {
+                    a.fold_change()
+                        .is_some_and(|f| magnitudes_agree(f, proposed))
+                }) {
+                    return RowScore::AgreedOnAnAlternate {
+                        gold,
+                        proposed,
+                        condition: alt.condition.clone(),
+                        measurand_matches: alt.measurand_key().map(|k| k == proposed_measurand),
+                    };
+                }
                 return RowScore::DisagreedOnMagnitude { gold, proposed };
             }
-            // Only rows whose own measurand label is known right can grade a
-            // route's label. `measurand_label_wrong` rows cannot, and
-            // `unspecified` rows state nothing to compare.
-            let measurand_matches = if row.measurand_label_is_wrong() {
-                None
-            } else {
-                row.measurand_key()
-                    .map(|k| k == measurand_key(&reading.measurand))
-            };
-            RowScore::Agreed { measurand_matches }
+            RowScore::Agreed {
+                measurand_matches: row.measurand_truth_key().map(|k| k == proposed_measurand),
+            }
         }
         ExtractionOutcome::NoEffectSize { .. } | ExtractionOutcome::Rejected { .. } => {
             if row.is_usable() {
@@ -460,11 +638,18 @@ mod tests {
         assert_eq!(b.usable, 18);
         assert_eq!(b.measurand_stated, 10);
         assert_eq!(b.measurand_stated_usable, 8);
+        assert_eq!(b.measurand_stated_and_labelled_right, 6);
         assert!((b.precision() - 0.45).abs() < 1e-9, "{}", b.precision());
         assert!(
             (b.precision_with_measurand() - 0.80).abs() < 1e-9,
             "{}",
             b.precision_with_measurand()
+        );
+        // The Slot 2 bar, two rows below the quadruple figure.
+        assert!(
+            (b.precision_measurand_correct() - 0.60).abs() < 1e-9,
+            "{}",
+            b.precision_measurand_correct()
         );
     }
 
@@ -476,7 +661,11 @@ mod tests {
             .iter()
             .map(|r| {
                 let o = if r.is_usable() {
-                    let m = match r.measurand_key() {
+                    // The *truth*, not the row's own label: on the two
+                    // `measurand_label_wrong` rows those differ, and a run
+                    // that reproduced the label would be reproducing the
+                    // heuristic's mistake.
+                    let m = match r.measurand_truth_key() {
                         Some("transcript") => Measurand::Transcript,
                         Some("protein") => Measurand::Protein,
                         Some("activity") => Measurand::Activity,
@@ -499,8 +688,12 @@ mod tests {
         assert_eq!(card.not_attempted(), 0);
         assert_eq!(card.precision(), Some(1.0));
         assert_eq!(card.recall(), Some(1.0));
-        // Only the 16 usable rows whose own label is known right are graded,
-        // and a perfect run matches all of them.
+        assert_eq!(
+            card.agreed_on_alternate(),
+            0,
+            "a perfect run matches the row"
+        );
+        assert_eq!(card.precision_article_true(), Some(1.0));
         assert_eq!(card.measurand_precision(), Some(1.0));
     }
 
@@ -593,24 +786,86 @@ mod tests {
     }
 
     #[test]
-    fn the_measurand_grade_skips_rows_whose_own_label_is_known_wrong() {
+    fn a_row_whose_own_label_is_wrong_is_graded_against_the_correction() {
         let g = gold();
         let row = g
             .rows
             .iter()
             .find(|r| r.measurand_label_is_wrong())
             .unwrap();
-        // Gold says `mrna` and the sentence says protein, so neither answer can
-        // be graded automatically — the row still agrees on the magnitude.
-        let s = score_row(
-            row,
-            &reading(row.fold_change().unwrap(), Measurand::Protein),
-        );
+        assert_eq!(row.extracted.measurand, "mrna");
+        assert_eq!(row.measurand_truth_key(), Some("protein"));
+
+        // Reading the sentence is right, and reproducing the row's own label is
+        // wrong. Before `correct_measurand` both returned `None`, so the only
+        // two rows where the measurand question is live were the two the ruler
+        // could not see.
         assert_eq!(
-            s,
+            score_row(
+                row,
+                &reading(row.fold_change().unwrap(), Measurand::Protein)
+            ),
             RowScore::Agreed {
-                measurand_matches: None
+                measurand_matches: Some(true)
             }
         );
+        assert_eq!(
+            score_row(
+                row,
+                &reading(row.fold_change().unwrap(), Measurand::Transcript)
+            ),
+            RowScore::Agreed {
+                measurand_matches: Some(false)
+            }
+        );
+    }
+
+    #[test]
+    fn a_number_this_article_carries_under_another_condition_is_its_own_outcome() {
+        let g = gold();
+        let row = g
+            .rows
+            .iter()
+            .find(|r| !r.alternates.is_empty())
+            .expect("the gold set records hand-verified alternates");
+        let alt = &row.alternates[0];
+
+        // Read correctly, matched to the wrong row: neither a win nor an error.
+        let s = score_row(
+            row,
+            &reading(alt.fold_change().unwrap(), Measurand::Protein),
+        );
+        match &s {
+            RowScore::AgreedOnAnAlternate { condition, .. } => {
+                assert_eq!(condition, &alt.condition);
+            }
+            other => panic!("expected an alternate reading, got {other:?}"),
+        }
+        assert!(s.was_proposed());
+
+        // And it never improves the strict figure.
+        let card = score(
+            &g,
+            &[(
+                row.n,
+                Ok(reading(alt.fold_change().unwrap(), Measurand::Protein)),
+            )],
+        );
+        assert_eq!(card.agreed(), 0);
+        assert_eq!(card.agreed_on_alternate(), 1);
+        assert_eq!(card.precision(), Some(0.0));
+        assert_eq!(card.precision_article_true(), Some(1.0));
+    }
+
+    #[test]
+    fn a_magnitude_in_no_reading_of_the_article_is_still_a_disagreement() {
+        let g = gold();
+        let row = g.rows.iter().find(|r| !r.alternates.is_empty()).unwrap();
+        // 7.77x is neither this row's reading nor any alternate's, so the
+        // alternates cannot be used to absorb an arbitrary number.
+        assert!(matches!(
+            score_row(row, &reading(7.77, Measurand::Protein)),
+            RowScore::DisagreedOnMagnitude { .. }
+        ));
     }
 }

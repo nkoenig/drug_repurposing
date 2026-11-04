@@ -802,7 +802,16 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     return Ok(());
                 }
 
-                let api_key = dr_sources::anthropic::api_key_from_env()?;
+                // Absent is not fatal: every reading already cached is
+                // served from disk, so a re-score after a change to the
+                // scorer costs nothing and needs no credential.
+                let api_key = dr_sources::anthropic::api_key_from_env().ok();
+                if api_key.is_none() {
+                    eprintln!(
+                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
+                         A row with no cached reading will report as not attempted."
+                    );
+                }
                 // A separate fetcher over the same cache: the shared one holds
                 // the 60 s timeout the REST sources want, which a model call at
                 // effort `high` would trip on its way to a correct answer.
@@ -823,7 +832,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(&fetcher, &model_fetcher, &api_key, row).await,
+                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row).await,
                     ));
                 }
 
@@ -880,7 +889,7 @@ async fn prepare_row(
 async fn extract_one_row(
     fetcher: &Fetcher,
     model_fetcher: &Fetcher,
-    api_key: &str,
+    api_key: Option<&str>,
     row: &dr_bench::extract_gold::GoldRow,
 ) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
     let (doc, passage_index) = prepare_row(fetcher, row).await?;
@@ -982,19 +991,24 @@ fn render_extraction_scorecard(
                 "precision": card.baseline.precision(),
                 "measurand_stated": card.baseline.measurand_stated,
                 "measurand_stated_usable": card.baseline.measurand_stated_usable,
+                "measurand_stated_and_labelled_right": card.baseline.measurand_stated_and_labelled_right,
                 "precision_with_measurand": card.baseline.precision_with_measurand(),
+                "precision_measurand_correct": card.baseline.precision_measurand_correct(),
             },
             "model_route": {
                 "attempted": card.attempted(),
                 "not_attempted": card.not_attempted(),
                 "proposed": card.proposed(),
                 "agreed": card.agreed(),
+                "agreed_on_alternate": card.agreed_on_alternate(),
                 "disagreed_on_magnitude": card.disagreed(),
                 "missed": card.missed(),
                 "correctly_declined": card.correctly_declined(),
                 "false_positives": card.false_positives(),
                 "precision": card.precision(),
+                "precision_article_true": card.precision_article_true(),
                 "recall": card.recall(),
+                "recall_article_true": card.recall_article_true(),
                 "measurand_precision": card.measurand_precision(),
             },
             "rows": rows,
@@ -1018,11 +1032,17 @@ fn render_extraction_scorecard(
     )?;
     writeln!(
         out,
-        "  deterministic   precision {:.1}% over all {} rows | {:.1}% over the {} stating a measurand",
+        "  deterministic   {:.1}% over all {} rows | {:.1}% over the {} stating a measurand | {:.1}% with that measurand right",
         b.precision() * 100.0,
         b.rows,
         b.precision_with_measurand() * 100.0,
-        b.measurand_stated
+        b.measurand_stated,
+        b.precision_measurand_correct() * 100.0
+    )?;
+    writeln!(
+        out,
+        "                  {:.1}% is the Slot 2 bar: a required `Measurand` that is wrong is not a fill (`D-043`)",
+        b.precision_measurand_correct() * 100.0
     )?;
     writeln!(out)?;
     writeln!(
@@ -1033,9 +1053,10 @@ fn render_extraction_scorecard(
     )?;
     writeln!(
         out,
-        "    proposed      {} = {} agreed + {} disagreed on magnitude + {} false positive",
+        "    proposed      {} = {} agreed + {} on an alternate reading + {} disagreed + {} false positive",
         card.proposed(),
         card.agreed(),
+        card.agreed_on_alternate(),
         card.disagreed(),
         card.false_positives()
     )?;
@@ -1045,23 +1066,32 @@ fn render_extraction_scorecard(
         card.correctly_declined(),
         card.missed()
     )?;
-    match card.precision() {
-        Some(p) => writeln!(
-            out,
-            "    precision     {:.1}%   (vs {:.1}% deterministic, {:.1}% with a measurand)",
-            p * 100.0,
-            b.precision() * 100.0,
-            b.precision_with_measurand() * 100.0
-        )?,
-        None => writeln!(out, "    precision     n/a — nothing proposed")?,
+    match (card.precision(), card.precision_article_true()) {
+        (Some(p), Some(t)) => {
+            writeln!(
+                out,
+                "    precision     {:.1}% against this row | {:.1}% as a true reading of the article",
+                p * 100.0,
+                t * 100.0
+            )?;
+            writeln!(
+                out,
+                "                  deterministic: {:.1}% all rows, {:.1}% with a measurand, {:.1}% measurand right",
+                b.precision() * 100.0,
+                b.precision_with_measurand() * 100.0,
+                b.precision_measurand_correct() * 100.0
+            )?;
+        }
+        _ => writeln!(out, "    precision     n/a — nothing proposed")?,
     }
-    match card.recall() {
-        Some(r) => writeln!(
+    match (card.recall(), card.recall_article_true()) {
+        (Some(r), Some(t)) => writeln!(
             out,
-            "    recall        {:.1}% of usable rows found",
-            r * 100.0
+            "    recall        {:.1}% of usable rows matched exactly | {:.1}% read truthfully",
+            r * 100.0,
+            t * 100.0
         )?,
-        None => writeln!(out, "    recall        n/a")?,
+        _ => writeln!(out, "    recall        n/a")?,
     }
     match card.measurand_precision() {
         Some(m) => writeln!(

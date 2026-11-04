@@ -55,6 +55,40 @@
 # statistic, whether the thing measured is a gene product. That is what a
 # model can judge and a pattern cannot, and it is why `D-041` recommends the
 # extract-and-cite route rather than a better regex.
+#
+# THREE OPTIONAL FIELDS, added 2026-11-04 after the first model run (`D-045`).
+# Each records something a human read in the article and the file could not
+# previously say. None changes a verdict, a magnitude or a count; the guard
+# test pins all three.
+#
+#   `correct_measurand` — the measurand the sentence actually reports, on the
+#     two rows whose own `extracted.measurand` is known wrong. Without it the
+#     ruler returns "no checkable label" on exactly the two rows where the
+#     measurand question is live, which is what the first run did while the
+#     route had in fact corrected both. The baseline is unaffected: it reads
+#     `extracted`, which still holds what the deterministic route produced.
+#
+#   `condition` — which dose, cell system, figure panel, or phospho-versus-
+#     total this row's reading belongs to. `D-041` found that one (pmid,
+#     chemical, gene) triple honestly reports several magnitudes and named
+#     measurand as the axis. Condition is the other axis, and nothing in the
+#     extraction contract carried it.
+#
+#   `alternates` — other readings of the same triple that are also true of
+#     this article, each with its own quote and condition, each verified by
+#     hand against the retrieved full text. A route returning one has read the
+#     paper correctly and has not reproduced this row, which is a third
+#     outcome: `RowScore::AgreedOnAnAlternate`, never folded into agreement.
+#     Four rows carry one. They exist because the alternative is to score a
+#     true reading as an extraction error, and that would make every future
+#     route look worse for being right about a different sentence.
+#
+# THE BAR IS 60%, NOT 80%. `verdict: usable` is defined over the quadruple
+# (agent, gene, magnitude, direction) and deliberately excludes the measurand,
+# so the 8-of-10 figure counts two rows whose measurand is wrong. Requiring the
+# measurand to be right as well — which Slot 2 does, since `Measurand` is a
+# required argument (`D-043`) — leaves 6 of 10. Quote 80% for the quadruple and
+# 60% for Slot 2.
 
 source: pubtator3 publications/export/biocjson?pmids=<pmid>&full=true
 retrieved: 2026-10-30
@@ -116,6 +150,7 @@ rows:
     verdict: usable
     error_class: measurand_label_wrong
     note: "Attribution, magnitude and direction right. The sentence says PROTEIN; the keyword heuristic read 'mRNA' from the trailing clause. Known-answer case for OQ-13."
+    correct_measurand: protein
     quote: "5B-C, nabumetone treatment resulted in a 1.2-fold increase in utrophin protein, confirming that the observed upregulation of utrophin mRNA led to an increase in protein levels."
   - n: 6
     pmid: 22723832
@@ -204,6 +239,7 @@ rows:
     verdict: usable
     error_class: measurand_label_wrong
     note: "vitamin D, +28% IkappaBalpha. The sentence says protein; the heuristic said mRNA from the leading clause."
+    correct_measurand: protein
     quote: "In addition to increased IkappaBalpha transcript levels, protein expression of IkappaBalpha was also increased by 28% following 24 hours of vitamin D treatment (Fig."
   - n: 14
     pmid: 27385784
@@ -281,6 +317,13 @@ rows:
     verdict: usable
     error_class: ~
     note: "Anisomycin, 1.4-fold induction of utrophin protein. A third utrophin upregulator, not approved."
+    condition: "mdx mouse primary myoblasts, 1 nM anisomycin, 24 h (Figure 1 b)"
+    alternates:
+      - magnitude: 2.5
+        unit: fold
+        measurand: protein
+        condition: "C2C12 cells, 1 nM anisomycin, 24 h (Figure 1 a)"
+        quote: "Additional biological replicates of C2C12 cells treated with 1 nM anisomycin for 24 hours confirmed an approximate 2.5-fold increase in utrophin protein (Figure 1 a)."
     quote: "A more modest, 1.4-fold, induction was observed in utrophin protein with 1 nM anisomycin treatment (Figure 1 b)."
   - n: 21
     pmid: 29877606
@@ -291,7 +334,8 @@ rows:
     still_proposed: true
     verdict: usable
     error_class: ~
-    note: "Anisomycin, ~1.5-fold utrophin upregulation in mdx diaphragm. Same pair as 20 at a different dose, route and tissue."
+    note: "Anisomycin, ~1.5-fold utrophin upregulation in mdx diaphragm. Same pair as 20 at a different dose, route and tissue. The article also reports ~2-fold for this same experiment in Figure S1 b; that is the n=3 preliminary value superseded by the n=12 replication quoted here, not a second condition, so it is not an alternate."
+    condition: "mdx diaphragm, 20 mug/kg anisomycin, 30 days, 12 biological replicates (Figure 3 a)"
     quote: "With the addition of nine biological replicates (thus 12 in all), ~1.5-fold utrophin upregulation was observed in mdx diaphragm with 20 mug/kg anisomycin treatment for 30 days (Figure 3 a)."
   - n: 22
     pmid: 30282928
@@ -325,6 +369,13 @@ rows:
     verdict: usable
     error_class: ~
     note: "Resveratrol increased CYP1B1 protein ~2-fold. One of three dose levels; the dose is not captured."
+    condition: "H9c2 cells, 50 muM resveratrol alone"
+    alternates:
+      - magnitude: 2.6
+        unit: fold
+        measurand: protein
+        condition: "RL-14 cells, 2 or 10 muM resveratrol alone"
+        quote: "Interestingly, 2, 10 or 50 muM resveratrol alone induced CYP1B1 protein expression by approximately 2.6-, 2.6- or 2-folds, respectively."
     quote: "Intriguingly, 2, 10 or 50 muM resveratrol alone increased CYP1B1 protein expression by approximately 1.7-, 1.6- or 2-folds, respectively."
   - n: 25
     pmid: 32792955
@@ -347,6 +398,13 @@ rows:
     verdict: usable
     error_class: ~
     note: "Temozolomide, p-NKCC1 protein up ~28.3%. Approved drug."
+    condition: "GL26 glioma cells, TMZ 48 h, phosphorylated NKCC1 (p-NKCC1)"
+    alternates:
+      - magnitude: 32.0
+        unit: percent
+        measurand: protein
+        condition: "GL26 glioma cells, TMZ 48 h, total NKCC1 (t-NKCC1)"
+        quote: "Incubation of GL26 glioma cells with TMZ for 48 h also triggered an increase of p-NKCC1 protein expression by ~28.3% and t-NKCC1 protein by ~32.0%, compared to Veh controls (Figures 4A,B)."
     quote: "Incubation of GL26 glioma cells with TMZ for 48 h also triggered an increase of p-NKCC1 protein expression by ~28.3% and t-NKCC1 protein by ~32.0%, compared to Veh controls (Figures 4A,B)."
   - n: 27
     pmid: 33242364
@@ -457,6 +515,13 @@ rows:
     verdict: usable
     error_class: ~
     note: "Valproate increased SLC5A8 expression 37.3-fold in PBT24 cells. Approved drug."
+    condition: "PBT24 cells, 0.75 mM VPA"
+    alternates:
+      - magnitude: 22.9
+        unit: fold
+        measurand: mrna
+        condition: "PBT24 cells, 0.5 mM VPA"
+        quote: "treatment with 0.5 mM VPA dose increased the SLC5A8 expression 22.9-fold (2-DeltaDeltaCT = 22.907) in PBT24 cells"
     quote: "treatment with 0.75 mM VPA increased the SLC5A8 expression in PBT24 cells by 37.3-fold and by 3-fold in the SF8628 cells (Figure 5B)."
   - n: 37
     pmid: 35703484

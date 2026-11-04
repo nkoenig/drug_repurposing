@@ -358,13 +358,24 @@ fn cache_key(body: &serde_json::Value) -> CacheKey {
 ///
 /// Cached by request body and date, so re-scoring a gold set costs nothing and
 /// a run months later reports the date it actually asked.
+///
+/// `api_key` is optional because a reading already in the cache **is** the
+/// answer: changing the scorer and re-reading a run must not need a
+/// credential, for the same reason `--dry-run` does not. The credential is
+/// required only on a miss, and a miss is where the money is spent.
 pub async fn extract(
     fetcher: &Fetcher,
-    api_key: &str,
+    api_key: Option<&str>,
     request: &ExtractionRequest<'_>,
 ) -> Result<(RawProposal, CachedResponse), ModelError> {
     let body = request.body();
     let key = cache_key(&body);
+
+    if let Ok(Some(hit)) = fetcher.cache().get(&key) {
+        return Ok((parse_response(&hit.body)?, hit));
+    }
+
+    let api_key = api_key.ok_or(ModelError::NoApiKey)?;
     let headers = [
         ("x-api-key", api_key.to_string()),
         ("anthropic-version", API_VERSION.to_string()),
