@@ -6,6 +6,50 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-05 (session 9t) — the composite is an interval, `OQ-12` is resolved, and `D-030`'s conclusion does not survive it
+
+Took `OQ-12`, the oldest open scoring question, because it needs no credential and it gates how every ranking in the repo is read. The answer turned out to be that the question had a false premise: there was nothing for an unmeasured dimension to *beat*, because a mean over whichever dimensions a candidate happened to have scored is not a quantity two candidates can be compared on at all.
+
+**Verified — the arithmetic, on the anchor's own numbers.** `D-030`'s figures reproduce exactly on the 2026-11-05 reading. What they mean does not:
+
+| CDKL2, computed evidence only | point | floor | ceiling | width |
+|---|---|---|---|---|
+| as scored, `knockout_phenotype_overlap` = 0.125 | 0.5423 | 0.3254 | 0.7254 | 0.400 |
+| that measurement **forgotten** | **0.6258** | **0.3129** | 0.8129 | 0.500 |
+
+Forgetting a measurement raised the printed score 0.083 while the floor **fell** and a fifth more of the scale went unknown. The number that moved up was the one that is not a comparison.
+
+**What shipped.** `CompositeScore` is the seven-dimension mean as the interval the evidence pins it to — unscored weight contributes 0.0 at the floor and 1.0 at the ceiling, both bounds over the whole weight vector, so the interval's width *is* the unmeasured weight. Two properties, both pinned by tests over the full value range: **measuring a dimension can only narrow the interval** (floor never falls, ceiling never rises, width shrinks by exactly that dimension's weight), and an order is `Decided` only when the higher floor clears the lower ceiling — a partial order, with `RankDecision::Undecided` carrying the overlap. `point_estimate()` survives as what it always was, the sort key and Slot 1's `Confidence`, now labelled an assumption everywhere it prints.
+
+**Verified — what it says about CDKL5** (`dr --structures ... --redundancy ... layer1 run cases/cdkl5_n1.yaml`, 26 paralogs):
+
+| | point | interval | unmeasured |
+|---|---|---|---|
+| CDKL2 | 0.653 | [0.588, 0.688] | 10% |
+| CDKL1 | 0.606 | [0.484, 0.684] | 20% |
+| CDK5 | 0.486 | [0.437, 0.537] | 10% |
+
+**CDKL2's first place is decided against 24 of its 25 rivals and contested by exactly one, CDKL1.** That is a stronger positive claim about the anchor than this repo has been able to make before — the old figure supported no claim about whether 0.653 over 0.486 was a finding — and a sharper negative one, because the single contested pair is the pair that matters. The two differ in coverage on exactly one dimension, `knockout_phenotype_overlap`; both are missing dimension 7. **Measuring CDKL1's knockout phenotype would not settle it:** the value has to come back at or below **0.034**, under CDKL2's own 0.125 on that dimension. It takes `OQ-9`'s assay on both genes.
+
+**Verified — `D-030`'s conclusion is withdrawn in part.** §9's criterion was recorded as *measured and not met* on CDKL1 0.5837 over CDKL2 0.5423. Those intervals are [0.3794, 0.7294] and [0.3254, 0.7254], **overlapping by 0.346** — a third of the scale — and in that arm the leader's lead is contested by 22 of 25. Removing each candidate's cited dimensions removes so much coverage that the ablation orders almost nothing, so the criterion is **not decidable by this instrument**, which is a different and more actionable claim than not met. `D-030`'s operative conclusions stand: dimension 7 is what would settle CDKL5, it is an experiment not a download, ADSS1 cannot exercise the criterion (ADSS2 0.791, [0.712, 0.812], "decided, in a field of one"), and weights must not be tuned until a preferred candidate wins.
+
+**Two more numbers that were not what they looked like**, both closed by the type rather than patched:
+
+- `composite_score()` returned **`0.0`** when nothing was scored, which reads as a paralog measured at the floor on all seven dimensions. Now `NothingMeasured`, no point estimate, interval `[0, 1]`. Unreachable through `score_paralog` (dimension 1 is scored unconditionally from the Compara homology it requires), so this is a hole closed, not a bug fixed.
+- Layer 1's **residual-allele route** carries a hard-coded 0.75 or 0.55 in the same `composite_score` field and the same sorted list as a dimension mean. `NotApplicable` bounds it to the whole range, so it is never `Decided` against a paralog either way — a route prior and a seven-dimension mean are not the same quantity.
+
+**Also changed.** `bench/ablation/dimension_ablation.py` reports every ranking twice, by point estimate and by decidability, and its leave-one-out now prints how much each drop *widens* the interval — the row `without knockout_phenotype_overlap  CDKL2 #1  point +0.066  interval +0.10 wide` is `OQ-12` in one line of live output. Its self-check against the Rust composites still passes on all 26 candidates. `dr layer1 run` prints a per-candidate interval line and a `TOP RANK:` verdict; the CSV gained `composite_floor` and `composite_ceiling` next to `composite_score`, because a CSV reader sorting on the point estimate alone is making the comparison `OQ-12` was about.
+
+**Not verified / not done.**
+- **No benchmark arm was re-run.** The sort key is unchanged, so emitted orderings and every headline metric are unaffected by construction — but that is an argument, not a measurement, and `bench run --live` was not executed.
+- **Retrieval has drifted since `D-030`.** That record describes 9 CDKL5 paralogs and this run finds **26**; ADSS2's composite reads 0.791 where the earlier record says 0.802. Cross-date candidate counts are not comparable (`D-032`), so only within-run figures above are quoted, all from one cache date.
+- **The partial order has not been exercised at scale.** It is measured on two anchors. What it does to the 16-entry generated set — where Slot 2 and Slot 3 block all 449 eligible candidates anyway — is unmeasured.
+- `TopRank` is a method on `Layer1Verdict` rather than a stored field, so it is not in the emitted JSON. A JSON consumer has the bounds and can compute it; nothing does yet.
+
+432 tests (419 → 432), `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo fmt --all --check` clean.
+
+---
+
 ## 2026-11-04 (session 9s) — the anchors' Slot 2 is not in the literature, and two probes' worth of retrieval bugs found by one control
 
 Asked what to build next and then to build it. The answer was the cheapest unknown left: `D-045` measured how well the route reads a passage someone already found, and nobody had asked whether the anchors' passages exist. Built `dr extract probe --chemical X --gene Y`, which answers it as a funnel.
@@ -1115,8 +1159,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Dimensions 2 and 7 reaching the pipeline | **fixed 2026-10-23** (`D-028`) — they never did. Layer 2 called a Layer 1 entry point that defaulted both away, so every `layer2`/`layer3`/`bench --live` run scored CDKL5 at 5/7 composite 0.615 while `layer1 run` with the same flags gave 6/7, 0.653. Now one required `Layer1Inputs` argument, guarded by a source-level test. Anchor benchmark metrics unchanged; the Slot 1 evidence statement inside emitted candidates was what had been understated |
 | Burst tolerance against REST hosts (OQ-11) | **open** (`D-028`) — `dr_sources::http` has no retry, backoff or concurrency cap. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, against 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. **The generated-set result is not reproducible run to run**, which blocks cohort work (`OQ-3`) and any specificity claim resting on a particular negative count |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
-| Phase 2 success criterion | **measured 2026-10-23 and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
-| Unmeasured vs measured-low dimensions (OQ-12) | **open** (`D-030`) — excluding unscored dimensions from the denominator makes a measured-low dimension strictly worse than an unmeasured one. CDKL2's knockout-phenotype 0.125 vs CDKL1's unmeasured costs CDKL2 0.0835 and the #1 computed rank. Affects every ranking; do not tune weights against it |
+| Phase 2 success criterion | **not decidable on this instrument** (`D-047`, 2026-11-05, superseding in part the `D-030` reading below) — the computed-evidence arm's intervals overlap by **0.346** and its leader is contested by 22 of 25, so the ablation orders almost nothing. Originally recorded 2026-10-23 as **measured and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
+| Unmeasured vs measured-low dimensions (OQ-12) | **resolved 2026-11-05** (`D-047`) — the premise was false: a mean over the scored dimensions is not comparable between candidates, so there was nothing to beat. `CompositeScore` is an **interval** over all seven, both bounds over the whole weight vector; measuring a dimension can only narrow it, and an order is a finding only when the higher floor clears the lower ceiling. Measured: forgetting CDKL2's 0.125 knockout score raised its point estimate 0.5423 → 0.6258 while its floor **fell** 0.3254 → 0.3129 |
+| Is CDKL2 the top CDKL5 paralog? | **decided against 24 of 25, contested by CDKL1 alone** (`D-047`, 2026-11-05) — CDKL2 [0.588, 0.688] vs CDKL1 [0.484, 0.684] over 26 paralogs. They differ in coverage on one dimension; measuring CDKL1's knockout phenotype cannot settle it (needs ≤ 0.034, under CDKL2's own 0.125), so it takes `OQ-9`'s assay on both |
 | Burst tolerance / retries (OQ-11) | **resolved and verified 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Four live runs of the same 16-entry set ran **0, 14, 15 (no retry) then 16 of 16, 0 failed (with retry)**. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
 | Why the generated set abstains | **measured 2026-10-23** (`D-031`) — 5 `NoTarget`, 0 `NoCompound`, 11 `AllWithheld`; of 1,242 candidates, **Slot 3 blocked 100%** and Slot 2 96.1%, Slots 1 and 4 zero. The previous explanation (positives are unreachable indications) describes the labels, not the run |
 | Effect-size extraction (OQ-13) | **open** (`D-031`) — reopens what `D-021` closed as moot. 1,194 of 1,242 candidates failed Slot 2 for want of a quantitative effect size; Engine L retrieves the relation and PMID but cannot extract the number |
