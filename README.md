@@ -31,7 +31,7 @@ Build and test from the repo root:
 
 ```
 cargo build -p dr-cli      # binary at target/debug/dr
-cargo test --workspace     # 497 pass, 7 ignored
+cargo test --workspace     # 500 pass, 7 ignored
 ```
 
 The 7 ignored tests read the EMA register (below) and run with `cargo test --workspace -- --ignored` once it is in place.
