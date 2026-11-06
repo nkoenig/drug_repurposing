@@ -86,7 +86,7 @@ flowchart TD
         ISO["Isoform identity: is the claim about this exact gene?"]
         TIS["Tissue plausibility: measured in the right tissue?"]
         DIR["Direction and safety: does the drug cause the phenotype? Is it approved?"]
-        CTR["Counter-evidence: compiled-in audits of known contrary papers"]
+        CTR["Counter-evidence: PubTator relations that oppose the route, plus compiled-in audits"]
         CONTRACT{"Four-slot contract: all four slots filled and passed, and the drug approved?"}
         CAND --> ISO
         CAND --> TIS
@@ -95,7 +95,7 @@ flowchart TD
         ISO -->|"Slot 2: effect size with citation"| CONTRACT
         TIS -->|"Slot 3: tissue context"| CONTRACT
         DIR -->|"Slot 4 and approval"| CONTRACT
-        CTR -->|"reported"| CONTRACT
+        CTR -->|"a contradiction keeps Slot 2 empty"| CONTRACT
     end
 
     EMIT{{"Emitted candidates, each with a mechanism path"}}
