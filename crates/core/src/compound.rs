@@ -51,6 +51,19 @@ pub enum CompoundAccession {
     /// ChEMBL molecule id, e.g. `CHEMBL1467`. Engine P already retrieves these
     /// from Open Targets.
     Chembl(String),
+    /// EMA centralised marketing-authorisation number, e.g. `EMEA/H/C/005825`
+    /// (Ztalmy, ganaxolone).
+    ///
+    /// Restricted to the **human** register (`EMEA/H/C/`) at construction:
+    /// `EMEA/V/C/` is veterinary and 400 of the 2,759 product numbers in the
+    /// EMA table are, so admitting the shape generally would let a veterinary
+    /// authorisation stand as a candidate's identity.
+    ///
+    /// Unlike the other three this names a **product**, not a substance, which
+    /// is what EMA publishes. That is why [`RegulatoryStatus::ApprovedOutsideUs`]
+    /// carries the product name beside it: the accession identifies the
+    /// authorisation that was granted, and the substance is matched by INN.
+    EmaProduct(String),
 }
 
 impl CompoundAccession {
@@ -85,6 +98,34 @@ impl CompoundAccession {
         Ok(Self::RxCui(id))
     }
 
+    /// An EMA centralised human marketing-authorisation number.
+    ///
+    /// Accepts `EMEA/H/C/<digits>` only. A veterinary number is rejected
+    /// rather than coerced, for invariant 7's reason: a status that claims the
+    /// compound is a regulated human medicine must not be constructible from
+    /// an authorisation that says otherwise.
+    pub fn ema_product(id: impl Into<String>) -> Result<Self, IdError> {
+        let raw = id.into();
+        let trimmed = raw.trim().to_ascii_uppercase();
+        let digits = trimmed.strip_prefix("EMEA/H/C/");
+        match digits {
+            Some(d) if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) => {
+                Ok(Self::EmaProduct(trimmed))
+            }
+            Some(_) => Err(IdError::MalformedAccession {
+                kind: "EMA product number",
+                value: raw,
+            }),
+            None if trimmed.is_empty() => Err(IdError::EmptyAccession {
+                kind: "EMA product number",
+            }),
+            None => Err(IdError::MalformedAccession {
+                kind: "EMA product number",
+                value: raw,
+            }),
+        }
+    }
+
     pub fn chembl(id: impl Into<String>) -> Result<Self, IdError> {
         let id = id.into();
         let kind = "ChEMBL";
@@ -105,12 +146,13 @@ impl CompoundAccession {
             Self::Unii(_) => "UNII",
             Self::RxCui(_) => "RxCUI",
             Self::Chembl(_) => "ChEMBL",
+            Self::EmaProduct(_) => "EMA product number",
         }
     }
 
     pub fn value(&self) -> &str {
         match self {
-            Self::Unii(v) | Self::RxCui(v) | Self::Chembl(v) => v,
+            Self::Unii(v) | Self::RxCui(v) | Self::Chembl(v) | Self::EmaProduct(v) => v,
         }
     }
 }
@@ -214,12 +256,60 @@ impl ApprovalPathway {
     }
 }
 
+/// A regulator other than the FDA that can establish a human medicine's
+/// approval (`OQ-18`, `D-056`).
+///
+/// A separate type from "jurisdiction" in general, with **no US variant**, so
+/// `RegulatoryStatus::ApprovedOutsideUs { jurisdiction, .. }` cannot be built
+/// saying a compound is approved outside the US in the US. That is invariant
+/// 7's argument — every state that claims regulatory standing must be unable
+/// to contradict itself — applied one level down.
+///
+/// One variant today because one source is wired. Adding PMDA means adding a
+/// variant and a reader, and **imeglimin needs exactly that**: it is approved
+/// in Japan and absent from EMA's centralised register, so it is still
+/// `Unresolved` after `D-056` (`OQ-25`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NonUsJurisdiction {
+    /// Authorised through EMA's centralised procedure, valid across the EU.
+    EuropeanUnion,
+}
+
+impl NonUsJurisdiction {
+    /// The regulator that granted it, for a report line.
+    pub const fn regulator(&self) -> &'static str {
+        match self {
+            Self::EuropeanUnion => "EMA",
+        }
+    }
+
+    /// Whether a prescriber in the US could write for this on label. Always
+    /// false, and it is a method rather than a comment because it is the
+    /// question a clinician reading an emission actually has.
+    pub const fn is_prescribable_in_the_us(&self) -> bool {
+        false
+    }
+}
+
+impl std::fmt::Display for NonUsJurisdiction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EuropeanUnion => write!(f, "European Union"),
+        }
+    }
+}
+
 /// What is known about a compound's standing with the regulator.
 ///
-/// Four states, not a `bool` and not an `Option`, because they are four
-/// different claims and three of them are not "no":
+/// Six states, not a `bool` and not an `Option`, because they are six
+/// different claims and four of them are not "no":
 ///
-/// - [`Approved`](Self::Approved) — an application number exists. Emittable.
+/// - [`Approved`](Self::Approved) — an FDA application number exists.
+///   Emittable.
+/// - [`ApprovedOutsideUs`](Self::ApprovedOutsideUs) — another regulator
+///   approved it and the FDA has not. **Emittable** since `D-056`, which is
+///   why `is_approved()` and `is_emittable()` are separate methods.
 /// - [`MarketedUnderMonograph`](Self::MarketedUnderMonograph) — lawfully sold
 ///   under an OTC monograph with no application of its own. A real drug a
 ///   clinician could name, which is *not* the same as an approved one.
@@ -231,13 +321,40 @@ impl ApprovalPathway {
 ///   follows from it.
 /// - [`Unresolved`](Self::Unresolved) — no drug record was found. Screening
 ///   library identifiers, tool compounds, metabolites and supplements land
-///   here, and so does a genuinely approved drug with no *US* label.
+///   here. So does a drug approved only abroad whose regulator this build
+///   cannot consult — with `--ema` an EU authorisation now resolves, but
+///   imeglimin is Japanese and still lands here (`OQ-25`), so an `Unresolved`
+///   must be read against which registers were loaded (`D-023`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RegulatoryStatus {
     Approved {
         pathway: ApprovalPathway,
         application_number: String,
+        accession: CompoundAccession,
+    },
+    /// Approved by a regulator outside the US, and **emittable** (`D-056`,
+    /// closing `OQ-18`'s scope half).
+    ///
+    /// Kept apart from [`RegulatoryStatus::Approved`] rather than folded into
+    /// it because they are different claims and a clinician needs the
+    /// difference: this one says the compound is a drug that the FDA has not
+    /// approved, so prescribing it in the US is off-label at best and
+    /// unavailable at worst. `is_approved()` stays US-only for that reason and
+    /// `is_emittable()` is the separate predicate — `D-034` recorded what
+    /// happens when those two questions share one method.
+    ///
+    /// Before this existed, a drug approved only abroad landed in
+    /// [`RegulatoryStatus::Unresolved`], whose own reason says it "may not be
+    /// a drug at all". For imeglimin that was simply false.
+    ApprovedOutsideUs {
+        jurisdiction: NonUsJurisdiction,
+        /// The authorised product's name, e.g. `Ztalmy`. EMA authorises
+        /// products, so this is what the accession actually identifies.
+        product_name: String,
+        /// The INN the query matched, kept because the product name and the
+        /// substance are routinely different words.
+        matched_inn: String,
         accession: CompoundAccession,
     },
     MarketedUnderMonograph {
@@ -280,10 +397,31 @@ impl RegulatoryStatus {
         matches!(self, Self::Approved { .. })
     }
 
+    /// Whether invariant 7 permits emitting this compound.
+    ///
+    /// Deliberately **not** `is_approved()`. `D-056` admitted non-US
+    /// approvals to emission, and folding that into `is_approved()` would have
+    /// silently changed every caller that asks "is this FDA-approved" —
+    /// including Engine P's confidence weighting and the benchmark's eligible
+    /// population, which are three different questions. `D-034` is the record
+    /// of what conflating two of them cost.
+    pub fn is_emittable(&self) -> bool {
+        matches!(self, Self::Approved { .. } | Self::ApprovedOutsideUs { .. })
+    }
+
+    /// Where the approval was granted, when one was.
+    pub const fn jurisdiction(&self) -> Option<NonUsJurisdiction> {
+        match self {
+            Self::ApprovedOutsideUs { jurisdiction, .. } => Some(*jurisdiction),
+            _ => None,
+        }
+    }
+
     /// The accession, when the compound resolved to one.
     pub fn accession(&self) -> Option<&CompoundAccession> {
         match self {
             Self::Approved { accession, .. }
+            | Self::ApprovedOutsideUs { accession, .. }
             | Self::MarketedUnderMonograph { accession, .. }
             | Self::MarketedWithoutApproval { accession } => Some(accession),
             Self::AmbiguousCombination { .. } | Self::Unresolved { .. } => None,
@@ -302,6 +440,18 @@ impl RegulatoryStatus {
                 "approved ({} {}), {accession}",
                 pathway.label(),
                 application_number
+            ),
+            // Leads with the jurisdiction and says plainly that the FDA has
+            // not approved it, because this string is what a clinician reads
+            // next to an emitted candidate.
+            Self::ApprovedOutsideUs {
+                jurisdiction,
+                product_name,
+                matched_inn,
+                accession,
+            } => format!(
+                "approved in the {jurisdiction} by {} as {product_name} (INN {matched_inn}),                  NOT FDA-approved, {accession}",
+                jurisdiction.regulator()
             ),
             Self::MarketedUnderMonograph {
                 reference,
@@ -327,7 +477,7 @@ impl RegulatoryStatus {
     /// does not.
     pub fn rejection_reason(&self) -> Option<String> {
         match self {
-            Self::Approved { .. } => None,
+            Self::Approved { .. } | Self::ApprovedOutsideUs { .. } => None,
             Self::MarketedUnderMonograph { reference, .. } => Some(format!(
                 "marketed under OTC monograph {reference} rather than an approved application; \
                  `OQ-15` admits approved drugs only, so this routes to proposed_screens"
@@ -435,6 +585,17 @@ impl CompoundRef {
 
     pub fn is_approved(&self) -> bool {
         self.status.is_approved()
+    }
+
+    /// Whether invariant 7 permits emitting this compound. See
+    /// [`RegulatoryStatus::is_emittable`] for why it is not `is_approved`.
+    pub fn is_emittable(&self) -> bool {
+        self.status.is_emittable()
+    }
+
+    /// The non-US regulator that approved it, when one did.
+    pub const fn jurisdiction(&self) -> Option<NonUsJurisdiction> {
+        self.status.jurisdiction()
     }
 }
 

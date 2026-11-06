@@ -27,6 +27,7 @@ use dr_core::phenotype::PhenotypeFamily;
 use dr_core::provenance::{DbSource, Provenance};
 use dr_core::tissue::{self, Classified, Tissue};
 use dr_layer1::{CaseInput, CeilingAssessment};
+use dr_sources::ema::EmaLookup;
 use dr_sources::openfda::{self, OpenFdaError, OpenFdaLabel};
 use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType};
 use dr_sources::{CacheKey, Fetcher};
@@ -579,6 +580,7 @@ pub async fn run_direction_check(
     ceiling: Option<&CeilingAssessment>,
     hazard_keywords: &[String],
     onsides: &OnSidesLibrary,
+    ema: &EmaLookup<'_>,
 ) -> Result<(SafetyVerdict, CompoundRef), DirectionError> {
     let fda_lbl = openfda::fetch_drug_label(fetcher, compound).await?;
     let compound_ref = match &fda_lbl {
@@ -591,6 +593,27 @@ pub async fn run_direction_check(
         // No label came back, so there is nothing to resolve against. This is
         // the same retrieval whose absence makes Slot 4 fail closed (`D-034`).
         None => CompoundRef::unresolved(compound),
+    };
+
+    // The US gate did not establish an approval, so ask a non-US register
+    // before concluding anything (`D-056`, closing `OQ-18`'s scope half).
+    //
+    // Consulted whenever the US status is not emittable, not only when it is
+    // `Unresolved`: a drug can be an OTC monograph product here and a
+    // centrally authorised medicine in the EU, and in that case the emission
+    // rests on the EU authorisation rather than on the monograph, so
+    // `OQ-15`'s "monograph is not an approval" is untouched.
+    //
+    // Only a single-substance authorisation is accepted. A combination's
+    // number would attribute a five-substance approval to one ingredient,
+    // which is `D-036` with an EMA number in place of a UNII.
+    let compound_ref = if compound_ref.is_emittable() {
+        compound_ref
+    } else {
+        match ema.resolve(compound) {
+            Some(Ok(status)) => CompoundRef::new(compound, status),
+            _ => compound_ref,
+        }
     };
 
     let chem_handle = format!(
@@ -890,6 +913,10 @@ mod tests {
             None,
             &["seizure".into()],
             &onsides,
+            // Not configured on purpose: allopurinol must resolve from its US
+            // label alone, so this asserts the EMA fallback is not load-bearing
+            // for a drug the FDA has approved.
+            &EmaLookup::NotConfigured,
         )
         .await
         .unwrap();

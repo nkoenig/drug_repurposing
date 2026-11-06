@@ -6,6 +6,92 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, ninth pass) — non-US approvals, and the source that did not fix the case that motivated it
+
+Both halves of `OQ-18` were decided by the human and implemented (`D-056`): **non-US approvals resolve and are emittable; OTC monograph products stay non-emittable.**
+
+**Verified — and measured before building, which changed what I could promise.** EMA's centralised register does **not** mean "approved in the EU". 2,310 human products, 1,564 authorised, weighted to new actives, biologics, orphan and advanced therapies; old generics are authorised nationally and are absent:
+
+| query | centralised register |
+|---|---|
+| ganaxolone | **authorised** (Ztalmy, `EMEA/H/C/005825`) |
+| metformin | 24 rows, every one a **combination** |
+| allopurinol | 1 row, a **withdrawn** combination |
+| nabumetone | absent |
+| **imeglimin** | **absent** |
+
+**So EMA did not fix imeglimin**, which is the case `OQ-18` was opened about: it was never filed centrally, so it is still `Unresolved` while carrying a curated Slot 2 effect on ADSS2. Opened as `OQ-25` (PMDA). I reported this before writing the loader rather than after.
+
+**Verified by controlled A/B, same cache date, only `--ema` differing:**
+
+- **eligible population 453 → 471**, +18 across 8 of 11 entries — eighteen compounds the tally called "not approved drugs and never eligible" are drugs the EU authorised
+- **every METRICS line identical**: abstention 100%, emissions 0, recall `@1 0.0%`, negatives 19/19/0. Slots 2 and 3 still block all of them, as `D-037` predicts
+- **anchors unchanged**: recall `@1 50.0%`, MRR 0.500, 1 emission
+
+So this corrects what the per-slot tally *claims*, not what is emitted.
+
+Built: `RegulatoryStatus::ApprovedOutsideUs`, `NonUsJurisdiction` (**no US variant**, so the state cannot contradict itself), `CompoundAccession::ema_product` (`EMEA/H/C/` only — 400 of 2,759 product numbers are veterinary), `is_emittable()` kept **separate** from `is_approved()` so the three callers asking about FDA approval were not silently moved (`D-034`), `dr_sources::ema` with a three-state `EmaMiss`, and `EmaLookup` as a required argument and a state rather than an `Option` (`D-028`). EMA publishes no per-query API, so the register loads from a path like the paralog screen and the file's own timestamp dates the claim; the provenance line prints on every run, because "no non-US approval found" and "no non-US register loaded" are different claims (`D-023`).
+
+**Not verified — an emitted non-US candidate has never been read by a clinician.** That is the cost of the decision: a candidate may now be a drug no US prescriber can write for. The mitigation is that `summary()` leads with the jurisdiction and contains `NOT FDA-approved`, and that `is_prescribable_in_the_us()` is a method rather than a comment. Whether that is loud enough is unmeasured.
+
+**State:** 497 tests (was 484), 0 failures, plus **7 `#[ignore]`d** because they read the gitignored `data/ema/` register — they pass under `--ignored`, and the matcher itself is covered by a committed fixture in EMA's real layout (`bench/ema/make_fixture.py`), because a test that silently returns when its input is missing is `D-020`'s defect in a test harness. clippy `-D warnings` clean; fmt clean. New dependency: `calamine` (Rust, xlsx reader) in `dr-sources`.
+
+---
+
+## 2026-11-06 (session 9u, eighth pass) — the two unread ADSS1 sentences, read
+
+**Verified — both sentences are the same sentence, and both refusals are right** (`D-055`). `D-050`'s funnel surfaced 2 magnitude-bearing statements about a pair on ADSS1 that nothing had read. Read now with `--extract` on `cases/adss1.yaml`: `2 statement(s) about a pair | 2 read by the model | 0 verified`, and `why_no_reading()` correctly attributes the zero to refusals rather than to the literature.
+
+Both are PMID 40638403's one sentence — *"Adenylosuccinate (S-AMP) … increased 2.98-fold after treatment with imeglimin"* — offered under two pairings, because PubTator tags `Adenylosuccinate` as a chemical and the funnel therefore tried the metabolite as a candidate **agent**:
+
+- imeglimin → ADSS: refused, **Rule 4** — "the only magnitude belongs to the metabolite adenylosuccinate (S-AMP), not to ADSS transcript, protein or activity".
+- adenylosuccinate → ADSS: refused, **Rule 1** — "adenylosuccinate is not the agent here", plus Rule 4.
+
+This is the measurand requirement (`D-043`) working on live anchor data, in the one paper where accepting the number would have built an anchor's Slot 2 out of a metabolite pool.
+
+**Verified — and chasing that refusal found something larger.** Both curated Slot 2 measurements are unauditable from inside the system. `pubtator fulltext` on both PMIDs returns `pmcid -`, `body_text false`:
+
+| | metformin, 1.80x (36058289) | imeglimin, 1.68x (40638403) |
+|---|---|---|
+| PMC full text | none | none |
+| magnitudes in retrievable text | **0** | 1: `2.98-fold`, the metabolite |
+| abstract | "up-regulated … ADSS" | "elevated" |
+
+Neither 1.80x nor 1.68x appears anywhere the pipeline can reach. **Not an accusation** — the metformin curated comment names the antibody by catalogue number (`ABclonal A6516`, residues 1–280), which is methods detail, so a human did read the full paper. It is an auditability finding: the only record of either number is a PDF nobody in this system can open, which also means `OQ-13` can never rescue these two pairs. Opened as `OQ-24`; one human pass closes it and `D-048`'s two `Unstated` conditions together, since they are the same two measurements.
+
+**State:** 484 tests, 0 failures; clippy `-D warnings` clean; fmt clean. Docs only in this pass.
+
+---
+
+## 2026-11-06 (session 9u, seventh pass) — the extraction run `D-048` owed, and ten failures that were not failures
+
+**Verified — the extraction route re-measured under `D-048`'s two new schema fields** (`D-053`). 40 of 40 gold rows, `claude-opus-5-5` at effort `high`. **0 false positives on 22 of 22 wrong rows, for the second independent run under a changed prompt**, and measurand 100%. Precision **54.5% against the hand-read row, 81.8% as a true reading**, against `D-045`'s 64.3%/92.9%; recall 33.3% exact, 50.0% truthful.
+
+Precision fell because proposed volume dropped 14 → 11, not because anything became wrong — the same numerator of disagreements over a smaller denominator. The cost is attributable by reading the per-row refusals rather than by the aggregate: rows **12, 13 and 37** are declined **solely** for stating no system, which is `D-048`'s rule 7 and did not exist in the old prompt. That is exactly the +3 misses.
+
+**Not verified — those three refusals cannot be scored as correct** (`OQ-23`). `MeasuredEffect::context` is required and non-empty, so refusing a magnitude with no stated system is the contract working; but the gold set's `verdict: usable` is the quadruple and records no system, so it counts a correct refusal as a miss. **Recall from this gold set is a floor, not a rate.** The fix is what `D-045` already did for the condition axis and it needs a human to re-read 40 passages.
+
+**Row 21 reproduced**, which promotes it from noise to a failure mode: both runs pick the article's ~2-fold preliminary n=3 value over the n=12 replication the gold row quotes. Nothing in the schema asks which of two magnitudes for one experiment supersedes the other.
+
+Both runs are one run on one cache date. Two point estimates, not two rates.
+
+**Verified — `D-052`'s "10 failed" were ten answers** (`D-054`, closing `OQ-22`). All ten are 404s from AlphaFold, five each on BM-M001 (DMD) and BM-M007 (RYR1), and `D-029` had already decided that a 404 is an answer — `openfda` depends on it. `get()`'s `inspect_err` bumped `failures` on every `Err`, so a successful "no such record" was reported as a failure: `D-037`'s defect in a counter rather than a tally, where the name asked a different question from the code. The instrument built to end the discarded-outcome class had discarded two outcomes of its own — the identity of what failed, and whether it was a failure.
+
+```
+16 entr(ies) in 1m 12s | 7379 request(s): 7369 cached, 10 live, 10 absent (100% cached)
+absent (the host has no such record, an answer): Other("AlphaFold") 10
+```
+
+**Verified — and the real cost was underneath, and is permanent.** `P21817` (RYR1, 5,038 aa) returns 404 from AlphaFold while `P11532` (DMD) and `P46939` (UTRN) return 200; the RYR family is ~5,000 aa throughout and AlphaFold DB excludes sequences that long. So dimension 2 is **unscorable** for the RYR paralogs, and by `D-047` those candidates carry 0.10 of composite weight that can never be narrowed — a structure that does not exist, not missing data. An unscorable dimension and an unscored one are different claims and the interval cannot tell them apart.
+
+Built: `FailureKind` (4 states, split by who owns the fix, which is `D-029`'s reasoning as a type), `TrafficCounts::absent`, `FailedRequest`, `FailureLog` capped at 256 with `dropped` carried. Answers are counted, not listed. The generated-set report is **byte-identical** to the pre-change binary.
+
+**`OQ-21` is closed as "no framework"** (`D-054`). Three questions have ever been asked of this output — is the run hung, how much was live, what failed — and typed records on the instrument answer all three. A span tree would have recorded all three and surfaced none, because nothing consumes it; `D-051`'s finding was that the missing thing was a reader, not a framework.
+
+**State:** 484 tests (was 476), 0 failures; clippy `-D warnings` clean; fmt clean.
+
+---
+
 ## 2026-11-06 (session 9u, sixth pass) — the controlled A/B, and the new counter's first finding
 
 Closed the comparison `D-048` was quoted without, and the instrument built in the fifth pass paid for itself twice on its first real run.

@@ -21,6 +21,7 @@ pub mod alphafold;
 pub mod anthropic;
 pub mod bioc;
 pub mod cache;
+pub mod ema;
 pub mod ensembl;
 pub mod foldseek;
 pub mod gtex;
@@ -34,4 +35,4 @@ pub mod pubtator;
 pub mod uniprot;
 
 pub use cache::{Cache, CacheKey, CachedResponse};
-pub use http::{Fetcher, TrafficCounts};
+pub use http::{FailedRequest, FailureKind, FailureLog, Fetcher, TrafficCounts};

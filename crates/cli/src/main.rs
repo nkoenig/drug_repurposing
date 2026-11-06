@@ -50,6 +50,15 @@ struct Cli {
     #[arg(long, global = true)]
     redundancy: Option<PathBuf>,
 
+    /// EMA's centralised medicines report
+    /// (`medicines-output-medicines-report_en.xlsx`, `data/ema/`), supplying
+    /// non-US approval (`D-056`). Omit and a compound with no US label stays
+    /// `Unresolved`, which is **not** evidence that it is unapproved
+    /// everywhere. Covers the centralised procedure only: generics authorised
+    /// nationally are absent, and so is imeglimin, which is Japanese.
+    #[arg(long, global = true)]
+    ema: Option<PathBuf>,
+
     /// Withhold this project's hand-curated anchor measurements: the Rarebase
     /// allopurinol -> CDKL2 screen entry and the two curated ADSS2 papers
     /// (`D-044`). Both anchors' Slot 2 is otherwise supplied by the binary, so
@@ -92,6 +101,14 @@ fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
         );
     }
     Ok(Some(dir.to_path_buf()))
+}
+
+/// Load EMA's centralised medicines report if a path was given.
+fn load_ema(path: Option<&Path>) -> Result<Option<dr_sources::ema::EmaRegister>> {
+    let Some(path) = path else { return Ok(None) };
+    let reg = dr_sources::ema::EmaRegister::from_xlsx(path)
+        .with_context(|| format!("loading EMA medicines report {}", path.display()))?;
+    Ok(Some(reg))
 }
 
 /// Load the redundancy library if a path was given.
@@ -543,6 +560,16 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         redundancy: redundancy.as_ref(),
         structure_dir: structures.as_deref(),
     };
+    // Same treatment and the same reason (`D-028`). The provenance line always
+    // prints, including when the file is absent: "no non-US approval found"
+    // and "no non-US register loaded" are different claims, and a report that
+    // cannot tell them apart asserts the first from the second (`D-023`).
+    let ema_register = load_ema(cli.ema.as_deref())?;
+    let ema = match ema_register.as_ref() {
+        Some(r) => dr_sources::ema::EmaLookup::Register(r),
+        None => dr_sources::ema::EmaLookup::NotConfigured,
+    };
+    eprintln!("{}", ema.provenance());
     // Resolved once, next to the other two global inputs and for the same
     // reason: a run mode that reaches some commands and not others reports
     // different answers for the same case without saying so (`D-028`).
@@ -702,6 +729,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     &config,
                     l1_inputs,
                     &route,
+                    &ema,
                 )
                 .await?;
                 render_layer3(&l3, cli.format, out)?;
@@ -742,7 +770,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 }
                 let onsides = dr_layer3::direction::OnSidesLibrary::builtin();
                 let verdict = dr_layer3::direction::run_direction_check(
-                    &fetcher, &compound, &target, None, &kws, &onsides,
+                    &fetcher, &compound, &target, None, &kws, &onsides, &ema,
                 )
                 .await?;
                 let (verdict, compound_ref) = verdict;
@@ -862,6 +890,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let total = entries.len();
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
+                    let run_failed_before = fetcher.failures();
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -877,6 +906,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         );
                         let started = std::time::Instant::now();
                         let before = fetcher.traffic();
+                        let failed_before = fetcher.failures();
 
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
@@ -886,6 +916,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                                 &config,
                                 l1_inputs,
                                 &route,
+                                &ema,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -913,6 +944,20 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         if let Err(e) = &outcome {
                             eprintln!("        {e}");
                         }
+                        // Which requests failed, not just how many (`OQ-22`).
+                        // A 404 is an answer (`D-029`) and is counted as
+                        // `absent` rather than listed, so what prints here is
+                        // only what a reader could act on.
+                        let failed = fetcher.failures().since(&failed_before);
+                        for failure in failed.worth_reporting() {
+                            eprintln!("        ! {failure}");
+                        }
+                        if failed.dropped() > 0 {
+                            eprintln!(
+                                "        ! and {} more, identity not recorded",
+                                failed.dropped()
+                            );
+                        }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
 
@@ -929,6 +974,25 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                             None => String::new(),
                         }
                     );
+                    let run_failed = fetcher.failures().since(&run_failed_before);
+                    let absent = run_failed.absent_by_source();
+                    if !absent.is_empty() {
+                        let by: Vec<String> =
+                            absent.iter().map(|(s, n)| format!("{s} {n}")).collect();
+                        eprintln!(
+                            "absent (the host has no such record, an answer): {}",
+                            by.join(", ")
+                        );
+                    }
+                    let ours = run_failed
+                        .worth_reporting()
+                        .filter(|f| f.kind.is_probably_ours())
+                        .count();
+                    if ours > 0 {
+                        eprintln!(
+                            "{ours} failed request(s) are probably ours, not the host's — see the ! lines above"
+                        );
+                    }
                 }
 
                 let runs: std::collections::BTreeMap<String, EntryRun<'_>> = reports

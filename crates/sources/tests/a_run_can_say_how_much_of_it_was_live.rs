@@ -90,6 +90,7 @@ fn no_requests_has_no_hit_rate_rather_than_a_zero_one() {
         cache_hits: 0,
         live_fetches: 4,
         failures: 0,
+        absent: 0,
     };
     assert_eq!(some.cache_hit_rate(), Some(0.0));
 }
@@ -102,11 +103,13 @@ fn subtracting_two_readings_gives_one_entrys_traffic() {
         cache_hits: 100,
         live_fetches: 20,
         failures: 1,
+        absent: 0,
     };
     let after = TrafficCounts {
         cache_hits: 140,
         live_fetches: 25,
         failures: 1,
+        absent: 0,
     };
     let d = after.since(before);
     assert_eq!(d.cache_hits, 40);
@@ -126,6 +129,7 @@ fn the_display_form_separates_cached_from_live() {
         cache_hits: 37,
         live_fetches: 3,
         failures: 0,
+        absent: 0,
     };
     let s = t.to_string();
     assert!(s.contains("40 request(s)"), "{s}");
