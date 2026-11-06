@@ -716,7 +716,8 @@ mod tests {
     use dr_core::ids::{EvidenceId, Pmid};
     use dr_core::provenance::{L1000Tier, Provenance};
     use dr_layer1::{
-        MolecularConsequence, TargetCandidate, TargetRole, VariantAssessment, Zygosity,
+        CompositeScore, MolecularConsequence, TargetCandidate, TargetRole, VariantAssessment,
+        Zygosity,
     };
     use dr_layer2::TargetCompoundReport;
     use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
@@ -805,6 +806,7 @@ mod tests {
                     role: TargetRole::CompensatingParalog,
                     direction: Direction::Up,
                     composite_score: 0.615,
+                    composite: CompositeScore::measured(0.615, 0.80).unwrap(),
                     scored_dimensions: 5,
                     rationale: "top paralog".into(),
                     slot1_evidence: slot1_ev.clone(),
@@ -1083,6 +1085,7 @@ mod tests {
                     role: TargetRole::CompensatingParalog,
                     direction: Direction::Up,
                     composite_score: 0.84,
+                    composite: CompositeScore::measured(0.84, 0.70).unwrap(),
                     scored_dimensions: 4,
                     rationale: "paralog".into(),
                     slot1_evidence: s1_adss.clone(),

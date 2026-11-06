@@ -12,8 +12,8 @@ use dr_bench::{Baselines, BenchmarkReport, EntryRun};
 use dr_core::evidence::{CuratedEvidence, Direction};
 use dr_core::provenance::DbSource;
 use dr_layer1::{
-    BiologicalSex, CaseInput, DimensionStatus, Layer1Report, Layer1Verdict, MolecularConsequence,
-    Zygosity,
+    BiologicalSex, CaseInput, CompositeScore, DimensionStatus, Layer1Report, Layer1Verdict,
+    MolecularConsequence, TopRank, Zygosity,
 };
 use dr_layer2::{Layer2Config, Layer2Report, TargetCompoundReport};
 use dr_layer3::Layer3Report;
@@ -1838,25 +1838,84 @@ fn render_search(
     Ok(())
 }
 
+/// One line saying how much of a candidate's composite is arithmetic and how
+/// much is the assumption that unscored dimensions resemble the scored ones
+/// (`D-047`).
+fn composite_summary(c: &CompositeScore) -> String {
+    match c {
+        CompositeScore::NotApplicable => {
+            "composite: n/a -- the seven dimensions do not describe this route, so its score is \
+             a route prior and does not compare with a paralog's"
+                .to_string()
+        }
+        CompositeScore::NothingMeasured => {
+            "composite: no dimension scored, so the seven-dimension mean is anywhere in \
+             [0.000, 1.000]"
+                .to_string()
+        }
+        CompositeScore::Measured { .. } => format!(
+            "composite: [{:.3}, {:.3}] over all seven, point estimate {:.3} over the {:.0}% \
+             that was scored; {:.0}% of the weight is unmeasured",
+            c.floor(),
+            c.ceiling(),
+            c.point_estimate().unwrap_or_default(),
+            (1.0 - c.unknown_weight()) * 100.0,
+            c.unknown_weight() * 100.0
+        ),
+    }
+}
+
+/// Whether the first row of the ranked list is a finding, in one paragraph
+/// (`D-047`). `D-042`'s rule: a list position is not an answer, so the report
+/// says which it is.
+fn top_rank_summary(top: &TopRank) -> String {
+    match top {
+        TopRank::NoCandidates => "TOP RANK: no candidates.".to_string(),
+        TopRank::Decided { symbol, margin } => format!(
+            "TOP RANK: {symbol}, decided. Its composite floor clears every rival ceiling by \
+             {margin:.3}, so no values the unscored dimensions could take reorder it."
+        ),
+        TopRank::Contested {
+            symbol,
+            contested_by,
+            decided_against,
+        } => format!(
+            "TOP RANK: {symbol} leads the list and the lead is CONTESTED by {} of {}: {}. \
+             Decided against the other {decided_against}. A contested pair's gap in point \
+             estimates is partly a statement about which dimensions each had measured, not \
+             about the genes (OQ-12); scoring the unscored dimensions on both is what settles \
+             it.",
+            contested_by.len(),
+            contested_by.len() + decided_against,
+            contested_by.join(", ")
+        ),
+    }
+}
+
 fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> Result<()> {
     match format {
         Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
         Format::Csv => {
             writeln!(
                 out,
-                "rank,target_symbol,target_accession,role,direction,composite_score,scored_dimensions,abundance_ratio,abundance_tissue,ceiling_risk,slot1_tier,slot1_citation"
+                "rank,target_symbol,target_accession,role,direction,composite_score,composite_floor,composite_ceiling,scored_dimensions,abundance_ratio,abundance_tissue,ceiling_risk,slot1_tier,slot1_citation"
             )?;
             if let Layer1Verdict::Targets { candidates, .. } = &report.verdict {
                 for (i, c) in candidates.iter().enumerate() {
                     writeln!(
                         out,
-                        "{},{},{},{:?},{:?},{:.4},{},{},{},{:?},{:?},{:?}",
+                        "{},{},{},{:?},{:?},{:.4},{:.4},{:.4},{},{},{},{:?},{:?},{:?}",
                         i + 1,
                         c.target.symbol(),
                         c.target.accession(),
                         c.role,
                         c.direction,
                         c.composite_score,
+                        // The bounds travel with the point estimate: a CSV
+                        // reader sorting on `composite_score` alone is making
+                        // `OQ-12`'s comparison.
+                        c.composite.floor(),
+                        c.composite.ceiling(),
                         c.scored_dimensions,
                         // Empty, never 0: a missing ratio is not a ratio of zero.
                         c.abundance
@@ -1954,10 +2013,12 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                             "paralog_abundance",
                             c.abundance.summary()
                         )?;
+                        writeln!(out, "       = {}", composite_summary(&c.composite))?;
                         for flag in &c.ceiling.flags {
                             writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
                         }
                     }
+                    writeln!(out, "\n{}", top_rank_summary(&report.verdict.top_rank()))?;
                     if !dropped.is_empty() {
                         writeln!(out, "\nDropped by ceiling:")?;
                         for d in dropped {
@@ -3207,6 +3268,7 @@ mod tests {
                     role: TargetRole::CompensatingParalog,
                     direction: Direction::Up,
                     composite_score: 0.8,
+                    composite: dr_layer1::CompositeScore::measured(0.8, 0.70).unwrap(),
                     scored_dimensions: 4,
                     rationale: "good paralog".into(),
                     slot1_evidence: dr_core::Evidence {

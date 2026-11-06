@@ -8,10 +8,12 @@
 //! profile against the disease gene's *shape*. Neither is a ratio.
 //!
 //! [`ParalogAbundance`] is that ratio, and it is reported rather than weighted.
-//! Making it an eighth dimension would walk into `OQ-12`: `composite_score`
-//! excludes unscored dimensions from the denominator, so a candidate measured
-//! low scores worse than one never measured, and this measurement exists for
-//! some pairs and not others. Until that is settled the number is for a reader.
+//! `OQ-12` was the reason — a candidate measured low scored worse than one
+//! never measured, and this measurement exists for some pairs and not others —
+//! and `D-047` removed it by bounding the composite instead of averaging the
+//! scored subset. What still blocks an eighth dimension is the weight vector:
+//! it sums to 1.0 and the records quoting it read every figure as a share of
+//! that scale, so admitting one means re-deriving all eight.
 
 use dr_layer1::{AbundancePrecision, ParalogAbundance};
 use dr_sources::gtex::TissueExpression;
@@ -79,9 +81,10 @@ fn the_cdkl5_anchor_has_less_than_half_the_paralog_it_would_need() {
 
 #[test]
 fn an_unmeasured_ratio_is_not_a_ratio_of_zero() {
-    // The `OQ-12` hazard in miniature, and the reason this is an enum rather
-    // than an `f64` defaulting to 0.0. "We did not measure it" and "there is
-    // none of it" are opposite claims about a candidate.
+    // `D-023`'s rule in miniature, and the reason this is an enum rather than
+    // an `f64` defaulting to 0.0. "We did not measure it" and "there is none of
+    // it" are opposite claims about a candidate, and the same distinction
+    // `CompositeScore::NothingMeasured` draws one level up.
     let missing = ParalogAbundance::NotMeasured {
         reason: "GTEx v8 median expression not retrieved for paralog".into(),
     };
