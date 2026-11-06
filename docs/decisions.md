@@ -1013,6 +1013,87 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-045 — `OQ-13`'s extraction half: the model names the roles, code checks the quote
+**2026-11-03 · measured 2026-11-04 · Status: active**
+
+`D-041` put deterministic extraction at **18/40 (45%)** over hand-read full text and sorted the 22 failures into five classes. Every one is a question about a sentence's experimental structure rather than about words near a number:
+
+| class | n | the question it asks |
+|---|---|---|
+| `agent_measurand_swap` | 5 | which noun was administered, and which read out |
+| `another_agent_owns_the_number` | 5 | whose number is it, when two agents appear |
+| `not_an_effect_size` | 5 | is this a change, or a residual level or a dose |
+| `measurand_is_not_a_gene_product` | 5 | is the thing measured this gene's product |
+| `agent_is_a_control_or_not_a_compound` | 2 | is the agent a compound at all |
+
+The distribution is nearly flat, so there is no dominant bug to patch. That is the argument for the model-extracts-and-cites route invariant 5 permits, and this is that route.
+
+### What was built
+
+**`dr_sources::anthropic`** — the model half. One passage and one tagger-proposed `(chemical, gene)` pair in; a `RawProposal` out, constrained by a JSON schema. `claude-opus-5-5`, effort `high` (its default is `medium`), adaptive thinking, `anthropic-version: 2026-10-21`. Cached under `(anthropic-extraction, <the whole request body>, date)`, so a prompt, model or effort change misses the cache by construction and a re-score costs nothing.
+
+**The schema makes the model name the roles before it gives a number.** `agent`, `agent_is_a_compound`, `measured_entity`, `measured_entity_is_the_gene_product`, `magnitude_kind` and `measurand` are all required. That is the design decision: asking for a magnitude and a measurand and trusting them reproduces the deterministic route's failure mode with a larger bill. `MagnitudeKind::ResidualLevel` exists **to be returned and then rejected** — "restored to 83% of control" is a reading worth recording, and not an effect size.
+
+**`dr_layer2::extract::verify`** — the deterministic half. Nothing the model returns reaches a score without it, and it contains no judgement about biology.
+
+**The honesty split is explicit.** `Rejection::checked_against_the_article()` is true for exactly two of the ten rejection states — the quote is in the retrieved text, and its section can report this paper's own result. The other eight reject the model's own structured answer. They are judgements, recorded in fields a reader can audit rather than folded into a verdict, and a precision figure must say how much of it rests on the model. `D-042`'s lesson applied before the defect rather than after it.
+
+**A verified reading is not a `MeasuredEffect` and cannot fill Slot 2.** `VerifiedReading` is its own type because three things are still missing and none is extraction's to supply: a `CompoundRef` with an approved status (invariant 7), a `GeneRef` accession (invariant 3), and `Levels` (`D-044`). `D-033` is the warning — a value that *looked* like an effect size was passed into the parameter named for one, and every candidate downstream reported the same fabricated number.
+
+**`dr_bench::extract_gold`** — the ruler. Offline and deterministic: outcomes are produced first and scored second. `score_row` has a state the obvious design omits — `DisagreedOnMagnitude`, for a row the model proposes with a number the hand-read does not carry. It is **never counted as correct and always counted against precision**, because the model may be reading a second number in the same passage and the scorer must not decide that. Excluding it would let a route improve its score by being unintelligible.
+
+### Measured
+
+**The retrieval half covers the whole target: 40 of 40 gold rows have full text and a locatable quote** (`dr extract score --dry-run`, no credential needed). So the model route's denominator is the full 40 and its precision is directly comparable to the 45% baseline, with no coverage caveat. This also exercises `locate_verbatim` against 40 hand-typed quotes in live cached text — whitespace normalisation holds on all of them.
+
+**`dr_bench::extract_gold` reproduces the published baseline from the file**: 40 rows, 18 usable, 10 stating a Slot-2-eligible measurand, 8 of those usable — 45.0% and 80.0%. A scorecard that cannot reproduce the baseline it prints is measuring something else.
+
+**The route ran on 2026-11-04, all 40 rows, `claude-opus-5-5` at effort `high`, for $0.61** (85,875 input + 13,206 output tokens). Thinking was adaptive and spent 0 to 454 tokens per row, 3,417 in total — nothing on the easy rows and real effort on the ambiguous ones.
+
+| | deterministic | model route |
+|---|---|---|
+| proposed | 40 | 14 |
+| false positives on the 22 wrong rows | 22 | **0** |
+| precision, strict | 45.0% | 64.3% |
+| precision, as a true reading of the article | — | **92.9%** |
+| measurand right, where checkable | 6 of 10 (60%) | **5 of 5 (100%)** |
+
+**Zero false positives is the result, not precision.** The deterministic route proposes all 22 wrong rows; the model declined all 22, each citing the rule that decides it, and `D-041`'s five error classes — nearly flat at ~5 apiece — are each now zero. For a project whose failure mode is a confident wrong candidate rather than a missed one, this matters more than any precision figure.
+
+**The strict and article-true figures differ by four rows, and reading them is what settled the measurement.** Each of the five magnitude disagreements was checked against the cached full text, both quotes verbatim in the article:
+
+| row | verdict | what separates the two numbers |
+|---|---|---|
+| 20 | both true | 2.5x in C2C12 cells (Fig 1a), 1.4x in *mdx* primary myoblasts (Fig 1b), same 1 nM dose |
+| 21 | **gold right, route wrong** | ~2x is Fig S1b at n=3, superseded by the n=12 replication quoted in Fig 3a — one experiment, not two conditions |
+| 24 | both true | 2.6x in RL-14 cells, 2x in H9c2 cells, two near-identical sentences |
+| 26 | both true | 32.0% is total NKCC1, 28.3% is phospho-NKCC1, one sentence |
+| 36 | both true | 22.9x at 0.5 mM, 37.3x at 0.75 mM, same PBT24 cells |
+
+**The ruler was wrong in three ways and the run found all three.** `D-041` named measurand as the axis along which one triple reports several magnitudes. There is a second axis — **experimental condition**: dose, cell system, figure panel, total versus phosphorylated protein — and nothing in the extraction contract or the gold set carried it, so a true reading of a different condition scored as an extraction error. Four of the five disagreements were that. The gold set now records a `condition` per reading and hand-verified `alternates`, and `RowScore::AgreedOnAnAlternate` is a third outcome that is never folded into agreement. Second, the file recorded the deterministic route's **wrong** measurand on its two `measurand_label_wrong` rows and the correct one nowhere but prose, so the ruler reported "no checkable label" on exactly the two rows where the question was live — while the route had corrected both. `correct_measurand` fixes that. Third, the 80% figure is defined over the quadruple and excludes the measurand, so two of its eight numerator rows carry a wrong label.
+
+**The bar is 60%, not 80%** (correcting this record's own earlier claim and `CLAUDE.md`'s). `verdict: usable` is the quadruple (agent, gene, magnitude, direction) and says nothing about whether the stated measurand was right. Requiring both — which Slot 2 does, since `Measurand` is a required argument (`D-043`) and `D-041` found 62 pairs differing *only* by measurand — the deterministic route is right on **6 of 10, 60%**. 80% answers whether the quadruple is right; 60% is the Slot 2 bar; both are now printed and pinned apart.
+
+**A fully cached re-score needs no credential.** `anthropic::extract` takes `Option<&str>` and serves a cached reading before asking for a key, for the same reason `--dry-run` does: a reading already on disk is the answer, and changing the scorer must not cost money. The re-score that produced the figures above ran at zero cost.
+
+### Not measured
+
+**The route has not been run twice.** One run, one cache date, no re-ask with a different prompt. Nothing here establishes variance between runs, and a single measurement of a non-deterministic reader is a point estimate quoted as if it were a rate.
+
+**Row 21 is the only unexplained error and n=1 says nothing about its class.** Picking a preliminary value over its own replication is a plausible failure mode to find more of; one instance is not evidence of one.
+
+**Four usable rows were declined and the declines look right, but they were not adjudicated** (rows 11, 15, 22, 30). All four carry `measurand: unspecified`, so none could fill Slot 2 even if extracted perfectly (`D-043`), and the route's stated reasons are structural — a PK paper citing an in-vitro benchmark from earlier work, a cofactor potentiation, serum Ang 1-8 in pg/mL, a kidney peptide level. Three of those are measurands that are not gene products. **Recall 50% is therefore over a denominator that includes 10 usable rows the pipeline cannot use**; over the 8 usable rows that state a Slot-2-eligible measurand the route attempted 8 of 8. The honest reading is that this gold set's `usable` label and Slot 2's requirements are different questions, which its own header has said since `D-041` and no figure in it reflected.
+
+**Closing `OQ-13` alone moves generated-set emissions from 0 to 0.** Slot 3 is unfilled on 449 of 449 eligible candidates regardless (`D-044`). The measurable win is on the blinded anchor arm, where `--no-curated` scores recall @1 0.0%.
+
+**Whether the anchors are recoverable from literature at all is unknown.** The blinded arm withholds two hand-read measurements; nothing establishes that a paper reports allopurinol on CDKL2 with a magnitude. If none does, the blinded arm stays at 0.0% however good extraction gets — which is itself a result worth having, because it would say the anchors were never literature-derivable.
+
+**Decided 2026-11-03.**
+
+**Reverses if:** the measured run comes in below 45%, in which case the route is worse than the regex it replaces and the finding is that this task is harder than its error classes suggest. A run between 45% and 80% keeps the route unwired and reopens the question. The scaffolding — the gold scorer, the dry run, the verification gate — stands either way, because it is what makes any future answer checkable.
+
+---
+
 ## D-044 — A ratio is not a quantity, and a measurand is not a readout
 
 **Built 2026-10-31**, from a reading of *"Stage 4 — blinded run packet"* (a team document dated 2026-10-31, `~/Downloads`) against this codebase.

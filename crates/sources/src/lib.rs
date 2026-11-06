@@ -18,6 +18,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod alphafold;
+pub mod anthropic;
 pub mod bioc;
 pub mod cache;
 pub mod ensembl;

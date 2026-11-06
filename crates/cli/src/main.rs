@@ -140,6 +140,38 @@ enum Command {
         #[command(subcommand)]
         what: BenchCmd,
     },
+    /// Effect-size extraction (`OQ-13`) — the model proposes, code verifies.
+    Extract {
+        #[command(subcommand)]
+        what: ExtractCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ExtractCmd {
+    /// Score the model extraction route against `bench/extract/effect_size_gold.yaml`.
+    ///
+    /// Needs `ANTHROPIC_API_KEY`. Readings cache by request body and date, so a
+    /// re-score is free and a prompt change misses the cache by construction.
+    Score {
+        /// Path to the hand-labeled gold set.
+        #[arg(long, default_value = "bench/extract/effect_size_gold.yaml")]
+        gold: PathBuf,
+        /// Score only these row numbers. Without it, all 40 run.
+        #[arg(long, value_delimiter = ',')]
+        rows: Option<Vec<usize>>,
+        /// Print every row's outcome, not just the summary.
+        #[arg(long)]
+        verbose: bool,
+        /// Retrieve and locate every row without calling the model.
+        ///
+        /// Measures this route's coverage ceiling — how many rows have full
+        /// text and a locatable quote — for free and without a credential.
+        /// `D-041`: check what the retrieval returns before concluding
+        /// anything about extraction.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -745,6 +777,366 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 render_bench(&report, cli.format, out)?;
             }
         },
+        Command::Extract { what } => match what {
+            ExtractCmd::Score {
+                gold,
+                rows,
+                verbose,
+                dry_run,
+            } => {
+                let set = dr_bench::extract_gold::GoldSet::from_yaml_file(&gold)
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .context("loading the gold set")?;
+                let selected: Vec<&dr_bench::extract_gold::GoldRow> = set
+                    .rows
+                    .iter()
+                    .filter(|r| rows.as_ref().is_none_or(|w| w.contains(&r.n)))
+                    .collect();
+
+                if dry_run {
+                    let mut prepared = Vec::with_capacity(selected.len());
+                    for row in &selected {
+                        prepared.push((row.n, prepare_row(&fetcher, row).await.map(|_| ())));
+                    }
+                    render_extraction_dry_run(&prepared, &set, cli.format, out)?;
+                    return Ok(());
+                }
+
+                // Absent is not fatal: every reading already cached is
+                // served from disk, so a re-score after a change to the
+                // scorer costs nothing and needs no credential.
+                let api_key = dr_sources::anthropic::api_key_from_env().ok();
+                if api_key.is_none() {
+                    eprintln!(
+                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
+                         A row with no cached reading will report as not attempted."
+                    );
+                }
+                // A separate fetcher over the same cache: the shared one holds
+                // the 60 s timeout the REST sources want, which a model call at
+                // effort `high` would trip on its way to a correct answer.
+                let model_fetcher = Fetcher::with_timeout(
+                    Cache::new(&cli.cache),
+                    dr_sources::http::RetryPolicy::default(),
+                    dr_sources::anthropic::TIMEOUT,
+                )
+                .context("building the extraction http client")?;
+                eprintln!(
+                    "extracting {} of {} gold rows with {} (effort high)",
+                    selected.len(),
+                    set.rows.len(),
+                    dr_sources::anthropic::MODEL
+                );
+
+                let mut outcomes = Vec::with_capacity(selected.len());
+                for row in &selected {
+                    outcomes.push((
+                        row.n,
+                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row).await,
+                    ));
+                }
+
+                let card = dr_bench::extract_gold::score(&set, &outcomes);
+                render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Put one gold row to the model and verify the answer.
+///
+/// `Err` is "this row could not be asked", which the scorer counts as not
+/// attempted rather than as a miss. A model refusal is not an error here — it
+/// is a reading, and `verify` turns it into an outcome.
+/// Retrieve a row's article and find the passage its hand-read quote sits in.
+///
+/// Separate from [`extract_one_row`] so the coverage ceiling can be measured
+/// without a credential: a row that fails here would never have reached the
+/// model, and counting it as a miss would blame extraction for retrieval.
+async fn prepare_row(
+    fetcher: &Fetcher,
+    row: &dr_bench::extract_gold::GoldRow,
+) -> Result<(dr_sources::bioc::BiocDocument, usize), String> {
+    let pmid = dr_core::Pmid::new(row.pmid).map_err(|e| e.to_string())?;
+    let url = pubtator::urls::export_biocjson(&[pmid], true);
+    let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
+    let resp = fetcher
+        .get(&key)
+        .await
+        .map_err(|e| format!("fetching full text for PMID {}: {e}", row.pmid))?;
+    let docs = dr_sources::bioc::parse_biocjson(&resp.body)
+        .map_err(|e| format!("parsing full text for PMID {}: {e}", row.pmid))?;
+    let doc = docs
+        .into_iter()
+        .find(|d| d.pmid.get() == row.pmid)
+        .ok_or_else(|| format!("PMID {} is not in the response", row.pmid))?;
+
+    // The passage the hand-read quote sits in. Not the sentence: rule 2 — whose
+    // number is this — cannot be applied without the surrounding experiment.
+    let location = doc.locate_verbatim(&row.quote).ok_or_else(|| {
+        format!(
+            "the gold quote for row {} is not in the retrieved full text",
+            row.n
+        )
+    })?;
+    if location.passage_index >= doc.passages.len() {
+        return Err(format!("row {}: passage index out of range", row.n));
+    }
+    Ok((doc, location.passage_index))
+}
+
+async fn extract_one_row(
+    fetcher: &Fetcher,
+    model_fetcher: &Fetcher,
+    api_key: Option<&str>,
+    row: &dr_bench::extract_gold::GoldRow,
+) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
+    let (doc, passage_index) = prepare_row(fetcher, row).await?;
+    let passage = &doc.passages[passage_index];
+
+    let request = dr_sources::anthropic::ExtractionRequest {
+        pmid: row.pmid,
+        section: passage.section.as_str(),
+        passage: &passage.text,
+        chemical: &row.chemical.text,
+        gene: &row.gene.text,
+    };
+    let (proposal, _response) = dr_sources::anthropic::extract(model_fetcher, api_key, &request)
+        .await
+        .map_err(|e| format!("row {}: {e}", row.n))?;
+    Ok(dr_layer2::extract::verify(
+        &proposal,
+        &doc,
+        &row.chemical.text,
+        &row.gene.text,
+    ))
+}
+
+fn render_extraction_dry_run(
+    prepared: &[(usize, Result<(), String>)],
+    set: &dr_bench::extract_gold::GoldSet,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let ok = prepared.iter().filter(|(_, r)| r.is_ok()).count();
+    let failed: Vec<(usize, &String)> = prepared
+        .iter()
+        .filter_map(|(n, r)| r.as_ref().err().map(|e| (*n, e)))
+        .collect();
+    let reachable_usable = prepared
+        .iter()
+        .filter(|(n, r)| r.is_ok() && set.row(*n).is_some_and(|g| g.is_usable()))
+        .count();
+
+    if matches!(format, Format::Json) {
+        let doc = serde_json::json!({
+            "rows": prepared.len(),
+            "reachable": ok,
+            "reachable_usable": reachable_usable,
+            "unreachable": failed.iter().map(|(n, e)| serde_json::json!({ "row": n, "why": e }))
+                .collect::<Vec<_>>(),
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        return Ok(());
+    }
+
+    writeln!(out, "EXTRACTION DRY RUN  (no model call, no credential)")?;
+    writeln!(
+        out,
+        "  {ok} of {} rows have full text and a locatable quote",
+        prepared.len()
+    )?;
+    writeln!(
+        out,
+        "  {reachable_usable} of those carry a `usable` label, so that is the most this route can recover"
+    )?;
+    if !failed.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "  UNREACHABLE — these never reach the model:")?;
+        for (n, why) in &failed {
+            let verdict = set.row(*n).map(|r| r.verdict.as_str()).unwrap_or("?");
+            writeln!(out, "    row {n:>2}  gold {verdict:<7} {why}")?;
+        }
+    }
+    Ok(())
+}
+
+fn render_extraction_scorecard(
+    card: &dr_bench::extract_gold::Scorecard,
+    set: &dr_bench::extract_gold::GoldSet,
+    verbose: bool,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if matches!(format, Format::Json) {
+        let rows: Vec<serde_json::Value> = card
+            .scores
+            .iter()
+            .map(|(n, s)| {
+                serde_json::json!({
+                    "row": n,
+                    "gold_verdict": set.row(*n).map(|r| r.verdict.clone()),
+                    "outcome": s.label(),
+                    "proposed": s.was_proposed(),
+                    "attempted": s.was_attempted(),
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "model": dr_sources::anthropic::MODEL,
+            "baseline": {
+                "rows": card.baseline.rows,
+                "usable": card.baseline.usable,
+                "precision": card.baseline.precision(),
+                "measurand_stated": card.baseline.measurand_stated,
+                "measurand_stated_usable": card.baseline.measurand_stated_usable,
+                "measurand_stated_and_labelled_right": card.baseline.measurand_stated_and_labelled_right,
+                "precision_with_measurand": card.baseline.precision_with_measurand(),
+                "precision_measurand_correct": card.baseline.precision_measurand_correct(),
+            },
+            "model_route": {
+                "attempted": card.attempted(),
+                "not_attempted": card.not_attempted(),
+                "proposed": card.proposed(),
+                "agreed": card.agreed(),
+                "agreed_on_alternate": card.agreed_on_alternate(),
+                "disagreed_on_magnitude": card.disagreed(),
+                "missed": card.missed(),
+                "correctly_declined": card.correctly_declined(),
+                "false_positives": card.false_positives(),
+                "precision": card.precision(),
+                "precision_article_true": card.precision_article_true(),
+                "recall": card.recall(),
+                "recall_article_true": card.recall_article_true(),
+                "measurand_precision": card.measurand_precision(),
+            },
+            "rows": rows,
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        return Ok(());
+    }
+
+    let b = card.baseline;
+    writeln!(
+        out,
+        "EXTRACTION SCORECARD  {}",
+        dr_sources::anthropic::MODEL
+    )?;
+    writeln!(
+        out,
+        "  gold set        {} rows, {} usable ({} wrong)",
+        b.rows,
+        b.usable,
+        b.rows - b.usable
+    )?;
+    writeln!(
+        out,
+        "  deterministic   {:.1}% over all {} rows | {:.1}% over the {} stating a measurand | {:.1}% with that measurand right",
+        b.precision() * 100.0,
+        b.rows,
+        b.precision_with_measurand() * 100.0,
+        b.measurand_stated,
+        b.precision_measurand_correct() * 100.0
+    )?;
+    writeln!(
+        out,
+        "                  {:.1}% is the Slot 2 bar: a required `Measurand` that is wrong is not a fill (`D-043`)",
+        b.precision_measurand_correct() * 100.0
+    )?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "  model route     {} attempted | {} not attempted",
+        card.attempted(),
+        card.not_attempted()
+    )?;
+    writeln!(
+        out,
+        "    proposed      {} = {} agreed + {} on an alternate reading + {} disagreed + {} false positive",
+        card.proposed(),
+        card.agreed(),
+        card.agreed_on_alternate(),
+        card.disagreed(),
+        card.false_positives()
+    )?;
+    writeln!(
+        out,
+        "    declined      {} correctly | {} missed a usable row",
+        card.correctly_declined(),
+        card.missed()
+    )?;
+    match (card.precision(), card.precision_article_true()) {
+        (Some(p), Some(t)) => {
+            writeln!(
+                out,
+                "    precision     {:.1}% against this row | {:.1}% as a true reading of the article",
+                p * 100.0,
+                t * 100.0
+            )?;
+            writeln!(
+                out,
+                "                  deterministic: {:.1}% all rows, {:.1}% with a measurand, {:.1}% measurand right",
+                b.precision() * 100.0,
+                b.precision_with_measurand() * 100.0,
+                b.precision_measurand_correct() * 100.0
+            )?;
+        }
+        _ => writeln!(out, "    precision     n/a — nothing proposed")?,
+    }
+    match (card.recall(), card.recall_article_true()) {
+        (Some(r), Some(t)) => writeln!(
+            out,
+            "    recall        {:.1}% of usable rows matched exactly | {:.1}% read truthfully",
+            r * 100.0,
+            t * 100.0
+        )?,
+        _ => writeln!(out, "    recall        n/a")?,
+    }
+    match card.measurand_precision() {
+        Some(m) => writeln!(
+            out,
+            "    measurand     {:.1}% right, over agreed rows with a checkable label",
+            m * 100.0
+        )?,
+        None => writeln!(out, "    measurand     n/a — no agreed row carries one")?,
+    }
+
+    let human = card.needs_a_human();
+    if !human.is_empty() {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  NEEDS A HUMAN  {} row(s) proposed a magnitude the hand-read does not carry.",
+            human.len()
+        )?;
+        writeln!(
+            out,
+            "                 Counted against precision until someone reads them."
+        )?;
+        for (n, s) in human {
+            let note = set.row(n).map(|r| r.note.as_str()).unwrap_or("");
+            writeln!(
+                out,
+                "    row {n:>2}  {}
+            gold note: {note}",
+                s.label()
+            )?;
+        }
+    }
+
+    if verbose {
+        writeln!(out)?;
+        writeln!(out, "  PER ROW")?;
+        for (n, s) in &card.scores {
+            let gold = set.row(*n);
+            writeln!(
+                out,
+                "    row {n:>2}  gold {:<7} {}",
+                gold.map(|r| r.verdict.as_str()).unwrap_or("?"),
+                s.label()
+            )?;
+        }
     }
     Ok(())
 }

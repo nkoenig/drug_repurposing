@@ -30,6 +30,21 @@ struct Row {
     error_class: Option<String>,
     note: String,
     quote: String,
+    #[serde(default)]
+    correct_measurand: Option<String>,
+    #[serde(default)]
+    condition: Option<String>,
+    #[serde(default)]
+    alternates: Vec<Alternate>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Alternate {
+    magnitude: f64,
+    unit: String,
+    measurand: String,
+    condition: String,
+    quote: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -343,4 +358,151 @@ fn requiring_a_measurand_trades_volume_for_precision_on_the_gold_set() {
     // 30 of 40 is the volume this costs, and naming it here keeps it from being
     // rediscovered as a surprise.
     assert_eq!(gold.rows.len() - stated.len(), 30);
+}
+
+/// The three baseline figures, pinned apart.
+///
+/// 45% is over everything, 80% is over the rows stating an eligible measurand,
+/// and 60% is over those same rows requiring the measurand to be right. Only
+/// the last one is the Slot 2 bar (`D-043`), and the gap between it and 80% is
+/// two rows — so a route could beat 80% while filling Slot 2 with a label that
+/// contradicts the paper.
+#[test]
+fn the_slot2_bar_is_sixty_percent_and_is_not_the_eighty_percent_figure() {
+    let g = gold();
+    const ELIGIBLE: [&str; 3] = ["mrna", "protein", "activity"];
+    let stated: Vec<&Row> = g
+        .rows
+        .iter()
+        .filter(|r| ELIGIBLE.contains(&r.extracted.measurand.as_str()))
+        .collect();
+    assert_eq!(stated.len(), 10, "10 rows state an eligible measurand");
+
+    let quadruple_right = stated.iter().filter(|r| r.verdict == "usable").count();
+    assert_eq!(quadruple_right, 8, "80% — the quadruple figure");
+
+    let also_labelled_right = stated
+        .iter()
+        .filter(|r| {
+            r.verdict == "usable" && r.error_class.as_deref() != Some("measurand_label_wrong")
+        })
+        .count();
+    assert_eq!(also_labelled_right, 6, "60% — the Slot 2 figure");
+    assert_eq!(
+        quadruple_right - also_labelled_right,
+        2,
+        "the two rows that separate the figures are the measurand_label_wrong ones"
+    );
+}
+
+/// Every row whose own measurand label is known wrong records the right one.
+///
+/// Without this the ruler is blind on exactly the rows where the measurand
+/// question is live: the first `D-045` run reported `measurand n/a` on both of
+/// them while the route had in fact corrected both.
+#[test]
+fn a_known_wrong_measurand_label_carries_the_hand_read_correction() {
+    let g = gold();
+    let wrong: Vec<&Row> = g
+        .rows
+        .iter()
+        .filter(|r| r.error_class.as_deref() == Some("measurand_label_wrong"))
+        .collect();
+    assert_eq!(wrong.len(), 2);
+    for r in &wrong {
+        let c = r
+            .correct_measurand
+            .as_deref()
+            .unwrap_or_else(|| panic!("row {}: no correct_measurand", r.n));
+        assert_eq!(c, "protein", "row {}", r.n);
+        assert_ne!(
+            c, r.extracted.measurand,
+            "row {}: a correction equal to the label corrects nothing",
+            r.n
+        );
+        assert!(
+            r.quote.to_lowercase().contains(c),
+            "row {}: the correction must be readable in the quote",
+            r.n
+        );
+    }
+    // And nowhere else, so the field cannot be used to retrofit a label onto a
+    // row whose own reading was never questioned.
+    let carriers: Vec<usize> = g
+        .rows
+        .iter()
+        .filter(|r| r.correct_measurand.is_some())
+        .map(|r| r.n)
+        .collect();
+    assert_eq!(carriers, vec![5, 13]);
+}
+
+/// Alternates are hand-verified second readings, and the pins keep them that
+/// way.
+///
+/// An alternate widens what counts as reading the article correctly, so it is
+/// the single most tempting field in this file to add to. Each one must name a
+/// condition, quote its own sentence, carry its own magnitude in that quote,
+/// and differ from the row's own reading.
+#[test]
+fn an_alternate_is_a_verified_second_reading_and_never_the_rows_own() {
+    let g = gold();
+    const MEASURANDS: [&str; 5] = [
+        "mrna",
+        "protein",
+        "promoter_reporter",
+        "activity",
+        "unspecified",
+    ];
+    let carriers: Vec<usize> = g
+        .rows
+        .iter()
+        .filter(|r| !r.alternates.is_empty())
+        .map(|r| r.n)
+        .collect();
+    assert_eq!(
+        carriers,
+        vec![20, 24, 26, 36],
+        "the four rows a human read against the article for `D-045`"
+    );
+
+    for r in g.rows.iter().filter(|r| !r.alternates.is_empty()) {
+        assert_eq!(r.alternates.len(), 1, "row {}", r.n);
+        assert!(
+            r.condition.is_some(),
+            "row {}: a row with an alternate must say which condition its own reading is",
+            r.n
+        );
+        for a in &r.alternates {
+            assert!(MEASURANDS.contains(&a.measurand.as_str()), "row {}", r.n);
+            assert!(
+                ["fold", "percent"].contains(&a.unit.as_str()),
+                "row {}",
+                r.n
+            );
+            assert!(!a.condition.trim().is_empty(), "row {}", r.n);
+            assert_ne!(
+                a.condition,
+                *r.condition.as_ref().unwrap(),
+                "row {}: an alternate under the same condition is not an alternate",
+                r.n
+            );
+            let whole = format!("{}", a.magnitude);
+            let trimmed = whole.trim_end_matches(".0").to_string();
+            assert!(
+                a.quote.contains(&whole) || a.quote.contains(&trimmed),
+                "row {}: alternate magnitude {} is not in its own quote {:?}",
+                r.n,
+                a.magnitude,
+                a.quote
+            );
+            let same =
+                (a.magnitude - r.extracted.magnitude).abs() < 1e-9 && a.unit == r.extracted.unit;
+            assert!(
+                !same,
+                "row {}: an alternate equal to the row's own reading widens agreement for free",
+                r.n
+            );
+        }
+    }
 }
