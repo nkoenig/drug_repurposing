@@ -6,6 +6,20 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, twelfth pass) — the calibration survey, which found the tissue data `OQ-14` said did not exist
+
+The human approved step 1 of `D-058`: survey what calibration data L1000 already has. Result recorded as `D-059`.
+
+**Verified, from L1000's GEO metadata** (`GSE92742`/`GSE70138` `cell_info` + `sig_info`, 13 MB, fetched 2026-11-06 into the gitignored `data/benchmark/l1000_meta/` with a `FETCHED_ON` stamp): non-cancer iPSC neurons carry **2,659** compounds, neural progenitors **3,651**, primary skeletal muscle **2,570**; of those, **2,260 / 3,265 / 2,569** also have a tumour-line profile at the same dose and time; at least **200 / 424 / 386** are on Every Cure's US-approved list, and **179 / 404 / 386** of the approved ones are calibratable. One command reproduces every figure: `bench/calibration/l1000_tissue_overlap.py` (new throwaway probe; `duckdb` for the drug-list read).
+
+**Verified — this withdraws `OQ-14`'s premise.** "L1000's panel has no brain or skeletal-muscle line" rested on cache counts (0 muscle, 19 brain/CNS records). The neuron lines have no `primary_site` in GEO's metadata; SigCom labels them `central nervous system` and the cache already holds 14 NEU signatures, one of them `D-032`'s spurious `BRD-A32241587` emission. Engine S simply never asks for these cell lines.
+
+**Verified — per-signature level-5 files are fetchable per query, and are directions.** One file fetched to the session scratchpad: HTTP 200, 217,071 bytes, 12,327 genes, values are characteristic-direction coefficients (−0.058 to +0.045). Fine for calibration and Slot 3; cannot fill Slot 2.
+
+**Not verified:** that SigCom serves the SKB/SKL muscle signatures GEO lists (none in our cache); the transfer weight itself (no expression values read beyond one file); how many of the generated set's 471 eligible candidates have a neuron or muscle signature. The approved counts are a name-match lower bound, not identities. Not done: no pipeline code changed.
+
+---
+
 ## 2026-11-06 (session 9u, eleventh pass) — nearby evidence at a measured weight: decided, not built
 
 The human proposed better paper reading and graded use of evidence from less relevant tissues, and decided four questions (`D-058`): free copies outside PMC, figure numbers counted at a lower trust tier, tissue-transferred evidence emitted above a threshold and screened below it, and **weights measured from data, never chosen**. Recorded only. **No code was written.**
