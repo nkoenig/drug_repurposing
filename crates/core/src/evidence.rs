@@ -242,13 +242,15 @@ impl fmt::Display for Measurand {
 
 /// Whether a run may use this project's hand-curated anchor measurements.
 ///
-/// Both anchors' Slot 2 is hand-read and compiled into the binary:
+/// Both anchors' Slot 2 is entered by hand and compiled into the binary:
 /// `ScreenLibrary::builtin()` carries the Rarebase allopurinol -> CDKL2
 /// measurement with its accession, and `CURATED_LITERATURE_MEASUREMENTS`
-/// carries the two ADSS2 papers. That is legitimate for a normal run -- a
-/// human read those papers and the readings are sourced -- and it makes the
-/// anchors useless as a test of the *method*, because the answer the run is
-/// asked to find is an input to it.
+/// carries the two ADSS2 papers. Either way the anchors are useless as a test
+/// of the *method*, because the answer the run is asked to find is an input to
+/// it. **Only the screen row is sourced** -- it is in this project's own study
+/// PDF -- while neither ADSS2 magnitude has a source in the repository at all
+/// (`D-057`, `OQ-24`), so `Admitted` is not a statement that the readings are
+/// evidenced.
 ///
 /// `Withheld` removes both, so a result has to come from retrieval. It is not
 /// a quality setting: a withheld run is expected to find less, and what it
@@ -256,7 +258,7 @@ impl fmt::Display for Measurand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CuratedEvidence {
-    /// Normal operation: hand-read anchor measurements are available.
+    /// Normal operation: hand-entered anchor measurements are available.
     #[default]
     Admitted,
     /// Blinded run: hand-curated entries are withheld.
@@ -430,10 +432,12 @@ impl Levels {
 /// # Reported, never gated
 ///
 /// Unlike [`Measurand`], [`Self::Unstated`] does **not** block Slot 2, and that
-/// is measured rather than preferred: both anchors' curated measurements were
-/// hand-read from papers this session does not hold, so gating on a stated
-/// condition would withdraw two emissions for want of a field nobody had
-/// re-read rather than for want of evidence. `D-044`'s `EvidenceCeiling` is the
+/// is measured rather than preferred: both `CURATED_LITERATURE_MEASUREMENTS`
+/// rows were entered from papers this repository does not hold, so gating on a
+/// stated condition would withdraw the ADSS1 anchor's emission for want of a
+/// field nobody had re-read rather than for want of evidence. One emission,
+/// not two: the CDKL5 anchor's screen row states its own dose and timepoint
+/// (`D-057`). `D-044`'s `EvidenceCeiling` is the
 /// precedent — it labels and does not gate. What this type buys is that a Slot
 /// 2 fill can *name* the experiment it came from, which is the defect `D-045`
 /// found and `D-042`'s rule one layer down: a report must name what decided.

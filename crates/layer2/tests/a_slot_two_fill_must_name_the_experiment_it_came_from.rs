@@ -262,11 +262,12 @@ fn a_blank_condition_is_unstated_rather_than_an_empty_description() {
 /// preference.
 ///
 /// Both anchors' Slot 2 comes from `CURATED_LITERATURE_MEASUREMENTS` and the
-/// Rarebase screen. The two literature entries were hand-read into the table
-/// *without* their conditions and the papers are not in this repository, so a
-/// dose written there now would be invented. Gating Slot 2 on a stated
-/// condition would therefore withdraw both anchor emissions for want of a
-/// field nobody had re-read — not for want of evidence. `D-044`'s
+/// Rarebase screen. The two literature rows were entered *without* their
+/// conditions and the papers are not in this repository, so a dose written
+/// there now would be invented. Gating Slot 2 on a stated condition would
+/// therefore withdraw the ADSS1 anchor's emission for want of a field nobody
+/// had re-read — not for want of evidence. One emission, not both: the screen
+/// row has always stated its dose and timepoint (`D-057`). `D-044`'s
 /// `EvidenceCeiling` is the precedent: it labels and does not gate.
 ///
 /// This test is also the reminder that the gap is real and worth closing.

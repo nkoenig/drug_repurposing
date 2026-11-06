@@ -77,9 +77,11 @@ pub struct CuratedPaperMeasurement {
     pub pmid: u32,
     pub target_ncbi_gene_id: u32,
     pub log2_fold_change: f64,
-    /// What the magnitude measures, read from the paper (`D-041`). Both
-    /// entries below report mRNA *and* protein moving together, which is a
-    /// concordance the source states and not a choice this table made.
+    /// What the magnitude measures (`D-041`). Both entries below report mRNA
+    /// *and* protein moving together; for row 0 that concordance is stated in
+    /// `data/ADSS1 Myopathy Paralog Compensation Summary.docx` and is not a
+    /// choice this table made, and for row 1 it has no source here either
+    /// (`D-057`).
     pub measurand: Measurand,
     pub padj: Option<f64>,
     pub context: &'static str,
@@ -88,12 +90,19 @@ pub struct CuratedPaperMeasurement {
     /// them.
     ///
     /// **Empty on both entries, and that is the honest value, not a stub.**
-    /// These two numbers were hand-read into this table without their
-    /// conditions, and the papers are not in the repository, so a dose written
-    /// here now would be invented. `ExperimentalCondition::stated` maps the
-    /// empty string to `Unstated`, so the gap is reported rather than papered
-    /// over. It is worth closing by re-reading the two papers: these are the
-    /// measurements both anchor emissions rest on.
+    /// Both numbers were entered into this table without their conditions and
+    /// neither paper is in the repository, so a dose written here now would be
+    /// invented. `ExperimentalCondition::stated` maps the empty string to
+    /// `Unstated`, so the gap is reported rather than papered over.
+    ///
+    /// It is worth closing, and as of `D-057` for a stronger reason than the
+    /// missing field: **neither magnitude has a source anywhere in this
+    /// repository** -- not in `data/`, not in any text the pipeline can
+    /// retrieve (`D-055`). Row 0 carries the ADSS1 anchor's emission; row 1
+    /// carries nothing, because invariant 7 rejects imeglimin (`OQ-25`). The
+    /// CDKL5 anchor's emission rests on `ScreenLibrary::builtin()`, which does
+    /// state its own dose and timepoint. Confirm each number against its
+    /// figure or delete it (`OQ-24`).
     pub condition: &'static str,
     pub locus: &'static str,
     pub isoform_resolution_note: &'static str,

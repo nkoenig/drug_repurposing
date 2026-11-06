@@ -1,8 +1,8 @@
 //! `D-048`: Engine L's Slot 2 had exactly one source, and it was a hard-coded table.
 //!
 //! `crates/layer2/src/literature.rs` produced a `MeasuredEffect` only from
-//! `CURATED_LITERATURE_MEASUREMENTS` — two hand-read anchor papers compiled
-//! into the binary. Every other retrieved paper took a branch returning
+//! `CURATED_LITERATURE_MEASUREMENTS` — two ADSS2 papers whose magnitudes were
+//! typed into the binary by hand, and which `D-057` could not source. Every other retrieved paper took a branch returning
 //! `None`, which is the `1,194 of 1,242` Slot 2 failures `OQ-13` records. The
 //! `D-045` extraction route existed, was scored, and was consumed by nothing
 //! but its own bench scorer.

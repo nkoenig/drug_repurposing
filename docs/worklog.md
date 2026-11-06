@@ -6,6 +6,30 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, tenth pass) — where the three built-in anchor numbers actually came from
+
+Asked by the human while reviewing a status report: are the hand-entered anchor measurements from data they supplied, or from something a session found online? Traced all three (`D-057`).
+
+**Verified — one of three has a source in this repository, and it is the human's own study document.**
+
+| number | site | source |
+|---|---|---|
+| allopurinol → CDKL2 **2.53x** | `ScreenLibrary::builtin()` | **`data/Edited Potential N=1 … Allopurinol in CDKL5 Deficiency Disorder.pdf`**, Figure 1 caption, verbatim. Same PDF gives the glutamatergic-neuron model, `10 uM`, `24 h`, Rarebase PBC |
+| metformin → ADSS2 **1.80x** | `CURATED_LITERATURE_MEASUREMENTS[0]` | **none found.** The ADSS1 summary names PMID 36058289 and the `ABclonal A6516` antibody check, states the direction and the mRNA/protein concordance, and gives no magnitude, no p-value, no figure number |
+| imeglimin → ADSS2 **1.68x** | `CURATED_LITERATURE_MEASUREMENTS[1]` | **none found.** Neither `imeglimin` nor PMID 40638403 appears in any file in `data/` |
+
+Method: `unzip -p` plus `sed` over the six Office files' XML, `pdftotext` over the two PDFs, grepped for each magnitude, each PMID, `log2`, each padj, `0.059`, `10 uM`, `24 h`, `NGN2`, `ABclonal`, `A6516`. `git log -S` dates all three to `6ceedb5`, 2026-10-22.
+
+**Verified — `D-055`'s "a human plainly did read the full paper" is withdrawn.** It argued from the antibody catalogue number in the curated comment. That detail is in the ADSS1 summary document, which cites the paper's Methods sections 2.10 and 2.11 for it, so it evidences a document we hold rather than the paper's figure. The code's `locus: "Fig 4 & Methods"` has no source I can find: "Methods" matches the summary, "Fig 4" appears nowhere. **So the two ADSS2 numbers are unsourced, not merely unauditable.**
+
+**Verified — "both anchor emissions rest on those two numbers" was wrong in seven places.** The CDKL5 emission rests on the screen row. One consequence is load-bearing and corrected: `D-048` justified `Unstated` being reported rather than gated by saying gating costs "two emissions"; `ScreenEntry` has always carried `dose` and `timepoint`, so it costs **one**. The decision stands with its cost halved.
+
+Corrected: `D-048`, `D-055`, `OQ-24` (widened — confirm each number against its figure or delete it; the screen row needs the collaborator to publish instead), `CLAUDE.md` (three claims plus a new rule under "Never fabricate a citation"), this worklog in two places, `crates/layer2/src/literature.rs`, `crates/core/src/evidence.rs`, and two tests.
+
+**Not verified — whether the two numbers are right.** Nothing here says they are wrong, and the direction each asserts is in both abstracts. What is established is that this repository cannot say where either magnitude came from. **Also not done:** no code behaviour changed, so no figure in this file moves; the 497/0/7 test state and every benchmark number are unaffected.
+
+---
+
 ## 2026-11-06 (session 9u, ninth pass) — non-US approvals, and the source that did not fix the case that motivated it
 
 Both halves of `OQ-18` were decided by the human and implemented (`D-056`): **non-US approvals resolve and are emittable; OTC monograph products stay non-emittable.**
@@ -226,7 +250,7 @@ Worked the plan from the end of session 9t: make the experimental condition stru
 
 Three of four rival readings are separable by neither `Measurand` nor `context`. PMID 37545508 is the clean case: GL26 glioma cells, temozolomide, 48 h, one panel, phosphorylated NKCC1 and total NKCC1 reported separately, both right. `ExperimentalCondition` is now a required argument of `MeasuredEffect::new`.
 
-**Verified — the anchors do not record their own conditions.** Both entries in `CURATED_LITERATURE_MEASUREMENTS` were hand-read into the table without dose or duration, and neither paper is in this repository. That is why `Unstated` is **reported and not gated**: gating would withdraw both anchor emissions for want of a field nobody had re-read, not for want of evidence (`D-044`'s `EvidenceCeiling` precedent). A test asserts the gap stays visible. **These are the two measurements both anchor emissions rest on; re-reading those two papers is a cheap, real improvement and is not done.**
+**Verified — the anchors do not record their own conditions.** Both entries in `CURATED_LITERATURE_MEASUREMENTS` were entered without dose or duration, and neither paper is in this repository. That is why `Unstated` is **reported and not gated**: gating would withdraw the ADSS1 anchor's emission for want of a field nobody had re-read, not for want of evidence (`D-044`'s `EvidenceCeiling` precedent). A test asserts the gap stays visible. **The metformin row carries that emission and the CDKL5 anchor rests on the screen row, which does state its condition (`D-057` correcting "both emissions" here); re-reading those two papers is a cheap, real improvement and is not done.**
 
 **Verified — `ScreenEntry` had the data all along.** It has carried `dose: "10 uM"` and `timepoint: "24 h"` since it was written, and both reached the report without reaching the `MeasuredEffect`. `D-044`(c)'s shape: information the source carried and the code never read.
 
@@ -1410,7 +1434,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Does extraction select sentences the way the probe does? | **yes since 2026-11-06** (`D-049`). It did not when `D-048` shipped: Engine L used the accession plus `query_symbols()`, the exact pair `D-046` measured as selecting nothing on the one paper with a known answer. One `gene_vocabulary` builder now reads the same HGNC record the probe reads — CDKL5 goes 1 name to 5, UTRN 1 to 5 including `utrophin`. `GeneVocabularyBasis` reports which basis was used, with `NoPapersRead` kept distinct from a thin vocabulary |
 | Does extraction reach Slot 2? | **yes since 2026-11-06** (`D-048`), and it is **off by default**. Engine L previously produced a `MeasuredEffect` only from the two compiled-in anchor papers; `VerifiedReading` was consumed by nothing but its own bench scorer. `--extract` turns the join on. A reading that opposes the route is refused rather than re-signed, and several readings of one pair resolve deterministically by measurand. **The route's precision under the new schema is unmeasured** — the two new required fields miss the whole request-body cache, so a figure costs ~$0.61 |
 | Does a Slot 2 fill name its experiment? | **yes since 2026-11-06** (`D-048`). `ExperimentalCondition` is a required argument of `MeasuredEffect::new`. Measured over the gold set: **3 of 4 alternate readings carry the same measurand as their row and differ only by condition**, so neither `Measurand` nor `context` separated them. `Unstated` is reported and **not** gated, because both anchors' curated measurements were hand-read without their conditions |
-| Do the anchors record which experiment produced their numbers? | **no** (`D-048`, 2026-11-06). Both `CURATED_LITERATURE_MEASUREMENTS` entries carry no dose or duration and neither paper is in the repository. These are the two measurements both anchor emissions rest on. Re-reading those two papers is cheap and **not done** |
+| Do the anchors record which experiment produced their numbers? | **no** (`D-048`, 2026-11-06). Both `CURATED_LITERATURE_MEASUREMENTS` entries carry no dose or duration and neither paper is in the repository. The metformin row carries the ADSS1 emission; the CDKL5 emission rests on the screen row, which states its own condition (`D-057`). Re-reading those two papers is cheap and **not done** |
 | Is a cached measurement still reachable tomorrow? | **no, and one documented claim was false** (`D-048`, 2026-11-06). The cache key carries the date and `Cache::get` is one exact path lookup, so the 40-row `D-045` run reported **40 of 40 "not attempted"** on 2026-11-06 with every reading on disk. Fixed narrowly for the extraction source with `extract score --as-of <date>`: read may be dated because a reading is immutable, **write is always today**. The general case is unfixed on purpose — every source keys by `today` and changing that touches invariant 4 |
 | Can the abstention breakdown see a Slot 4 failure? | **yes, since 2026-10-30** (`D-037`, fixing `D-035`). A slot is `Unfilled`, `Filled` or `FilledButFailed { failure }`, with a typed `SlotFailure`; the tally counts `unfilled` and `failed` per slot. Chose the slot over a separate rejection list, because a reader of the slot tally would still have seen `slot4 0` |
 | Is a per-slot count a statement about evidence? | **only over the eligible population** (`D-037`). 43 of 59 BM-M011 candidates are not approved drugs, so a tally over everything considered is mostly a tally over things that would not be emitted whatever the evidence said. `AllWithheld` now reports the tally twice — `considered` and `eligible` — plus a derived `not_approved()`. **Quote the eligible one when asking what to build next** |
