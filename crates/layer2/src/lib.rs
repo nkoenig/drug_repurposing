@@ -26,7 +26,7 @@ pub mod pathway;
 pub mod signature;
 
 use crate::extract::ExtractionRoute;
-use crate::literature::GeneVocabularyBasis;
+use crate::literature::ExtractionFunnel;
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -101,12 +101,16 @@ pub struct TargetCompoundReport {
     pub direction: Direction,
     pub slot1_justification: Option<Evidence>,
     pub literature_hits: Vec<LiteratureCompoundHit>,
-    /// What the gene side of extraction's sentence selection was built from
-    /// (`D-049`). `NoPapersRead` when the extraction route was off, which is
-    /// the default. Reported because a vocabulary that misses how a paper
-    /// spells the gene produces a zero indistinguishable from an answer.
-    #[serde(default = "GeneVocabularyBasis::no_papers_read")]
-    pub extraction_vocabulary: GeneVocabularyBasis,
+    /// What reading this target's papers actually did (`D-049`, `D-050`):
+    /// the vocabulary selection used and every stage from compounds down to
+    /// verified readings. `ExtractionFunnel::not_run()` when the extraction
+    /// route was off, which is the default.
+    ///
+    /// Reported in full rather than as a count, because each stage is the
+    /// next one's denominator and a zero is only a claim about the literature
+    /// when the stages above it are non-zero.
+    #[serde(default = "ExtractionFunnel::not_run")]
+    pub extraction: ExtractionFunnel,
     pub signature_report: TargetSignatureReport,
     /// Unified list of Slot-2-ready [`MeasuredEffect`]s discovered across Engine L and Engine S.
     pub slot2_effects: Vec<MeasuredEffect>,
@@ -130,7 +134,7 @@ pub fn combine_target_engines(
     direction: Direction,
     slot1_justification: Option<Evidence>,
     literature_hits: Vec<LiteratureCompoundHit>,
-    extraction_vocabulary: GeneVocabularyBasis,
+    extraction: ExtractionFunnel,
     signature_report: TargetSignatureReport,
 ) -> TargetCompoundReport {
     let mut slot2_effects = Vec::new();
@@ -174,7 +178,7 @@ pub fn combine_target_engines(
         direction,
         slot1_justification,
         literature_hits,
-        extraction_vocabulary,
+        extraction,
         signature_report,
         slot2_effects,
     }
@@ -213,7 +217,7 @@ pub async fn run_for_target(
         direction,
         slot1_justification,
         engine_l.hits,
-        engine_l.vocabulary,
+        engine_l.funnel,
         sig_report,
     ))
 }
@@ -359,7 +363,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             Direction::Up,
             None,
             vec![],
-            GeneVocabularyBasis::NoPapersRead,
+            ExtractionFunnel::not_run(),
             sig_report,
         );
 
