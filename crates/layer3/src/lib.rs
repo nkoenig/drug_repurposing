@@ -58,6 +58,7 @@ use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
+use dr_sources::ema::EmaLookup;
 use isoform::{IsoformResolution, verify_literature_isoform, verify_signature_isoform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -644,6 +645,10 @@ pub async fn run_live_case(
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
     route: &ExtractionRoute<'_>,
+    // Required rather than optional for `D-028`'s reason: an inner layer that
+    // can default this away is how `--structures` and `--redundancy` came to
+    // be silently ignored by three commands.
+    ema: &EmaLookup<'_>,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     let (l1, l2) =
         dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs, route).await?;
@@ -700,6 +705,7 @@ pub async fn run_live_case(
             ceiling,
             &hazard_keywords,
             &onsides,
+            ema,
         )
         .await?;
         compound_map.insert(compound.to_ascii_uppercase(), compound_ref);

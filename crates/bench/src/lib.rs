@@ -149,7 +149,11 @@ pub fn classify_abstention(report: &dr_layer3::Layer3Report) -> AbstentionStage 
     let eligible: Vec<&dr_layer3::WithheldCandidate> = report
         .withheld_candidates
         .iter()
-        .filter(|w| w.compound_ref.is_approved())
+        // The eligible population is whatever invariant 7 would let us
+        // emit, which since `D-056` includes a non-US approval. Using
+        // `is_approved()` here would count an emittable candidate as
+        // never-eligible and understate what evidence is missing.
+        .filter(|w| w.compound_ref.is_emittable())
         .collect();
 
     AbstentionStage::AllWithheld {

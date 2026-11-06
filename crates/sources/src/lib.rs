@@ -21,6 +21,7 @@ pub mod alphafold;
 pub mod anthropic;
 pub mod bioc;
 pub mod cache;
+pub mod ema;
 pub mod ensembl;
 pub mod foldseek;
 pub mod gtex;

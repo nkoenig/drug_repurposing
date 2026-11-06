@@ -31,7 +31,9 @@ pub use candidate::{
     BuildError, Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict,
     Slot, SlotFailure, SlotReport, SlotState,
 };
-pub use compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
+pub use compound::{
+    ApprovalPathway, CompoundAccession, CompoundRef, NonUsJurisdiction, RegulatoryStatus,
+};
 pub use evidence::{
     ClaimType, Confidence, ContextMatch, CuratedEvidence, Direction, Evidence,
     ExperimentalCondition, LevelUnits, Levels, Measurand, MeasuredEffect,

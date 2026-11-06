@@ -6,6 +6,38 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, ninth pass) — non-US approvals, and the source that did not fix the case that motivated it
+
+Both halves of `OQ-18` were decided by the human and implemented (`D-056`): **non-US approvals resolve and are emittable; OTC monograph products stay non-emittable.**
+
+**Verified — and measured before building, which changed what I could promise.** EMA's centralised register does **not** mean "approved in the EU". 2,310 human products, 1,564 authorised, weighted to new actives, biologics, orphan and advanced therapies; old generics are authorised nationally and are absent:
+
+| query | centralised register |
+|---|---|
+| ganaxolone | **authorised** (Ztalmy, `EMEA/H/C/005825`) |
+| metformin | 24 rows, every one a **combination** |
+| allopurinol | 1 row, a **withdrawn** combination |
+| nabumetone | absent |
+| **imeglimin** | **absent** |
+
+**So EMA did not fix imeglimin**, which is the case `OQ-18` was opened about: it was never filed centrally, so it is still `Unresolved` while carrying a curated Slot 2 effect on ADSS2. Opened as `OQ-25` (PMDA). I reported this before writing the loader rather than after.
+
+**Verified by controlled A/B, same cache date, only `--ema` differing:**
+
+- **eligible population 453 → 471**, +18 across 8 of 11 entries — eighteen compounds the tally called "not approved drugs and never eligible" are drugs the EU authorised
+- **every METRICS line identical**: abstention 100%, emissions 0, recall `@1 0.0%`, negatives 19/19/0. Slots 2 and 3 still block all of them, as `D-037` predicts
+- **anchors unchanged**: recall `@1 50.0%`, MRR 0.500, 1 emission
+
+So this corrects what the per-slot tally *claims*, not what is emitted.
+
+Built: `RegulatoryStatus::ApprovedOutsideUs`, `NonUsJurisdiction` (**no US variant**, so the state cannot contradict itself), `CompoundAccession::ema_product` (`EMEA/H/C/` only — 400 of 2,759 product numbers are veterinary), `is_emittable()` kept **separate** from `is_approved()` so the three callers asking about FDA approval were not silently moved (`D-034`), `dr_sources::ema` with a three-state `EmaMiss`, and `EmaLookup` as a required argument and a state rather than an `Option` (`D-028`). EMA publishes no per-query API, so the register loads from a path like the paralog screen and the file's own timestamp dates the claim; the provenance line prints on every run, because "no non-US approval found" and "no non-US register loaded" are different claims (`D-023`).
+
+**Not verified — an emitted non-US candidate has never been read by a clinician.** That is the cost of the decision: a candidate may now be a drug no US prescriber can write for. The mitigation is that `summary()` leads with the jurisdiction and contains `NOT FDA-approved`, and that `is_prescribable_in_the_us()` is a method rather than a comment. Whether that is loud enough is unmeasured.
+
+**State:** 497 tests (was 484), 0 failures, plus **7 `#[ignore]`d** because they read the gitignored `data/ema/` register — they pass under `--ignored`, and the matcher itself is covered by a committed fixture in EMA's real layout (`bench/ema/make_fixture.py`), because a test that silently returns when its input is missing is `D-020`'s defect in a test harness. clippy `-D warnings` clean; fmt clean. New dependency: `calamine` (Rust, xlsx reader) in `dr-sources`.
+
+---
+
 ## 2026-11-06 (session 9u, eighth pass) — the two unread ADSS1 sentences, read
 
 **Verified — both sentences are the same sentence, and both refusals are right** (`D-055`). `D-050`'s funnel surfaced 2 magnitude-bearing statements about a pair on ADSS1 that nothing had read. Read now with `--extract` on `cases/adss1.yaml`: `2 statement(s) about a pair | 2 read by the model | 0 verified`, and `why_no_reading()` correctly attributes the zero to refusals rather than to the literature.
