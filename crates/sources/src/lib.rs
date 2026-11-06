@@ -34,4 +34,4 @@ pub mod pubtator;
 pub mod uniprot;
 
 pub use cache::{Cache, CacheKey, CachedResponse};
-pub use http::Fetcher;
+pub use http::{Fetcher, TrafficCounts};

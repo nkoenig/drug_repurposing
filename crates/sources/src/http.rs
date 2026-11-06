@@ -31,6 +31,9 @@
 //!   query date. If the host is unreachable, the run fails and says so.
 
 use crate::cache::{Cache, CacheError, CacheKey, CachedResponse};
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -177,6 +180,76 @@ pub struct Fetcher {
     client: reqwest::Client,
     cache: Cache,
     retry: RetryPolicy,
+    /// How much of a run came off disk and how much went to a host (`D-052`).
+    ///
+    /// Shared and atomic because a `Fetcher` is passed by reference through
+    /// every layer and a run has no other place to put this. It answers two
+    /// questions that have each cost real time: whether a long run is working
+    /// or hung, and what fraction of a figure was live — `D-032`'s rule that a
+    /// cross-date comparison measures retrieval drift and code change
+    /// together, which previously had to be settled by counting files in
+    /// `.dr-cache` by hand.
+    traffic: Arc<Traffic>,
+}
+
+/// Cache hits and live fetches since a [`Fetcher`] was built.
+#[derive(Debug, Default)]
+struct Traffic {
+    cache_hits: AtomicU64,
+    live_fetches: AtomicU64,
+    failures: AtomicU64,
+}
+
+/// A reading of a [`Fetcher`]'s traffic counters.
+///
+/// Taken as a snapshot and subtracted, so a caller can report one entry's
+/// traffic rather than the whole run's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrafficCounts {
+    pub cache_hits: u64,
+    pub live_fetches: u64,
+    pub failures: u64,
+}
+
+impl TrafficCounts {
+    pub const fn total(&self) -> u64 {
+        self.cache_hits + self.live_fetches
+    }
+
+    /// Traffic since `earlier`. Saturating, so a counter read out of order
+    /// reports zero rather than a wrapped figure.
+    pub const fn since(&self, earlier: Self) -> Self {
+        Self {
+            cache_hits: self.cache_hits.saturating_sub(earlier.cache_hits),
+            live_fetches: self.live_fetches.saturating_sub(earlier.live_fetches),
+            failures: self.failures.saturating_sub(earlier.failures),
+        }
+    }
+
+    /// Share of requests served from disk, or `None` when there were none.
+    ///
+    /// `None` rather than 0.0: a run that made no request is not a run whose
+    /// cache missed everything, which is `D-023`'s rule about a zero from a
+    /// measurement never taken.
+    pub fn cache_hit_rate(&self) -> Option<f64> {
+        (self.total() > 0).then(|| self.cache_hits as f64 / self.total() as f64)
+    }
+}
+
+impl fmt::Display for TrafficCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} request(s): {} cached, {} live",
+            self.total(),
+            self.cache_hits,
+            self.live_fetches
+        )?;
+        if self.failures > 0 {
+            write!(f, ", {} failed", self.failures)?;
+        }
+        Ok(())
+    }
 }
 
 impl Fetcher {
@@ -218,6 +291,7 @@ impl Fetcher {
             client,
             cache,
             retry,
+            traffic: Arc::new(Traffic::default()),
         })
     }
 
@@ -301,12 +375,29 @@ impl Fetcher {
     /// query, whichever path it took.
     pub async fn get(&self, key: &CacheKey) -> Result<CachedResponse, FetchError> {
         if let Some(hit) = self.cache.get(key)? {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
         }
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
         let body = self
             .send_retrying(&key.query, || self.client.get(&key.query))
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.traffic.failures.fetch_add(1, Ordering::Relaxed);
+            })?;
         Ok(self.cache.put(key, &body)?)
+    }
+
+    /// Cache hits and live fetches so far.
+    ///
+    /// Subtract two readings to get one entry's traffic; see
+    /// [`TrafficCounts::since`].
+    pub fn traffic(&self) -> TrafficCounts {
+        TrafficCounts {
+            cache_hits: self.traffic.cache_hits.load(Ordering::Relaxed),
+            live_fetches: self.traffic.live_fetches.load(Ordering::Relaxed),
+            failures: self.traffic.failures.load(Ordering::Relaxed),
+        }
     }
 
     /// Return the cached body for `key` if present, otherwise POST `json_body`
@@ -335,8 +426,10 @@ impl Fetcher {
         headers: &[(&str, String)],
     ) -> Result<CachedResponse, FetchError> {
         if let Some(hit) = self.cache.get(key)? {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
         }
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
         let body = self
             .send_retrying(url, || {
                 let mut req = self
@@ -349,7 +442,10 @@ impl Fetcher {
                 }
                 req
             })
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.traffic.failures.fetch_add(1, Ordering::Relaxed);
+            })?;
         Ok(self.cache.put(key, &body)?)
     }
 }
