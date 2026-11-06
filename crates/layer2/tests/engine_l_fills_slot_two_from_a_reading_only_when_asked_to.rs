@@ -205,3 +205,57 @@ fn a_reading_about_another_compound_does_not_fill_this_one() {
     );
     assert!(out[0].measured_effect.is_none());
 }
+
+/// `D-008`'s symbol history reaches the extraction stage too.
+///
+/// `Relation::other_endpoint` returns `source` whenever `source` is not the
+/// handle you queried with. A relation retrieved under the pre-rename symbol
+/// `ADSS` has `@GENE_ADSS` on one side; asking it for the partner of
+/// `@GENE_ADSS2` — the canonical symbol — hands back the *gene*, not the
+/// chemical. Code that then tests for a `@CHEMICAL_` prefix skips the pair and
+/// says nothing, which is a false negative that looks like a literature with
+/// no compounds in it.
+///
+/// This asserts the direction that is easy to get wrong: the gene as the
+/// relation's `source`, queried under the renamed symbol.
+#[test]
+fn a_relation_retrieved_under_a_renamed_symbol_still_finds_its_compound() {
+    use dr_sources::pubtator::EntityId;
+
+    let gene_first = Relation {
+        relation: RelationType::PositiveCorrelate,
+        source: "@GENE_ADSS".into(),
+        target: "@CHEMICAL_Metformin".into(),
+        publications: 1,
+    };
+
+    // Queried under the symbol the relation was retrieved with: correct.
+    assert_eq!(
+        gene_first.other_endpoint(&EntityId::gene("ADSS")),
+        "@CHEMICAL_Metformin"
+    );
+    // Queried under the canonical symbol: hands back the gene, and anything
+    // filtering on `@CHEMICAL_` drops the pair.
+    assert_eq!(
+        gene_first.other_endpoint(&EntityId::gene("ADSS2")),
+        "@GENE_ADSS"
+    );
+
+    // Engine L's evaluator uses the matched symbol and so still fills Slot 2.
+    let adss2 = known::adss2().unwrap();
+    let out = evaluate_literature_relations(
+        &adss2,
+        Direction::Up,
+        vec![("ADSS".into(), gene_first, vec![hit(40000001)])],
+        CuratedEvidence::Admitted,
+        &[(
+            "Metformin".into(),
+            reading(40000001, 1.8, Measurand::Protein),
+        )],
+    );
+    let h = out
+        .iter()
+        .find(|h| h.compound == "Metformin")
+        .expect("the compound survives the rename");
+    assert!(h.measured_effect.is_some());
+}

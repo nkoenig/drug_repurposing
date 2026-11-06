@@ -33,7 +33,7 @@ Audience is the internal research team. There is no external deliverable, no hos
 | `tahoe_check/` | one-off probes for the tissue-relevance question | Python |
 | `data/` | source documents (clinical, slides, correspondence) | — |
 
-**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 452 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
+**Phase 1 Layers 1, 2, and 3 are complete; the §7 benchmark harness ships as of 2026-10-22.** Seven crates ship, linted clean under `-D warnings`, covered by 454 tests that assert the invariants below rather than merely documenting them. `cargo test --workspace` from the repo root reproduces it.
 
 The harness scores the pipeline against a labeled set with a MATRIX and a TxGNN baseline arm (`D-018`, `D-019`, `bench/README.md`). There are **two labeled sets and they are deliberately not merged**: `bench/labeled_set.yaml` holds the two hand-verified anchors (deep, hand-read sources, measures the mechanistic route) and `bench/labeled_set_matrix.yaml` holds 32 generated entries, 16 runnable (broad, measures recall and specificity at scale). Merging them would average a deep route into a shallow one and report a single misleading recall figure; a test asserts they stay disjoint.
 

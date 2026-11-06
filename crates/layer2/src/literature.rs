@@ -393,8 +393,14 @@ async fn read_retrieved_papers(
     let mut out: Vec<(String, VerifiedReading)> = Vec::new();
     let mut resolved: BTreeMap<String, Option<String>> = BTreeMap::new();
 
-    for (_, rel, hits) in relations_with_hits {
-        let partner = rel.other_endpoint(&EntityId::gene(target.symbol()));
+    for (matched_symbol, rel, hits) in relations_with_hits {
+        // The symbol the relation was *retrieved* under, not the canonical one.
+        // `other_endpoint` returns `source` whenever `source` is not the
+        // queried handle, so querying with `@GENE_ADSS2` against a relation
+        // whose source is `@GENE_ADSS` hands back the gene, this loop sees no
+        // `@CHEMICAL_` prefix, and the pair is skipped without a word. That is
+        // `D-008`'s symbol history as a silent false negative.
+        let partner = rel.other_endpoint(&EntityId::gene(matched_symbol));
         if !partner.starts_with("@CHEMICAL_") {
             continue;
         }
