@@ -2489,18 +2489,27 @@ fn write_target_compound_table(
             // The ceiling and the absolute levels belong on this line as much
             // as on Engine L's: the CDKL5 anchor's Slot 2 comes from here, and
             // it is the fill whose ceiling the reader most needs to see.
-            let (ceiling, levels) = match sh.effect.quantified() {
-                Some(eff) => (ceiling_note(eff, tr.target_class), levels_note(eff)),
-                None => (String::new(), String::new()),
+            // The condition belongs here for the same reason: this is where
+            // the CDKL5 anchor's 2.53x is printed, and a screen states the
+            // dose and duration it was run at (`D-048`). A direction-only hit
+            // has no magnitude, so it has no condition and prints none.
+            let (ceiling, levels, condition) = match sh.effect.quantified() {
+                Some(eff) => (
+                    ceiling_note(eff, tr.target_class),
+                    levels_note(eff),
+                    condition_note(eff),
+                ),
+                None => (String::new(), String::new(), String::new()),
             };
             writeln!(
                 out,
-                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}{}{}",
+                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}{}{}{}",
                 sh.compound,
                 sh.source_kind,
                 sh.tissue_matched,
                 sh.effect.summary(),
                 sh.effect.context(),
+                condition,
                 ceiling,
                 levels
             )?;

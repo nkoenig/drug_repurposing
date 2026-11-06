@@ -44,7 +44,30 @@ Three of four rival readings are separable by neither `Measurand` nor `context`.
 
 **Hygiene.** `bench/ablation/__pycache__/dimension_ablation.cpython-314.pyc` is untracked and `__pycache__/` + `*.pyc` are in `.gitignore`; the file stays on disk. Importing a probe no longer dirties the tree.
 
-**Not verified — no clean live A/B.** The argument that nothing moved is structural: the route is off unless asked, a test asserts Engine L's unchanged behaviour with no readings, and a second test asserts the condition changes nothing a gate decides (all six non-test readers are a report line, a CSV cell, or the accessor). A live anchor run was started and is a **fully cold** run, because every source keys by `CacheKey::today` — 271 fresh cache files for 2026-11-06 within the hour. Its figures would therefore measure retrieval drift as well as this change (`D-032`), so it is not the before/after it looks like. A real A/B needs two runs on one cache date.
+**Verified live — the anchor arm reproduces, and both emissions survive.** `dr --structures ... --redundancy ... bench run --matrix-baseline ... --live`, 2026-11-06:
+
+```
+entries     2 total | 2 ran | 0 not attempted | 0 failed
+recall      @1 50.0% | @5 50.0% | @10 50.0% | MRR 0.500
+positives   2 scored (1 confirmatory) | 1 recovered | 1 not surfaced
+unlabeled   1 emissions          abstention 0 of 2 = 0.0%
+```
+
+Allopurinol **EMITTED #1** on CDKL5, Metformin emitted on ADSS1, Ganaxolone not surfaced. Identical to the documented figures. This is the check that mattered: making `ExperimentalCondition` a required argument did **not** withdraw either anchor emission, which is what "reported, never gated" had to mean.
+
+And the reader-facing result, which is the point of the field:
+
+```
+[Engine S] Allopurinol  | DirectCellScreen (tissue_matched=true) | 2.53x (log2FC=+1.34)
+           | Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen),
+             condition: 10 uM, 24 h [ceiling: expression_proxy ...]
+[Engine L] Metformin    | SLOT-2 READY (1.80x mRNA and protein, log2FC=+0.85,
+             context: Rat skeletal muscle in vivo (...), condition not stated) [...]
+```
+
+The screen's dose and duration were in `ScreenEntry` all along and now print next to the number; the hand-read literature entry says plainly that it does not know. That is the gap made visible rather than closed.
+
+**Not verified — this is not a clean before/after.** The argument that nothing moved is structural: the route is off unless asked, a test asserts Engine L's unchanged behaviour with no readings, and a second test asserts the condition changes nothing a gate decides (all six non-test readers are a report line, a CSV cell, or the accessor). The live run above was **fully cold**, because every source keys by `CacheKey::today` — it wrote ~470 fresh cache files for 2026-11-06. So its figures measure retrieval drift as well as this change (`D-032`); that the headline metrics land on the documented numbers is a strong positive signal and not a controlled comparison. A real A/B needs two runs on one cache date.
 
 **State:** 454 tests (was 432), 0 failures; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean. `MeasuredEffect::new` now takes 8 arguments and carries an `#[allow(clippy::too_many_arguments)]` whose comment names the three decision records that made each one mandatory and the one real hazard the count brings (`compound` and `context` are both `impl Into<String>` and so transposable).
 
