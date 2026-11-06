@@ -346,10 +346,10 @@ pub async fn run_engine_l(
     // Reading the papers is a second pass over what retrieval found, because
     // it costs a model call per sentence and must not run for a relation the
     // direction filter above already dropped.
-    let (extracted, vocabulary) = if route.is_on() {
+    let (extracted, funnel) = if route.is_on() {
         read_retrieved_papers(fetcher, target, route, &relations_with_hits).await
     } else {
-        (Vec::new(), GeneVocabularyBasis::NoPapersRead)
+        (Vec::new(), ExtractionFunnel::not_run())
     };
 
     Ok(EngineLOutput {
@@ -360,12 +360,12 @@ pub async fn run_engine_l(
             curated,
             &extracted,
         ),
-        vocabulary,
+        funnel,
     })
 }
 
-/// Engine L's hits plus what the gene side of sentence selection was built
-/// from (`D-049`).
+/// Engine L's hits plus what reading the papers actually did (`D-049`,
+/// `D-050`).
 ///
 /// The basis travels with the result rather than into a log, because nothing
 /// in this workspace configures a `tracing` subscriber and a warning nobody
@@ -374,7 +374,7 @@ pub async fn run_engine_l(
 #[derive(Debug, Clone)]
 pub struct EngineLOutput {
     pub hits: Vec<LiteratureCompoundHit>,
-    pub vocabulary: GeneVocabularyBasis,
+    pub funnel: ExtractionFunnel,
 }
 
 /// Put every retrieved paper for every candidate compound to the model.
@@ -389,8 +389,12 @@ async fn read_retrieved_papers(
     target: &GeneRef,
     route: &ExtractionRoute<'_>,
     relations_with_hits: &[(String, Relation, Vec<SearchHit>)],
-) -> (Vec<(String, VerifiedReading)>, GeneVocabularyBasis) {
+) -> (Vec<(String, VerifiedReading)>, ExtractionFunnel) {
     let (vocab, basis) = gene_vocabulary(fetcher, target).await;
+    let mut funnel = ExtractionFunnel {
+        vocabulary: basis,
+        ..ExtractionFunnel::not_run()
+    };
 
     let mut out: Vec<(String, VerifiedReading)> = Vec::new();
     let mut resolved: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -410,6 +414,7 @@ async fn read_retrieved_papers(
         if compound.is_empty() || hits.is_empty() {
             continue;
         }
+        funnel.compounds_considered += 1;
 
         let mesh = match resolved.get(&compound) {
             Some(m) => m.clone(),
@@ -419,7 +424,12 @@ async fn read_retrieved_papers(
                 m
             }
         };
-        let Some(mesh) = mesh else { continue };
+        let Some(mesh) = mesh else {
+            // Invariant 7's rule applied to selection: a compound that does
+            // not resolve is skipped, never matched by the shape of its name.
+            funnel.compounds_unresolved += 1;
+            continue;
+        };
 
         let pmids: Vec<Pmid> = hits.iter().map(|h| h.pmid).collect();
         let readings = crate::extract::read_pair(
@@ -432,12 +442,20 @@ async fn read_retrieved_papers(
             &vocab,
         )
         .await;
+        funnel.papers_read += readings.full_text_read;
+        funnel.statements_about_a_pair += readings.statements_about_pair;
+        funnel.sentences_attempted += readings.attempted;
+        funnel.sentences_unread += readings.unread;
+        for r in &readings.refused {
+            *funnel.refused_by_rule.entry(r.label()).or_insert(0) += 1;
+        }
+        funnel.readings_verified += readings.readings.len();
         for r in readings.readings {
             out.push((compound.clone(), r));
         }
     }
 
-    (out, basis)
+    (out, funnel)
 }
 
 /// What the gene side of sentence selection was built from (`D-049`).
@@ -487,6 +505,121 @@ impl std::fmt::Display for GeneVocabularyBasis {
             Self::SymbolsOnly { names } => write!(f, "symbols only ({names} names)"),
             Self::NoPapersRead => write!(f, "no papers read"),
         }
+    }
+}
+
+/// What reading this target's papers actually did (`D-050`).
+///
+/// [`crate::extract::PairReadings`] was built to carry this per pair, for
+/// `D-046`'s reason — a zero from a retrieval that never ran looks exactly
+/// like a zero about the world — and the first version of
+/// `read_retrieved_papers` kept only the readings and discarded every stage
+/// behind them. That is the defect class this repository keeps finding: a
+/// check that ran and whose outcome never reached the reader (`D-028`,
+/// `D-031`..`D-035`, `D-038`, `D-039`, `D-041`, `D-042`, `D-044`).
+///
+/// Read top to bottom: each stage is the denominator of the next, so a zero at
+/// the bottom is attributable to the stage that produced it rather than to the
+/// literature.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionFunnel {
+    /// What the gene side of sentence selection was built from (`D-049`).
+    pub vocabulary: GeneVocabularyBasis,
+    /// Candidate compounds the direction filter left.
+    pub compounds_considered: usize,
+    /// Compounds PubTator could not resolve to a MeSH id, and which were
+    /// therefore skipped rather than matched by name (invariant 7).
+    pub compounds_unresolved: usize,
+    /// Papers whose full text was fetched and parsed.
+    pub papers_read: usize,
+    /// Magnitude-bearing sentences that were about one of these pairs.
+    pub statements_about_a_pair: usize,
+    /// Sentences actually put to the model.
+    pub sentences_attempted: usize,
+    /// Readings that survived [`crate::extract::verify`].
+    pub readings_verified: usize,
+    /// Which rule refused each rejected reading, and how often (`D-042`: a
+    /// report must name what decided).
+    pub refused_by_rule: BTreeMap<String, usize>,
+    /// Sentences that could not be attempted at all — no credential, or the
+    /// request failed. **Never** evidence that the literature says nothing.
+    pub sentences_unread: usize,
+}
+
+impl ExtractionFunnel {
+    /// The extraction route was off, which is the default.
+    pub fn not_run() -> Self {
+        Self {
+            vocabulary: GeneVocabularyBasis::NoPapersRead,
+            compounds_considered: 0,
+            compounds_unresolved: 0,
+            papers_read: 0,
+            statements_about_a_pair: 0,
+            sentences_attempted: 0,
+            readings_verified: 0,
+            refused_by_rule: BTreeMap::new(),
+            sentences_unread: 0,
+        }
+    }
+
+    pub fn was_run(&self) -> bool {
+        self.vocabulary != GeneVocabularyBasis::NoPapersRead
+    }
+
+    /// Whether a zero here can be read as a claim about the literature.
+    ///
+    /// It cannot when nothing was read, when no sentence could be attempted,
+    /// or when the vocabulary could not match how a paper writes the gene.
+    /// `D-046`'s rule as a predicate: run a positive control before believing
+    /// a zero, and do not let a report imply one that was never earned.
+    pub fn zero_is_about_the_literature(&self) -> bool {
+        self.was_run()
+            && self.vocabulary.reaches_a_paper_that_writes_the_name()
+            && self.sentences_unread == 0
+            && self.sentences_attempted > 0
+    }
+
+    /// The stage that explains a zero, in words, or `None` when there is a
+    /// reading.
+    pub fn why_no_reading(&self) -> Option<String> {
+        if self.readings_verified > 0 {
+            return None;
+        }
+        Some(if !self.was_run() {
+            "the extraction route was off".into()
+        } else if !self.vocabulary.reaches_a_paper_that_writes_the_name() {
+            format!(
+                "the gene vocabulary was {}, so a paper writing the approved name \
+                 selects nothing; this is about our words, not the literature",
+                self.vocabulary
+            )
+        } else if self.compounds_considered == 0 {
+            "no candidate compound survived the direction filter".into()
+        } else if self.compounds_considered == self.compounds_unresolved {
+            format!(
+                "none of {} compound(s) resolved to a MeSH id, so no sentence could be selected",
+                self.compounds_considered
+            )
+        } else if self.papers_read == 0 {
+            "no paper's full text could be fetched and parsed".into()
+        } else if self.statements_about_a_pair == 0 {
+            format!(
+                "{} paper(s) were read and none carried a magnitude-bearing sentence about \
+                 one of these pairs",
+                self.papers_read
+            )
+        } else if self.sentences_unread > 0 && self.sentences_attempted == 0 {
+            format!(
+                "{} sentence(s) were selected and none could be read; this is a missing \
+                 credential, not an absent effect size",
+                self.sentences_unread
+            )
+        } else {
+            format!(
+                "{} sentence(s) were read and every one was refused",
+                self.sentences_attempted
+            )
+        })
     }
 }
 

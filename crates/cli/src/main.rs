@@ -2431,21 +2431,38 @@ fn write_target_compound_table(
         tr.signature_report.l1000_matched_symbol,
         tr.slot2_effects.len()
     )?;
-    // Named whenever papers were read, because a thin vocabulary produces no
-    // sentences and the pair then reads as a literature with no effect sizes
-    // in it (`D-049`). `NoPapersRead` prints nothing: the extraction route is
-    // off by default and a line saying so on every target would be noise.
-    match &tr.extraction_vocabulary {
-        dr_layer2::literature::GeneVocabularyBasis::NoPapersRead => {}
-        basis if basis.reaches_a_paper_that_writes_the_name() => {
-            writeln!(out, "  [Engine L] gene vocabulary: {basis}")?;
+    // The whole funnel, whenever papers were read (`D-050`). Each stage is
+    // the next one's denominator, so a zero only means something about the
+    // literature when the stages above it are not zero. Nothing prints when
+    // the route was off: it is off by default and a line per target saying so
+    // would be noise.
+    let f = &tr.extraction;
+    if f.was_run() {
+        writeln!(
+            out,
+            "  [Engine L] extraction funnel: vocabulary {} | {} compound(s), {} unresolved \
+             | {} paper(s) read | {} statement(s) about a pair | {} read by the model \
+             | {} verified | {} unread",
+            f.vocabulary,
+            f.compounds_considered,
+            f.compounds_unresolved,
+            f.papers_read,
+            f.statements_about_a_pair,
+            f.sentences_attempted,
+            f.readings_verified,
+            f.sentences_unread,
+        )?;
+        for (rule, n) in &f.refused_by_rule {
+            writeln!(out, "               refused x{n}: {rule}")?;
         }
-        basis => {
+        if let Some(why) = f.why_no_reading() {
+            writeln!(out, "               no reading, because {why}")?;
+        }
+        if !f.zero_is_about_the_literature() {
             writeln!(
                 out,
-                "  [Engine L] gene vocabulary: {basis} -- WARNING: HGNC had no record, so a \
-                 paper writing the approved name or an alias selects nothing; a zero here is \
-                 about our words, not the literature"
+                "               NOTE: a zero from this funnel is NOT a claim about the \
+                 literature (`D-046`)"
             )?;
         }
     }
@@ -3804,7 +3821,7 @@ mod tests {
         .with_padj(0.01);
 
         let tr = TargetCompoundReport {
-            extraction_vocabulary: dr_layer2::literature::GeneVocabularyBasis::NoPapersRead,
+            extraction: dr_layer2::literature::ExtractionFunnel::not_run(),
             target: g_adss2.clone(),
             target_class: dr_core::GeneClass::MetabolicEnzyme,
             class_source: Some("Ligase".into()),

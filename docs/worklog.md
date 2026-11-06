@@ -6,6 +6,28 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, third pass) — the extraction funnel was computed and thrown away, and keeping it found two sentences
+
+**Verified — a defect I shipped two commits earlier.** `PairReadings` was built to carry the stages behind a reading, with a doc comment saying exactly why: a zero from a retrieval that never ran looks like a zero about the world. `read_retrieved_papers` kept `readings` and dropped `full_text_read`, `statements_about_pair`, `attempted`, `refused` and `unread`. The report could say "no extracted effect size" and a reader could not tell which of six causes produced it. **Twelfth instance of the class this repo keeps finding** — a check that ran whose outcome never reached the reader. Writing the type that exists to prevent it did not prevent it.
+
+**What shipped.** `ExtractionFunnel` on `TargetCompoundReport`, absorbing `D-049`'s standalone vocabulary field so the two are one object. `why_no_reading()` names the stage that emptied — of its six causes **only two are claims about the papers**. `zero_is_about_the_literature()` is `D-046`'s rule as a predicate, false when nothing ran, any sentence went unread, or the vocabulary was symbols-only; the report prints a note when it is false. Refusals counted per rule, not listed, on `D-042`'s lesson.
+
+**Verified — and the funnel earned its keep on the first run.** `dr --extract ... layer2 run cases/adss1.yaml`, no credential:
+
+```
+vocabulary HGNC record for ADSS2 (3 names) | 5 compound(s), 0 unresolved
+| 5 paper(s) read | 2 statement(s) about a pair | 0 read by the model
+| 0 verified | 2 unread
+```
+
+**Two magnitude-bearing sentences about a pair on the ADSS1 anchor, where `D-046` measured zero.** Not a contradiction: `D-046` probed three *named* pairs and found 0 each; Engine L considers every compound the direction filter leaves — five here — so these two belong to a pair that was never tested.
+
+**Not verified, and this matters.** Both sentences are **unread**; nothing is known about what they say and any of the ten rejection rules may refuse them. The claim is only that the route has something to read on this anchor, which the probe could not have told us. **Whether `D-049`'s wider vocabulary is what surfaced them is untested** — that needs the pre-`D-049` binary on the same cache date. This is the first concrete thing the ~$0.61 would buy beyond re-scoring the gold set.
+
+**State:** 468 tests (was 461), 0 failures; clippy `-D warnings` clean; fmt clean.
+
+---
+
 ## 2026-11-06 (session 9u, later) — Engine L was selecting sentences with the vocabulary `D-046` had already measured as insufficient
 
 Took the gap the previous entry recorded, because it was the one piece of merged code with a known false-negative source in it.
@@ -1231,6 +1253,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 
 | Item | Status |
 |---|---|
+| Can a reader tell why extraction produced no reading? | **yes since 2026-11-06** (`D-050`). It could not when `D-048` shipped: `PairReadings` carried the funnel and `read_retrieved_papers` discarded everything but the readings — twelfth instance of the discarded-outcome class. `ExtractionFunnel` now rides on `TargetCompoundReport`, `why_no_reading()` names the stage that emptied (**only 2 of its 6 causes are claims about the papers**) and `zero_is_about_the_literature()` refuses to license an absence that was not earned |
+| Does the extraction route have anything to read on the anchors? | **on ADSS1, yes — 2 magnitude-bearing sentences** (`D-050`, 2026-11-06), from 5 papers across 5 candidate compounds. `D-046`'s zero was for three *named* pairs; these belong to a pair it never tested. **Both unread for want of a credential, so nothing is known about what they say**, and whether `D-049`'s wider vocabulary surfaced them is untested |
 | Does extraction select sentences the way the probe does? | **yes since 2026-11-06** (`D-049`). It did not when `D-048` shipped: Engine L used the accession plus `query_symbols()`, the exact pair `D-046` measured as selecting nothing on the one paper with a known answer. One `gene_vocabulary` builder now reads the same HGNC record the probe reads — CDKL5 goes 1 name to 5, UTRN 1 to 5 including `utrophin`. `GeneVocabularyBasis` reports which basis was used, with `NoPapersRead` kept distinct from a thin vocabulary |
 | Is `tracing` wired? | **no, and the architecture says it is.** `CLAUDE.md` calls `tracing` spans the provenance trace; no crate depends on `tracing` and nothing configures a subscriber (`D-049`). Diagnostics therefore travel on the report types instead, which is where a reader looks anyway — but the doc describes a mechanism that does not exist |
 | Does extraction reach Slot 2? | **yes since 2026-11-06** (`D-048`), and it is **off by default**. Engine L previously produced a `MeasuredEffect` only from the two compiled-in anchor papers; `VerifiedReading` was consumed by nothing but its own bench scorer. `--extract` turns the join on. A reading that opposes the route is refused rather than re-signed, and several readings of one pair resolve deterministically by measurand. **The route's precision under the new schema is unmeasured** — the two new required fields miss the whole request-body cache, so a figure costs ~$0.61 |

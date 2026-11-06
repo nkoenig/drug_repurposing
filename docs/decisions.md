@@ -1022,6 +1022,46 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-050 — The extraction funnel was computed and discarded
+**2026-11-06 · Status: active · Fixes a defect `D-048` introduced; twelfth instance of a known class**
+
+`crate::extract::PairReadings` was built to carry the stages behind a reading — papers whose full text parsed, sentences about the pair, sentences attempted, which rule refused each rejection, sentences that could not be read at all. Its own doc comment says why: *"a zero from a retrieval that never ran looks exactly like a zero about the world, so a caller has to be able to tell 'no paper had full text' from 'every sentence was refused'."*
+
+`read_retrieved_papers` then did `for r in readings.readings` and dropped every other field.
+
+So the report could say a target had no extracted effect size and a reader could not tell whether that meant the literature is silent, no paper had full text, no compound resolved, or there was simply no credential. **This is the class this repository keeps finding — a check that ran and whose outcome never reached the reader** — and it is the twelfth instance: `D-028`, `D-031` through `D-035`, `D-038`, `D-039`, `D-041`, `D-042`, `D-044`, and this. Writing the type that exists to prevent it did not prevent it.
+
+### What shipped
+
+`ExtractionFunnel` rides on `TargetCompoundReport` and replaces `D-049`'s standalone `extraction_vocabulary` field, so the vocabulary and the stages it fed are one object rather than two that are always set together. Read top to bottom, each stage is the next one's denominator.
+
+Two derived answers, because a count a reader has to interpret is half a report (`D-042`):
+
+- `why_no_reading()` names **the stage that emptied**. The same visible outcome — no reading — has six causes and they are not interchangeable: the route was off, the vocabulary cannot match how a paper writes the gene (`D-049`), no compound survived the direction filter, none resolved to a MeSH id (invariant 7), no full text parsed, no sentence about the pair carried a magnitude, or every sentence was read and refused. **Only the last two are claims about the papers.**
+- `zero_is_about_the_literature()` is `D-046`'s rule as a predicate: false when nothing ran, when any sentence went unread, or when the vocabulary was symbols-only. The report prints an explicit note when it is false, so an absence cannot be quoted as a finding.
+
+Refusals are counted **per rule** rather than listed, which is `D-042`'s lesson: a flat list whose first element gets quoted explained clozapine's Slot 4 failure with the one match held not to be a hazard.
+
+### What the funnel found on its first real run
+
+`dr --extract --structures ... --redundancy ... layer2 run cases/adss1.yaml`, 2026-11-06, no credential:
+
+```
+vocabulary HGNC record for ADSS2 (3 names) | 5 compound(s), 0 unresolved
+| 5 paper(s) read | 2 statement(s) about a pair | 0 read by the model
+| 0 verified | 2 unread
+```
+
+**Two magnitude-bearing sentences about a pair on this anchor, where `D-046` measured zero.** That is not a contradiction and it is worth stating precisely: `D-046` probed three *named* pairs — allopurinol → CDKL2, metformin → ADSS2, metformin → ADSS1 — and found 0 magnitude-bearing sentences for each. Engine L considers every compound the direction filter leaves, five here, so these two sentences belong to a pair `D-046` never tested.
+
+**Both are unread, so nothing is known about what they say.** They may be refused by any of the ten rules; `D-041`'s five error classes are each a live possibility. What the funnel establishes is narrower and still useful: on this anchor the extraction route **has something to read**, which the `D-046` probe could not have told us because it asked about three pairs rather than the engine's candidate set. Whether `D-049`'s wider vocabulary is what surfaced them is **not** tested — that needs the pre-`D-049` binary on the same cache date.
+
+This is also the first concrete thing the ~$0.61 credential would buy beyond re-measuring the gold set.
+
+**Reverses if:** nothing. A funnel that reaches the reader is strictly better than a count that does not. The figures it prints are subject to the same caveat as everything in `OQ-13`: unread is not absent.
+
+---
+
 ## D-049 — Engine L selected sentences with a vocabulary `D-046` had already measured as insufficient
 **2026-11-06 · Status: active · Closes the gap `D-048` shipped with**
 
