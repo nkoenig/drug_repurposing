@@ -863,6 +863,7 @@ mod tests {
             disease_name: "CDKL5 deficiency disorder".into(),
             disease_gene: cdkl5.clone(),
             target_reports: vec![TargetCompoundReport {
+                extraction_vocabulary: dr_layer2::literature::GeneVocabularyBasis::NoPapersRead,
                 target: cdkl2.clone(),
                 target_class: dr_core::GeneClass::KinaseOrPhosphatase,
                 class_source: Some("Kinase".into()),
@@ -1117,6 +1118,7 @@ mod tests {
             disease_name: "ADSS1 myopathy".into(),
             disease_gene: adss1.clone(),
             target_reports: vec![TargetCompoundReport {
+                extraction_vocabulary: dr_layer2::literature::GeneVocabularyBasis::NoPapersRead,
                 target: adss2.clone(),
                 target_class: dr_core::GeneClass::MetabolicEnzyme,
                 class_source: Some("Ligase".into()),

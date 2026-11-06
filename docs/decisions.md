@@ -1022,6 +1022,48 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-049 — Engine L selected sentences with a vocabulary `D-046` had already measured as insufficient
+**2026-11-06 · Status: active · Closes the gap `D-048` shipped with**
+
+`D-048` wired extraction into Engine L and recorded a known weakness: the extraction stage built its `GeneVocabulary` from the target's accession plus `query_symbols()`, while `dr extract probe` builds one from a whole HGNC record. That is not a difference in thoroughness. It is the exact pair `D-046` had already measured as selecting **nothing** on the one paper in this project that carries a known answer.
+
+PMID 22028826 reports nabumetone raising utrophin. Every body passage tags the **mouse** ortholog, so selecting by the human NCBI accession finds no mention; the text writes "utrophin", so selecting by the symbol `UTRN` finds none either. `D-046` found both defects with a positive control and fixed them *in the probe*. `D-048` then shipped a production path with the same two inputs.
+
+So the extraction route would have missed exactly the papers the probe was built to find, and **the miss would have looked like a literature reporting no effect sizes** — the failure mode `D-046` exists to warn about, reproduced one layer over.
+
+### Measured, over the cached HGNC records for the genes this project turns on
+
+| target | names before | names after | what was gained |
+|---|---|---|---|
+| CDKL2 | 1 | **4** | `cyclin dependent kinase like 2`, `KKIAMRE`, `p56` |
+| CDKL5 | 1 | **5** | `cyclin dependent kinase like 5`, `STK9`, `EIEE2`, `CFAP247` |
+| UTRN | 1 | **5** | **`utrophin`**, `DRP1`, `DRP`, `DMDL` |
+| ADSS2 | 2 | **3** | `adenylosuccinate synthase 2` |
+
+These are not hypothetical spellings. `STK9` is CDKL5's symbol in any paper before the 2003 rename, `KKIAMRE` is how CDKL2 was named in the kinase literature, and `utrophin` is the word the one paper with a known answer actually uses. `D-046` separately measured the retrieval side of the same point: metformin + `ADSS2` returns 1 record and metformin + "adenylosuccinate synthase" returns 30.
+
+`gene_vocabulary` is now the one builder, reads the same HGNC record the probe reads, and is used by both. When the pipeline and the probe disagree about a funnel, it should be because the code differs and not because they were asking about different genes.
+
+### The basis is reported, because a thin vocabulary produces a zero
+
+`GeneVocabularyBasis` has three states and travels on `TargetCompoundReport`:
+
+- `HgncRecord { symbol, names }` — what the probe uses.
+- `SymbolsOnly { names }` — HGNC returned no record. The report prints a warning naming it, because **a zero here is a claim about our words, not about the literature.**
+- `NoPapersRead` — the extraction route was off, which is the default. Deliberately *not* folded into `SymbolsOnly`: `D-023`'s rule is that "we did not look" and "we looked with the wrong words" are different claims, and a reader must not have to guess which produced a zero.
+
+It travels on the report rather than through a log because **nothing in this workspace configures a `tracing` subscriber.** `CLAUDE.md` names `tracing` as the provenance trace and no crate depends on it; a warning routed there would go nowhere, which is indistinguishable from no warning. Adding the dependency to carry one line was the wrong trade, and that gap is worth recording separately.
+
+### What this does not fix
+
+`GeneVocabulary::match_of` compares the **whole** mention against the name list, which is invariant 6's rule and must stay. So a paper writing "adenylosuccinate synthase" — without the `2` HGNC's approved name carries — still selects nothing, and a paper writing "utrophin protein" as one mention does not match `utrophin`. The fix closes the symbol-versus-name gap; it does not make selection robust to how a sentence truncates or qualifies a name, and **the answer to that is not a substring test.** `D-046`'s habit applies: run a positive control before believing a zero.
+
+Also unchanged: the vocabulary only matters under `--extract`, which is off by default, so no benchmark figure moves.
+
+**Reverses if:** a measured extraction run shows the wider vocabulary admitting sentences about the wrong gene. That is what `GeneMatch` is for — it reports whether a selection rested on the accession or on a sanctioned name, so the two populations can be counted apart rather than argued about.
+
+---
+
 ## D-048 — An effect size names the experiment it came from, and extraction reaches Slot 2
 **2026-11-06 · Status: active · Closes `OQ-13`'s wiring gap; opens nothing; withdraws a `CLAUDE.md` claim about free re-scoring**
 

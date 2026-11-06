@@ -18,6 +18,7 @@ use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
 use dr_sources::bioc::GeneVocabulary;
+use dr_sources::hgnc;
 use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType, SearchHit};
 use dr_sources::{CacheKey, Fetcher};
 use serde::{Deserialize, Serialize};
@@ -314,7 +315,7 @@ pub async fn run_engine_l(
     desired_direction: Direction,
     curated: CuratedEvidence,
     route: &ExtractionRoute<'_>,
-) -> Result<Vec<LiteratureCompoundHit>, LiteratureError> {
+) -> Result<EngineLOutput, LiteratureError> {
     let mut relations_with_hits = Vec::new();
 
     for sym in target.query_symbols() {
@@ -345,19 +346,35 @@ pub async fn run_engine_l(
     // Reading the papers is a second pass over what retrieval found, because
     // it costs a model call per sentence and must not run for a relation the
     // direction filter above already dropped.
-    let extracted = if route.is_on() {
+    let (extracted, vocabulary) = if route.is_on() {
         read_retrieved_papers(fetcher, target, route, &relations_with_hits).await
     } else {
-        Vec::new()
+        (Vec::new(), GeneVocabularyBasis::NoPapersRead)
     };
 
-    Ok(evaluate_literature_relations(
-        target,
-        desired_direction,
-        relations_with_hits,
-        curated,
-        &extracted,
-    ))
+    Ok(EngineLOutput {
+        hits: evaluate_literature_relations(
+            target,
+            desired_direction,
+            relations_with_hits,
+            curated,
+            &extracted,
+        ),
+        vocabulary,
+    })
+}
+
+/// Engine L's hits plus what the gene side of sentence selection was built
+/// from (`D-049`).
+///
+/// The basis travels with the result rather than into a log, because nothing
+/// in this workspace configures a `tracing` subscriber and a warning nobody
+/// reads is the same as no warning. It is the `D-042` rule: a report has to
+/// name what decided, and here what decided a zero may be our own vocabulary.
+#[derive(Debug, Clone)]
+pub struct EngineLOutput {
+    pub hits: Vec<LiteratureCompoundHit>,
+    pub vocabulary: GeneVocabularyBasis,
 }
 
 /// Put every retrieved paper for every candidate compound to the model.
@@ -372,23 +389,8 @@ async fn read_retrieved_papers(
     target: &GeneRef,
     route: &ExtractionRoute<'_>,
     relations_with_hits: &[(String, Relation, Vec<SearchHit>)],
-) -> Vec<(String, VerifiedReading)> {
-    // The gene side, from the accession the target already carries plus the
-    // symbols a paper may spell it with (`D-008`). Narrower than the probe's
-    // HGNC-backed vocabulary, which also holds the approved *name* and the
-    // aliases: a paper writing only the full protein name is missed here.
-    let ncbi = match target.accession() {
-        Accession::NcbiGene(id) => Some(*id),
-        _ => None,
-    };
-    let vocab = GeneVocabulary::new(
-        ncbi,
-        target
-            .query_symbols()
-            .into_iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>(),
-    );
+) -> (Vec<(String, VerifiedReading)>, GeneVocabularyBasis) {
+    let (vocab, basis) = gene_vocabulary(fetcher, target).await;
 
     let mut out: Vec<(String, VerifiedReading)> = Vec::new();
     let mut resolved: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -435,7 +437,116 @@ async fn read_retrieved_papers(
         }
     }
 
-    out
+    (out, basis)
+}
+
+/// What the gene side of sentence selection was built from (`D-049`).
+///
+/// Reported because the failure mode is indistinguishable from an answer: a
+/// vocabulary that misses how a paper spells the gene selects no sentences, and
+/// the pair then reads as a literature carrying no effect sizes. `D-046`
+/// measured this on the one paper that holds a known answer — PMID 22028826
+/// tags *mouse* utrophin in every body passage and writes "utrophin" rather
+/// than `UTRN`, so the accession and the symbol each select nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum GeneVocabularyBasis {
+    /// One HGNC record: approved symbol, approved name, `prev_symbol`,
+    /// aliases, and the human NCBI id. What the probe uses.
+    HgncRecord { symbol: String, names: usize },
+    /// HGNC returned no record, so only the accession and the symbols
+    /// `query_symbols()` supplies. A paper writing the approved name or an
+    /// alias selects nothing.
+    SymbolsOnly { names: usize },
+    /// No papers were read, so no vocabulary was built. Distinct from a thin
+    /// vocabulary for `D-023`'s reason one layer up: "we did not look" and
+    /// "we looked with the wrong words" are different claims and a reader must
+    /// not have to guess which produced a zero.
+    NoPapersRead,
+}
+
+impl GeneVocabularyBasis {
+    /// For `serde(default)` on a report written before this field existed.
+    pub fn no_papers_read() -> Self {
+        Self::NoPapersRead
+    }
+
+    /// Whether this vocabulary can match a paper that writes the gene's name
+    /// rather than its symbol.
+    pub const fn reaches_a_paper_that_writes_the_name(&self) -> bool {
+        matches!(self, Self::HgncRecord { .. })
+    }
+}
+
+impl std::fmt::Display for GeneVocabularyBasis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HgncRecord { symbol, names } => {
+                write!(f, "HGNC record for {symbol} ({names} names)")
+            }
+            Self::SymbolsOnly { names } => write!(f, "symbols only ({names} names)"),
+            Self::NoPapersRead => write!(f, "no papers read"),
+        }
+    }
+}
+
+/// The gene vocabulary sentence selection uses, from one HGNC record.
+///
+/// `GeneRef` carries an accession and the symbols `D-008`'s rename history
+/// needs for *retrieval*. Neither is enough for *selection*: the accession
+/// misses a paper whose body tags an ortholog and the symbol misses a paper
+/// that writes the approved name. HGNC is the one record that supplies both,
+/// and it is the same source `dr extract probe` uses, so the pipeline and the
+/// probe select the same sentences rather than measuring different funnels.
+pub async fn gene_vocabulary(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+) -> (GeneVocabulary, GeneVocabularyBasis) {
+    let ncbi = match target.accession() {
+        Accession::NcbiGene(id) => Some(*id),
+        _ => None,
+    };
+    let symbols: Vec<String> = target
+        .query_symbols()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+
+    for sym in target.query_symbols() {
+        let url = hgnc::urls::fetch_symbol(sym);
+        let Ok(resp) = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await else {
+            continue;
+        };
+        let Ok(docs) = hgnc::parse_fetch(&resp.body) else {
+            continue;
+        };
+        let Some(doc) = docs.into_iter().next() else {
+            continue;
+        };
+        // HGNC's own Entrez id where the target has no NCBI accession: the
+        // record is the authority on the pairing and the target may carry an
+        // Ensembl or UniProt accession instead (invariant 3).
+        let ncbi = ncbi.or_else(|| doc.entrez_id.as_deref().and_then(|e| e.parse().ok()));
+        let vocab = GeneVocabulary::new(
+            ncbi,
+            std::iter::once(doc.symbol.clone())
+                .chain(std::iter::once(doc.name.clone()))
+                .chain(doc.prev_symbol.iter().cloned())
+                .chain(doc.alias_symbol.iter().cloned())
+                .chain(symbols.iter().cloned()),
+        );
+        let basis = GeneVocabularyBasis::HgncRecord {
+            symbol: doc.symbol,
+            names: vocab.names().len(),
+        };
+        return (vocab, basis);
+    }
+
+    let vocab = GeneVocabulary::new(ncbi, symbols);
+    let basis = GeneVocabularyBasis::SymbolsOnly {
+        names: vocab.names().len(),
+    };
+    (vocab, basis)
 }
 
 /// One compound name to PubTator's MeSH id, or `None` when it does not resolve.

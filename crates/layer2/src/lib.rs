@@ -26,6 +26,7 @@ pub mod pathway;
 pub mod signature;
 
 use crate::extract::ExtractionRoute;
+use crate::literature::GeneVocabularyBasis;
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -100,6 +101,12 @@ pub struct TargetCompoundReport {
     pub direction: Direction,
     pub slot1_justification: Option<Evidence>,
     pub literature_hits: Vec<LiteratureCompoundHit>,
+    /// What the gene side of extraction's sentence selection was built from
+    /// (`D-049`). `NoPapersRead` when the extraction route was off, which is
+    /// the default. Reported because a vocabulary that misses how a paper
+    /// spells the gene produces a zero indistinguishable from an answer.
+    #[serde(default = "GeneVocabularyBasis::no_papers_read")]
+    pub extraction_vocabulary: GeneVocabularyBasis,
     pub signature_report: TargetSignatureReport,
     /// Unified list of Slot-2-ready [`MeasuredEffect`]s discovered across Engine L and Engine S.
     pub slot2_effects: Vec<MeasuredEffect>,
@@ -123,6 +130,7 @@ pub fn combine_target_engines(
     direction: Direction,
     slot1_justification: Option<Evidence>,
     literature_hits: Vec<LiteratureCompoundHit>,
+    extraction_vocabulary: GeneVocabularyBasis,
     signature_report: TargetSignatureReport,
 ) -> TargetCompoundReport {
     let mut slot2_effects = Vec::new();
@@ -166,6 +174,7 @@ pub fn combine_target_engines(
         direction,
         slot1_justification,
         literature_hits,
+        extraction_vocabulary,
         signature_report,
         slot2_effects,
     }
@@ -186,7 +195,7 @@ pub async fn run_for_target(
     target_class: (GeneClass, Option<String>),
     route: &ExtractionRoute<'_>,
 ) -> Result<TargetCompoundReport, Layer2Error> {
-    let lit_hits = literature::run_engine_l(fetcher, target, direction, curated, route).await?;
+    let engine_l = literature::run_engine_l(fetcher, target, direction, curated, route).await?;
     let sig_report = signature::run_engine_s(
         fetcher,
         target,
@@ -203,7 +212,8 @@ pub async fn run_for_target(
         target_class,
         direction,
         slot1_justification,
-        lit_hits,
+        engine_l.hits,
+        engine_l.vocabulary,
         sig_report,
     ))
 }
@@ -349,6 +359,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             Direction::Up,
             None,
             vec![],
+            GeneVocabularyBasis::NoPapersRead,
             sig_report,
         );
 

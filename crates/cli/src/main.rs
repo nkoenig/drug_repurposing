@@ -2431,6 +2431,24 @@ fn write_target_compound_table(
         tr.signature_report.l1000_matched_symbol,
         tr.slot2_effects.len()
     )?;
+    // Named whenever papers were read, because a thin vocabulary produces no
+    // sentences and the pair then reads as a literature with no effect sizes
+    // in it (`D-049`). `NoPapersRead` prints nothing: the extraction route is
+    // off by default and a line saying so on every target would be noise.
+    match &tr.extraction_vocabulary {
+        dr_layer2::literature::GeneVocabularyBasis::NoPapersRead => {}
+        basis if basis.reaches_a_paper_that_writes_the_name() => {
+            writeln!(out, "  [Engine L] gene vocabulary: {basis}")?;
+        }
+        basis => {
+            writeln!(
+                out,
+                "  [Engine L] gene vocabulary: {basis} -- WARNING: HGNC had no record, so a \
+                 paper writing the approved name or an alias selects nothing; a zero here is \
+                 about our words, not the literature"
+            )?;
+        }
+    }
     if tr.literature_hits.is_empty() {
         writeln!(
             out,
@@ -3786,6 +3804,7 @@ mod tests {
         .with_padj(0.01);
 
         let tr = TargetCompoundReport {
+            extraction_vocabulary: dr_layer2::literature::GeneVocabularyBasis::NoPapersRead,
             target: g_adss2.clone(),
             target_class: dr_core::GeneClass::MetabolicEnzyme,
             class_source: Some("Ligase".into()),
