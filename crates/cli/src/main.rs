@@ -172,6 +172,50 @@ enum ExtractCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Ask whether the literature reports one compound changing one gene by a
+    /// stated amount, and by how much.
+    ///
+    /// The gold set measures how well the route reads a passage someone
+    /// already found. This asks the prior question — whether the passage
+    /// exists — for an arbitrary pair, and prints the funnel: records
+    /// returned, articles whose full text is reachable, sentences stating a
+    /// magnitude about this pair, and verified readings.
+    ///
+    /// Opened for the anchors (`D-046`). Nothing in this repo has ever checked
+    /// whether a paper reports allopurinol changing CDKL2 by some amount; both
+    /// anchors' Slot 2 comes from a hand-read screen or paper that
+    /// `--no-curated` withholds, and if no such paper exists the blinded arm
+    /// cannot exceed 0% recall however good extraction gets.
+    ///
+    /// `--dry-run` stops before the model and needs no credential.
+    Probe {
+        /// Compound name as the literature writes it, e.g. allopurinol.
+        #[arg(long)]
+        chemical: String,
+        /// Gene symbol, e.g. CDKL2. Historical HGNC symbols are queried too
+        /// (`D-008`) unless `--exact-symbol` is given: `ADSS2` was `ADSS`, and
+        /// a pre-2021 paper using the old spelling fails a modern lookup in a
+        /// way that looks like absence rather than error (invariant 3).
+        #[arg(long)]
+        gene: String,
+        /// Do not expand historical HGNC symbols.
+        #[arg(long)]
+        exact_symbol: bool,
+        /// Search result pages to walk. Each is one cached query.
+        #[arg(long, default_value_t = 1)]
+        pages: u32,
+        /// Also read methods, introduction and discussion. Off by default: a
+        /// magnitude there is a protocol quantity or another paper's result.
+        #[arg(long)]
+        all_sections: bool,
+        /// Stop after this many candidate sentences, so a broad pair cannot
+        /// spend an unbounded amount.
+        #[arg(long, default_value_t = 25)]
+        max_statements: usize,
+        /// Retrieve and select without calling the model.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -839,6 +883,254 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
                 render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
             }
+            ExtractCmd::Probe {
+                chemical,
+                gene,
+                exact_symbol,
+                pages,
+                all_sections,
+                max_statements,
+                dry_run,
+            } => {
+                let symbols = symbols_for_query(&gene, exact_symbol);
+                if symbols.len() > 1 {
+                    eprintln!(
+                        "(D-008 symbol history expansion for {gene}: querying {:?})",
+                        symbols
+                    );
+                }
+
+                // Resolve the compound to PubTator's own handle before asking
+                // anything. These handles are case-sensitive and a guessed
+                // casing returns an empty 200, which is indistinguishable from
+                // a literature that reports nothing (`D-046`).
+                let ac = pubtator::urls::autocomplete(&chemical, 10);
+                let resp = fetch(&fetcher, &ac).await?;
+                let entities =
+                    pubtator::parse_entities(&resp).context("resolving the compound name")?;
+                let chem_hit = entities
+                    .iter()
+                    .find(|h| h.biotype == "chemical")
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "PubTator has no chemical entity for {chemical:?}; \
+                             `dr pubtator entity {chemical}` shows what it does have"
+                        )
+                    })?;
+                let e_chem = chem_hit
+                    .entity_id()
+                    .context("the resolved chemical has a malformed handle")?;
+                // The MeSH id, not the name: a sentence is selected by what its
+                // mentions resolved to (invariants 3 and 7).
+                let mesh = if chem_hit.db_id.starts_with("MESH:") {
+                    chem_hit.db_id.clone()
+                } else {
+                    format!("MESH:{}", chem_hit.db_id)
+                };
+
+                // The gene, through HGNC rather than PubTator autocomplete.
+                // Autocomplete is not species-aware: asked for `XDH` it returns
+                // NCBIGene:708046, a non-human ortholog, and human XDH (7498)
+                // is not in the first eight hits. HGNC is human by definition
+                // and also supplies the approved *name* and the aliases a paper
+                // may use instead of the symbol.
+                let hgnc_doc = {
+                    let mut found = None;
+                    for sym in &symbols {
+                        let url = dr_sources::hgnc::urls::fetch_symbol(sym);
+                        let resp = fetch(&fetcher, &url).await?;
+                        let docs = dr_sources::hgnc::parse_fetch(&resp)
+                            .context("parsing the HGNC record")?;
+                        if let Some(d) = docs.into_iter().next() {
+                            found = Some(d);
+                            break;
+                        }
+                    }
+                    found.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "HGNC has no record for {gene:?} (tried {symbols:?}); a symbol \
+                             is not an identity (invariant 3)"
+                        )
+                    })?
+                };
+                let ncbi_gene = hgnc_doc
+                    .entrez_id
+                    .as_deref()
+                    .and_then(|e| e.parse::<u32>().ok());
+                let vocab = dr_sources::bioc::GeneVocabulary::new(
+                    ncbi_gene,
+                    std::iter::once(hgnc_doc.symbol.clone())
+                        .chain(std::iter::once(hgnc_doc.name.clone()))
+                        .chain(hgnc_doc.prev_symbol.iter().cloned())
+                        .chain(hgnc_doc.alias_symbol.iter().cloned()),
+                );
+                eprintln!(
+                    "(resolved {chemical:?} to {} / {mesh}; {gene:?} to {} NCBIGene:{} under {:?})",
+                    e_chem.as_str(),
+                    hgnc_doc.symbol,
+                    ncbi_gene.map_or("-".to_string(), |n| n.to_string()),
+                    vocab.names()
+                );
+
+                // Stage 1: which papers does PubTator link this pair in.
+                let mut hits: Vec<pubtator::SearchHit> = Vec::new();
+                for sym in &symbols {
+                    let e_gene = EntityId::gene(sym);
+                    for page in 1..=pages.max(1) {
+                        let url = pubtator::urls::search_pair(&e_chem, &e_gene, None, Some(page));
+                        let resp = fetch(&fetcher, &url).await?;
+                        let parsed =
+                            pubtator::parse_search(&resp).context("parsing pair search")?;
+                        let empty = parsed.results.is_empty();
+                        hits.extend(parsed.results);
+                        if empty {
+                            break;
+                        }
+                    }
+                }
+                let from_relations = {
+                    let mut p: Vec<u32> = hits.iter().map(|h| h.pmid.get()).collect();
+                    p.sort_unstable();
+                    p.dedup();
+                    p.len()
+                };
+
+                // A second retrieval route, because the first one is a query
+                // type and not the literature. `relations:ANY|@CHEMICAL_X|
+                // @GENE_Y` is an index of typed relations keyed on the gene
+                // *symbol*; free text on the gene's approved **name** finds
+                // papers it does not. Measured: metformin + `ADSS2` returns 1
+                // record and metformin + "adenylosuccinate synthase" returns
+                // 30. `D-041`: before concluding a source lacks something,
+                // check which endpoint you asked.
+                for term in [hgnc_doc.symbol.as_str(), hgnc_doc.name.as_str()] {
+                    if term.trim().is_empty() {
+                        continue;
+                    }
+                    for page in 1..=pages.max(1) {
+                        let url = pubtator::urls::search(&format!("{chemical} {term}"), Some(page));
+                        let resp = fetch(&fetcher, &url).await?;
+                        let parsed =
+                            pubtator::parse_search(&resp).context("parsing free-text search")?;
+                        let empty = parsed.results.is_empty();
+                        hits.extend(parsed.results);
+                        if empty {
+                            break;
+                        }
+                    }
+                }
+
+                hits.sort_by_key(|h| h.pmid.get());
+                hits.dedup_by_key(|h| h.pmid.get());
+
+                let api_key = if dry_run {
+                    None
+                } else {
+                    let k = dr_sources::anthropic::api_key_from_env().ok();
+                    if k.is_none() {
+                        eprintln!(
+                            "ANTHROPIC_API_KEY is not set: cached readings only. \
+                             An uncached candidate will report as unread."
+                        );
+                    }
+                    k
+                };
+                let model_fetcher = Fetcher::with_timeout(
+                    Cache::new(&cli.cache),
+                    dr_sources::http::RetryPolicy::default(),
+                    dr_sources::anthropic::TIMEOUT,
+                )
+                .context("building the extraction http client")?;
+
+                // Stages 2-4: full text, candidate sentences about this pair,
+                // then one reading each.
+                let mut funnel = ProbeFunnel {
+                    chemical: format!("{chemical} ({mesh})"),
+                    gene: format!(
+                        "{} (NCBIGene:{})",
+                        hgnc_doc.symbol,
+                        ncbi_gene.map_or("-".to_string(), |n| n.to_string())
+                    ),
+                    symbols: symbols.clone(),
+                    records: hits.len(),
+                    from_relations,
+                    with_pmcid: 0,
+                    full_text_read: 0,
+                    statements_any_pair: 0,
+                    statements_this_pair: 0,
+                    by_accession: 0,
+                    outcomes: Vec::new(),
+                };
+
+                for hit in &hits {
+                    if hit.pmcid.is_none() {
+                        continue;
+                    }
+                    funnel.with_pmcid += 1;
+                    let url = pubtator::urls::export_biocjson(&[hit.pmid], true);
+                    let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
+                    let Ok(resp) = fetcher.get(&key).await else {
+                        continue;
+                    };
+                    let Ok(docs) = dr_sources::bioc::parse_biocjson(&resp.body) else {
+                        continue;
+                    };
+                    let Some(doc) = docs.into_iter().find(|d| d.pmid == hit.pmid) else {
+                        continue;
+                    };
+                    funnel.full_text_read += 1;
+
+                    let all = doc.candidate_statements(all_sections);
+                    funnel.statements_any_pair += all.len();
+                    let about: Vec<_> = all
+                        .into_iter()
+                        .filter_map(|c| c.is_about(&mesh, &vocab).map(|m| (c, m)))
+                        .collect();
+                    funnel.statements_this_pair += about.len();
+                    funnel.by_accession += about
+                        .iter()
+                        .filter(|(_, m)| *m == dr_sources::bioc::GeneMatch::Accession)
+                        .count();
+
+                    for (c, _basis) in about {
+                        if funnel.outcomes.len() >= max_statements {
+                            break;
+                        }
+                        let sentence = c.sentence.text.trim().to_string();
+                        if dry_run {
+                            funnel.outcomes.push((
+                                hit.pmid.get(),
+                                sentence,
+                                Err("dry run: not read".into()),
+                            ));
+                            continue;
+                        }
+                        let passage = &doc.passages[c.passage_index];
+                        let request = dr_sources::anthropic::ExtractionRequest {
+                            pmid: hit.pmid.get(),
+                            section: passage.section.as_str(),
+                            passage: &passage.text,
+                            chemical: &chemical,
+                            gene: &gene,
+                        };
+                        let outcome = match dr_sources::anthropic::extract(
+                            &model_fetcher,
+                            api_key.as_deref(),
+                            &request,
+                        )
+                        .await
+                        {
+                            Ok((proposal, _)) => Ok(dr_layer2::extract::verify(
+                                &proposal, &doc, &chemical, &gene,
+                            )),
+                            Err(e) => Err(e.to_string()),
+                        };
+                        funnel.outcomes.push((hit.pmid.get(), sentence, outcome));
+                    }
+                }
+
+                render_extraction_probe(&funnel, cli.format, out)?;
+            }
         },
     }
     Ok(())
@@ -911,6 +1203,202 @@ async fn extract_one_row(
         &row.chemical.text,
         &row.gene.text,
     ))
+}
+
+/// What one pair's probe found at each stage.
+///
+/// Reported as a funnel rather than a verdict, because the stages fail for
+/// different reasons and collapsing them is the `D-019` population error:
+/// "no effect size" and "no full text" and "no paper" are three different
+/// claims about the world, and only the last one is about the biology.
+struct ProbeFunnel {
+    chemical: String,
+    gene: String,
+    symbols: Vec<String>,
+    records: usize,
+    /// Of those, found by the typed relation index rather than only by free
+    /// text on the gene's name.
+    from_relations: usize,
+    with_pmcid: usize,
+    full_text_read: usize,
+    statements_any_pair: usize,
+    statements_this_pair: usize,
+    /// Of those, matched on the gene's own accession rather than on a name
+    /// HGNC sanctions for it — usually the difference is a non-human ortholog.
+    by_accession: usize,
+    outcomes: Vec<(
+        u32,
+        String,
+        Result<dr_layer2::extract::ExtractionOutcome, String>,
+    )>,
+}
+
+fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write) -> Result<()> {
+    use dr_layer2::extract::ExtractionOutcome;
+
+    let verified: Vec<_> = f
+        .outcomes
+        .iter()
+        .filter_map(|(pmid, _, o)| match o {
+            Ok(ExtractionOutcome::Verified(r)) => Some((*pmid, r)),
+            _ => None,
+        })
+        .collect();
+
+    if matches!(format, Format::Json) {
+        let doc = serde_json::json!({
+            "chemical": f.chemical,
+            "gene": f.gene,
+            "symbols_queried": f.symbols,
+            "funnel": {
+                "records": f.records,
+                "from_relation_index": f.from_relations,
+                "with_pmcid": f.with_pmcid,
+                "full_text_read": f.full_text_read,
+                "statements_any_pair": f.statements_any_pair,
+                "statements_this_pair": f.statements_this_pair,
+                "matched_on_accession": f.by_accession,
+                "read": f.outcomes.len(),
+                "verified": verified.len(),
+            },
+            "readings": verified.iter().map(|(pmid, r)| serde_json::json!({
+                "pmid": pmid,
+                "fold_change": r.fold_change,
+                "log2_fold_change": r.log2_fold_change(),
+                "direction": format!("{:?}", r.direction),
+                "measurand": format!("{:?}", r.measurand),
+                "fills_slot2_measurand": r.measurand_can_fill_slot2(),
+                "agent": r.agent,
+                "measured_entity": r.measured_entity,
+                "quote": r.quote,
+            })).collect::<Vec<_>>(),
+            "not_verified": f.outcomes.iter().filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
+                .map(|(pmid, sentence, o)| serde_json::json!({
+                    "pmid": pmid,
+                    "sentence": sentence,
+                    "why": match o {
+                        Ok(x) => x.reason(),
+                        Err(e) => e.clone(),
+                    },
+                })).collect::<Vec<_>>(),
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        return Ok(());
+    }
+
+    writeln!(out, "LITERATURE PROBE  {} -> {}", f.chemical, f.gene)?;
+    if f.symbols.len() > 1 {
+        writeln!(out, "  symbols queried      {:?} (D-008)", f.symbols)?;
+    }
+    writeln!(
+        out,
+        "  records linking them {} ({} in the relation index, {} only by free text)",
+        f.records,
+        f.from_relations,
+        f.records - f.from_relations
+    )?;
+    writeln!(
+        out,
+        "  full text reachable  {} with a PMCID, {} read",
+        f.with_pmcid, f.full_text_read
+    )?;
+    writeln!(
+        out,
+        "  magnitude sentences  {} for any pair, {} about this pair ({} on its accession, {} on an HGNC name)",
+        f.statements_any_pair,
+        f.statements_this_pair,
+        f.by_accession,
+        f.statements_this_pair - f.by_accession
+    )?;
+    writeln!(
+        out,
+        "  read by the model    {} -> {} verified",
+        f.outcomes.len(),
+        verified.len()
+    )?;
+
+    if f.records == 0 {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  NO PAPER LINKS THIS PAIR. That is a claim about PubTator's index, not"
+        )?;
+        writeln!(
+            out,
+            "  about the literature: check the compound and gene spellings before"
+        )?;
+        writeln!(out, "  concluding anything (`D-041`).")?;
+        return Ok(());
+    }
+
+    if verified.is_empty() {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  NO VERIFIED EFFECT SIZE. Slot 2 cannot be filled from literature for"
+        )?;
+        writeln!(
+            out,
+            "  this pair today. Which stage emptied matters: no PMCID is a retrieval"
+        )?;
+        writeln!(
+            out,
+            "  limit, no sentence about the pair is a reporting limit, and a rejected"
+        )?;
+        writeln!(out, "  reading is an extraction limit.")?;
+    }
+
+    for (pmid, r) in &verified {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  PMID {pmid}  {:.4}x {:?}  measurand {:?}{}",
+            r.fold_change,
+            r.direction,
+            r.measurand,
+            if r.measurand_can_fill_slot2() {
+                ""
+            } else {
+                "  (cannot fill Slot 2)"
+            }
+        )?;
+        writeln!(out, "    agent    {}", r.agent)?;
+        writeln!(out, "    measured {}", r.measured_entity)?;
+        writeln!(out, "    quote    {}", r.quote)?;
+    }
+
+    let unread: Vec<_> = f
+        .outcomes
+        .iter()
+        .filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
+        .collect();
+    if !unread.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "  NOT VERIFIED  {}", unread.len())?;
+        for (pmid, sentence, o) in unread.iter().take(20) {
+            let why = match o {
+                Ok(x) => x.reason(),
+                Err(e) => e.clone(),
+            };
+            writeln!(out, "    PMID {pmid}  {why}")?;
+            writeln!(
+                out,
+                "      {}",
+                sentence.chars().take(160).collect::<String>()
+            )?;
+        }
+    }
+
+    writeln!(out)?;
+    writeln!(
+        out,
+        "  A verified reading is NOT a Slot 2 fill: a CompoundRef (invariant 7), a"
+    )?;
+    writeln!(
+        out,
+        "  GeneRef (invariant 3) and Levels (`D-044`) are all still missing."
+    )?;
+    Ok(())
 }
 
 fn render_extraction_dry_run(
@@ -1240,25 +1728,10 @@ fn render_fulltext(
     format: Format,
     out: &mut dyn Write,
 ) -> Result<()> {
-    use dr_sources::bioc::AnnotationKind;
-
     if format == Format::Json {
         writeln!(out, "{}", serde_json::to_string_pretty(docs)?)?;
         return Ok(());
     }
-
-    let magnitude = |s: &str| -> bool {
-        let b = s.as_bytes();
-        s.split_whitespace().any(|tok| {
-            tok.trim_end_matches([',', ';', ')', '.'])
-                .strip_suffix("-fold")
-                .and_then(|n| n.parse::<f64>().ok())
-                .is_some()
-        }) || b
-            .windows(1)
-            .enumerate()
-            .any(|(i, _)| s[i..].starts_with('%') && i > 0 && b[i - 1].is_ascii_digit())
-    };
 
     for d in docs {
         writeln!(
@@ -1269,47 +1742,31 @@ fn render_fulltext(
             d.passages.len(),
             d.has_body_text()
         )?;
-        for p in &d.passages {
-            if matches!(p.section, dr_sources::bioc::Section::Reference)
-                || (!all_sections && !p.section.reports_a_measured_result())
-            {
-                continue;
-            }
-            for s in p.sentences() {
-                if !magnitude(&s.text) {
-                    continue;
-                }
-                let genes = p.resolve_in_sentence(&s, &AnnotationKind::Gene);
-                let chems: Vec<_> = p
-                    .resolve_in_sentence(&s, &AnnotationKind::Chemical)
-                    .into_iter()
-                    .filter(|m| !m.annotation.is_vehicle())
-                    .collect();
-                writeln!(
-                    out,
-                    "  [{}{}] {}",
-                    p.section.as_str(),
-                    if p.section.reports_a_measured_result() {
-                        ""
-                    } else {
-                        " NOT-A-RESULT"
-                    },
-                    s.text.trim()
-                )?;
-                for (label, set) in [("gene", &genes), ("chem", &chems)] {
-                    for m in set.iter() {
-                        writeln!(
-                            out,
-                            "      {label}: {:?} {} grounding={}",
-                            m.annotation.text,
-                            m.annotation.identifier.as_deref().unwrap_or("unnormalised"),
-                            if m.grounding.is_annotated_here() {
-                                "annotated"
-                            } else {
-                                "same-form"
-                            }
-                        )?;
-                    }
+        for c in d.candidate_statements(all_sections) {
+            writeln!(
+                out,
+                "  [{}{}] {}",
+                c.section.as_str(),
+                if c.section.reports_a_measured_result() {
+                    ""
+                } else {
+                    " NOT-A-RESULT"
+                },
+                c.sentence.text.trim()
+            )?;
+            for (label, set) in [("gene", &c.genes), ("chem", &c.chemicals)] {
+                for m in set.iter() {
+                    writeln!(
+                        out,
+                        "      {label}: {:?} {} grounding={}",
+                        m.annotation.text,
+                        m.annotation.identifier.as_deref().unwrap_or("unnormalised"),
+                        if m.grounding.is_annotated_here() {
+                            "annotated"
+                        } else {
+                            "same-form"
+                        }
+                    )?;
                 }
             }
         }
@@ -3069,7 +3526,7 @@ mod tests {
                 &CacheKey::today(
                     DbSource::PubTator,
                     pubtator::urls::relations(
-                        &EntityId::chemical("ALLOPURINOL"),
+                        &EntityId::chemical_in_pubtator_casing("Allopurinol"),
                         Some("CAUSE"),
                         None,
                     ),

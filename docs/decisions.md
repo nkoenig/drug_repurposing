@@ -1013,6 +1013,54 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-046 — Neither anchor's Slot 2 is in the literature, and the control is what makes that a result
+**2026-11-04 · Status: active**
+
+`D-045` measured how well the route reads a passage someone already found. This asks the prior question for the two anchors: **does a paper report allopurinol changing CDKL2, or metformin changing ADSS1/ADSS2, by a stated amount?** Nothing in this repo had ever checked. Both anchors' Slot 2 comes from a hand-read screen or paper that `--no-curated` withholds (`D-044`), so if no such paper exists the blinded arm cannot exceed 0% recall however good extraction becomes — and `OQ-13`'s value is about unseen cases rather than reproducing the two known answers.
+
+`dr extract probe --chemical X --gene Y` answers it as a funnel, offline-reproducible and needing no credential for the stages below.
+
+### Measured
+
+Two retrieval routes, every section, same cache date:
+
+| pair | records | full text read | magnitude sentences | **about this pair** |
+|---|---|---|---|---|
+| nabumetone → UTRN (**control**) | 12 | 12 | 175 | **6** |
+| allopurinol → CDKL2 | 10 | 9 | 65 | **0** |
+| metformin → ADSS2 | 12 | 11 | 81 | **0** |
+| metformin → ADSS1 | 10 | 10 | 77 | **0** |
+
+**Neither anchor is recoverable from literature today, and the funnel says which stage is empty.** It is not retrieval: papers naming both terms exist and their full text was fetched and parsed. It is not extraction: the model is never reached, because no sentence survives selection. **It is reporting** — of the 65, 81 and 77 magnitude-bearing sentences in those papers, none names the compound by its MeSH id together with the gene by its accession or any name HGNC lists for it. Restricting to sections that can report a result gives the same zeros; so does `--all-sections`, so it is not a section artifact.
+
+**The control is the whole argument.** The same binary, the same day, the same cache and the same code path finds 6 candidate sentences for nabumetone → UTRN, including the known 1.8-fold (mRNA) and 1.2-fold (protein). Without it these zeros would be worth nothing: this project has already published a confident conclusion drawn from a retrieval that silently returned nothing (`D-023`, `D-040`, `D-041`), and a zero from an untested probe is indistinguishable from a zero about the world.
+
+### Two defects the control caught, both of which would have produced a false negative
+
+**1. `EntityId::chemical` lower-cased its argument, so no chemical relation query could ever match.** PubTator's handles are case-sensitive and its casing is not predictable from the name: `@CHEMICAL_Nabumetone` returns PMID 22028826 and `@CHEMICAL_nabumetone` returns **a 200 with an empty result list**. The first run of the probe reported "0 records" for the known-answer pair. Chemical handles are now obtained from the API's own answer (`EntityHit::entity_id`) and the constructor is `chemical_in_pubtator_casing`, which carries the string through verbatim. A unit test had pinned the defect by asserting the lower-cased handle. **The pipeline was not affected** — only this probe and one test construct a chemical handle; Engine L uses `EntityId::gene`, and HGNC symbols are upper-case by definition.
+
+**2. Selecting result sentences by the gene's human accession finds none of them, because the body tags the ortholog.** PMID 22028826 annotates human `UTRN` (7402) in its **title** and *mouse* utrophin (22288) in every body passage, because the experiments are in C2C12 cells and mdx mice. It also writes "utrophin" throughout and never "UTRN". So an accession-only match returns nothing on the one paper that carries the answer, and a symbol-string match returns nothing either. `GeneVocabulary` is built from one HGNC record — approved symbol, approved **name**, `prev_symbol` (`D-008`) and aliases, plus the human NCBI id — and `GeneMatch` reports whether a sentence matched on the accession or on a sanctioned name, the same two-tier shape `Grounding` already uses. All 6 control sentences match on the name tier, which is the honest description of a mouse-tagged paper. The chemical is still matched on its MeSH id alone, never the word (invariant 7).
+
+**PubTator autocomplete is not species-aware and must not be used to resolve a gene.** Asked for `XDH` it returns `NCBIGene:708046`, a non-human ortholog, and human XDH (7498) is not in the first eight hits; `ADSS2` returns 550502 rather than 159. HGNC is human by definition and is now the only gene resolver in this path (invariant 3).
+
+**A typed relation query is a query type, not the literature.** `relations:ANY|@CHEMICAL_Metformin|@GENE_ADSS2` returns **1** record; free text on the gene's approved name, "metformin adenylosuccinate synthase", returns **30**. Across all four pairs the relation index supplied 0, 0, 1 and 1 records while free text supplied 10, 11, 11 and 10. The probe now runs both and reports them separately. This is `D-041`'s rule applied to a second endpoint: before concluding a source lacks something, check which endpoint you asked.
+
+### Not measured
+
+**The probe's model half has never run.** The anchors need no model call — their candidate set is empty before the model is reached — so the conclusion above costs nothing and depends on no credential. But the route from a selected sentence to a `VerifiedReading` is exercised only by `extract score`, not by this command; the control's 6 sentences would cost about 6 cents to read and are the obvious first test.
+
+**"No paper reports it" is a claim about PubTator, not about the literature.** Two endpoints and every section agree, and PubTator indexes PubMed with PMC full text where available. It is not a systematic review: a paper PubTator has not annotated, or one whose relevant sentence names neither entity in a way the tagger caught, is invisible here. The honest statement is that **PubTator carries no such sentence**, which is also precisely the corpus Engine L can ever see.
+
+**Whether a different compound or paralog would do better is untested.** This probed three pairs plus a control. `OQ-13`'s value for unseen cases is not measured by it, and the generated set's 449 eligible candidates were not probed.
+
+**Nothing changed in any pipeline metric.** No wiring, no Slot 2 fill, no emission. Slot 3 still blocks all 449 eligible candidates (`D-044`).
+
+### What this decides
+
+**Do not wire extraction to Slot 2 in order to recover the anchors.** It cannot: the sentences are not there. The blinded `--no-curated` arm stays at recall @1 0.0% through the literature route, and that figure is now explained rather than outstanding.
+
+**`OQ-5` is unaffected and `OQ-13` is narrowed.** Extraction remains the right instrument for cases where the number exists — `D-045` measured 0 false positives on 22 wrong rows and 92.9% true readings — but the anchors are not such cases. Their Slot 2 came from a screen and a hand-read, which is what `D-044` said when it withheld them, and this is the measurement behind that sentence.
+
 ## D-045 — `OQ-13`'s extraction half: the model names the roles, code checks the quote
 **2026-11-03 · measured 2026-11-04 · Status: active**
 

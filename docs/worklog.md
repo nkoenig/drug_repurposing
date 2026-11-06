@@ -6,6 +6,43 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-04 (session 9s) — the anchors' Slot 2 is not in the literature, and two probes' worth of retrieval bugs found by one control
+
+Asked what to build next and then to build it. The answer was the cheapest unknown left: `D-045` measured how well the route reads a passage someone already found, and nobody had asked whether the anchors' passages exist. Built `dr extract probe --chemical X --gene Y`, which answers it as a funnel.
+
+**Verified.** Two retrieval routes, all sections, one cache date:
+
+| pair | records | full text read | magnitude sentences | about this pair |
+|---|---|---|---|---|
+| nabumetone → UTRN (**control**) | 12 | 12 | 175 | **6** |
+| allopurinol → CDKL2 | 10 | 9 | 65 | **0** |
+| metformin → ADSS2 | 12 | 11 | 81 | **0** |
+| metformin → ADSS1 | 10 | 10 | 77 | **0** |
+
+**Neither anchor is recoverable from literature, and the empty stage is reporting — not retrieval, not extraction.** The papers exist and were read; none of their magnitude-bearing sentences names the compound by MeSH id together with the gene by accession or any HGNC name. The model is never reached, so this result cost nothing and needed no credential.
+
+**The control is what makes those zeros a result**, and it earned its keep twice by failing first:
+
+1. **`EntityId::chemical` lower-cased its argument**, and PubTator handles are case-sensitive: `@CHEMICAL_Nabumetone` finds PMID 22028826, `@CHEMICAL_nabumetone` returns a 200 with an empty list. The probe's first run reported 0 records for the known-answer pair. A unit test had pinned the defect by asserting the lower-cased string. Only this probe and one test build chemical handles, so the pipeline was unaffected — Engine L uses `EntityId::gene` and HGNC symbols are upper-case by definition.
+2. **Selecting by the human accession finds none of the result sentences.** PMID 22028826 tags human UTRN (7402) in the title and *mouse* utrophin (22288) in every body passage, and writes "utrophin" throughout, never "UTRN". Accession-only matches nothing; symbol-string matches nothing. `GeneVocabulary` now comes from one HGNC record (symbol, approved name, `prev_symbol`, aliases, human NCBI id) and `GeneMatch` says whether a sentence matched on accession or on a sanctioned name — all 6 control sentences are the name tier, which is the honest description of a mouse-tagged paper.
+
+**PubTator autocomplete must not resolve a gene**: asked for `XDH` it returns NCBIGene:708046, a non-human ortholog, with human 7498 absent from the first eight hits; `ADSS2` gives 550502 rather than 159. HGNC is the only resolver in this path now.
+
+**A typed relation query is not the literature.** `relations:ANY|@CHEMICAL_Metformin|@GENE_ADSS2` returns 1 record; free text on the approved name "metformin adenylosuccinate synthase" returns 30. Across the four pairs the relation index gave 0/0/1/1 records and free text gave 10/11/11/10. The probe runs both and reports them apart — `D-041`'s rule at a second endpoint.
+
+Also lifted the magnitude-sentence selector out of `render_fulltext`, where it was a display closure, into `bioc::candidate_statements` so the probe and the renderer cannot drift. The new tests pin the species trap against the real API fixture.
+
+**Not verified.**
+
+- **The probe's model half has never run.** The anchors need no model call, so the conclusion stands without it, but sentence → `VerifiedReading` is exercised only by `extract score`. The control's 6 sentences would cost ~6 cents.
+- **"No paper reports it" is a claim about PubTator**, not a systematic review. Two endpoints and all sections agree, and it is the corpus Engine L can ever see, but a paper PubTator has not annotated is invisible here.
+- **Three pairs and a control.** `OQ-13`'s value for unseen cases is not measured by this, and none of the generated set's 449 eligible candidates was probed.
+- **No pipeline metric moved.** Nothing is wired to Slot 2; Slot 3 still blocks all 449.
+
+**What it decides:** do not wire extraction to Slot 2 to recover the anchors — the sentences are not there. The blinded `--no-curated` arm's recall @1 0.0% is now explained rather than outstanding, and `D-044`'s decision to withhold the curated measurements is the measurement behind it.
+
+419 tests (+5), clippy clean under `-D warnings`, fmt clean.
+
 ## 2026-11-04 (session 9r) — `OQ-13`'s extraction route measured: 0 false positives, and the ruler was wrong in three ways
 
 `ANTHROPIC_API_KEY` supplied, so the route built in session 9q ran for the first time. All 40 gold rows, `claude-opus-5-5` at effort `high`, **$0.61** (85,875 input + 13,206 output tokens). Adaptive thinking spent 0 to 454 tokens per row, 3,417 total — nothing on the easy rows, real effort on the ambiguous ones.
@@ -1109,6 +1146,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`), then **reopened** (`D-031`), and as of 2026-10-30 it has a target (`D-041`). Engine L's week-one test ran on two anchors whose papers a human had already read, so it never exercised extraction. Deterministic extraction over real full text is **18/40 (45%)** against a hand-labeled gold set; the sidecar's job is to beat that, scored by deterministic code |
+| Are the anchors' Slot 2 numbers in the literature at all? | **no, measured 2026-11-04** (`D-046`). allopurinol → CDKL2, metformin → ADSS2 and metformin → ADSS1 each return papers whose full text was read and whose 65/81/77 magnitude sentences name **0** compound-gene pairs of interest; the control pair nabumetone → UTRN returns 6 on the same code path and cache date. The empty stage is *reporting*, not retrieval or extraction, so the blinded `--no-curated` arm cannot exceed recall @1 0.0% through literature and that figure is explained rather than outstanding |
 | Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), **measurand prerequisite built the same day** (`D-043`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. `Measurand` is now a required argument of `MeasuredEffect::new` and `Unspecified` cannot fill Slot 2, which raises the bar a model route must clear from **45% to 80%** — the deterministic route's precision on the 10 of 40 gold rows where it states an eligible measurand. Nothing is wired to Slot 2 and nothing should be until a measured run beats 80%. **Extraction half built 2026-11-03, measured 2026-11-04** (`D-045`): `dr_sources::anthropic` proposes, `dr_layer2::extract::verify` checks the quote against the article, `dr_bench::extract_gold` scores. One run, 40 rows, $0.61: **0 false positives on 22 of 22 wrong rows**, precision **64.3% strict / 92.9% as a true reading of the article**, measurand 5 of 5. **The bar is 60%, not 80%** — the 80% figure is over the quadruple and two of its eight numerator rows carry a wrong measurand. Still **nothing wired to Slot 2**, and one run is a point estimate, not a rate |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |
