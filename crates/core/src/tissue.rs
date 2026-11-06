@@ -179,6 +179,10 @@ fn exact(term: &str) -> Option<Tissue> {
         "muscle skeletal"
         | "skeletal muscle"
         | "skeletal muscle tissue"
+        // SigCom LINCS's label for the SKB and SKL primary muscle lines, seen
+        // in a live response on 2026-11-06 (`D-060`). Without it every muscle
+        // signature is `UnknownEvidence` and fails Slot 3 on our vocabulary.
+        | "skeletal muscle organ"
         | "myotube"
         | "myotubes"
         | "myoblast"
@@ -522,6 +526,13 @@ mod tests {
         // and must resolve before the first-token rule sees "muscle".
         assert_eq!(classify("muscle"), Classified::TooCoarse);
         assert_eq!(classify("muscle organ"), Classified::TooCoarse);
+        // ... but SigCom's "skeletal muscle organ" names the organ, and is the
+        // label on every SKB/SKL signature (`D-060`).
+        assert_eq!(
+            classify("skeletal muscle organ"),
+            Classified::Known(Tissue::SkeletalMuscle)
+        );
+        assert!(match_evidence(&["Muscle_Skeletal".into()], "skeletal muscle organ").is_match());
         assert_eq!(
             classify("Muscle_Skeletal"),
             Classified::Known(Tissue::SkeletalMuscle)
