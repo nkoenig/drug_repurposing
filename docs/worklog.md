@@ -6,6 +6,16 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, fourteenth pass) — counter-evidence reads the literature it was always handed empty (`D-061`)
+
+**Verified:** all three production calls of `evaluate_counter_evidence` passed `&[]`, and `run_engine_l` dropped the opposing relations at its direction filter. Fixed by carrying them as `CounterLiterature` on the Layer 2 report, with the response's provenance replacing `Utc::now()`. One new test, plus the existing ones migrated to the state. 500 pass, 0 fail, 7 ignored. clippy and fmt clean.
+
+**Verified by controlled A/B on top of `D-060`, same UTC date, 100% cache replay:** both labeled sets' reports byte-identical. From per-case JSON: 909 of 1,989 candidates contradicted (45.7%), 253 of 479 eligible, anchors not contradicted.
+
+**Not decided:** whether one opposing relation should outweigh many supporting ones, and how the tally should show a contradiction (`OQ-28`). **Not changed:** the four hand-written audits, which still match compounds by name, and the pathway call site, which now reports `NotSearched` rather than fetching relations for pathway nodes.
+
+---
+
 ## 2026-11-06 (session 9u, thirteenth pass) — Engine S asks for neuron and muscle signatures (`D-060`)
 
 **Verified before building:** SigCom serves NEU (4,452 chemical signatures), SKB (2,517, matching GEO) and SKL. It labels SKB and SKL `skeletal muscle organ`. `/enrich/rank` accepts a `signatures` list, and on CDKL2 the restricted call returns neuron hits that the unrestricted ranking puts at 212th and below.
