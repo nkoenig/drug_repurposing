@@ -33,6 +33,139 @@ Our program looks through that cabinet. The old plan had six detectives all sear
 
 **One last thing: we're building it with a toolbox where the blocks only fit the right holes.** If someone tries to write down a guess and label it a fact, the toolbox refuses to snap together. The mistakes we already made become mistakes the thing cannot make.
 
+## How data flows through the system
+
+A case goes through three layers in order. Layer 1 picks which gene to push and in which direction, Layer 2 finds compounds that measurably move it, and Layer 3 tries to knock each candidate down and emits only those whose four evidence slots are all filled and passed. Sources are drawn where the code calls them (`crates/sources/src/`, used by `crates/layer1`, `layer2`, `layer3` and `bench`).
+
+```mermaid
+flowchart TD
+    CASE[/"Case YAML in cases/ or bench/cases/: gene, variant, consequence, zygosity, target tissues, HPO phenotypes"/]
+
+    subgraph WEB["External web APIs, all fetched through the cache"]
+        HGNC("HGNC: gene symbols and accessions")
+        ENS("Ensembl Compara: paralogs")
+        GTEX("GTEx: expression by tissue")
+        UNI("UniProt: domains and gene class")
+        AF("AlphaFold: predicted structures")
+        OT("Open Targets: mouse phenotypes, safety, pathways, drugs")
+        PT("PubTator 3: relations, search, full text")
+        LINCS("SigCom LINCS: L1000 drug signatures")
+        OFDA("OpenFDA: drug labels")
+        ANT("Anthropic API: reads one passage, only with --extract")
+    end
+    CACHE[(".dr-cache/source/date/hash.json")]
+    WEB -.->|"every response saved; a same-day re-run replays it"| CACHE
+
+    subgraph LOCAL["Local files and compiled-in data"]
+        RED[("Paralog double-knockout screen TSV, --redundancy")]
+        STR[("AlphaFold models staged in the --structures directory")]
+        FS[["foldseek binary"]]
+        TIER[("L1000 gene-tier table in tahoe_check/")]
+        CUR[("Compiled in: Rarebase screen and curated anchor papers, withheld by --no-curated")]
+        TXG[("TxGNN prediction CSVs in txgnn/")]
+        EMA[("EMA medicines register in data/ema/, --ema")]
+        ONS[("Compiled in: OnSIDES label extractions")]
+    end
+
+    subgraph L1["Layer 1: which gene to push, and which way"]
+        L1A["1a Variant gate: can a paralog route work for this variant?"]
+        L1B["1b Score each paralog on 7 dimensions, as an interval"]
+        L1C["1c Upregulation ceiling: is raising this gene safe?"]
+        L1A --> L1B --> L1C
+    end
+
+    subgraph L2["Layer 2: which drug moves that gene, and by how much"]
+        EL["Engine L: literature"]
+        ES["Engine S: measured expression signatures"]
+        EP["Engine P: pathway downstream of the disease gene"]
+        EK["Engine K: knowledge-graph prior, barred from Slot 2"]
+    end
+
+    subgraph L3["Layer 3: try to knock each candidate down"]
+        CAND["Candidate drug and target pairs from all four engines"]
+        ISO["Isoform identity: is the claim about this exact gene?"]
+        TIS["Tissue plausibility: measured in the right tissue?"]
+        DIR["Direction and safety: does the drug cause the phenotype? Is it approved?"]
+        CTR["Counter-evidence: compiled-in audits of known contrary papers"]
+        CONTRACT{"Four-slot contract: all four slots filled and passed, and the drug approved?"}
+        CAND --> ISO
+        CAND --> TIS
+        CAND --> DIR
+        CAND --> CTR
+        ISO -->|"Slot 2: effect size with citation"| CONTRACT
+        TIS -->|"Slot 3: tissue context"| CONTRACT
+        DIR -->|"Slot 4 and approval"| CONTRACT
+        CTR -->|"reported"| CONTRACT
+    end
+
+    EMIT{{"Emitted candidates, each with a mechanism path"}}
+    WITHHELD{{"Withheld candidates, each with the slot or rejection that blocked it"}}
+    PROPOSED{{"Proposed screens, and abstention when nothing is emitted"}}
+
+    subgraph BENCH["Benchmark harness: dr bench run"]
+        LABELS[("Labeled sets and generated cases in bench/")]
+        MATRIX[("MATRIX baseline CSV in data/benchmark/")]
+        SCORE["Score recall, rejected negatives and abstention by stage, next to the MATRIX and TxGNN baselines"]
+    end
+
+    CASE --> L1A
+    HGNC --> L1B
+    ENS --> L1B
+    GTEX --> L1B
+    UNI --> L1B
+    AF --> L1B
+    OT --> L1B
+    PT --> L1B
+    RED --> L1B
+    STR --> L1B
+    FS --> L1B
+    OT --> L1C
+    PT --> L1C
+
+    L1C -->|"ranked target genes"| EL
+    L1C -->|"ranked target genes"| ES
+    L1C -->|"disease gene"| EP
+    L1C -->|"disease gene"| EK
+    PT --> EL
+    HGNC --> EL
+    ANT --> EL
+    CUR --> EL
+    CUR --> ES
+    LINCS --> ES
+    TIER --> ES
+    OT --> EP
+    HGNC --> EP
+    TXG --> EK
+
+    EL --> CAND
+    ES --> CAND
+    EP --> CAND
+    EK --> CAND
+    OFDA --> DIR
+    PT --> DIR
+    EMA --> DIR
+    ONS --> DIR
+    L1C -->|"Slot 1: target justification"| CONTRACT
+
+    CONTRACT -->|"all pass"| EMIT
+    CONTRACT -->|"any slot unfilled or failed"| WITHHELD
+    ES -->|"no measurement in the right tissue"| PROPOSED
+
+    LABELS -->|"--live: each runnable case goes through layers 1 to 3"| CASE
+    EMIT --> SCORE
+    WITHHELD --> SCORE
+    PROPOSED --> SCORE
+    MATRIX --> SCORE
+    TXG --> SCORE
+```
+
+How to read it:
+
+- **Solid arrows** carry data into the step they point at. A label on an arrow names what is passed; an arrow from inside the benchmark box back to the case means `dr bench run --live` runs each case through the same pipeline.
+- **The dotted arrow** is the cache: every web response is saved under `.dr-cache/` keyed by source, query and date, so a same-day re-run replays it rather than fetching again.
+- **Rounded boxes** are web APIs fetched live; **cylinders** are files on disk or data compiled into the binary; the **double-edged box** is an external program the code runs; **plain boxes** are processing steps; the **diamond** is the gate; **hexagons** are what a run reports.
+- A source or file whose label names a flag is read only when that flag is given. Without it the step still runs and reports the affected part as unscored or unresolved.
+
 ## 1. What changed from v0.1, and why
 
 v0.1 was right about the big things — evidence records as the atomic unit, multiple hypothesis engines, a Skeptic pass, deterministic ranking. Three things have changed since, and together they justify a restructure rather than an edit.
