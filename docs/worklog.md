@@ -6,6 +6,31 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, eighth pass) — the two unread ADSS1 sentences, read
+
+**Verified — both sentences are the same sentence, and both refusals are right** (`D-055`). `D-050`'s funnel surfaced 2 magnitude-bearing statements about a pair on ADSS1 that nothing had read. Read now with `--extract` on `cases/adss1.yaml`: `2 statement(s) about a pair | 2 read by the model | 0 verified`, and `why_no_reading()` correctly attributes the zero to refusals rather than to the literature.
+
+Both are PMID 40638403's one sentence — *"Adenylosuccinate (S-AMP) … increased 2.98-fold after treatment with imeglimin"* — offered under two pairings, because PubTator tags `Adenylosuccinate` as a chemical and the funnel therefore tried the metabolite as a candidate **agent**:
+
+- imeglimin → ADSS: refused, **Rule 4** — "the only magnitude belongs to the metabolite adenylosuccinate (S-AMP), not to ADSS transcript, protein or activity".
+- adenylosuccinate → ADSS: refused, **Rule 1** — "adenylosuccinate is not the agent here", plus Rule 4.
+
+This is the measurand requirement (`D-043`) working on live anchor data, in the one paper where accepting the number would have built an anchor's Slot 2 out of a metabolite pool.
+
+**Verified — and chasing that refusal found something larger.** Both curated Slot 2 measurements are unauditable from inside the system. `pubtator fulltext` on both PMIDs returns `pmcid -`, `body_text false`:
+
+| | metformin, 1.80x (36058289) | imeglimin, 1.68x (40638403) |
+|---|---|---|
+| PMC full text | none | none |
+| magnitudes in retrievable text | **0** | 1: `2.98-fold`, the metabolite |
+| abstract | "up-regulated … ADSS" | "elevated" |
+
+Neither 1.80x nor 1.68x appears anywhere the pipeline can reach. **Not an accusation** — the metformin curated comment names the antibody by catalogue number (`ABclonal A6516`, residues 1–280), which is methods detail, so a human did read the full paper. It is an auditability finding: the only record of either number is a PDF nobody in this system can open, which also means `OQ-13` can never rescue these two pairs. Opened as `OQ-24`; one human pass closes it and `D-048`'s two `Unstated` conditions together, since they are the same two measurements.
+
+**State:** 484 tests, 0 failures; clippy `-D warnings` clean; fmt clean. Docs only in this pass.
+
+---
+
 ## 2026-11-06 (session 9u, seventh pass) — the extraction run `D-048` owed, and ten failures that were not failures
 
 **Verified — the extraction route re-measured under `D-048`'s two new schema fields** (`D-053`). 40 of 40 gold rows, `claude-opus-5-5` at effort `high`. **0 false positives on 22 of 22 wrong rows, for the second independent run under a changed prompt**, and measurand 100%. Precision **54.5% against the hand-read row, 81.8% as a true reading**, against `D-045`'s 64.3%/92.9%; recall 33.3% exact, 50.0% truthful.
