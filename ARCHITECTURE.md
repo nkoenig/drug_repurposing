@@ -219,7 +219,7 @@ Second real gain: the bulk data is genuinely large and Rust handles it without c
 | Evidence store | `sqlx` + SQLite to start — see below |
 | CLI | `clap` with subcommands per layer, so every stage is runnable standalone |
 | Sequence work | `rust-bio` for parsing and alignment handling; BLASTP and Foldseek are external binaries we shell out to regardless |
-| Errors, logging | `thiserror` / `anyhow`, `tracing` with structured spans (the span tree *is* the provenance trace) |
+| Errors, logging | `thiserror` / `anyhow`. **The span tree is not the provenance trace** (`D-051`): provenance is `dr_core::provenance::Provenance` on each claim plus invariant 4's dated cache, and no crate depends on `tracing`. Runtime observability is unbuilt and open as `OQ-21` |
 | Testing | `insta` snapshot tests for engine outputs — the right shape for "did this refactor change what we emit for CDKL5?" |
 | LLM calls | Typed client with tool-forced structured output; `schemars`-generated schemas per claim type |
 
