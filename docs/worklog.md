@@ -6,6 +6,37 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, later) — Engine L was selecting sentences with the vocabulary `D-046` had already measured as insufficient
+
+Took the gap the previous entry recorded, because it was the one piece of merged code with a known false-negative source in it.
+
+**Verified — this was not a thoroughness difference.** `D-048`'s extraction stage built its `GeneVocabulary` from the target's accession plus `query_symbols()`. That is the exact pair `D-046` measured as selecting **nothing** on PMID 22028826, the one paper in this project with a known answer: every body passage tags the *mouse* ortholog, so the human accession matches no mention, and the text writes "utrophin", so the symbol `UTRN` matches none either. `D-046` found both defects with a positive control and fixed them in the probe; `D-048` then shipped a production path with the same two inputs. **The miss would have looked like a literature reporting no effect sizes.**
+
+**Verified — what the fix buys, over the cached HGNC records:**
+
+| target | names before | names after | gained |
+|---|---|---|---|
+| CDKL2 | 1 | **4** | `cyclin dependent kinase like 2`, `KKIAMRE`, `p56` |
+| CDKL5 | 1 | **5** | `cyclin dependent kinase like 5`, `STK9`, `EIEE2`, `CFAP247` |
+| UTRN | 1 | **5** | **`utrophin`**, `DRP1`, `DRP`, `DMDL` |
+| ADSS2 | 2 | **3** | `adenylosuccinate synthase 2` |
+
+Real spellings, not hypothetical ones: `STK9` is CDKL5 in any paper before the 2003 rename, `KKIAMRE` is CDKL2 in the kinase literature, and `utrophin` is the word the paper with the known answer uses. Confirmed live — `dr --extract ... layer2 run cases/adss1.yaml` prints `gene vocabulary: HGNC record for ADSS2 (3 names)` and the record's approved name is in the list.
+
+**What shipped.** `gene_vocabulary` is the one builder and reads the same HGNC record the probe reads, so when the pipeline and the probe disagree about a funnel it is because the code differs and not because they were asking about different genes. `GeneVocabularyBasis` has three states and travels on `TargetCompoundReport`: `HgncRecord`, `SymbolsOnly` (the report prints a warning — a zero there is about our words, not the literature), and `NoPapersRead`, kept separate on `D-023`'s rule that "we did not look" and "we looked with the wrong words" are different claims.
+
+**Why the basis is on the report and not in a log.** `CLAUDE.md` names `tracing` as the provenance trace and **no crate in this workspace depends on it**; nothing configures a subscriber. A warning routed there would go nowhere, which is indistinguishable from no warning. Adding the dependency to carry one line was the wrong trade. Worth deciding properly at some point — the architecture names a mechanism that does not exist.
+
+**Not verified / not done.**
+
+- **Still no measured extraction run**, so the vocabulary's effect on precision and recall is unknown. It cannot be otherwise without the ~$0.61 and a credential. The figures above are vocabulary *sizes*, not sentences selected or papers read.
+- **Whole-string matching is unchanged and that is deliberate.** `match_of` compares the whole mention against the name list (invariant 6), so "adenylosuccinate synthase" without the `2`, or "utrophin protein" as one mention, still selects nothing. The fix closes the symbol-versus-name gap only. **The answer to the rest is not a substring test.**
+- No benchmark figure moves: the vocabulary is only reached under `--extract`, which is off by default.
+
+**State:** 461 tests (was 454), 0 failures; clippy `-D warnings` clean; fmt clean.
+
+---
+
 ## 2026-11-06 (session 9u) — extraction reaches Slot 2, a magnitude names its experiment, and a documented free re-score had quietly expired
 
 Worked the plan from the end of session 9t: make the experimental condition structural, then wire `D-045`'s extraction route to the slot it was built for. Both are done. A third thing turned up on the way and is the most immediately useful finding here.
@@ -35,7 +66,7 @@ Three of four rival readings are separable by neither `Measurand` nor `context`.
 
 - **The extraction route's precision under the current prompt is unmeasured.** `system` and `condition` are new required schema fields, the cache key is the whole request body, so all 40 of `D-045`'s readings miss by construction — which `--as-of` cannot recover, because the body differs rather than the date. Re-measuring costs **~$0.61** and needs a credential this environment does not have. `D-045`'s 64.3%/92.9% describes the pre-`D-048` prompt and **must not be quoted as this route's precision**.
 - **The wiring has never run end to end against a real paper.** `read_pair` and `read_retrieved_papers` are covered by unit tests over fixtures and by the `evaluate_literature_relations` join tests; the retrieval→model→verify→Slot 2 path has not been exercised live, for the same credential reason. Its retrieval half is `D-046`'s proven code, its reading half is `D-045`'s, and the join between them is the new, untested part.
-- **The gene vocabulary inside Engine L is narrower than the probe's.** `read_retrieved_papers` builds `GeneVocabulary` from the target's accession plus `query_symbols()`. The probe builds it from the full HGNC record — approved name, `prev_symbol`, aliases — which is what `D-046` found necessary when a paper writes "utrophin" rather than `UTRN`. So Engine L will miss papers the probe finds, and that gap is a known false-negative source, not a measured one.
+- ~~**The gene vocabulary inside Engine L is narrower than the probe's.**~~ **Closed the same day in `D-049`** — see the entry above. Original text: `read_retrieved_papers` builds `GeneVocabulary` from the target's accession plus `query_symbols()`. The probe builds it from the full HGNC record — approved name, `prev_symbol`, aliases — which is what `D-046` found necessary when a paper writes "utrophin" rather than `UTRN`. So Engine L will miss papers the probe finds, and that gap is a known false-negative source, not a measured one.
 - **No emission moves.** Slot 2 and Slot 3 are still jointly unfilled on 449 of 449 eligible candidates (`D-037`). Closing `OQ-13` end to end still takes emissions from 0 to 0 while Slot 3 blocks; `OQ-14` is untouched and still a data-acquisition problem.
 - **`ParalogAbundance` is still not an eighth dimension**, and I did not add it. `D-047` removed `OQ-12` as the blocker; what remains is that `WEIGHTS` sums to 1.0 and every figure in `D-030`/`D-044`/`D-047` is a share of that scale, so admitting one means re-deriving all eight. Those eight numbers are a judgement about the relative weight of evidence types, not a refactor, and inventing them to make the arithmetic close would be fitting the scorer.
 - **`OQ-18` is half-addressed and not resolved.** `RegulatoryStatus::Unresolved` now names the jurisdiction and says the gate cannot distinguish a non-US approval from a non-drug. Whether to add EMA/PMDA, and whether an OTC monograph drug should be emittable, are scope decisions and are still open.
@@ -1200,6 +1231,8 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 
 | Item | Status |
 |---|---|
+| Does extraction select sentences the way the probe does? | **yes since 2026-11-06** (`D-049`). It did not when `D-048` shipped: Engine L used the accession plus `query_symbols()`, the exact pair `D-046` measured as selecting nothing on the one paper with a known answer. One `gene_vocabulary` builder now reads the same HGNC record the probe reads — CDKL5 goes 1 name to 5, UTRN 1 to 5 including `utrophin`. `GeneVocabularyBasis` reports which basis was used, with `NoPapersRead` kept distinct from a thin vocabulary |
+| Is `tracing` wired? | **no, and the architecture says it is.** `CLAUDE.md` calls `tracing` spans the provenance trace; no crate depends on `tracing` and nothing configures a subscriber (`D-049`). Diagnostics therefore travel on the report types instead, which is where a reader looks anyway — but the doc describes a mechanism that does not exist |
 | Does extraction reach Slot 2? | **yes since 2026-11-06** (`D-048`), and it is **off by default**. Engine L previously produced a `MeasuredEffect` only from the two compiled-in anchor papers; `VerifiedReading` was consumed by nothing but its own bench scorer. `--extract` turns the join on. A reading that opposes the route is refused rather than re-signed, and several readings of one pair resolve deterministically by measurand. **The route's precision under the new schema is unmeasured** — the two new required fields miss the whole request-body cache, so a figure costs ~$0.61 |
 | Does a Slot 2 fill name its experiment? | **yes since 2026-11-06** (`D-048`). `ExperimentalCondition` is a required argument of `MeasuredEffect::new`. Measured over the gold set: **3 of 4 alternate readings carry the same measurand as their row and differ only by condition**, so neither `Measurand` nor `context` separated them. `Unstated` is reported and **not** gated, because both anchors' curated measurements were hand-read without their conditions |
 | Do the anchors record which experiment produced their numbers? | **no** (`D-048`, 2026-11-06). Both `CURATED_LITERATURE_MEASUREMENTS` entries carry no dose or duration and neither paper is in the repository. These are the two measurements both anchor emissions rest on. Re-reading those two papers is cheap and **not done** |
