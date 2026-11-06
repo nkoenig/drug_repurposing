@@ -6,6 +6,16 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, eleventh pass) — nearby evidence at a measured weight: decided, not built
+
+The human proposed better paper reading and graded use of evidence from less relevant tissues, and decided four questions (`D-058`): free copies outside PMC, figure numbers counted at a lower trust tier, tissue-transferred evidence emitted above a threshold and screened below it, and **weights measured from data, never chosen**. Recorded only. **No code was written.**
+
+**Verified — the chosen paper route does not reach `OQ-24`'s two papers.** Europe PMC REST, 2026-11-06: PMID 36058289 and 40638403 both `isOpenAccess=N`, `inPMC=N`, `hasPDF=N`, only link "Subscription required". Probe JSON was written to the session scratchpad, not to `.dr-cache`.
+
+**Not verified:** Unpaywall, which needs a contact email per request and none has been agreed; whether any dataset overlaps enough compounds across tissues to measure a weight (`OQ-26`); the size of L1000's neural-cell coverage beyond the 19 cached records.
+
+---
+
 ## 2026-11-06 (session 9u, tenth pass) — where the three built-in anchor numbers actually came from
 
 Asked by the human while reviewing a status report: are the hand-entered anchor measurements from data they supplied, or from something a session found online? Traced all three (`D-057`).
