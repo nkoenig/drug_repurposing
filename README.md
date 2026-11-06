@@ -105,7 +105,7 @@ cargo run -p dr-cli -- extract probe --chemical nabumetone --gene UTRN --dry-run
 - `tahoe_check/` — one-off probes for the open tissue-relevance question. Run on a workstation, not in a sandbox; they need bulk network access.
 - `data/` — source documents.
 
-No platform code yet. Phase 1 begins with the `core` crate's provenance and four-slot types, which everything else compiles against.
+- `crates/` — the platform: seven Rust crates (`core`, `sources`, `layer1`, `layer2`, `layer3`, `bench`, `cli`) building the `dr` binary. Phase 1 (all three layers and the benchmark harness) ships. `CLAUDE.md` describes each crate's current state, and `docs/worklog.md` records what was verified and when.
 
 ## The one-sentence version of the design
 

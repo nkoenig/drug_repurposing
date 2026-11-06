@@ -13,7 +13,7 @@
 
 **Open and blocking nothing yet.** The tissue-relevance test (open question 1) and the L1000 measurement-tier lookup for CDKL2/ADSS2 have scripts written but no results. Neither blocks Phase 1 scaffolding.
 
-**Not started.** No Rust code exists. The cargo workspace in section 8 is a plan, not a layout on disk.
+**Superseded 2026-10-22.** The cargo workspace in section 8 now exists and Phase 1 ships: all three layers and the benchmark harness, seven crates. `CLAUDE.md` carries the current state; this section records the status at the date in its heading.
 
 ## The whole thing, explained like you're five
 
