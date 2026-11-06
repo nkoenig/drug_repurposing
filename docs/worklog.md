@@ -6,6 +6,18 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, thirteenth pass) — Engine S asks for neuron and muscle signatures (`D-060`)
+
+**Verified before building:** SigCom serves NEU (4,452 chemical signatures), SKB (2,517, matching GEO) and SKL. It labels SKB and SKL `skeletal muscle organ`. `/enrich/rank` accepts a `signatures` list, and on CDKL2 the restricted call returns neuron hits that the unrestricted ranking puts at 212th and below.
+
+**Built:** `lincs::tissue_matched_cell_lines` (brain: NEU; muscle: SKB, SKL), the signature-list URL, the restricted body and a cache key distinct from the unrestricted one, a refusal for a list at its ceiling, a second ranking in `run_engine_s`, and the term `skeletal muscle organ` in `classify`. Two new tests. 499 pass, 0 fail, 7 ignored. clippy and fmt clean.
+
+**Verified by controlled A/B, both arms on UTC date 2026-11-06:** arm A was a 100% cache replay with metrics identical to the `D-056` run; arm B made 159 live requests, all new queries. Considered 1,937 → 1,989, eligible 471 → 479, eligible with Slot 3 filled **0 → 8**, METRICS identical on both sets. The 8 were named from per-case `layer3 run --format json`.
+
+**Not verified / open:** all 8 rest on hits with FDR 0.48–0.89 (`OQ-27`), so the Slot 3 fills are retrieval working and not yet evidence. Whether neurons agree with brain biology better than cancer lines is `OQ-26`'s measurement, not done.
+
+---
+
 ## 2026-11-06 (session 9u, twelfth pass) — the calibration survey, which found the tissue data `OQ-14` said did not exist
 
 The human approved step 1 of `D-058`: survey what calibration data L1000 already has. Result recorded as `D-059`.
