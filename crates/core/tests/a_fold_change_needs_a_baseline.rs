@@ -20,8 +20,8 @@
 use dr_core::candidate::{CandidateBuilder, RiskTier, SafetyVerdict};
 use dr_core::compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 use dr_core::evidence::{
-    ClaimType, Confidence, ContextMatch, CuratedEvidence, Evidence, LevelUnits, Levels, Measurand,
-    MeasuredEffect,
+    ClaimType, Confidence, ContextMatch, CuratedEvidence, Evidence, ExperimentalCondition,
+    LevelUnits, Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::known;
 use dr_core::gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
@@ -47,6 +47,7 @@ fn anchor_effect() -> MeasuredEffect {
         2.53_f64.log2(),
         Measurand::Transcript,
         "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+        ExperimentalCondition::Unstated,
         Levels::Known {
             baseline: 3.57879,
             reference: 8.11125,
@@ -93,6 +94,7 @@ fn the_same_fold_change_means_opposite_things_at_different_baselines() {
         3.0_f64.log2(),
         Measurand::Transcript,
         "cortex",
+        ExperimentalCondition::Unstated,
         Levels::Known {
             baseline: 3.0,
             reference: 9.0,
@@ -109,6 +111,7 @@ fn the_same_fold_change_means_opposite_things_at_different_baselines() {
         3.0_f64.log2(),
         Measurand::Transcript,
         "cortex",
+        ExperimentalCondition::Unstated,
         Levels::Known {
             baseline: 0.001,
             reference: 9.0,
@@ -137,6 +140,7 @@ fn absent_levels_are_a_state_and_not_a_zero() {
         0.85,
         Measurand::TranscriptAndProtein,
         "Rat skeletal muscle in vivo",
+        ExperimentalCondition::Unstated,
         Levels::NotAvailable,
         prov(),
     )
@@ -288,6 +292,7 @@ fn levels_that_are_not_numbers_refuse_construction() {
             1.0,
             Measurand::Transcript,
             "cortex",
+            ExperimentalCondition::Unstated,
             Levels::Known {
                 baseline,
                 reference,
@@ -311,6 +316,7 @@ fn levels_that_are_not_numbers_refuse_construction() {
         1.0,
         Measurand::Transcript,
         "cortex",
+        ExperimentalCondition::Unstated,
         Levels::Known {
             baseline: 3.0,
             reference: 0.0,

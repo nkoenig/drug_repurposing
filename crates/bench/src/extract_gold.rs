@@ -132,6 +132,68 @@ pub struct Extracted {
     pub measurand: String,
 }
 
+/// How much of the gold set the experimental-condition axis reaches (`D-048`).
+///
+/// Computed from the hand-read labels, offline and deterministically, so the
+/// size of the axis is a tested figure rather than a sentence in a decision
+/// record. `D-045` reported it as "four of five disagreements" — a statement
+/// about one run's errors, which says nothing about how often the axis is
+/// live in the set as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConditionCoverage {
+    /// Rows whose hand-read reading records which experiment it belongs to.
+    pub rows_with_condition: usize,
+    /// Rows the article reports more than once for the same pair, so a correct
+    /// reading of this paper need not be a match for this row.
+    pub rows_with_alternates: usize,
+    /// Alternates carrying the **same measurand** as their row and a different
+    /// condition.
+    ///
+    /// The sharpest figure, and the one that justifies the type: neither
+    /// `Measurand` nor `context` separates these readings, because both are a
+    /// transcript or both a protein in the same system. Only the condition
+    /// does.
+    pub alternates_only_condition_differs: usize,
+    /// Every alternate, whatever separates it.
+    pub alternates_total: usize,
+}
+
+impl GoldSet {
+    /// Measure the condition axis over the hand-read labels.
+    pub fn condition_coverage(&self) -> ConditionCoverage {
+        let mut c = ConditionCoverage {
+            rows_with_condition: 0,
+            rows_with_alternates: 0,
+            alternates_only_condition_differs: 0,
+            alternates_total: 0,
+        };
+        for row in &self.rows {
+            if row.condition.is_some() {
+                c.rows_with_condition += 1;
+            }
+            if !row.alternates.is_empty() {
+                c.rows_with_alternates += 1;
+            }
+            c.alternates_total += row.alternates.len();
+            let row_measurand = row
+                .correct_measurand
+                .as_deref()
+                .unwrap_or(&row.extracted.measurand);
+            for alt in &row.alternates {
+                let same_measurand = alt.measurand.eq_ignore_ascii_case(row_measurand);
+                let other_condition = row
+                    .condition
+                    .as_deref()
+                    .is_none_or(|rc| !alt.condition.eq_ignore_ascii_case(rc));
+                if same_measurand && other_condition {
+                    c.alternates_only_condition_differs += 1;
+                }
+            }
+        }
+        c
+    }
+}
+
 impl GoldRow {
     pub fn is_usable(&self) -> bool {
         self.verdict == "usable"
@@ -599,6 +661,7 @@ fn ratio(num: usize, den: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dr_core::evidence::ExperimentalCondition;
     use dr_core::evidence::{Direction, Measurand};
     use dr_layer2::extract::{Rejection, VerifiedReading};
     use dr_sources::bioc::{QuoteLocation, Section};
@@ -626,6 +689,8 @@ mod tests {
             fold_change: fold,
             direction: Direction::Up,
             measurand,
+            system: "mdx mouse muscle".into(),
+            condition: ExperimentalCondition::Unstated,
         }))
     }
 

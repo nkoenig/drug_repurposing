@@ -344,9 +344,16 @@ impl RegulatoryStatus {
                  ({label_name:?}), so which substance the approval covers is not determined; \
                  emitting it would attribute a combination's approval to one ingredient"
             )),
+            // Names the jurisdiction, because the gate resolves against
+            // OpenFDA SPL labels and therefore answers "approved in the US"
+            // (`OQ-18`). Imeglimin is the worked case: approved in Japan, no
+            // SPL label, already present in Engine L's ADSS1 literature hits.
+            // A reader seeing `Unresolved` must not read it as "not a drug
+            // anywhere", which is a scope claim this project has not made.
             Self::Unresolved { queried_as } => Some(format!(
-                "{queried_as:?} did not resolve to any drug record, so it has no regulatory \
-                 standing and may not be a drug at all"
+                "{queried_as:?} did not resolve to any US drug record (OpenFDA SPL), so it has \
+                 no US regulatory standing here and may not be a drug at all; a non-US approval \
+                 would also land here and this gate cannot tell the two apart (OQ-18)"
             )),
         }
     }

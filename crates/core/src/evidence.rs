@@ -405,6 +405,91 @@ impl Levels {
     }
 }
 
+/// Which experiment inside the system a magnitude came from (`D-048`).
+///
+/// [`MeasuredEffect::context`] names the *system* — "C2C12 myotubes", "rat
+/// skeletal muscle in vivo". This names the experiment run in it: the dose or
+/// concentration, the duration, and the molecular form or panel where the
+/// paper distinguishes them. The two are different axes and a number is
+/// ambiguous without both.
+///
+/// `D-045` measured the cost of leaving this out. Four of the five scored
+/// disagreements in the `OQ-13` run were a *correct* reading of a different
+/// experiment, so the route's precision reads 64.3% against the hand-read row
+/// and 92.9% as a true reading of the article. The clean case is PMID 37545508:
+/// GL26 glioma cells, temozolomide, 48 h, in one figure panel — and the article
+/// reports the magnitude twice, once for phosphorylated NKCC1 and once for
+/// total NKCC1. Both readings are right. Neither [`Measurand`] nor `context`
+/// separates them, because both readings are a protein in the same cells.
+///
+/// This is [`Measurand`]'s argument on a second axis (`D-041`): the same
+/// compound and gene honestly report several magnitudes, so a number without
+/// the experiment is ambiguous between contradictory true values rather than
+/// merely thin.
+///
+/// # Reported, never gated
+///
+/// Unlike [`Measurand`], [`Self::Unstated`] does **not** block Slot 2, and that
+/// is measured rather than preferred: both anchors' curated measurements were
+/// hand-read from papers this session does not hold, so gating on a stated
+/// condition would withdraw two emissions for want of a field nobody had
+/// re-read rather than for want of evidence. `D-044`'s `EvidenceCeiling` is the
+/// precedent — it labels and does not gate. What this type buys is that a Slot
+/// 2 fill can *name* the experiment it came from, which is the defect `D-045`
+/// found and `D-042`'s rule one layer down: a report must name what decided.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "condition", rename_all = "snake_case")]
+pub enum ExperimentalCondition {
+    /// The source names the experiment, verbatim as it states it.
+    Stated { description: String },
+    /// The source reports a magnitude without naming the experiment it holds
+    /// under. The common case in an abstract, and honest: see this type's own
+    /// documentation for why it is reported rather than refused.
+    Unstated,
+}
+
+impl ExperimentalCondition {
+    /// The condition as the source states it, or `None` when it does not.
+    ///
+    /// A blank or whitespace-only description is [`Self::Unstated`] by
+    /// construction (see [`Self::stated`]), so a caller never has to decide
+    /// whether an empty string meant "no condition" or "forgot the field".
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::Stated { description } => Some(description),
+            Self::Unstated => None,
+        }
+    }
+
+    /// Build from a source's own text. Blank text is [`Self::Unstated`].
+    ///
+    /// The one constructor, so "the empty string" cannot become a condition
+    /// that reads as stated — `D-038`'s lesson, where a field that was always
+    /// empty was indistinguishable from a field that had been read.
+    pub fn stated(description: impl Into<String>) -> Self {
+        let d = description.into();
+        if d.trim().is_empty() {
+            return Self::Unstated;
+        }
+        Self::Stated {
+            description: d.trim().to_string(),
+        }
+    }
+
+    pub const fn is_stated(&self) -> bool {
+        matches!(self, Self::Stated { .. })
+    }
+}
+
+impl fmt::Display for ExperimentalCondition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stated { description } => write!(f, "{description}"),
+            Self::Unstated => write!(f, "condition not stated"),
+        }
+    }
+}
+
 /// A compound's measured effect on a gene.
 ///
 /// # The invariant
@@ -429,6 +514,9 @@ pub struct MeasuredEffect {
     /// Cell type or tissue the measurement was made in. Required, because
     /// "measured somewhere" is the failure this project keeps hitting.
     context: String,
+    /// Which experiment inside `context` the magnitude came from (`D-048`).
+    /// Required and not an `Option`: see [`ExperimentalCondition`].
+    condition: ExperimentalCondition,
     /// Where the gene sits in absolute terms (`D-044`). Required and not an
     /// `Option`: see [`Levels`].
     levels: Levels,
@@ -456,12 +544,25 @@ pub enum EffectError {
 }
 
 impl MeasuredEffect {
+    /// Every argument is required, and that is the design rather than an
+    /// oversight: `D-043` made `measurand` mandatory, `D-044` made `levels`
+    /// mandatory and `D-048` made `condition` mandatory, each because the
+    /// field being absent was indistinguishable from the field being unread.
+    /// Grouping them into a parameter struct would move the same eight facts
+    /// and add a construction site that can omit one.
+    ///
+    /// The one real hazard the count brings is that `compound` and `context`
+    /// are both `impl Into<String>` and so can be transposed. Nothing in the
+    /// type system catches that; the `compound()` / `context()` assertions in
+    /// `crates/core/tests/a_magnitude_needs_a_measurand.rs` are what do.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         compound: impl Into<String>,
         target: GeneRef,
         log2_fold_change: f64,
         measurand: Measurand,
         context: impl Into<String>,
+        condition: ExperimentalCondition,
         levels: Levels,
         provenance: Provenance,
     ) -> Result<Self, EffectError> {
@@ -501,6 +602,7 @@ impl MeasuredEffect {
             measurand,
             padj: None,
             context,
+            condition,
             levels,
             l1000_tier: None,
             provenance,
@@ -569,6 +671,10 @@ impl MeasuredEffect {
     pub fn context(&self) -> &str {
         &self.context
     }
+    /// Which experiment inside [`Self::context`] the magnitude came from.
+    pub fn condition(&self) -> &ExperimentalCondition {
+        &self.condition
+    }
     pub fn l1000_tier(&self) -> Option<L1000Tier> {
         self.l1000_tier
     }
@@ -598,6 +704,7 @@ mod tests {
             0.0,
             Measurand::Transcript,
             "NGN2 glutamatergic neurons",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             rarebase_screen(),
         );
@@ -612,6 +719,7 @@ mod tests {
             1.34,
             Measurand::Transcript,
             "   ",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             rarebase_screen(),
         );
@@ -627,6 +735,7 @@ mod tests {
             2.53_f64.log2(),
             Measurand::Transcript,
             "NGN2 glutamatergic neurons",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             rarebase_screen(),
         )
@@ -647,6 +756,7 @@ mod tests {
             0.8,
             Measurand::Transcript,
             "L1000 panel",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             Provenance::computed("l1000", "GSE92742", 0),
         )
@@ -664,6 +774,7 @@ mod tests {
             0.8,
             Measurand::Transcript,
             "L1000 panel",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             Provenance::computed("l1000", "GSE92742", 0),
         )
@@ -692,6 +803,7 @@ mod tests {
                 f64::NAN,
                 Measurand::Transcript,
                 "ctx",
+                ExperimentalCondition::Unstated,
                 Levels::NotAvailable,
                 rarebase_screen()
             )
@@ -703,6 +815,7 @@ mod tests {
             -1.0,
             Measurand::Transcript,
             "neurons",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             rarebase_screen(),
         )
