@@ -55,6 +55,7 @@ use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
 };
 use dr_layer2::extract::ExtractionRoute;
+use dr_layer2::literature::CounterLiterature;
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -319,8 +320,12 @@ pub fn verify_case(
         // like Rarebase NGN2 neurons and cancer-line SigCom LINCS L1000 hits).
         for sh in &tr.signature_report.hits {
             let iso = verify_signature_isoform(sh, &tr.target);
-            let counter =
-                evaluate_counter_evidence(&sh.compound, tr.target.symbol(), tr.direction, &[]);
+            let counter = evaluate_counter_evidence(
+                &sh.compound,
+                tr.target.symbol(),
+                tr.direction,
+                &tr.counter_literature,
+            );
             let safety = safety_map
                 .get(&(
                     sh.compound.to_ascii_uppercase(),
@@ -405,8 +410,12 @@ pub fn verify_case(
         // 2. Evaluate Engine L literature hits.
         for lh in &tr.literature_hits {
             let iso = verify_literature_isoform(lh);
-            let counter =
-                evaluate_counter_evidence(&lh.compound, tr.target.symbol(), tr.direction, &[]);
+            let counter = evaluate_counter_evidence(
+                &lh.compound,
+                tr.target.symbol(),
+                tr.direction,
+                &tr.counter_literature,
+            );
             let safety = safety_map
                 .get(&(
                     lh.compound.to_ascii_uppercase(),
@@ -521,7 +530,10 @@ pub fn verify_case(
                     &d.compound,
                     &d.pathway_node_symbol,
                     Direction::Down,
-                    &[],
+                    // Engine L never queries a pathway node's relations, so
+                    // this pair has no literature search; the report says so
+                    // rather than reading as a clean one (`D-061`).
+                    &CounterLiterature::NotSearched,
                 );
                 let safety = safety_map
                     .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
@@ -930,6 +942,7 @@ mod tests {
                     proposed_screen: None,
                 },
                 slot2_effects: vec![allo_eff, pinitol_eff],
+                counter_literature: CounterLiterature::NotSearched,
             }],
             pathway_report: Some(PathwayReport {
                 seed_symbol: "CDKL5".into(),
@@ -1173,6 +1186,7 @@ mod tests {
                     }),
                 },
                 slot2_effects: vec![met_eff],
+                counter_literature: CounterLiterature::NotSearched,
             }],
             pathway_report: None,
             kg_prior_report: None,

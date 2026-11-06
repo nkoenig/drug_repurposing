@@ -326,6 +326,7 @@ pub async fn run_engine_l(
     route: &ExtractionRoute<'_>,
 ) -> Result<EngineLOutput, LiteratureError> {
     let mut relations_with_hits = Vec::new();
+    let mut opposing = Vec::new();
 
     for sym in target.query_symbols() {
         let entity = EntityId::gene(sym);
@@ -336,12 +337,22 @@ pub async fn run_engine_l(
         let rels = pubtator::parse_relations(&rel_resp.body)?;
 
         for rel in rels {
-            if rel.relation.direction() != Some(desired_direction) {
-                continue;
-            }
             let partner = rel.other_endpoint(&entity);
             if !partner.starts_with("@CHEMICAL_") {
                 continue;
+            }
+            match rel.relation.direction() {
+                Some(d) if d == desired_direction => {}
+                // `D-061`: an opposing relation is the counter-evidence Layer 3
+                // looks for. This filter used to drop it here.
+                Some(_) => {
+                    opposing.push(SourcedRelation {
+                        relation: rel,
+                        provenance: rel_resp.provenance.clone(),
+                    });
+                    continue;
+                }
+                None => continue,
             }
             let search_url = pubtator::urls::search_relation(&rel, None);
             let search_resp = fetcher
@@ -370,6 +381,7 @@ pub async fn run_engine_l(
             &extracted,
         ),
         funnel,
+        counter_literature: CounterLiterature::Searched { opposing },
     })
 }
 
@@ -384,6 +396,39 @@ pub async fn run_engine_l(
 pub struct EngineLOutput {
     pub hits: Vec<LiteratureCompoundHit>,
     pub funnel: ExtractionFunnel,
+    /// The chemical relations Engine L fetched whose direction opposes the
+    /// route (`D-061`). They were dropped at the direction filter, so Layer 3's
+    /// counter-evidence check was always handed an empty list.
+    pub counter_literature: CounterLiterature,
+}
+
+/// A PubTator relation together with the response it came from.
+///
+/// The provenance is the cached response's own — source and **query date** —
+/// so a counter-evidence finding says when PubTator said it rather than when
+/// the report was printed (invariant 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourcedRelation {
+    pub relation: Relation,
+    pub provenance: Provenance,
+}
+
+/// What a relation search found *against* a route (`D-061`).
+///
+/// Two states, because "searched, nothing opposing" and "never searched" are
+/// different claims (`D-023`), and the second must not read as a clean
+/// counter-evidence check (`D-020`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum CounterLiterature {
+    /// Every PubTator relation on the target's symbols was fetched; these are
+    /// the chemical relations whose direction opposes the route.
+    Searched { opposing: Vec<SourcedRelation> },
+    /// No relation search ran for this pair, e.g. a pathway node Engine L
+    /// never queried. The `Default` exists only so that a report serialized
+    /// before `D-061` still deserializes.
+    #[default]
+    NotSearched,
 }
 
 /// Put every retrieved paper for every candidate compound to the model.

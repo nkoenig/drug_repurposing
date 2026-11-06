@@ -26,7 +26,7 @@ pub mod pathway;
 pub mod signature;
 
 use crate::extract::ExtractionRoute;
-use crate::literature::ExtractionFunnel;
+use crate::literature::{CounterLiterature, ExtractionFunnel};
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -114,6 +114,11 @@ pub struct TargetCompoundReport {
     pub signature_report: TargetSignatureReport,
     /// Unified list of Slot-2-ready [`MeasuredEffect`]s discovered across Engine L and Engine S.
     pub slot2_effects: Vec<MeasuredEffect>,
+    /// Chemical relations PubTator indexes *against* this target's route, which
+    /// Layer 3's counter-evidence check reads (`D-061`). `serde(default)` only
+    /// so that a report written before that record still loads.
+    #[serde(default)]
+    pub counter_literature: CounterLiterature,
 }
 
 /// Full Layer 2 output for a case.
@@ -128,6 +133,7 @@ pub struct Layer2Report {
 }
 
 /// Assemble a [`TargetCompoundReport`] from Engine L and Engine S outputs for one target.
+#[allow(clippy::too_many_arguments)]
 pub fn combine_target_engines(
     target: GeneRef,
     target_class: (GeneClass, Option<String>),
@@ -136,6 +142,7 @@ pub fn combine_target_engines(
     literature_hits: Vec<LiteratureCompoundHit>,
     extraction: ExtractionFunnel,
     signature_report: TargetSignatureReport,
+    counter_literature: CounterLiterature,
 ) -> TargetCompoundReport {
     let mut slot2_effects = Vec::new();
 
@@ -181,6 +188,7 @@ pub fn combine_target_engines(
         extraction,
         signature_report,
         slot2_effects,
+        counter_literature,
     }
 }
 
@@ -219,6 +227,7 @@ pub async fn run_for_target(
         engine_l.hits,
         engine_l.funnel,
         sig_report,
+        engine_l.counter_literature,
     ))
 }
 
@@ -365,6 +374,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             vec![],
             ExtractionFunnel::not_run(),
             sig_report,
+            CounterLiterature::NotSearched,
         );
 
         assert_eq!(combined.slot2_effects.len(), 1);

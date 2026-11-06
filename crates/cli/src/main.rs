@@ -4030,6 +4030,7 @@ mod tests {
                 }),
             },
             slot2_effects: vec![eff],
+            counter_literature: dr_layer2::literature::CounterLiterature::NotSearched,
         };
 
         let kg_row = KgPriorRow {
@@ -4235,6 +4236,7 @@ mod tests {
                 contrasts_with: Some("Allopurinol".into()),
                 provenance: p,
             }],
+            literature: dr_layer3::counter_evidence::LiteratureSearch::NotSearched,
         };
 
         let report = Layer3Report {
