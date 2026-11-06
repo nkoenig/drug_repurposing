@@ -852,11 +852,32 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         curated,
                         ..Layer2Config::default()
                     };
-                    for entry in set.runnable() {
+                    // Progress to stderr, one line per entry, before and
+                    // after (`D-052`). A live run is 1-2 hours and used to
+                    // print nothing until it finished, so a slow run and a
+                    // hung one were indistinguishable and the only instrument
+                    // was counting files in `.dr-cache` by hand. stderr, so a
+                    // redirected stdout report is unchanged byte for byte.
+                    let entries: Vec<_> = set.runnable().collect();
+                    let total = entries.len();
+                    let run_started = std::time::Instant::now();
+                    let run_traffic_before = fetcher.traffic();
+
+                    for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
                             .case
                             .case_path()
                             .expect("runnable entries carry a case path");
+                        eprintln!(
+                            "[{}/{}] {} ({}) starting",
+                            i + 1,
+                            total,
+                            entry.entry_id,
+                            entry.causal_gene_symbol
+                        );
+                        let started = std::time::Instant::now();
+                        let before = fetcher.traffic();
+
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
                                 &fetcher,
@@ -871,8 +892,43 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                             .map_err(|e| e.to_string()),
                             Err(e) => Err(format!("loading case {}: {e}", case_path.display())),
                         };
+
+                        let traffic = fetcher.traffic().since(before);
+                        eprintln!(
+                            "[{}/{}] {} {} in {} | {}{}",
+                            i + 1,
+                            total,
+                            entry.entry_id,
+                            match &outcome {
+                                Ok(_) => "ran",
+                                Err(_) => "FAILED",
+                            },
+                            human_elapsed(started.elapsed()),
+                            traffic,
+                            match traffic.cache_hit_rate() {
+                                Some(r) => format!(" ({:.0}% cached)", r * 100.0),
+                                None => String::new(),
+                            }
+                        );
+                        if let Err(e) = &outcome {
+                            eprintln!("        {e}");
+                        }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
+
+                    // The run-level figure a reader needs next to any metric
+                    // (`D-032`): how much of this was live rather than replayed.
+                    let run_traffic = fetcher.traffic().since(run_traffic_before);
+                    eprintln!(
+                        "{} entr(ies) in {} | {}{}",
+                        total,
+                        human_elapsed(run_started.elapsed()),
+                        run_traffic,
+                        match run_traffic.cache_hit_rate() {
+                            Some(r) => format!(" ({:.0}% cached)", r * 100.0),
+                            None => String::new(),
+                        }
+                    );
                 }
 
                 let runs: std::collections::BTreeMap<String, EntryRun<'_>> = reports
@@ -2196,6 +2252,19 @@ fn condition_note(eff: &dr_core::MeasuredEffect) -> String {
     match eff.condition().description() {
         Some(d) => format!(", condition: {d}"),
         None => ", condition not stated".to_string(),
+    }
+}
+
+/// A duration a human reads at a glance rather than one they parse.
+///
+/// `1h 52m` and `3.4s`, not `6720.148s`: the figure exists so someone can tell
+/// a slow run from a hung one, and seconds past four digits do not help.
+fn human_elapsed(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    match secs {
+        0..=59 => format!("{:.1}s", d.as_secs_f64()),
+        60..=3599 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60),
     }
 }
 

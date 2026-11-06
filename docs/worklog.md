@@ -6,6 +6,28 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, fifth pass) — a live run now says what it is doing, and I had just got that wrong by hand
+
+Built `OQ-21`'s no-dependency half, prompted by getting the diagnosis wrong myself an hour earlier.
+
+**Verified — the instrument was the problem.** A live benchmark arm prints one line and then nothing for one to two hours. Checking on the `D-048` A/B, I reported a run **"stalled on I/O"** — 41 minutes elapsed, 1 second of CPU, blocked in `futex_do_wait`. It was healthy: cache timestamps showed a PubTator write every 2.8 seconds, and my `find -newermt "-10 minutes"` check had silently matched nothing. `D-032`'s fully-cold run was diagnosed the same way, by counting files in `.dr-cache` by hand. Three times today the only available instruments were file counts, `/proc/<pid>` CPU time and open socket lists.
+
+**What shipped.** `Fetcher` carries three atomic counters — cache hits, live fetches, failures — incremented on both the GET and POST paths and read as a `TrafficCounts` snapshot. `since()` makes a per-entry figure a difference of two readings, saturating so an out-of-order reading reports zero rather than a wrapped `u64`. `cache_hit_rate()` is `Option`: `None` when nothing was requested, because a stage that never asked is not a stage whose cache missed everything (`D-023`'s rule applied to a rate). A live failure increments **both** `live_fetches` and `failures`, since "we tried and could not" is not "we did not try".
+
+`bench run --live` now prints a line per entry before and after with elapsed time and that entry's traffic, then a run total. This also answers the second question `D-032` left without an instrument: **how much of a figure was live rather than replayed.**
+
+**Verified — stdout is untouched.** Every progress line is `eprintln!`, and the offline bench arm's stdout is **byte-identical** to the pre-`D-048` binary's output, diffed. So no report, snapshot or redirect changes.
+
+**Not verified / not done.**
+
+- **The progress output has not been seen on a live run.** The A/B occupying the cache and the network was launched with the old binaries, so it cannot show the new lines, and starting a second live run alongside it would have warmed arm B's cache beyond arm A's. Worth doing once the A/B finishes: run the 2-entry anchor arm and read the lines.
+- **The framework half of `OQ-21` is still open** and deliberately untouched — a structured event stream wants a schema and a consumer before it earns a dependency in the main pipeline. What changed is that the case that was costing time is covered for free, so that decision is no longer under pressure.
+- These counters are **not** provenance (`D-051`): attached to no claim, not persisted, an operator's instrument about the run rather than about the evidence.
+
+**State:** 476 tests (was 471), 0 failures; clippy `-D warnings` clean; fmt clean.
+
+---
+
 ## 2026-11-06 (session 9u, fourth pass) — two documents promised a provenance mechanism that has never existed
 
 **Verified.** `CLAUDE.md` said *"`tracing` spans are the provenance trace; structure them accordingly"* and `ARCHITECTURE.md` §8 said *"the span tree **is** the provenance trace"*. **No crate in this workspace has ever depended on `tracing`.** Found by writing a `tracing::warn!` in `D-049` and watching it fail to compile. Nothing configures a subscriber either, so even with the dependency the warning would have gone nowhere.
@@ -1267,6 +1289,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 
 | Item | Status |
 |---|---|
+| Can you tell a slow run from a hung one? | **yes since 2026-11-06** (`D-052`). Before that a live arm printed one line and then nothing for 1-2 hours, and I diagnosed a healthy run as "stalled" off a mistyped `find`. `bench run --live` prints a line per entry with elapsed time and that entry's cache-hit/live-fetch counts, plus a run total; all on **stderr**, with the offline arm's stdout verified byte-identical. Also answers `D-032`'s other missing figure: how much of a run was live rather than replayed. **Not yet seen on a live run** — the A/B holding the cache was launched with the old binaries |
 | Is `tracing` wired? | **no, and two documents said it was the provenance trace** (`D-051`, 2026-11-06). No crate has ever depended on it. The claim is withdrawn and wrong on the concept besides: provenance is `Provenance` on each claim plus the dated cache, and a span is neither attached to a claim nor persisted. A guard test now executes both documents, and it was checked by making it fail. The real gap — seeing a run while it runs — is open as `OQ-21` |
 | Can a reader tell why extraction produced no reading? | **yes since 2026-11-06** (`D-050`). It could not when `D-048` shipped: `PairReadings` carried the funnel and `read_retrieved_papers` discarded everything but the readings — twelfth instance of the discarded-outcome class. `ExtractionFunnel` now rides on `TargetCompoundReport`, `why_no_reading()` names the stage that emptied (**only 2 of its 6 causes are claims about the papers**) and `zero_is_about_the_literature()` refuses to license an absence that was not earned |
 | Does the extraction route have anything to read on the anchors? | **on ADSS1, yes — 2 magnitude-bearing sentences** (`D-050`, 2026-11-06), from 5 papers across 5 candidate compounds. `D-046`'s zero was for three *named* pairs; these belong to a pair it never tested. **Both unread for want of a credential, so nothing is known about what they say**, and whether `D-049`'s wider vocabulary surfaced them is untested |
