@@ -862,6 +862,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let total = entries.len();
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
+                    let run_failed_before = fetcher.failures();
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -877,6 +878,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         );
                         let started = std::time::Instant::now();
                         let before = fetcher.traffic();
+                        let failed_before = fetcher.failures();
 
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
@@ -913,6 +915,20 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         if let Err(e) = &outcome {
                             eprintln!("        {e}");
                         }
+                        // Which requests failed, not just how many (`OQ-22`).
+                        // A 404 is an answer (`D-029`) and is counted as
+                        // `absent` rather than listed, so what prints here is
+                        // only what a reader could act on.
+                        let failed = fetcher.failures().since(&failed_before);
+                        for failure in failed.worth_reporting() {
+                            eprintln!("        ! {failure}");
+                        }
+                        if failed.dropped() > 0 {
+                            eprintln!(
+                                "        ! and {} more, identity not recorded",
+                                failed.dropped()
+                            );
+                        }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
 
@@ -929,6 +945,25 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                             None => String::new(),
                         }
                     );
+                    let run_failed = fetcher.failures().since(&run_failed_before);
+                    let absent = run_failed.absent_by_source();
+                    if !absent.is_empty() {
+                        let by: Vec<String> =
+                            absent.iter().map(|(s, n)| format!("{s} {n}")).collect();
+                        eprintln!(
+                            "absent (the host has no such record, an answer): {}",
+                            by.join(", ")
+                        );
+                    }
+                    let ours = run_failed
+                        .worth_reporting()
+                        .filter(|f| f.kind.is_probably_ours())
+                        .count();
+                    if ours > 0 {
+                        eprintln!(
+                            "{ours} failed request(s) are probably ours, not the host's — see the ! lines above"
+                        );
+                    }
                 }
 
                 let runs: std::collections::BTreeMap<String, EntryRun<'_>> = reports

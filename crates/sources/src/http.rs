@@ -31,8 +31,10 @@
 //!   query date. If the host is unreachable, the run fails and says so.
 
 use crate::cache::{Cache, CacheError, CacheKey, CachedResponse};
+use dr_core::provenance::DbSource;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -198,6 +200,12 @@ struct Traffic {
     cache_hits: AtomicU64,
     live_fetches: AtomicU64,
     failures: AtomicU64,
+    absent: AtomicU64,
+    /// What failed, not just how often (`OQ-22`). A count cannot be chased:
+    /// `D-052`'s counter reported `10 failed` on the generated set and no
+    /// command could say which source or which query, which is the
+    /// discarded-outcome class inside the instrument built to end it.
+    failed: Mutex<FailureLog>,
 }
 
 /// A reading of a [`Fetcher`]'s traffic counters.
@@ -208,7 +216,18 @@ struct Traffic {
 pub struct TrafficCounts {
     pub cache_hits: u64,
     pub live_fetches: u64,
+    /// Requests that did not produce a usable body. **A 404 is not one of
+    /// these** — see `absent`.
     pub failures: u64,
+    /// Requests the host answered by saying the record does not exist.
+    ///
+    /// Counted apart from `failures` because `D-029` already decided that **a
+    /// 404 is an answer** — `openfda` depends on it, mapping one to
+    /// `RegulatoryStatus::Unresolved`. Folding the two together made the
+    /// instrument report a successful "no such drug" as a failure, which is
+    /// `D-037`'s defect in a counter instead of a tally: the name asked a
+    /// different question from the code (`OQ-22`).
+    pub absent: u64,
 }
 
 impl TrafficCounts {
@@ -223,6 +242,7 @@ impl TrafficCounts {
             cache_hits: self.cache_hits.saturating_sub(earlier.cache_hits),
             live_fetches: self.live_fetches.saturating_sub(earlier.live_fetches),
             failures: self.failures.saturating_sub(earlier.failures),
+            absent: self.absent.saturating_sub(earlier.absent),
         }
     }
 
@@ -245,10 +265,169 @@ impl fmt::Display for TrafficCounts {
             self.cache_hits,
             self.live_fetches
         )?;
+        if self.absent > 0 {
+            write!(f, ", {} absent", self.absent)?;
+        }
         if self.failures > 0 {
             write!(f, ", {} failed", self.failures)?;
         }
         Ok(())
+    }
+}
+
+/// What a live fetch that produced no usable body actually was (`OQ-22`).
+///
+/// Four states rather than a message, because `D-029` already split these
+/// classes by **who owns the fix** and the counter threw that distinction
+/// away. The split is the point: one of these is not a failure at all, one is
+/// the host's problem, and two are ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The host answered, and the answer is that there is no such record.
+    ///
+    /// **Not a failure.** `D-029`: "a 404 is an answer, which `openfda`
+    /// depends on" — it maps one to `RegulatoryStatus::Unresolved`, which is a
+    /// result about the compound. Counted in [`TrafficCounts::absent`].
+    NoSuchRecord,
+    /// The host was reachable in principle and we gave up inside the retry
+    /// budget. A report carrying this is **short of data rather than wrong
+    /// about it**, so it costs coverage and never correctness.
+    HostRefused,
+    /// The host rejected the request itself — a 4xx that is not a 404.
+    ///
+    /// `D-029` calls this our own bug and never retries it. It is the one
+    /// state that should make a reader go and look at the URL.
+    RequestRejected { status: u16 },
+    /// A response arrived and this client cannot use it: an HTML error page
+    /// where JSON was expected, or an empty `200` that outlasted its retries.
+    BodyUnusable,
+}
+
+impl FailureKind {
+    /// Classify a [`FetchError`].
+    pub fn of(error: &FetchError) -> Self {
+        match error {
+            FetchError::Status { status: 404, .. } => Self::NoSuchRecord,
+            FetchError::Status { status, .. } => {
+                if status_is_retryable(*status) {
+                    Self::HostRefused
+                } else {
+                    Self::RequestRejected { status: *status }
+                }
+            }
+            FetchError::Unavailable { .. } => Self::HostRefused,
+            FetchError::EmptyBody { .. } | FetchError::Malformed { .. } => Self::BodyUnusable,
+            FetchError::Http(_) | FetchError::Cache(_) => Self::BodyUnusable,
+        }
+    }
+
+    /// Whether this outcome is a statement about the world rather than about
+    /// the run. Only [`FailureKind::NoSuchRecord`] is.
+    pub const fn is_an_answer(&self) -> bool {
+        matches!(self, Self::NoSuchRecord)
+    }
+
+    /// Whether our own request or client is the likely cause.
+    pub const fn is_probably_ours(&self) -> bool {
+        matches!(self, Self::RequestRejected { .. } | Self::BodyUnusable)
+    }
+}
+
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchRecord => write!(f, "no such record (404, an answer)"),
+            Self::HostRefused => write!(f, "host refused"),
+            Self::RequestRejected { status } => {
+                write!(f, "request rejected ({status}, likely ours)")
+            }
+            Self::BodyUnusable => write!(f, "body unusable (likely ours)"),
+        }
+    }
+}
+
+/// One live fetch that produced no usable body, with enough to go and look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedRequest {
+    pub source: DbSource,
+    pub url: String,
+    pub kind: FailureKind,
+    pub attempts: u32,
+}
+
+impl fmt::Display for FailedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {} — {}", self.source, self.kind, self.url)?;
+        if self.attempts > 1 {
+            write!(f, " (after {} attempts)", self.attempts)?;
+        }
+        Ok(())
+    }
+}
+
+/// The failed requests of a run, bounded.
+///
+/// Bounded because a cohort-scale run must not accumulate one string per
+/// request, and `dropped` is carried rather than silently truncating: a list
+/// that has lost entries and does not say so is the defect this whole type
+/// exists to fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailureLog {
+    recorded: Vec<FailedRequest>,
+    dropped: u64,
+}
+
+/// How many failed requests one [`Fetcher`] keeps the identity of.
+const FAILURE_LOG_CAPACITY: usize = 256;
+
+impl FailureLog {
+    pub fn record(&mut self, failure: FailedRequest) {
+        if self.recorded.len() < FAILURE_LOG_CAPACITY {
+            self.recorded.push(failure);
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    pub fn entries(&self) -> &[FailedRequest] {
+        &self.recorded
+    }
+
+    /// Failures recorded after `earlier` was taken, so a caller can report one
+    /// benchmark entry's failures. Mirrors [`TrafficCounts::since`].
+    pub fn since(&self, earlier: &Self) -> Self {
+        let from = earlier.recorded.len().min(self.recorded.len());
+        Self {
+            recorded: self.recorded[from..].to_vec(),
+            dropped: self.dropped.saturating_sub(earlier.dropped),
+        }
+    }
+
+    pub const fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.recorded.is_empty() && self.dropped == 0
+    }
+
+    /// The failures that are not answers — the ones worth a reader's time.
+    pub fn worth_reporting(&self) -> impl Iterator<Item = &FailedRequest> {
+        self.recorded.iter().filter(|f| !f.kind.is_an_answer())
+    }
+
+    /// How many records each source said it does not have.
+    ///
+    /// Reported next to the count because the count alone invites the reading
+    /// that a source is broken. These are answers, and for `openfda` an
+    /// answer of "no such label" is a compound resolving to
+    /// `RegulatoryStatus::Unresolved` — a result, and `OQ-18`'s population.
+    pub fn absent_by_source(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut by = std::collections::BTreeMap::new();
+        for f in self.recorded.iter().filter(|f| f.kind.is_an_answer()) {
+            *by.entry(format!("{:?}", f.source)).or_insert(0) += 1;
+        }
+        by
     }
 }
 
@@ -382,10 +561,46 @@ impl Fetcher {
         let body = self
             .send_retrying(&key.query, || self.client.get(&key.query))
             .await
-            .inspect_err(|_| {
-                self.traffic.failures.fetch_add(1, Ordering::Relaxed);
-            })?;
+            .inspect_err(|e| self.record_failure(key, &key.query, e))?;
         Ok(self.cache.put(key, &body)?)
+    }
+
+    /// Classify a failed live fetch and keep its identity (`OQ-22`).
+    ///
+    /// A 404 lands in `absent` and not in `failures`, because `D-029` decided
+    /// it is an answer. Every other class is a failure and is recorded with
+    /// its source and URL, so a run that is short of data can say what it is
+    /// short of without a second run to find out.
+    fn record_failure(&self, key: &CacheKey, url: &str, error: &FetchError) {
+        let kind = FailureKind::of(error);
+        if kind.is_an_answer() {
+            self.traffic.absent.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.traffic.failures.fetch_add(1, Ordering::Relaxed);
+        }
+        let attempts = match error {
+            FetchError::Status { attempts, .. }
+            | FetchError::Unavailable { attempts, .. }
+            | FetchError::EmptyBody { attempts, .. } => *attempts,
+            _ => 1,
+        };
+        if let Ok(mut log) = self.traffic.failed.lock() {
+            log.record(FailedRequest {
+                source: key.source.clone(),
+                url: url.to_string(),
+                kind,
+                attempts,
+            });
+        }
+    }
+
+    /// What failed, with identities. See [`FailureLog::since`] to scope it.
+    pub fn failures(&self) -> FailureLog {
+        self.traffic
+            .failed
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default()
     }
 
     /// Cache hits and live fetches so far.
@@ -397,6 +612,7 @@ impl Fetcher {
             cache_hits: self.traffic.cache_hits.load(Ordering::Relaxed),
             live_fetches: self.traffic.live_fetches.load(Ordering::Relaxed),
             failures: self.traffic.failures.load(Ordering::Relaxed),
+            absent: self.traffic.absent.load(Ordering::Relaxed),
         }
     }
 
@@ -443,9 +659,7 @@ impl Fetcher {
                 req
             })
             .await
-            .inspect_err(|_| {
-                self.traffic.failures.fetch_add(1, Ordering::Relaxed);
-            })?;
+            .inspect_err(|e| self.record_failure(key, url, e))?;
         Ok(self.cache.put(key, &body)?)
     }
 }
@@ -454,7 +668,6 @@ impl Fetcher {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
-    use dr_core::provenance::DbSource;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

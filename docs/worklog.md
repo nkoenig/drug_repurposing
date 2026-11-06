@@ -6,6 +6,35 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, seventh pass) — the extraction run `D-048` owed, and ten failures that were not failures
+
+**Verified — the extraction route re-measured under `D-048`'s two new schema fields** (`D-053`). 40 of 40 gold rows, `claude-opus-5-5` at effort `high`. **0 false positives on 22 of 22 wrong rows, for the second independent run under a changed prompt**, and measurand 100%. Precision **54.5% against the hand-read row, 81.8% as a true reading**, against `D-045`'s 64.3%/92.9%; recall 33.3% exact, 50.0% truthful.
+
+Precision fell because proposed volume dropped 14 → 11, not because anything became wrong — the same numerator of disagreements over a smaller denominator. The cost is attributable by reading the per-row refusals rather than by the aggregate: rows **12, 13 and 37** are declined **solely** for stating no system, which is `D-048`'s rule 7 and did not exist in the old prompt. That is exactly the +3 misses.
+
+**Not verified — those three refusals cannot be scored as correct** (`OQ-23`). `MeasuredEffect::context` is required and non-empty, so refusing a magnitude with no stated system is the contract working; but the gold set's `verdict: usable` is the quadruple and records no system, so it counts a correct refusal as a miss. **Recall from this gold set is a floor, not a rate.** The fix is what `D-045` already did for the condition axis and it needs a human to re-read 40 passages.
+
+**Row 21 reproduced**, which promotes it from noise to a failure mode: both runs pick the article's ~2-fold preliminary n=3 value over the n=12 replication the gold row quotes. Nothing in the schema asks which of two magnitudes for one experiment supersedes the other.
+
+Both runs are one run on one cache date. Two point estimates, not two rates.
+
+**Verified — `D-052`'s "10 failed" were ten answers** (`D-054`, closing `OQ-22`). All ten are 404s from AlphaFold, five each on BM-M001 (DMD) and BM-M007 (RYR1), and `D-029` had already decided that a 404 is an answer — `openfda` depends on it. `get()`'s `inspect_err` bumped `failures` on every `Err`, so a successful "no such record" was reported as a failure: `D-037`'s defect in a counter rather than a tally, where the name asked a different question from the code. The instrument built to end the discarded-outcome class had discarded two outcomes of its own — the identity of what failed, and whether it was a failure.
+
+```
+16 entr(ies) in 1m 12s | 7379 request(s): 7369 cached, 10 live, 10 absent (100% cached)
+absent (the host has no such record, an answer): Other("AlphaFold") 10
+```
+
+**Verified — and the real cost was underneath, and is permanent.** `P21817` (RYR1, 5,038 aa) returns 404 from AlphaFold while `P11532` (DMD) and `P46939` (UTRN) return 200; the RYR family is ~5,000 aa throughout and AlphaFold DB excludes sequences that long. So dimension 2 is **unscorable** for the RYR paralogs, and by `D-047` those candidates carry 0.10 of composite weight that can never be narrowed — a structure that does not exist, not missing data. An unscorable dimension and an unscored one are different claims and the interval cannot tell them apart.
+
+Built: `FailureKind` (4 states, split by who owns the fix, which is `D-029`'s reasoning as a type), `TrafficCounts::absent`, `FailedRequest`, `FailureLog` capped at 256 with `dropped` carried. Answers are counted, not listed. The generated-set report is **byte-identical** to the pre-change binary.
+
+**`OQ-21` is closed as "no framework"** (`D-054`). Three questions have ever been asked of this output — is the run hung, how much was live, what failed — and typed records on the instrument answer all three. A span tree would have recorded all three and surfaced none, because nothing consumes it; `D-051`'s finding was that the missing thing was a reader, not a framework.
+
+**State:** 484 tests (was 476), 0 failures; clippy `-D warnings` clean; fmt clean.
+
+---
+
 ## 2026-11-06 (session 9u, sixth pass) — the controlled A/B, and the new counter's first finding
 
 Closed the comparison `D-048` was quoted without, and the instrument built in the fifth pass paid for itself twice on its first real run.
