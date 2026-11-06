@@ -1022,6 +1022,38 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-051 — The span tree is not the provenance trace, and there is no span tree
+**2026-11-06 · Status: active · Withdraws a claim in `CLAUDE.md` and `ARCHITECTURE.md`; opens `OQ-21`**
+
+Two documents said this:
+
+> `tracing` spans are the provenance trace; structure them accordingly. — `CLAUDE.md`, Working conventions
+>
+> `tracing` with structured spans (the span tree *is* the provenance trace) — `ARCHITECTURE.md` §8 stack table
+
+**No crate in this workspace has ever depended on `tracing`.** Found by writing a `tracing::warn!` in `D-049` and watching it fail to compile. Nothing configures a subscriber either, so even with the dependency a warning would have gone nowhere — which is indistinguishable from no warning, and is `D-035`'s shape: an outcome that never reaches the reader.
+
+The claim is also wrong on the concept, which is the more important half, because an unimplemented plan invites someone to implement it.
+
+**Provenance in this project is carried by types and by the cache:**
+
+- `dr_core::provenance::Provenance` is a field on every claim — `Primary { pmid, locus }`, `Database`, `Computed`, `Inferred` — and invariant 2 is the rule that a tier cannot be promoted. *"A claim's tier travels with it into the score."*
+- Invariant 4's `(source, query, date)` cache is what makes a case reproducible and auditable months later, which is the stated requirement.
+
+A span tree is none of that. It is **not attached to a claim**, so a reader auditing one emitted candidate cannot get from the claim to the span. It is **not persisted**, so it does not survive to the report an auditor actually reads. And a log is not addressed by the data model, so nothing enforces a relationship between a span and the evidence it supposedly justifies — exactly the property invariants 2 and 4 exist to guarantee structurally.
+
+So: provenance travels in the typed data. Diagnostics travel on the report types, where `AbstentionStage`, `SlotTally`, `GeneVocabularyBasis` and `ExtractionFunnel` already put them, because that is where a reader looks and because they are then in the emitted JSON.
+
+### What is genuinely missing, and it is a different thing
+
+**Runtime observability.** A live benchmark run prints essentially nothing until it finishes: the `D-048` A/B arm emitted one line — `redundancy: 35108 paralog pairs loaded` — and then ran silently for an hour. There is no way to tell a slow run from a hung one, which entry is in flight, or how much of a run is cache hits versus live fetches. That has cost real time in this project already (`D-032`'s cold-run surprise, and every "is it still going?" check).
+
+Opened as `OQ-21` rather than built here, because it needs a dependency in the main pipeline and a decision about what the output is for — a progress line a human watches is not the same artifact as a structured event stream, and the second one wants a schema. **Do not reach for `tracing` as though the decision were already made by the sentence this record withdraws.**
+
+**Reverses if:** someone builds an evidence store (`OQ-7`) whose rows reference span ids, which would make a span addressable by a claim and therefore part of the provenance chain in a way a log is not. That is a real design, and it is not what either document described.
+
+---
+
 ## D-050 — The extraction funnel was computed and discarded
 **2026-11-06 · Status: active · Fixes a defect `D-048` introduced; twelfth instance of a known class**
 
@@ -2279,4 +2311,5 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 - **A tissue-matched signature source for brain and skeletal muscle (OQ-14).** Opened by `D-031`, and the binding constraint on emission. Slot 3 blocked **1,242 of 1,242** candidates — every one, in all 11 entries that reached it. `D-017`'s strict withholding of cancer-cell-line-only evidence is correct and is not the thing to relax; the gap is that L1000's panel has no brain or skeletal-muscle line, so Engine S can never satisfy Slot 3 for a neurological or muscular disease. The anchors escape only via the Rarebase NGN2 neuron screen. Candidates: more direct screens in the relevant cell type (same ask as `OQ-9`, and they would share an assay), or a defensible tiered admission of cancer-line evidence at a tagged lower confidence — which `D-017` explicitly made conditional on `OQ-1`-style calibration and `D-024` did **not** supply, since Tahoe showed expression, not directional predictiveness. **Do not relax Slot 3 to make the benchmark emit.** **One precondition was removed 2026-10-24 in `D-032`**: before that date the Slot 3 comparison could not match *any* cached LINCS signature for *any* case in the set, because GTEx and UBERON share no spelling and the rule was a substring test — 0 of 156. So the 1,242/1,242 figure above is a true count of what the gate did and an unreliable guide to what the gate *would* do with a working comparison. **Re-measured 2026-10-24 by controlled A/B**: with a working comparison, 3 of 16 entries emit and abstention drops to 81.2%, so Slot 3 was blocking far more than the evidence warranted. But the three candidates that came through fail `D-033` and `D-034` — a rank-artifact effect size and no drug identity — so the gap this question names is **not** closed, and the figure to watch is no longer the Slot 3 count alone. **Re-measured again 2026-10-29** after both gates were fixed: abstention is back to 100% and emissions to 0, with Slot 2 now correctly unfilled for every Engine S candidate (`D-033`). So this question is wide open and its own figure has grown — the Slot 2 count was previously understated because Engine S candidates "had" a number. Note also that the per-slot breakdown this question quotes **undercounts Slot 4 entirely** (`D-035`).
   **Scoped 2026-10-30 (`D-040`), still open, and confirmed as a data-acquisition project.** Measured over 477 cached SigCom LINCS files: **skeletal muscle 0 signature records** — absent, not scarce — and brain/CNS **19 records across 4 perturbations, of which 1 is a named compound** (`dehydrocholate`). The cached panel is a cancer-cell-line panel and the two tissues this project is built around are the two it has least of. No parser or gate change reaches it; `OQ-9`'s non-fitness assay in a disease-relevant cell model is what would settle it. **Slot 3 is right and the evidence is missing** — do not relax it. Reproduce: `python3 -I bench/extract/tissue_signature_ceiling.py`.
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.
+- **Runtime observability (OQ-21).** Opened by `D-051`, which withdrew the claim that `tracing` spans are the provenance trace. Provenance is types plus the dated cache; what is missing is being able to see a run *while it runs*. Measured: a live benchmark arm prints one line and then nothing for an hour or more, so a slow run and a hung run look identical, and there is no per-entry progress, no cache-hit versus live-fetch ratio, and no way to attribute elapsed time to a source. This has already cost time — `D-032`'s fully-cold run was only diagnosed by counting files in `.dr-cache` by hand. The question is not whether to add `tracing` but **what the output is for**: a progress line a human watches during a 2-hour run is a different artifact from a structured event stream, and the second wants a schema and a consumer before it is worth a dependency in the main pipeline. Note that a `--verbose`-style progress line on `bench run` needs no dependency at all and would cover the "is it hung" case, which is the one that has actually cost time. Decide that before reaching for the framework.
 - **Demonstrating a differentiating result against MATRIX (OQ-5).** Still zero. The generated set widens the search but does not by itself produce one: its positives are curated *indications*, mostly symptomatic therapies, which `D-007` assigns to the formulary baseline rather than to the paralog route. A differentiating pair needs a disease where a paralog-compensation answer exists *and* MATRIX ranks it poorly. Whether such pairs exist in quantity is an empirical question the generated set is the instrument for, not a thing the harness can be made to report.
