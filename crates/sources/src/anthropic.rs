@@ -39,6 +39,7 @@
 //! what actually decided, so the record keeps the model's role assignment and
 //! its stated reason even when the outcome is a rejection.
 
+use chrono::NaiveDate;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,20 @@ pub struct RawProposal {
     pub magnitude_kind: MagnitudeKind,
     pub direction: ProposedDirection,
     pub measurand: ProposedMeasurand,
+    /// The biological system the measurement was made in: cell line, primary
+    /// cell, tissue or organism, verbatim. Empty on a refusal.
+    ///
+    /// Required because [`dr_core::evidence::MeasuredEffect`] requires a
+    /// context and will not take a section label or a paraphrase in its place.
+    pub system: String,
+    /// Which experiment inside `system` produced the number: dose or
+    /// concentration, duration, and the molecular form or panel where the
+    /// passage distinguishes them (`D-048`).
+    ///
+    /// Empty is a legitimate answer — a passage often states a magnitude
+    /// without its conditions — and maps to
+    /// [`dr_core::evidence::ExperimentalCondition::Unstated`].
+    pub condition: String,
     /// A span copied character-for-character from the passage. Checked.
     pub quote: String,
     /// Which rule decided, when `supports_effect_size` is false.
@@ -207,7 +222,7 @@ fn response_schema() -> serde_json::Value {
             "supports_effect_size", "agent", "agent_is_a_compound",
             "measured_entity", "measured_entity_is_the_gene_product",
             "magnitude", "magnitude_kind", "direction", "measurand",
-            "quote", "rejection_reason"
+            "system", "condition", "quote", "rejection_reason"
         ],
         "properties": {
             "supports_effect_size": { "type": "boolean" },
@@ -231,6 +246,8 @@ fn response_schema() -> serde_json::Value {
                          "promoter_reporter", "activity", "not_a_gene_product",
                          "unspecified"]
             },
+            "system": { "type": "string" },
+            "condition": { "type": "string" },
             "quote": { "type": "string" },
             "rejection_reason": { "type": "string" }
         }
@@ -248,7 +265,7 @@ pub const SYSTEM_PROMPT: &str = r#"You read biomedical article text and extract 
 
 You are given one passage from one article and one candidate pair: a chemical mention and a gene mention that an automated tagger found near each other. Decide whether the passage states, as this article's own measured result, by how much that chemical changed that gene's product.
 
-Six rules decide almost every case.
+Seven rules decide almost every case.
 
 1. Name the roles before you read the number. The AGENT is what was administered or applied; the MEASURED ENTITY is what was read out. A tagger cannot tell them apart. "AngII increased muscle triglyceride by 78%" pairs a chemical and a gene in which the gene is the agent and the chemical is not the measured entity at all.
 
@@ -262,9 +279,11 @@ Six rules decide almost every case.
 
 6. State the measurand from what the sentence says was measured, never from a nearby word. Transcript, protein, both, a promoter-reporter construct, or catalytic activity. A sentence can report several measurands for the same compound and gene and be right about all of them, so if this sentence does not say which, answer "unspecified" — that is an honest reading and not a failure.
 
+7. Name the system and the experiment separately. `system` is where the measurement was made: the cell line, primary cell, tissue or organism. `condition` is which experiment inside it produced this number: dose or concentration, duration, and the molecular form or panel where the passage distinguishes them. One passage can report the same compound and gene twice under two conditions and be right both times -- total versus phosphorylated protein at one dose, or two doses of one compound -- so a number without its condition is ambiguous between two true values. If the passage states no condition, leave `condition` empty; that is an honest reading. `system` is not optional in the same way: if the passage does not say where the measurement was made, this pair has no usable effect size, so refuse.
+
 Quote exactly. `quote` must be a span copied character-for-character from the passage you were given, long enough to contain the agent, the measured entity and the number. It is checked against the article by exact match after whitespace normalisation. Do not paraphrase, correct typography, translate symbols or join text across an ellipsis.
 
-Refusing is a correct and valuable answer, and it is the right answer more often than not. When the passage supports no effect size for this pair, set supports_effect_size to false, leave agent and measured_entity empty, set magnitude to null with magnitude_kind "none", and name in rejection_reason which rule above decided it."#;
+Refusing is a correct and valuable answer, and it is the right answer more often than not. When the passage supports no effect size for this pair, set supports_effect_size to false, leave agent, measured_entity, system and condition empty, set magnitude to null with magnitude_kind "none", and name in rejection_reason which rule above decided it."#;
 
 /// What the model is asked about: one passage, one candidate pair.
 #[derive(Debug, Clone)]
@@ -347,11 +366,23 @@ pub fn api_key_from_env() -> Result<String, ModelError> {
 /// The key is the **request body**, not the passage: the prompt, the model, the
 /// effort and the schema all decide the answer, so a change to any of them has
 /// to miss the cache. Invariant 4 with the query being the whole question.
-fn cache_key(body: &serde_json::Value) -> CacheKey {
-    CacheKey::today(
-        DbSource::Other("anthropic-extraction".into()),
-        body.to_string(),
-    )
+///
+/// `as_of` names the date to read, and defaults to today. It exists because the
+/// date is part of the key and a reading is **immutable**: the same prompt, the
+/// same passage and the same model gave that answer, and no later date makes it
+/// a different answer. Without this, a measured run stopped being re-scoreable
+/// the moment the clock passed midnight — which is what had happened to the
+/// 40-row `D-045` run by the time anyone re-read it (`D-048`).
+///
+/// This is not `D-029`'s rejected stale-cache fallback. Nothing is served from
+/// another date unless a caller names that date; a miss is still a miss, and
+/// the provenance still carries the date the question was actually asked.
+fn cache_key(body: &serde_json::Value, as_of: Option<NaiveDate>) -> CacheKey {
+    let source = DbSource::Other("anthropic-extraction".into());
+    match as_of {
+        Some(d) => CacheKey::new(source, body.to_string(), d),
+        None => CacheKey::today(source, body.to_string()),
+    }
 }
 
 /// Ask the model to read one passage.
@@ -368,10 +399,33 @@ pub async fn extract(
     api_key: Option<&str>,
     request: &ExtractionRequest<'_>,
 ) -> Result<(RawProposal, CachedResponse), ModelError> {
-    let body = request.body();
-    let key = cache_key(&body);
+    extract_as_of(fetcher, api_key, request, None).await
+}
 
-    if let Ok(Some(hit)) = fetcher.cache().get(&key) {
+/// [`extract`], reading a named cache date rather than today.
+///
+/// A cache miss still writes under today's date, so re-scoring an old run never
+/// back-dates a new reading.
+pub async fn extract_as_of(
+    fetcher: &Fetcher,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
+    let body = request.body();
+    // Two keys, and the difference is invariant 4. The read may be directed at
+    // an earlier date, because a reading is immutable. The write never is: a
+    // question asked today is recorded as asked today, so `--as-of` can never
+    // back-date a fresh answer into a run it was not part of.
+    let read_key = cache_key(&body, as_of);
+    let write_key = cache_key(&body, None);
+
+    if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+        return Ok((parse_response(&hit.body)?, hit));
+    }
+    if as_of.is_some()
+        && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+    {
         return Ok((parse_response(&hit.body)?, hit));
     }
 
@@ -382,7 +436,7 @@ pub async fn extract(
         ("anthropic-beta", FALLBACK_BETA.to_string()),
     ];
     let response = fetcher
-        .post_json_with_headers(&key, ENDPOINT, &body.to_string(), &headers)
+        .post_json_with_headers(&write_key, ENDPOINT, &body.to_string(), &headers)
         .await?;
     let proposal = parse_response(&response.body)?;
     Ok((proposal, response))
@@ -438,6 +492,7 @@ pub fn parse_response(body: &str) -> Result<RawProposal, ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Cache;
 
     fn envelope(stop_reason: &str, text: &str) -> String {
         json!({
@@ -454,6 +509,9 @@ mod tests {
         .to_string()
     }
 
+    const PASSAGE_FOR_KEY: &str =
+        "In Figure 5B-C, nabumetone treatment resulted in a 1.2-fold increase in utrophin protein.";
+
     const USABLE: &str = r#"{
         "supports_effect_size": true,
         "agent": "nabumetone",
@@ -464,6 +522,8 @@ mod tests {
         "magnitude_kind": "fold",
         "direction": "increase",
         "measurand": "protein",
+        "system": "mdx mouse primary myoblasts",
+        "condition": "1 nM nabumetone, 24 h, total protein (Figure 1 b)",
         "quote": "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein",
         "rejection_reason": ""
     }"#;
@@ -477,6 +537,76 @@ mod tests {
         assert_eq!(p.magnitude_kind, MagnitudeKind::Fold);
         assert_eq!(p.measurand, ProposedMeasurand::Protein);
         assert!(p.magnitude_kind.is_a_change());
+        // `D-048`: the system and the experiment are separate answers, because
+        // one passage can report this pair twice under two conditions and be
+        // right both times.
+        assert_eq!(p.system, "mdx mouse primary myoblasts");
+        assert_eq!(
+            p.condition,
+            "1 nM nabumetone, 24 h, total protein (Figure 1 b)"
+        );
+    }
+
+    /// A reading is immutable, so a run stays re-scoreable after its own day.
+    ///
+    /// The defect this covers (`D-048`): the cache key carries the date, so the
+    /// 40-row `D-045` run became unreachable at midnight and `extract score`
+    /// reported every row "not attempted" while the readings sat on disk. The
+    /// claim in `CLAUDE.md` that re-scoring is free was true only on the day of
+    /// the run.
+    #[tokio::test]
+    async fn a_dated_run_can_be_rescored_and_a_fresh_answer_is_never_backdated() {
+        let dir = std::env::temp_dir().join(format!("dr-anthropic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+
+        let request = ExtractionRequest {
+            pmid: 22028826,
+            section: "RESULTS",
+            passage: PASSAGE_FOR_KEY,
+            chemical: "nabumetone",
+            gene: "UTRN",
+        };
+        let body = request.body();
+        let then = NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
+        cache
+            .put(&cache_key(&body, Some(then)), &envelope("end_turn", USABLE))
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+
+        // Today's key does not see it, which is the behaviour that broke the
+        // re-score. No credential, so a miss is an error rather than a request.
+        assert!(matches!(
+            extract(&fetcher, None, &request).await,
+            Err(ModelError::NoApiKey)
+        ));
+
+        // Naming the date reads it, with no credential and no request.
+        let (p, hit) = extract_as_of(&fetcher, None, &request, Some(then))
+            .await
+            .expect("the reading cached on that date is the answer");
+        assert_eq!(p.agent, "nabumetone");
+        assert!(hit.from_cache);
+
+        // And the date travels with the claim: invariant 4 is why the write
+        // key is always today, so `--as-of` cannot back-date a new answer.
+        assert_ne!(cache_key(&body, Some(then)), cache_key(&body, None));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Both new fields are required by the schema, so a response that omits
+    /// them is a protocol error and not a reading with blanks in it.
+    #[test]
+    fn a_response_without_the_system_and_condition_does_not_parse() {
+        let missing = USABLE
+            .replace("\"system\": \"mdx mouse primary myoblasts\",", "")
+            .replace(
+                "\"condition\": \"1 nM nabumetone, 24 h, total protein (Figure 1 b)\",",
+                "",
+            );
+        assert!(parse_response(&envelope("end_turn", &missing)).is_err());
     }
 
     #[test]
@@ -532,8 +662,8 @@ mod tests {
         };
         let mut b = a.clone();
         b.gene = "dystrophin";
-        let ka = cache_key(&a.body());
-        let kb = cache_key(&b.body());
+        let ka = cache_key(&a.body(), None);
+        let kb = cache_key(&b.body(), None);
         assert_ne!(
             ka.relative_path(),
             kb.relative_path(),

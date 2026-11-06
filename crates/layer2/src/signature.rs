@@ -13,8 +13,8 @@
 
 use chrono::{TimeZone, Utc};
 use dr_core::evidence::{
-    ContextMatch, CuratedEvidence, Direction, EffectError, LevelUnits, Levels, Measurand,
-    MeasuredEffect,
+    ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
+    Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
@@ -103,12 +103,26 @@ impl EffectEvidence {
         }
     }
 
-    /// The measurement context — cell line, dose, timepoint — which exists for
+    /// The measurement *system* — the cell line or model — which exists for
     /// both states. Slot 3 reads this and never needs the magnitude.
+    ///
+    /// The dose and timepoint are not here: they are the experiment inside the
+    /// system and live in [`Self::condition`] (`D-048`).
     pub fn context(&self) -> &str {
         match self {
             Self::Quantified(e) => e.context(),
             Self::DirectionOnly { statistic, .. } => statistic,
+        }
+    }
+
+    /// Which experiment inside [`Self::context`] produced the magnitude.
+    ///
+    /// [`ExperimentalCondition::Unstated`] for a direction-only hit, which has
+    /// no magnitude for a condition to qualify.
+    pub fn condition(&self) -> ExperimentalCondition {
+        match self {
+            Self::Quantified(e) => e.condition().clone(),
+            Self::DirectionOnly { .. } => ExperimentalCondition::Unstated,
         }
     }
 
@@ -201,6 +215,22 @@ pub struct ScreenEntry {
     pub source_kind: SignatureSourceKind,
     pub pmid: Option<u32>,
     pub dataset_accession: String,
+}
+
+impl ScreenEntry {
+    /// The experiment this entry's magnitude came from (`D-048`).
+    ///
+    /// Built from `dose` and `timepoint`, which this struct has carried since
+    /// it was written and which previously reached the report without reaching
+    /// the [`MeasuredEffect`]. An entry stating neither is
+    /// [`ExperimentalCondition::Unstated`] rather than an empty description.
+    pub fn condition(&self) -> ExperimentalCondition {
+        let parts: Vec<&str> = [self.dose.as_deref(), self.timepoint.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        ExperimentalCondition::stated(parts.join(", "))
+    }
 }
 
 /// Collection of direct measured screen entries.
@@ -330,6 +360,7 @@ pub fn evaluate_signatures(
             entry.log2_fold_change,
             entry.measurand.clone(),
             entry.cell_model.clone(),
+            entry.condition(),
             entry.levels.clone(),
             prov,
         )

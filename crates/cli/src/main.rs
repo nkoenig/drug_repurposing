@@ -58,6 +58,22 @@ struct Cli {
     #[arg(long, global = true)]
     no_curated: bool,
 
+    /// Let Engine L read the full text of the papers it retrieves and fill
+    /// Slot 2 from a verified reading (`D-048`). Off by default, because every
+    /// benchmark figure in this repository was measured with it off and
+    /// because it costs one model call per magnitude-bearing sentence about
+    /// each pair -- which on a benchmark run is thousands.
+    ///
+    /// Without `ANTHROPIC_API_KEY` this serves cached readings only. A sentence
+    /// that is neither cached nor readable is reported as unread, never as a
+    /// pair the literature says nothing about (`D-046`).
+    #[arg(long, global = true)]
+    extract: bool,
+
+    /// Cap on sentences put to the model per paper, under `--extract`.
+    #[arg(long, global = true, default_value_t = 3)]
+    extract_max_statements: usize,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -163,6 +179,17 @@ enum ExtractCmd {
         /// Print every row's outcome, not just the summary.
         #[arg(long)]
         verbose: bool,
+        /// Re-score the readings cached on this date (`YYYY-MM-DD`) instead of
+        /// today's.
+        ///
+        /// A reading is immutable -- the same prompt, passage and model gave
+        /// that answer -- but the date is part of the cache key, so without
+        /// this a measured run stops being re-scoreable the day after it ran
+        /// (`D-048`). Use it to re-read a dated run after changing the scorer.
+        /// A row with no reading on that date falls back to today's and then
+        /// reports as not attempted; nothing is ever back-dated.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<chrono::NaiveDate>,
         /// Retrieve and locate every row without calling the model.
         ///
         /// Measures this route's coverage ceiling — how many rows have full
@@ -531,6 +558,36 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         );
     }
 
+    // Built once, next to `curated`, and passed down every path for `D-028`'s
+    // reason. `Off` costs nothing and is what the benchmarks measured.
+    let model_fetcher = Fetcher::with_timeout(
+        Cache::new(&cli.cache),
+        dr_sources::http::RetryPolicy::default(),
+        dr_sources::anthropic::TIMEOUT,
+    )
+    .context("building the extraction http client")?;
+    let extract_key = if cli.extract {
+        let k = dr_sources::anthropic::api_key_from_env().ok();
+        if k.is_none() {
+            eprintln!(
+                "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
+                 an uncached sentence reports as unread, not as an absent effect size"
+            );
+        }
+        k
+    } else {
+        None
+    };
+    let route = if cli.extract {
+        dr_layer2::extract::ExtractionRoute::On {
+            model: &model_fetcher,
+            api_key: extract_key.as_deref(),
+            max_statements_per_paper: cli.extract_max_statements,
+        }
+    } else {
+        dr_layer2::extract::ExtractionRoute::Off
+    };
+
     match cli.command {
         Command::Layer1 { what } => {
             let case = match what {
@@ -578,9 +635,15 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     curated,
                     ..Layer2Config::default()
                 };
-                let (_l1, l2) =
-                    dr_layer2::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
-                        .await?;
+                let (_l1, l2) = dr_layer2::run_live_case(
+                    &fetcher,
+                    Path::new("."),
+                    &case,
+                    &config,
+                    l1_inputs,
+                    &route,
+                )
+                .await?;
                 render_layer2(&l2, cli.format, out)?;
             }
             Layer2Cmd::Target {
@@ -611,6 +674,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     // no HGNC lookup in hand, so the ceiling reports
                     // `undetermined` rather than guessing one.
                     (dr_core::GeneClass::Unclassified, None),
+                    &route,
                 )
                 .await?;
                 render_target_compound_report(&rep, cli.format, out)?;
@@ -631,9 +695,15 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     curated,
                     ..Layer2Config::default()
                 };
-                let (_l1, _l2, l3) =
-                    dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
-                        .await?;
+                let (_l1, _l2, l3) = dr_layer3::run_live_case(
+                    &fetcher,
+                    Path::new("."),
+                    &case,
+                    &config,
+                    l1_inputs,
+                    &route,
+                )
+                .await?;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -794,6 +864,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                                 &case,
                                 &config,
                                 l1_inputs,
+                                &route,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -826,6 +897,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 gold,
                 rows,
                 verbose,
+                as_of,
                 dry_run,
             } => {
                 let set = dr_bench::extract_gold::GoldSet::from_yaml_file(&gold)
@@ -866,17 +938,22 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 )
                 .context("building the extraction http client")?;
                 eprintln!(
-                    "extracting {} of {} gold rows with {} (effort high)",
+                    "extracting {} of {} gold rows with {} (effort high){}",
                     selected.len(),
                     set.rows.len(),
-                    dr_sources::anthropic::MODEL
+                    dr_sources::anthropic::MODEL,
+                    match as_of {
+                        Some(d) => format!(", reading readings cached on {d}"),
+                        None => String::new(),
+                    }
                 );
 
                 let mut outcomes = Vec::with_capacity(selected.len());
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row).await,
+                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
+                            .await,
                     ));
                 }
 
@@ -1183,6 +1260,7 @@ async fn extract_one_row(
     model_fetcher: &Fetcher,
     api_key: Option<&str>,
     row: &dr_bench::extract_gold::GoldRow,
+    as_of: Option<chrono::NaiveDate>,
 ) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
     let (doc, passage_index) = prepare_row(fetcher, row).await?;
     let passage = &doc.passages[passage_index];
@@ -1194,9 +1272,10 @@ async fn extract_one_row(
         chemical: &row.chemical.text,
         gene: &row.gene.text,
     };
-    let (proposal, _response) = dr_sources::anthropic::extract(model_fetcher, api_key, &request)
-        .await
-        .map_err(|e| format!("row {}: {e}", row.n))?;
+    let (proposal, _response) =
+        dr_sources::anthropic::extract_as_of(model_fetcher, api_key, &request, as_of)
+            .await
+            .map_err(|e| format!("row {}: {e}", row.n))?;
     Ok(dr_layer2::extract::verify(
         &proposal,
         &doc,
@@ -2076,7 +2155,7 @@ fn render_target_compound_report(
         Format::Csv => {
             writeln!(
                 out,
-                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,condition,provenance"
             )?;
             write_target_compound_csv_rows(rep, out)?;
         }
@@ -2102,6 +2181,21 @@ fn ceiling_note(eff: &dr_core::MeasuredEffect, class: dr_core::GeneClass) -> Str
             eff.measurand()
         ),
         EvidenceCeiling::Undetermined => " [ceiling: undetermined -- gene class unresolved]".into(),
+    }
+}
+
+/// Which experiment produced the magnitude (`D-048`).
+///
+/// Printed next to every effect for the same reason the measurand is: one
+/// article reports the same compound and gene at several conditions and is
+/// right about all of them, so a reader comparing two numbers has to be able
+/// to see whether they are about the same experiment. An unstated condition
+/// prints as such rather than being omitted, because a blank reads as
+/// "nothing to say" and an absent field reads as "never asked".
+fn condition_note(eff: &dr_core::MeasuredEffect) -> String {
+    match eff.condition().description() {
+        Some(d) => format!(", condition: {d}"),
+        None => ", condition not stated".to_string(),
     }
 }
 
@@ -2142,7 +2236,7 @@ fn render_layer2(report: &Layer2Report, format: Format, out: &mut dyn Write) -> 
         Format::Csv => {
             writeln!(
                 out,
-                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,condition,provenance"
             )?;
             for tr in &report.target_reports {
                 write_target_compound_csv_rows(tr, out)?;
@@ -2237,12 +2331,19 @@ fn write_target_compound_csv_rows(
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     for lh in &tr.literature_hits {
-        let (lfc, fc, padj, ctx, prov) = match &lh.measured_effect {
+        let (lfc, fc, padj, ctx, cond, prov) = match &lh.measured_effect {
             Some(eff) => (
                 format!("{:.3}", eff.log2_fold_change()),
                 format!("{:.2}", eff.fold_change()),
                 eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
                 eff.context().to_string(),
+                // Empty where the source does not state it. A reader
+                // comparing two rows needs to see that the cell was asked and
+                // came back blank, which is why the column is always present.
+                eff.condition()
+                    .description()
+                    .unwrap_or_default()
+                    .to_string(),
                 eff.provenance().citation(),
             ),
             None => {
@@ -2256,13 +2357,14 @@ fn write_target_compound_csv_rows(
                     String::new(),
                     String::new(),
                     lh.isoform_note.clone(),
+                    String::new(),
                     first_pmid,
                 )
             }
         };
         writeln!(
             out,
-            "{},{},{:?},EngineL,{},{},{},{},n/a,{},{},{}",
+            "{},{},{:?},EngineL,{},{},{},{},n/a,{},{},{},{}",
             tr.target.symbol(),
             tr.target.accession(),
             tr.direction,
@@ -2272,6 +2374,7 @@ fn write_target_compound_csv_rows(
             padj,
             lh.isoform_resolved,
             csv_escape(&ctx),
+            csv_escape(&cond),
             csv_escape(&prov)
         )?;
     }
@@ -2298,7 +2401,7 @@ fn write_target_compound_csv_rows(
         };
         writeln!(
             out,
-            "{},{},{:?},EngineS,{},{},{},{},{},true,{},{}",
+            "{},{},{:?},EngineS,{},{},{},{},{},true,{},{},{}",
             tr.target.symbol(),
             tr.target.accession(),
             tr.direction,
@@ -2308,6 +2411,7 @@ fn write_target_compound_csv_rows(
             padj,
             tier_str,
             csv_escape(sh.effect.context()),
+            csv_escape(sh.effect.condition().description().unwrap_or_default()),
             csv_escape(&sh.effect.provenance().citation())
         )?;
     }
@@ -2343,11 +2447,12 @@ fn write_target_compound_table(
                 // measurand cannot answer Slot 2 is labelled as such rather
                 // than as ready.
                 Some(eff) if eff.can_fill_slot2() => format!(
-                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {}){}{}",
+                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {}{}){}{}",
                     eff.fold_change(),
                     eff.measurand(),
                     eff.log2_fold_change(),
                     eff.context(),
+                    condition_note(eff),
                     // The ceiling says whether this measurand could ever show
                     // the target's product *working*, given what the gene does
                     // (`D-044`). It labels; it does not withhold the hit.
@@ -2355,10 +2460,11 @@ fn write_target_compound_table(
                     levels_note(eff),
                 ),
                 Some(eff) => format!(
-                    "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {})",
+                    "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {}{})",
                     eff.fold_change(),
                     eff.measurand(),
-                    eff.context()
+                    eff.context(),
+                    condition_note(eff)
                 ),
                 None => format!(
                     "relation {:?} via {} (isoform_resolved={}: {})",
@@ -3645,7 +3751,7 @@ mod tests {
 
     #[test]
     fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
+        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
         use dr_core::provenance::L1000Tier;
         use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
         use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
@@ -3663,6 +3769,7 @@ mod tests {
             2.12,
             Measurand::Transcript,
             "C57BL/6J mouse gastrocnemius, RT-qPCR",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )
@@ -3859,7 +3966,7 @@ mod tests {
 
     #[test]
     fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
+        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
         use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
         use dr_layer2::signature::ProposedScreen;
         use dr_layer3::counter_evidence::{
@@ -3887,6 +3994,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )

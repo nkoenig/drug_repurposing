@@ -54,6 +54,7 @@ use dr_core::gene::GeneRef;
 use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
 };
+use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -633,16 +634,19 @@ pub fn verify_case(
 
 /// Run the full Layer 1 -> Layer 2 -> Layer 3 pipeline live for a [`CaseInput`].
 ///
-/// `l1_inputs` is passed through to Layer 1 unchanged, so a case scores the
-/// same here as under `dr layer1 run` with the same flags (`D-028`).
+/// `l1_inputs` and `route` are passed through unchanged, so a case scores the
+/// same here as under `dr layer1 run` / `dr layer2 run` with the same flags
+/// (`D-028`, `D-048`).
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
+    route: &ExtractionRoute<'_>,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
-    let (l1, l2) = dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs).await?;
+    let (l1, l2) =
+        dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs, route).await?;
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
 
@@ -711,7 +715,9 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
     use dr_core::candidate::{Slot, SlotFailure, SlotState};
-    use dr_core::evidence::{ClaimType, Confidence, Evidence, Levels, Measurand, MeasuredEffect};
+    use dr_core::evidence::{
+        ClaimType, Confidence, Evidence, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
+    };
     use dr_core::gene::known;
     use dr_core::ids::{EvidenceId, Pmid};
     use dr_core::provenance::{L1000Tier, Provenance};
@@ -831,6 +837,7 @@ mod tests {
             2.53_f64.log2(),
             Measurand::Transcript,
             "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p_silvestre.clone(),
         )
@@ -843,6 +850,7 @@ mod tests {
             1.61,
             Measurand::Transcript,
             "SigCom LINCS L1000 PC3",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p_silvestre.clone(),
         )
@@ -1053,6 +1061,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo (qPCR + Western blot)",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p_cheng.clone(),
         )

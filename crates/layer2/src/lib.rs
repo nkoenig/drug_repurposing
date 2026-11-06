@@ -25,6 +25,7 @@ pub mod literature;
 pub mod pathway;
 pub mod signature;
 
+use crate::extract::ExtractionRoute;
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -183,8 +184,9 @@ pub async fn run_for_target(
     sigcom_limit: usize,
     curated: CuratedEvidence,
     target_class: (GeneClass, Option<String>),
+    route: &ExtractionRoute<'_>,
 ) -> Result<TargetCompoundReport, Layer2Error> {
-    let lit_hits = literature::run_engine_l(fetcher, target, direction, curated).await?;
+    let lit_hits = literature::run_engine_l(fetcher, target, direction, curated, route).await?;
     let sig_report = signature::run_engine_s(
         fetcher,
         target,
@@ -215,12 +217,19 @@ pub async fn run_for_target(
 /// exactly how dimensions 2 and 7 came to be `Unscored` in every end-to-end
 /// run while `dr layer1 run` scored them (`D-028`). Pass
 /// [`Layer1Inputs::default()`] for the API-only path.
+///
+/// `route` is a required argument for the same reason (`D-048`): whether Engine
+/// L reads the papers it retrieves decides whether Slot 2 can be filled at all,
+/// and a default buried in [`Layer2Config`] is how such a thing stops reaching
+/// the engine unnoticed. Pass [`ExtractionRoute::Off`] to keep the behaviour
+/// every benchmark figure in this repository was measured under.
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
+    route: &ExtractionRoute<'_>,
 ) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
     let root = repo_root.as_ref();
     let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
@@ -247,6 +256,7 @@ pub async fn run_live_case(
                 config.sigcom_limit,
                 config.curated,
                 (cand.class, cand.class_source.clone()),
+                route,
             )
             .await?;
             target_reports.push(tr);
@@ -457,6 +467,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             1,
             CuratedEvidence::Admitted,
             (GeneClass::MetabolicEnzyme, Some("Ligase".into())),
+            &ExtractionRoute::Off,
         )
         .await
         .unwrap();
