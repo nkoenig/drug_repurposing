@@ -16,11 +16,21 @@ dimensions among its scores -- substrate_overlap and published_compensation,
 which are its two highest -- so "is it #1 because of the papers" is a real
 question with a numeric answer.
 
-Method: re-run `composite_score()`'s arithmetic over the emitted dimensions
-with some of them forced to unscored, then re-rank. `composite_score()`
-excludes unscored dimensions from the denominator rather than treating them as
-zero, so dropping a dimension is not the same as zeroing it, and the script
-reproduces the real rule.
+Method: re-run the composite arithmetic over the emitted dimensions with some
+of them forced to unscored, then re-rank. The point estimate excludes unscored
+dimensions from the denominator rather than treating them as zero, so dropping a
+dimension is not the same as zeroing it, and the script reproduces the real
+rule.
+
+Every ranking is reported twice: by point estimate, which is the order the
+pipeline prints, and by decidability (`D-047`). A point estimate is a mean over
+whichever dimensions a candidate happened to have scored, so two candidates
+measured on different subsets are not strictly comparable on it -- and an
+ablation makes that worse by construction, since dropping a dimension widens the
+interval the true seven-dimension mean could lie in. An order is a finding only
+when the higher candidate's floor clears the lower one's ceiling. Where it does
+not, the gap between point estimates is partly a statement about coverage rather
+than about the genes.
 
 The weights are copied from crates/layer1/src/paralog.rs. `--verify` recomputes
 every untouched composite and compares it to the one the Rust emitted; a
@@ -52,19 +62,70 @@ WEIGHTS = {
 TOLERANCE = 1e-9
 
 
-def composite(dims, drop=()):
-    """Reimplementation of ParalogDimensions::composite_score."""
+ALL_WEIGHT = sum(WEIGHTS.values())
+
+
+def interval(dims, drop=()):
+    """Reimplementation of ParalogDimensions::composite -> CompositeScore.
+
+    Returns (floor, ceiling, point) over the whole weight vector. `point` is
+    None when nothing is scored -- the mean of no values is not 0.0.
+    """
     weighted_sum = 0.0
     total_weight = 0.0
     for name, w in WEIGHTS.items():
         d = dims.get(name, {})
         if name in drop or d.get("status") != "scored":
             continue
-        weighted_sum += d["score"] * w
+        weighted_sum += min(max(d["score"], 0.0), 1.0) * w
         total_weight += w
     if total_weight == 0.0:
-        return 0.0
-    return min(max(weighted_sum / total_weight, 0.0), 1.0)
+        return (0.0, 1.0, None)
+    floor = weighted_sum / ALL_WEIGHT
+    return (
+        floor,
+        floor + (1.0 - total_weight / ALL_WEIGHT),
+        min(max(weighted_sum / total_weight, 0.0), 1.0),
+    )
+
+
+def composite(dims, drop=()):
+    """The point estimate alone, which is what the Rust emits as
+    `composite_score` and what `--verify` checks against."""
+    return interval(dims, drop)[2] or 0.0
+
+
+def decidability(ranking):
+    """Which candidates the leader's lead is and is not a finding against.
+
+    `ranking` is the list `rank` produces. Returns (leader, contested, decided):
+    a rival is contested when its ceiling reaches the leader's floor, so values
+    the unscored dimensions could take would reorder the two.
+    """
+    if not ranking:
+        return (None, [], 0)
+    leader = ranking[0]
+    contested = [r[1] for r in ranking[1:] if r[3] >= leader[2]]
+    return (leader[1], contested, len(ranking) - 1 - len(contested))
+
+
+def decidability_line(ranking, indent="    "):
+    leader, contested, decided = decidability(ranking)
+    if leader is None:
+        return f"{indent}(no candidates)"
+    if not contested:
+        if decided == 0:
+            return f"{indent}#1 {leader}: decided, in a field of one"
+        margin = ranking[0][2] - max(r[3] for r in ranking[1:])
+        return (
+            f"{indent}#1 {leader}: DECIDED against all {decided} "
+            f"(floor clears every rival ceiling by {margin:.3f})"
+        )
+    shown = ", ".join(contested[:4]) + (" ..." if len(contested) > 4 else "")
+    return (
+        f"{indent}#1 {leader}: CONTESTED by {len(contested)} of "
+        f"{len(contested) + decided} ({shown}); decided against {decided}"
+    )
 
 
 def cited_dimensions(dims):
@@ -82,8 +143,16 @@ def cited_dimensions(dims):
 
 
 def rank(cands, drop=()):
-    """Rank with the same dimensions dropped for every candidate."""
-    scored = [(composite(c["dimensions"], drop), c["target"]["symbol"]) for c in cands]
+    """Rank with the same dimensions dropped for every candidate.
+
+    Rows are (point, symbol, floor, ceiling). Sorted by point estimate, which
+    is the order the pipeline prints; `decidability` says which of those
+    positions are findings.
+    """
+    scored = []
+    for c in cands:
+        floor, ceiling, point = interval(c["dimensions"], drop)
+        scored.append((point or 0.0, c["target"]["symbol"], floor, ceiling))
     # Ties broken by symbol so the output is deterministic.
     return sorted(scored, key=lambda t: (-t[0], t[1]))
 
@@ -109,13 +178,14 @@ def rank_computed_only(cands):
     scored = []
     for c in cands:
         drop = cited_dimensions(c["dimensions"])
-        scored.append((composite(c["dimensions"], drop), c["target"]["symbol"]))
+        floor, ceiling, point = interval(c["dimensions"], drop)
+        scored.append((point or 0.0, c["target"]["symbol"], floor, ceiling))
     return sorted(scored, key=lambda t: (-t[0], t[1]))
 
 
 def position(ranking, symbol):
-    for i, (_, s) in enumerate(ranking, start=1):
-        if s == symbol:
+    for i, row in enumerate(ranking, start=1):
+        if row[1] == symbol:
             return i
     return None
 
@@ -148,8 +218,12 @@ def report(path):
 
     top = cands[0]["target"]["symbol"]
     baseline = rank(cands)
-    print(f"\n  baseline            #1 {baseline[0][1]} {baseline[0][0]:.3f}"
-          f"   | #2 {baseline[1][1]} {baseline[1][0]:.3f}" if len(baseline) > 1 else "")
+    print("\n  baseline")
+    for i, (sc, sym, lo, hi) in enumerate(baseline[:5], start=1):
+        mark = " <-" if sym == top else ""
+        print(f"    #{i} {sym:<10} {sc:.3f}  [{lo:.3f}, {hi:.3f}]  "
+              f"{(hi - lo) * 100:4.0f}% unmeasured{mark}")
+    print(decidability_line(baseline))
 
     cited_for_top = cited_dimensions(cands[0]["dimensions"])
     runs = [
@@ -175,10 +249,21 @@ def report(path):
         held = "HOLDS #1" if pos == 1 else f"FALLS to #{pos}"
         print(f"\n  {label}")
         print(f"    ({note})")
-        print(f"    {top}: {held}")
-        for i, (sc, sym) in enumerate(r[:5], start=1):
+        print(f"    {top}: {held} on point estimate")
+        for i, (sc, sym, lo, hi) in enumerate(r[:5], start=1):
             mark = " <-" if sym == top else ""
-            print(f"      #{i} {sym:<10} {sc:.3f}{mark}")
+            print(f"      #{i} {sym:<10} {sc:.3f}  [{lo:.3f}, {hi:.3f}]{mark}")
+        print(decidability_line(r, indent="      "))
+        # Whether the *ablated* order between the top two is a finding at all.
+        if len(r) > 1:
+            a, b = r[0], r[1]
+            verdict = (
+                f"DECIDED by {a[2] - b[3]:.3f}"
+                if a[2] > b[3]
+                else f"UNDECIDED (intervals overlap by "
+                f"{min(a[3], b[3]) - max(a[2], b[2]):.3f})"
+            )
+            print(f"      {a[1]} over {b[1]}: {verdict}")
     print(f"\n  cited dimensions for {top}: {', '.join(cited_for_top) or '(none)'}")
 
     # Per-dimension leave-one-out, to show which single dimension the #1 depends on.
@@ -188,8 +273,16 @@ def report(path):
             continue
         r = rank(cands, (name,))
         pos = position(r, top)
-        delta = r[position(r, top) - 1][0] - baseline[0][0]
-        print(f"    without {name:<28} {top} #{pos}  composite {delta:+.3f}")
+        row = r[pos - 1]
+        delta = row[0] - baseline[0][0]
+        # Dropping a dimension widens the interval by exactly its weight, so a
+        # leave-one-out that moves the point estimate up is buying that rise
+        # with coverage it no longer has.
+        widened = (row[3] - row[2]) - (baseline[0][3] - baseline[0][2])
+        print(
+            f"    without {name:<28} {top} #{pos}  point {delta:+.3f}  "
+            f"interval +{widened:.2f} wide  {decidability_line(r, indent='').strip()}"
+        )
     return True
 
 

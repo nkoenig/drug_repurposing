@@ -627,7 +627,7 @@ impl CandidateBuilder {
 mod tests {
     use super::*;
     use crate::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
-    use crate::evidence::{ClaimType, Confidence, Levels, Measurand};
+    use crate::evidence::{ClaimType, Confidence, ExperimentalCondition, Levels, Measurand};
     use crate::gene::known;
     use crate::ids::{EvidenceId, Pmid};
     use crate::provenance::Provenance;
@@ -651,6 +651,7 @@ mod tests {
             2.53_f64.log2(),
             Measurand::Transcript,
             "NGN2 glutamatergic neurons",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             Provenance::primary(Pmid::new(38326557).unwrap(), Some("Rarebase".into())),
         )

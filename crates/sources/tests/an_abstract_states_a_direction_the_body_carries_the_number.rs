@@ -501,3 +501,115 @@ fn the_fixture_is_a_full_text_response_and_knows_it() {
     );
     assert_eq!(docs[0].pmcid, None);
 }
+
+/// The candidate-statement funnel, and the species trap underneath it.
+///
+/// This fixture tags human `UTRN` (7402) in the **title** and *mouse* utrophin
+/// (22288) in every body passage, because the experiments are in C2C12 cells
+/// and mdx mice. So selecting result sentences by the human accession alone
+/// finds none of them — and a probe doing that reports "no paper states a
+/// magnitude for this pair" about the one paper that does, three times over
+/// (`D-046`).
+#[test]
+fn the_body_tags_a_mouse_ortholog_so_the_human_accession_alone_selects_nothing() {
+    let doc = doc();
+    let candidates = doc.candidate_statements(false);
+    assert!(
+        candidates.iter().any(|c| c
+            .sentence
+            .text
+            .contains("1.2-fold increase in utrophin protein")),
+        "the known-answer sentence is a candidate"
+    );
+
+    // Every gene mention in a result section is the mouse ortholog.
+    let body_ids: Vec<Option<&str>> = candidates
+        .iter()
+        .flat_map(|c| c.genes.iter())
+        .map(|m| m.annotation.identifier.as_deref())
+        .collect();
+    assert!(!body_ids.is_empty(), "the result sentences name a gene");
+    assert!(
+        body_ids.iter().all(|id| *id == Some("22288")),
+        "the body is mouse-tagged: {body_ids:?}"
+    );
+
+    let human_only = bioc::GeneVocabulary::new(Some(7402), Vec::new());
+    assert!(
+        candidates
+            .iter()
+            .all(|c| c.is_about("MESH:D000077430", &human_only).is_none()),
+        "human UTRN alone matches no result sentence in this paper"
+    );
+}
+
+/// With HGNC's own vocabulary for the gene, the same sentences match — on the
+/// weak tier, which is reported rather than hidden.
+#[test]
+fn an_hgnc_sanctioned_name_selects_the_sentence_and_says_it_is_the_weak_tier() {
+    let doc = doc();
+    // As HGNC returns them for UTRN: approved symbol, approved name, aliases.
+    let vocab = bioc::GeneVocabulary::new(
+        Some(7402),
+        ["UTRN", "utrophin", "DRP1", "DMDL"].map(String::from),
+    );
+
+    let matched: Vec<_> = doc
+        .candidate_statements(false)
+        .into_iter()
+        .filter_map(|c| c.is_about("MESH:D000077430", &vocab).map(|m| (c, m)))
+        .collect();
+    assert!(
+        matched.iter().any(|(c, _)| c
+            .sentence
+            .text
+            .contains("1.2-fold increase in utrophin protein")),
+        "the result sentence is selected"
+    );
+    assert!(
+        matched.iter().all(|(_, m)| *m == bioc::GeneMatch::HgncName),
+        "and every match is the name tier, never the accession one"
+    );
+}
+
+/// The chemical is matched on its MeSH identifier and never on the word, so a
+/// sentence about the vehicle is not a sentence about the compound.
+#[test]
+fn the_chemical_is_matched_on_its_accession_and_a_vehicle_is_not_an_agent() {
+    let doc = doc();
+    let vocab = bioc::GeneVocabulary::new(Some(7402), ["utrophin"].map(String::from));
+
+    // DMSO is annotated in this paper and is the comparator, not the agent.
+    assert!(
+        doc.candidate_statements(false)
+            .iter()
+            .all(|c| c.chemicals.iter().all(|m| !m.annotation.is_vehicle())),
+        "a vehicle is dropped before selection"
+    );
+    // A real MeSH id that is not this paper's compound selects nothing.
+    assert!(
+        doc.candidate_statements(false)
+            .iter()
+            .all(|c| c.is_about("MESH:D000493", &vocab).is_none()),
+        "allopurinol's MeSH id does not match a nabumetone paper"
+    );
+}
+
+#[test]
+fn a_magnitude_is_a_fold_or_a_percent_and_a_p_value_is_neither() {
+    for yes in [
+        "a 1.2-fold increase in utrophin protein",
+        "increased by 28% compared to control",
+        "reduced to 57.66% of baseline",
+    ] {
+        assert!(bioc::states_a_magnitude(yes), "{yes:?}");
+    }
+    for no in [
+        "the difference was significant (p < 0.05)",
+        "as shown in Fig. 5B",
+        "cells were treated for 24 h",
+        "n = 12 biological replicates",
+    ] {
+        assert!(!bioc::states_a_magnitude(no), "{no:?}");
+    }
+}

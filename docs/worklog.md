@@ -6,6 +6,154 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u) — extraction reaches Slot 2, a magnitude names its experiment, and a documented free re-score had quietly expired
+
+Worked the plan from the end of session 9t: make the experimental condition structural, then wire `D-045`'s extraction route to the slot it was built for. Both are done. A third thing turned up on the way and is the most immediately useful finding here.
+
+**Verified — Engine L's Slot 2 had one source and it was a hard-coded table.** `crates/layer2/src/literature.rs` produced a `MeasuredEffect` only from `CURATED_LITERATURE_MEASUREMENTS`, the two compiled-in anchor papers. Every other retrieved paper took a branch returning `None` — the `1,194 of 1,242` Slot 2 failures `OQ-13` records. Meanwhile the `D-045` route ran, scored 0 false positives on 22 of 22 wrong rows, and was consumed by nothing but `crates/bench/src/extract_gold.rs`. `grep` for `VerifiedReading` outside its own module returned two hits, both in that scorer.
+
+**What shipped for that.** `VerifiedReading::to_measured_effect` takes the compound and the `GeneRef` as arguments (invariants 3 and 7 are the caller's), fills `Levels::NotAvailable` (the article states a ratio, not what it was a ratio of), and **refuses a reading that opposes the route rather than re-signing it** — the curated branch does `log2_fold_change.abs()` for an `Up` route, and doing that to an extracted decrease would fabricate an increase, which is `D-033`'s shape. `ExtractionRoute` is a **required argument** of `run_for_target`, `dr_layer2::run_live_case` and `dr_layer3::run_live_case`, not a `Layer2Config` field, for `D-028`'s reason verbatim. `--extract` turns it on; it is off everywhere else.
+
+**Verified — the condition axis, measured over the gold set's own labels** rather than asserted from `D-045`'s "four of five disagreements", which was a statement about one run's errors:
+
+| | count |
+|---|---|
+| rows whose reading records its experiment | 5 of 40 |
+| rows the article reports more than once for the same pair | 4 |
+| alternates in total | 4 |
+| **alternates with the same measurand as their row, differing only by condition** | **3** |
+
+Three of four rival readings are separable by neither `Measurand` nor `context`. PMID 37545508 is the clean case: GL26 glioma cells, temozolomide, 48 h, one panel, phosphorylated NKCC1 and total NKCC1 reported separately, both right. `ExperimentalCondition` is now a required argument of `MeasuredEffect::new`.
+
+**Verified — the anchors do not record their own conditions.** Both entries in `CURATED_LITERATURE_MEASUREMENTS` were hand-read into the table without dose or duration, and neither paper is in this repository. That is why `Unstated` is **reported and not gated**: gating would withdraw both anchor emissions for want of a field nobody had re-read, not for want of evidence (`D-044`'s `EvidenceCeiling` precedent). A test asserts the gap stays visible. **These are the two measurements both anchor emissions rest on; re-reading those two papers is a cheap, real improvement and is not done.**
+
+**Verified — `ScreenEntry` had the data all along.** It has carried `dose: "10 uM"` and `timepoint: "24 h"` since it was written, and both reached the report without reaching the `MeasuredEffect`. `D-044`(c)'s shape: information the source carried and the code never read.
+
+**Verified, and this one is a defect in what this repo believed about itself.** `CLAUDE.md` said re-scoring the 2026-11-04 extraction run was free because the readings were cached. **True on 2026-11-04, false from 2026-11-05.** The extraction cache key is `CacheKey::today`, `Cache::get` is one exact `(source, query, date)` path lookup, and all 40 readings live under `.dr-cache/other-anthropic-extraction/2026-11-04/`. Run today, `dr extract score --verbose` reports **40 of 40 rows "not attempted"** with the readings on disk. Provable independently of anything I changed: the `2026-11-06` directory does not exist, so no request body could have hit it. Fixed narrowly with `extract score --as-of <date>` — two keys, read may be dated because a reading is immutable, **write is always today** so nothing is back-dated. Not `D-029`'s rejected stale-cache fallback: the caller names the date. **The general case is unfixed and should stay that way without a decision** — every source keys by `today`, so this is how the cache behaves everywhere.
+
+**Not verified / not done — read this before quoting anything above.**
+
+- **The extraction route's precision under the current prompt is unmeasured.** `system` and `condition` are new required schema fields, the cache key is the whole request body, so all 40 of `D-045`'s readings miss by construction — which `--as-of` cannot recover, because the body differs rather than the date. Re-measuring costs **~$0.61** and needs a credential this environment does not have. `D-045`'s 64.3%/92.9% describes the pre-`D-048` prompt and **must not be quoted as this route's precision**.
+- **The wiring has never run end to end against a real paper.** `read_pair` and `read_retrieved_papers` are covered by unit tests over fixtures and by the `evaluate_literature_relations` join tests; the retrieval→model→verify→Slot 2 path has not been exercised live, for the same credential reason. Its retrieval half is `D-046`'s proven code, its reading half is `D-045`'s, and the join between them is the new, untested part.
+- **The gene vocabulary inside Engine L is narrower than the probe's.** `read_retrieved_papers` builds `GeneVocabulary` from the target's accession plus `query_symbols()`. The probe builds it from the full HGNC record — approved name, `prev_symbol`, aliases — which is what `D-046` found necessary when a paper writes "utrophin" rather than `UTRN`. So Engine L will miss papers the probe finds, and that gap is a known false-negative source, not a measured one.
+- **No emission moves.** Slot 2 and Slot 3 are still jointly unfilled on 449 of 449 eligible candidates (`D-037`). Closing `OQ-13` end to end still takes emissions from 0 to 0 while Slot 3 blocks; `OQ-14` is untouched and still a data-acquisition problem.
+- **`ParalogAbundance` is still not an eighth dimension**, and I did not add it. `D-047` removed `OQ-12` as the blocker; what remains is that `WEIGHTS` sums to 1.0 and every figure in `D-030`/`D-044`/`D-047` is a share of that scale, so admitting one means re-deriving all eight. Those eight numbers are a judgement about the relative weight of evidence types, not a refactor, and inventing them to make the arithmetic close would be fitting the scorer.
+- **`OQ-18` is half-addressed and not resolved.** `RegulatoryStatus::Unresolved` now names the jurisdiction and says the gate cannot distinguish a non-US approval from a non-drug. Whether to add EMA/PMDA, and whether an OTC monograph drug should be emittable, are scope decisions and are still open.
+
+**Verified — one defect found by writing the code, never shipped.** `read_retrieved_papers` asked each relation for the partner of the canonical symbol. `other_endpoint` returns `source` whenever `source` is not the queried handle, so a relation retrieved under `ADSS` with `@GENE_ADSS` as its source returns the *gene* when asked about `@GENE_ADSS2`, and the `@CHEMICAL_` filter then drops the pair without a word. Fixed to use the matched symbol the retrieval tuple already carries. **Fourth time the pre-rename symbol has broken something here in a way nothing reports.**
+
+**Hygiene.** `bench/ablation/__pycache__/dimension_ablation.cpython-314.pyc` is untracked and `__pycache__/` + `*.pyc` are in `.gitignore`; the file stays on disk. Importing a probe no longer dirties the tree.
+
+**Verified live — the anchor arm reproduces, and both emissions survive.** `dr --structures ... --redundancy ... bench run --matrix-baseline ... --live`, 2026-11-06:
+
+```
+entries     2 total | 2 ran | 0 not attempted | 0 failed
+recall      @1 50.0% | @5 50.0% | @10 50.0% | MRR 0.500
+positives   2 scored (1 confirmatory) | 1 recovered | 1 not surfaced
+unlabeled   1 emissions          abstention 0 of 2 = 0.0%
+```
+
+Allopurinol **EMITTED #1** on CDKL5, Metformin emitted on ADSS1, Ganaxolone not surfaced. Identical to the documented figures. This is the check that mattered: making `ExperimentalCondition` a required argument did **not** withdraw either anchor emission, which is what "reported, never gated" had to mean.
+
+And the reader-facing result, which is the point of the field:
+
+```
+[Engine S] Allopurinol  | DirectCellScreen (tissue_matched=true) | 2.53x (log2FC=+1.34)
+           | Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen),
+             condition: 10 uM, 24 h [ceiling: expression_proxy ...]
+[Engine L] Metformin    | SLOT-2 READY (1.80x mRNA and protein, log2FC=+0.85,
+             context: Rat skeletal muscle in vivo (...), condition not stated) [...]
+```
+
+The screen's dose and duration were in `ScreenEntry` all along and now print next to the number; the hand-read literature entry says plainly that it does not know. That is the gap made visible rather than closed.
+
+**Not verified — this is not a clean before/after.** The argument that nothing moved is structural: the route is off unless asked, a test asserts Engine L's unchanged behaviour with no readings, and a second test asserts the condition changes nothing a gate decides (all six non-test readers are a report line, a CSV cell, or the accessor). The live run above was **fully cold**, because every source keys by `CacheKey::today` — it wrote ~470 fresh cache files for 2026-11-06. So its figures measure retrieval drift as well as this change (`D-032`); that the headline metrics land on the documented numbers is a strong positive signal and not a controlled comparison. A real A/B needs two runs on one cache date.
+
+**State:** 454 tests (was 432), 0 failures; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean. `MeasuredEffect::new` now takes 8 arguments and carries an `#[allow(clippy::too_many_arguments)]` whose comment names the three decision records that made each one mandatory and the one real hazard the count brings (`compound` and `context` are both `impl Into<String>` and so transposable).
+
+---
+
+## 2026-11-05 (session 9t) — the composite is an interval, `OQ-12` is resolved, and `D-030`'s conclusion does not survive it
+
+Took `OQ-12`, the oldest open scoring question, because it needs no credential and it gates how every ranking in the repo is read. The answer turned out to be that the question had a false premise: there was nothing for an unmeasured dimension to *beat*, because a mean over whichever dimensions a candidate happened to have scored is not a quantity two candidates can be compared on at all.
+
+**Verified — the arithmetic, on the anchor's own numbers.** `D-030`'s figures reproduce exactly on the 2026-11-05 reading. What they mean does not:
+
+| CDKL2, computed evidence only | point | floor | ceiling | width |
+|---|---|---|---|---|
+| as scored, `knockout_phenotype_overlap` = 0.125 | 0.5423 | 0.3254 | 0.7254 | 0.400 |
+| that measurement **forgotten** | **0.6258** | **0.3129** | 0.8129 | 0.500 |
+
+Forgetting a measurement raised the printed score 0.083 while the floor **fell** and a fifth more of the scale went unknown. The number that moved up was the one that is not a comparison.
+
+**What shipped.** `CompositeScore` is the seven-dimension mean as the interval the evidence pins it to — unscored weight contributes 0.0 at the floor and 1.0 at the ceiling, both bounds over the whole weight vector, so the interval's width *is* the unmeasured weight. Two properties, both pinned by tests over the full value range: **measuring a dimension can only narrow the interval** (floor never falls, ceiling never rises, width shrinks by exactly that dimension's weight), and an order is `Decided` only when the higher floor clears the lower ceiling — a partial order, with `RankDecision::Undecided` carrying the overlap. `point_estimate()` survives as what it always was, the sort key and Slot 1's `Confidence`, now labelled an assumption everywhere it prints.
+
+**Verified — what it says about CDKL5** (`dr --structures ... --redundancy ... layer1 run cases/cdkl5_n1.yaml`, 26 paralogs):
+
+| | point | interval | unmeasured |
+|---|---|---|---|
+| CDKL2 | 0.653 | [0.588, 0.688] | 10% |
+| CDKL1 | 0.606 | [0.484, 0.684] | 20% |
+| CDK5 | 0.486 | [0.437, 0.537] | 10% |
+
+**CDKL2's first place is decided against 24 of its 25 rivals and contested by exactly one, CDKL1.** That is a stronger positive claim about the anchor than this repo has been able to make before — the old figure supported no claim about whether 0.653 over 0.486 was a finding — and a sharper negative one, because the single contested pair is the pair that matters. The two differ in coverage on exactly one dimension, `knockout_phenotype_overlap`; both are missing dimension 7. **Measuring CDKL1's knockout phenotype would not settle it:** the value has to come back at or below **0.034**, under CDKL2's own 0.125 on that dimension. It takes `OQ-9`'s assay on both genes.
+
+**Verified — `D-030`'s conclusion is withdrawn in part.** §9's criterion was recorded as *measured and not met* on CDKL1 0.5837 over CDKL2 0.5423. Those intervals are [0.3794, 0.7294] and [0.3254, 0.7254], **overlapping by 0.346** — a third of the scale — and in that arm the leader's lead is contested by 22 of 25. Removing each candidate's cited dimensions removes so much coverage that the ablation orders almost nothing, so the criterion is **not decidable by this instrument**, which is a different and more actionable claim than not met. `D-030`'s operative conclusions stand: dimension 7 is what would settle CDKL5, it is an experiment not a download, ADSS1 cannot exercise the criterion (ADSS2 0.791, [0.712, 0.812], "decided, in a field of one"), and weights must not be tuned until a preferred candidate wins.
+
+**Two more numbers that were not what they looked like**, both closed by the type rather than patched:
+
+- `composite_score()` returned **`0.0`** when nothing was scored, which reads as a paralog measured at the floor on all seven dimensions. Now `NothingMeasured`, no point estimate, interval `[0, 1]`. Unreachable through `score_paralog` (dimension 1 is scored unconditionally from the Compara homology it requires), so this is a hole closed, not a bug fixed.
+- Layer 1's **residual-allele route** carries a hard-coded 0.75 or 0.55 in the same `composite_score` field and the same sorted list as a dimension mean. `NotApplicable` bounds it to the whole range, so it is never `Decided` against a paralog either way — a route prior and a seven-dimension mean are not the same quantity.
+
+**Also changed.** `bench/ablation/dimension_ablation.py` reports every ranking twice, by point estimate and by decidability, and its leave-one-out now prints how much each drop *widens* the interval — the row `without knockout_phenotype_overlap  CDKL2 #1  point +0.066  interval +0.10 wide` is `OQ-12` in one line of live output. Its self-check against the Rust composites still passes on all 26 candidates. `dr layer1 run` prints a per-candidate interval line and a `TOP RANK:` verdict; the CSV gained `composite_floor` and `composite_ceiling` next to `composite_score`, because a CSV reader sorting on the point estimate alone is making the comparison `OQ-12` was about.
+
+**Not verified / not done.**
+- **No benchmark arm was re-run.** The sort key is unchanged, so emitted orderings and every headline metric are unaffected by construction — but that is an argument, not a measurement, and `bench run --live` was not executed.
+- **Retrieval has drifted since `D-030`.** That record describes 9 CDKL5 paralogs and this run finds **26**; ADSS2's composite reads 0.791 where the earlier record says 0.802. Cross-date candidate counts are not comparable (`D-032`), so only within-run figures above are quoted, all from one cache date.
+- **The partial order has not been exercised at scale.** It is measured on two anchors. What it does to the 16-entry generated set — where Slot 2 and Slot 3 block all 449 eligible candidates anyway — is unmeasured.
+- `TopRank` is a method on `Layer1Verdict` rather than a stored field, so it is not in the emitted JSON. A JSON consumer has the bounds and can compute it; nothing does yet.
+
+432 tests (419 → 432), `cargo clippy --workspace --all-targets -- -D warnings` clean, `cargo fmt --all --check` clean.
+
+---
+
+## 2026-11-04 (session 9s) — the anchors' Slot 2 is not in the literature, and two probes' worth of retrieval bugs found by one control
+
+Asked what to build next and then to build it. The answer was the cheapest unknown left: `D-045` measured how well the route reads a passage someone already found, and nobody had asked whether the anchors' passages exist. Built `dr extract probe --chemical X --gene Y`, which answers it as a funnel.
+
+**Verified.** Two retrieval routes, all sections, one cache date:
+
+| pair | records | full text read | magnitude sentences | about this pair |
+|---|---|---|---|---|
+| nabumetone → UTRN (**control**) | 12 | 12 | 175 | **6** |
+| allopurinol → CDKL2 | 10 | 9 | 65 | **0** |
+| metformin → ADSS2 | 12 | 11 | 81 | **0** |
+| metformin → ADSS1 | 10 | 10 | 77 | **0** |
+
+**Neither anchor is recoverable from literature, and the empty stage is reporting — not retrieval, not extraction.** The papers exist and were read; none of their magnitude-bearing sentences names the compound by MeSH id together with the gene by accession or any HGNC name. The model is never reached, so this result cost nothing and needed no credential.
+
+**The control is what makes those zeros a result**, and it earned its keep twice by failing first:
+
+1. **`EntityId::chemical` lower-cased its argument**, and PubTator handles are case-sensitive: `@CHEMICAL_Nabumetone` finds PMID 22028826, `@CHEMICAL_nabumetone` returns a 200 with an empty list. The probe's first run reported 0 records for the known-answer pair. A unit test had pinned the defect by asserting the lower-cased string. Only this probe and one test build chemical handles, so the pipeline was unaffected — Engine L uses `EntityId::gene` and HGNC symbols are upper-case by definition.
+2. **Selecting by the human accession finds none of the result sentences.** PMID 22028826 tags human UTRN (7402) in the title and *mouse* utrophin (22288) in every body passage, and writes "utrophin" throughout, never "UTRN". Accession-only matches nothing; symbol-string matches nothing. `GeneVocabulary` now comes from one HGNC record (symbol, approved name, `prev_symbol`, aliases, human NCBI id) and `GeneMatch` says whether a sentence matched on accession or on a sanctioned name — all 6 control sentences are the name tier, which is the honest description of a mouse-tagged paper.
+
+**PubTator autocomplete must not resolve a gene**: asked for `XDH` it returns NCBIGene:708046, a non-human ortholog, with human 7498 absent from the first eight hits; `ADSS2` gives 550502 rather than 159. HGNC is the only resolver in this path now.
+
+**A typed relation query is not the literature.** `relations:ANY|@CHEMICAL_Metformin|@GENE_ADSS2` returns 1 record; free text on the approved name "metformin adenylosuccinate synthase" returns 30. Across the four pairs the relation index gave 0/0/1/1 records and free text gave 10/11/11/10. The probe runs both and reports them apart — `D-041`'s rule at a second endpoint.
+
+Also lifted the magnitude-sentence selector out of `render_fulltext`, where it was a display closure, into `bioc::candidate_statements` so the probe and the renderer cannot drift. The new tests pin the species trap against the real API fixture.
+
+**Not verified.**
+
+- **The probe's model half has never run.** The anchors need no model call, so the conclusion stands without it, but sentence → `VerifiedReading` is exercised only by `extract score`. The control's 6 sentences would cost ~6 cents.
+- **"No paper reports it" is a claim about PubTator**, not a systematic review. Two endpoints and all sections agree, and it is the corpus Engine L can ever see, but a paper PubTator has not annotated is invisible here.
+- **Three pairs and a control.** `OQ-13`'s value for unseen cases is not measured by this, and none of the generated set's 449 eligible candidates was probed.
+- **No pipeline metric moved.** Nothing is wired to Slot 2; Slot 3 still blocks all 449.
+
+**What it decides:** do not wire extraction to Slot 2 to recover the anchors — the sentences are not there. The blinded `--no-curated` arm's recall @1 0.0% is now explained rather than outstanding, and `D-044`'s decision to withhold the curated measurements is the measurement behind it.
+
+419 tests (+5), clippy clean under `-D warnings`, fmt clean.
+
 ## 2026-11-04 (session 9r) — `OQ-13`'s extraction route measured: 0 false positives, and the ruler was wrong in three ways
 
 `ANTHROPIC_API_KEY` supplied, so the route built in session 9q ran for the first time. All 40 gold rows, `claude-opus-5-5` at effort `high`, **$0.61** (85,875 input + 13,206 output tokens). Adaptive thinking spent 0 to 454 tokens per row, 3,417 total — nothing on the easy rows, real effort on the ambiguous ones.
@@ -1052,6 +1200,10 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 
 | Item | Status |
 |---|---|
+| Does extraction reach Slot 2? | **yes since 2026-11-06** (`D-048`), and it is **off by default**. Engine L previously produced a `MeasuredEffect` only from the two compiled-in anchor papers; `VerifiedReading` was consumed by nothing but its own bench scorer. `--extract` turns the join on. A reading that opposes the route is refused rather than re-signed, and several readings of one pair resolve deterministically by measurand. **The route's precision under the new schema is unmeasured** — the two new required fields miss the whole request-body cache, so a figure costs ~$0.61 |
+| Does a Slot 2 fill name its experiment? | **yes since 2026-11-06** (`D-048`). `ExperimentalCondition` is a required argument of `MeasuredEffect::new`. Measured over the gold set: **3 of 4 alternate readings carry the same measurand as their row and differ only by condition**, so neither `Measurand` nor `context` separated them. `Unstated` is reported and **not** gated, because both anchors' curated measurements were hand-read without their conditions |
+| Do the anchors record which experiment produced their numbers? | **no** (`D-048`, 2026-11-06). Both `CURATED_LITERATURE_MEASUREMENTS` entries carry no dose or duration and neither paper is in the repository. These are the two measurements both anchor emissions rest on. Re-reading those two papers is cheap and **not done** |
+| Is a cached measurement still reachable tomorrow? | **no, and one documented claim was false** (`D-048`, 2026-11-06). The cache key carries the date and `Cache::get` is one exact path lookup, so the 40-row `D-045` run reported **40 of 40 "not attempted"** on 2026-11-06 with every reading on disk. Fixed narrowly for the extraction source with `extract score --as-of <date>`: read may be dated because a reading is immutable, **write is always today**. The general case is unfixed on purpose — every source keys by `today` and changing that touches invariant 4 |
 | Can the abstention breakdown see a Slot 4 failure? | **yes, since 2026-10-30** (`D-037`, fixing `D-035`). A slot is `Unfilled`, `Filled` or `FilledButFailed { failure }`, with a typed `SlotFailure`; the tally counts `unfilled` and `failed` per slot. Chose the slot over a separate rejection list, because a reader of the slot tally would still have seen `slot4 0` |
 | Is a per-slot count a statement about evidence? | **only over the eligible population** (`D-037`). 43 of 59 BM-M011 candidates are not approved drugs, so a tally over everything considered is mostly a tally over things that would not be emitted whatever the evidence said. `AllWithheld` now reports the tally twice — `considered` and `eligible` — plus a derived `not_approved()`. **Quote the eligible one when asking what to build next** |
 | Why fix the tally before `OQ-13` / `OQ-14`? | **because it is the instrument that chooses between them** (`D-037`). Both are weeks of work; the per-slot tally is the only thing that says which is binding, and it was wrong in three ways at once. Choosing on the undifferentiated figure would be the `D-019` population error a fourth time |
@@ -1078,8 +1230,9 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Dimensions 2 and 7 reaching the pipeline | **fixed 2026-10-23** (`D-028`) — they never did. Layer 2 called a Layer 1 entry point that defaulted both away, so every `layer2`/`layer3`/`bench --live` run scored CDKL5 at 5/7 composite 0.615 while `layer1 run` with the same flags gave 6/7, 0.653. Now one required `Layer1Inputs` argument, guarded by a source-level test. Anchor benchmark metrics unchanged; the Slot 1 evidence statement inside emitted candidates was what had been understated |
 | Burst tolerance against REST hosts (OQ-11) | **open** (`D-028`) — `dr_sources::http` has no retry, backoff or concurrency cap. Three live runs of the identical 16-entry generated set on 2026-10-23 ran **0, 14 and 15** entries, every failure at the first HGNC call, against 16 of 16 on 2026-10-22; a single `curl` to a failing URL returns 200 in 1.3 s. **The generated-set result is not reproducible run to run**, which blocks cohort work (`OQ-3`) and any specificity claim resting on a particular negative count |
 | Paralog scoring dimension 7, anchors | **ADSS1/ADSS2 scored** (0.35, measured double knockout). **CDKL5/CDKL2 `NotInformative`** — screened, but neither gene expressed in the screened line |
-| Phase 2 success criterion | **measured 2026-10-23 and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
-| Unmeasured vs measured-low dimensions (OQ-12) | **open** (`D-030`) — excluding unscored dimensions from the denominator makes a measured-low dimension strictly worse than an unmeasured one. CDKL2's knockout-phenotype 0.125 vs CDKL1's unmeasured costs CDKL2 0.0835 and the #1 computed rank. Affects every ranking; do not tune weights against it |
+| Phase 2 success criterion | **not decidable on this instrument** (`D-047`, 2026-11-05, superseding in part the `D-030` reading below) — the computed-evidence arm's intervals overlap by **0.346** and its leader is contested by 22 of 25, so the ablation orders almost nothing. Originally recorded 2026-10-23 as **measured and NOT met** (`D-030`) — on computed evidence alone CDKL1 (0.584) outranks CDKL2 (0.542); CDKL2's #1 rank rests on two cited dimensions, the load-bearing one being `substrate_overlap` rather than the co-citation dimension. ADSS1 has exactly one paralog so the criterion is vacuous there. First direct test of a criterion that had stood since v0.2 |
+| Unmeasured vs measured-low dimensions (OQ-12) | **resolved 2026-11-05** (`D-047`) — the premise was false: a mean over the scored dimensions is not comparable between candidates, so there was nothing to beat. `CompositeScore` is an **interval** over all seven, both bounds over the whole weight vector; measuring a dimension can only narrow it, and an order is a finding only when the higher floor clears the lower ceiling. Measured: forgetting CDKL2's 0.125 knockout score raised its point estimate 0.5423 → 0.6258 while its floor **fell** 0.3254 → 0.3129 |
+| Is CDKL2 the top CDKL5 paralog? | **decided against 24 of 25, contested by CDKL1 alone** (`D-047`, 2026-11-05) — CDKL2 [0.588, 0.688] vs CDKL1 [0.484, 0.684] over 26 paralogs. They differ in coverage on one dimension; measuring CDKL1's knockout phenotype cannot settle it (needs ≤ 0.034, under CDKL2's own 0.125), so it takes `OQ-9`'s assay on both |
 | Burst tolerance / retries (OQ-11) | **resolved and verified 2026-10-23** (`D-029`) — 4 attempts, 0.5/1/2 s backoff, `Retry-After` capped, 404 never retried, failures never cached. Four live runs of the same 16-entry set ran **0, 14, 15 (no retry) then 16 of 16, 0 failed (with retry)**. Concurrency cap rejected (requests are sequential); stale-cache fallback rejected (breaks invariant 4's meaning) |
 | Why the generated set abstains | **measured 2026-10-23** (`D-031`) — 5 `NoTarget`, 0 `NoCompound`, 11 `AllWithheld`; of 1,242 candidates, **Slot 3 blocked 100%** and Slot 2 96.1%, Slots 1 and 4 zero. The previous explanation (positives are unreachable indications) describes the labels, not the run |
 | Effect-size extraction (OQ-13) | **open** (`D-031`) — reopens what `D-021` closed as moot. 1,194 of 1,242 candidates failed Slot 2 for want of a quantitative effect size; Engine L retrieves the relation and PMID but cannot extract the number |
@@ -1109,6 +1262,7 @@ Two artifacts in the raw output worth filtering and not previously noted: the id
 | Evidence store (OQ-7) | **open** (`D-021`) — `sqlx` + SQLite never built; file cache covers reproducibility, not retrieval over derived evidence |
 | Snapshot tests over engine outputs | **built 2026-10-22** (`D-021`) — gate matrix, paralog scorer, Slot 4; offline and deterministic |
 | PaperQA2 sidecar | **moot** (`D-021`), then **reopened** (`D-031`), and as of 2026-10-30 it has a target (`D-041`). Engine L's week-one test ran on two anchors whose papers a human had already read, so it never exercised extraction. Deterministic extraction over real full text is **18/40 (45%)** against a hand-labeled gold set; the sidecar's job is to beat that, scored by deterministic code |
+| Are the anchors' Slot 2 numbers in the literature at all? | **no, measured 2026-11-04** (`D-046`). allopurinol → CDKL2, metformin → ADSS2 and metformin → ADSS1 each return papers whose full text was read and whose 65/81/77 magnitude sentences name **0** compound-gene pairs of interest; the control pair nabumetone → UTRN returns 6 on the same code path and cache date. The empty stage is *reporting*, not retrieval or extraction, so the blinded `--no-curated` arm cannot exceed recall @1 0.0% through literature and that figure is explained rather than outstanding |
 | Effect-size extraction (OQ-13) | **retrieval half closed 2026-10-30** (`D-041`), **measurand prerequisite built the same day** (`D-043`), extraction half open. `crates/sources/src/bioc.rs` + `dr pubtator fulltext --full` yield **407** candidate effect statements from 666 PMC papers, against 60 from 4,134 by the snippet route. `Measurand` is now a required argument of `MeasuredEffect::new` and `Unspecified` cannot fill Slot 2, which raises the bar a model route must clear from **45% to 80%** — the deterministic route's precision on the 10 of 40 gold rows where it states an eligible measurand. Nothing is wired to Slot 2 and nothing should be until a measured run beats 80%. **Extraction half built 2026-11-03, measured 2026-11-04** (`D-045`): `dr_sources::anthropic` proposes, `dr_layer2::extract::verify` checks the quote against the article, `dr_bench::extract_gold` scores. One run, 40 rows, $0.61: **0 false positives on 22 of 22 wrong rows**, precision **64.3% strict / 92.9% as a true reading of the article**, measurand 5 of 5. **The bar is 60%, not 80%** — the 80% figure is over the quadruple and two of its eight numerator rows carry a wrong measurand. Still **nothing wired to Slot 2**, and one run is a point estimate, not a rate |
 | Hazard-keyword coverage outside the anchors (OQ-6) | **open** (`D-020`) — seizure and myopathy only. Slot 4 abstains elsewhere rather than clearing falsely, so the gap is safe but real: cardiac, hepatic, renal, haematologic and ophthalmic hazards are undetectable today |
 | Differentiating result vs the best baseline (OQ-5) | **still not demonstrated.** 0 differentiating pairs on the anchors: MATRIX ranks allopurinol #56/1,748 for CDKL5, inside top-100. The generated set widens the search but its positives are curated *indications*, mostly symptomatic, which `D-007` assigns to the formulary baseline rather than the paralog route |

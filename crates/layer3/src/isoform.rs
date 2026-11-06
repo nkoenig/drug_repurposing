@@ -118,7 +118,7 @@ pub fn verify_signature_isoform(hit: &SignatureCompoundHit, target: &GeneRef) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dr_core::evidence::{Direction, Levels, Measurand, MeasuredEffect};
+    use dr_core::evidence::{Direction, ExperimentalCondition, Levels, Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::Pmid;
     use dr_core::provenance::Provenance;
@@ -134,6 +134,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             prov,
         )

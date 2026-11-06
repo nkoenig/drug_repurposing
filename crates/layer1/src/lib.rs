@@ -19,8 +19,9 @@ pub use case::{
 };
 pub use ceiling::{CeilingAssessment, CeilingFlag, evaluate_ceiling};
 pub use paralog::{
-    AbundancePrecision, DimensionStatus, ParalogAbundance, ParalogDimensions, ParalogScoringInput,
-    RedundancyEvidence, StructuralEvidence, score_paralog, score_paralog_abundance,
+    AbundancePrecision, CompositeScore, DimensionStatus, ParalogAbundance, ParalogDimensions,
+    ParalogScoringInput, RankDecision, RedundancyEvidence, StructuralEvidence, score_paralog,
+    score_paralog_abundance,
 };
 
 use chrono::Utc;
@@ -74,7 +75,15 @@ pub struct TargetCandidate {
     pub target: GeneRef,
     pub role: TargetRole,
     pub direction: Direction,
+    /// The weighted mean over the dimensions that were scored -- a point
+    /// estimate under the assumption that the unscored ones resemble them, and
+    /// the figure Slot 1's confidence carries. Read it next to `composite`,
+    /// which says how much of it is arithmetic (`D-047`).
     pub composite_score: f64,
+    /// The same composite as the interval the evidence pins it to. This is what
+    /// compares between two candidates; `composite_score` does not, because
+    /// measuring a dimension and getting a low number lowers it (`OQ-12`).
+    pub composite: CompositeScore,
     pub scored_dimensions: usize,
     pub rationale: String,
     /// Slot-1 evidence record (`TargetJustification`) ready for [`dr_core::CandidateBuilder`].
@@ -114,6 +123,79 @@ pub enum Layer1Verdict {
         dropped: Vec<DroppedParalog>,
         would_change_this: Vec<String>,
     },
+}
+
+/// Whether the first row of the ranked candidate list is a finding (`D-047`).
+///
+/// The list is sorted by `composite_score`, which is a point estimate, so the
+/// first row always exists and is always deterministic. Whether it *means*
+/// anything is this type's question, and it is separate for `D-042`'s reason: a
+/// list position is not an answer, and a report that quotes one as though it
+/// were cannot say when it is wrong.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "top_rank", rename_all = "snake_case")]
+pub enum TopRank {
+    /// Layer 1 produced no candidates, so there is no first position.
+    NoCandidates,
+    /// The leader's composite floor clears every other candidate's ceiling: it
+    /// is first whatever the unscored dimensions turn out to be.
+    Decided {
+        symbol: String,
+        /// How far the leader's floor clears the highest rival ceiling. The
+        /// tightest of the margins, not the average.
+        margin: f64,
+    },
+    /// At least one other candidate's ceiling reaches the leader's floor, so
+    /// values the unscored dimensions could take would reorder them. The lead
+    /// is not a finding against the candidates in `contested_by`, however large
+    /// the gap between their point estimates.
+    Contested {
+        symbol: String,
+        /// Every candidate whose interval reaches the leader's floor, in list
+        /// order.
+        contested_by: Vec<String>,
+        /// How many candidates the lead *is* decided against. Reported because
+        /// "contested" alone understates a lead that holds against 24 of 25.
+        decided_against: usize,
+    },
+}
+
+impl Layer1Verdict {
+    /// Whether this verdict's top-ranked candidate is first on the evidence or
+    /// only first in the list (`D-047`).
+    pub fn top_rank(&self) -> TopRank {
+        let Self::Targets { candidates, .. } = self else {
+            return TopRank::NoCandidates;
+        };
+        let Some(leader) = candidates.first() else {
+            return TopRank::NoCandidates;
+        };
+        let symbol = leader.target.symbol().to_string();
+        let mut contested_by = Vec::new();
+        let mut tightest = f64::INFINITY;
+        for other in &candidates[1..] {
+            match leader.composite.outranks(&other.composite) {
+                RankDecision::Decided { margin } => tightest = tightest.min(margin),
+                RankDecision::Undecided { .. } => {
+                    contested_by.push(other.target.symbol().to_string())
+                }
+            }
+        }
+        if contested_by.is_empty() {
+            TopRank::Decided {
+                symbol,
+                // A sole candidate is decided against nothing, so there is no
+                // margin to quote.
+                margin: if tightest.is_finite() { tightest } else { 0.0 },
+            }
+        } else {
+            TopRank::Contested {
+                symbol,
+                decided_against: candidates.len() - 1 - contested_by.len(),
+                contested_by,
+            }
+        }
+    }
 }
 
 /// Full structured report produced by Layer 1.
@@ -207,6 +289,9 @@ pub fn evaluate_case(
             role: TargetRole::DiseaseGeneResidualAllele,
             direction: Direction::Up,
             composite_score: base_score,
+            // A route prior, not a mean of the seven dimensions, which do not
+            // describe the disease gene's own residual allele.
+            composite: CompositeScore::NotApplicable,
             scored_dimensions: 0,
             rationale,
             slot1_evidence: slot1,
@@ -271,8 +356,22 @@ pub fn evaluate_case(
             let dims = score_paralog(&scoring_input);
             let abundance = score_paralog_abundance(&scoring_input);
 
-            let score = dims.composite_score();
+            let composite = dims.composite();
             let scored_count = dims.scored_count();
+            // `score_paralog` scores dimension 1 unconditionally from the
+            // Compara homology it takes as an argument, so a paralog with
+            // nothing measured cannot arrive here. If one ever did it would
+            // have no Slot 1 claim to make, and a composite of `0.0` would
+            // state a floor measurement nobody took.
+            let Some(score) = composite.point_estimate() else {
+                dropped.push(DroppedParalog {
+                    target: b.gene,
+                    reason: "no dimension scored, so there is no composite and no Slot 1 claim"
+                        .into(),
+                    ceiling,
+                });
+                continue;
+            };
             // Prefer Primary provenance from a published compensation study when present,
             // otherwise use the Ensembl Compara homology Database provenance.
             let slot1_prov = paralog::best_compensation_hit(&b.co_citations)
@@ -320,6 +419,7 @@ pub fn evaluate_case(
                 role: TargetRole::CompensatingParalog,
                 direction: Direction::Up,
                 composite_score: score,
+                composite,
                 scored_dimensions: scored_count,
                 rationale,
                 slot1_evidence: slot1,

@@ -7,19 +7,23 @@
 //!
 //! # What this produces, and what it deliberately does not
 //!
-//! A verified reading is **not** a [`dr_core::evidence::MeasuredEffect`] and
-//! cannot fill Slot 2 on its own. Three things are still missing and none of
-//! them is extraction's to supply:
+//! A verified reading is **not** a [`dr_core::evidence::MeasuredEffect`], and
+//! [`VerifiedReading::to_measured_effect`] is the only way it becomes one. The
+//! conversion takes the identity as *arguments* rather than reading it off the
+//! model's answer, because two of the three things still missing are not
+//! extraction's to supply:
 //!
 //! - a [`dr_core::compound::CompoundRef`] with an approved status (invariant 7),
 //! - a [`dr_core::GeneRef`] accession (invariant 3), and
 //! - [`dr_core::evidence::Levels`] (`D-044`) — a fold change still says nothing
-//!   about how much there was.
+//!   about how much there was, and the article does not report it, so the
+//!   conversion fills [`dr_core::evidence::Levels::NotAvailable`] rather than a
+//!   number from somewhere else.
 //!
-//! Returning a [`VerifiedReading`] rather than a `MeasuredEffect` is what keeps
-//! that boundary visible. `D-033` is the warning: a value that *looked* like an
-//! effect size was passed into the parameter named for one, and every candidate
-//! downstream reported the same fabricated number.
+//! Keeping [`VerifiedReading`] a separate type is what makes that boundary
+//! visible. `D-033` is the warning: a value that *looked* like an effect size
+//! was passed into the parameter named for one, and every candidate downstream
+//! reported the same fabricated number.
 //!
 //! # Which rejections are checkable and which are the model's word
 //!
@@ -30,9 +34,19 @@
 //! lesson: a report has to name what actually decided, so a rejection carries
 //! the role assignment the model committed to and not just an outcome.
 
-use dr_core::evidence::{Direction, Measurand};
+use dr_core::evidence::{
+    Direction, EffectError, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
+};
+use dr_core::gene::GeneRef;
+use dr_core::ids::Pmid;
+use dr_core::provenance::{DbSource, Provenance};
+use dr_sources::anthropic::{self, ExtractionRequest};
 use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
 use dr_sources::bioc::{BiocDocument, QuoteLocation, Section};
+use dr_sources::bioc::{GeneVocabulary, parse_biocjson};
+use dr_sources::cache::CacheKey;
+use dr_sources::http::Fetcher;
+use dr_sources::pubtator;
 
 /// Why a proposal was not accepted.
 ///
@@ -70,6 +84,12 @@ pub enum Rejection {
     /// Zero or a negative fold change. `Direction` is derived from the number,
     /// so a non-positive one has no reading.
     MagnitudeNotPositive { magnitude: f64 },
+    /// The passage states a magnitude without saying where it was measured
+    /// (`D-048`). A [`dr_core::evidence::MeasuredEffect`] requires a context
+    /// and there is nothing honest to put in it: "measured somewhere" is the
+    /// failure that field exists to prevent, and a section label is not a
+    /// system. Unlike a missing condition, which is reported, this blocks.
+    SystemNotStated,
 }
 
 impl Rejection {
@@ -107,6 +127,9 @@ impl Rejection {
             Self::MagnitudeNotPositive { magnitude } => {
                 format!("fold change {magnitude} is not positive")
             }
+            Self::SystemNotStated => {
+                "the passage does not say what system the measurement was made in".into()
+            }
         }
     }
 }
@@ -128,6 +151,12 @@ pub struct VerifiedReading {
     pub fold_change: f64,
     pub direction: Direction,
     pub measurand: Measurand,
+    /// Where the measurement was made: cell line, primary cell, tissue or
+    /// organism. Non-empty by construction -- [`Rejection::SystemNotStated`]
+    /// is what an empty one becomes.
+    pub system: String,
+    /// Which experiment inside `system` produced the number (`D-048`).
+    pub condition: ExperimentalCondition,
 }
 
 impl VerifiedReading {
@@ -148,6 +177,156 @@ impl VerifiedReading {
     /// levels are still required; see this module's documentation.
     pub fn measurand_can_fill_slot2(&self) -> bool {
         self.measurand.can_fill_slot2()
+    }
+
+    /// Build the Slot 2 effect this reading supports, for a caller that has
+    /// already resolved the identity.
+    ///
+    /// `compound` and `target` are arguments and not fields of the reading:
+    /// invariants 3 and 7 are the caller's to satisfy, and a model's verbatim
+    /// mention is a name rather than an accession. `route` is the direction the
+    /// candidate is being scored for, and a reading that opposes it is refused
+    /// rather than re-signed — see
+    /// [`Slot2Refusal::DirectionOpposesTheRoute`].
+    ///
+    /// Carries the article's own system into `context` and its condition into
+    /// [`ExperimentalCondition`], so the fill names the experiment it came
+    /// from. `Levels` is [`Levels::NotAvailable`]: the article states a ratio
+    /// and not what it was a ratio of.
+    pub fn to_measured_effect(
+        &self,
+        compound: &str,
+        target: GeneRef,
+        route: Direction,
+    ) -> Result<MeasuredEffect, Slot2Refusal> {
+        if !self.measurand.can_fill_slot2() {
+            return Err(Slot2Refusal::MeasurandCannotFillSlot2 {
+                measurand: self.measurand.clone(),
+            });
+        }
+        if self.direction != route {
+            return Err(Slot2Refusal::DirectionOpposesTheRoute {
+                reading: self.direction,
+                route,
+            });
+        }
+        let provenance = Provenance::primary(
+            Pmid::new(self.pmid).map_err(|_| Slot2Refusal::NotAnEffect {
+                error: EffectError::NoContext,
+            })?,
+            Some(self.locus()),
+        );
+        MeasuredEffect::new(
+            compound,
+            target,
+            self.log2_fold_change(),
+            self.measurand.clone(),
+            self.system.clone(),
+            self.condition.clone(),
+            Levels::NotAvailable,
+            provenance,
+        )
+        .map_err(|error| Slot2Refusal::NotAnEffect { error })
+    }
+
+    /// Where in the article the quote sits, as a provenance locus.
+    pub fn locus(&self) -> String {
+        format!(
+            "{} at offset {}",
+            self.location.section.as_str(),
+            self.location.offset_in_passage
+        )
+    }
+}
+
+/// Whether Engine L reads the papers it retrieves (`D-048`).
+///
+/// `Off` is the default and is what every benchmark figure in this repository
+/// was measured under: Slot 2 comes from the curated table and nowhere else.
+/// `On` costs one model call per magnitude-bearing sentence about the pair, so
+/// it is opt-in per run rather than a default anyone can trip over.
+#[derive(Debug)]
+pub enum ExtractionRoute<'a> {
+    Off,
+    On {
+        /// The client the model is called through. Separate from the retrieval
+        /// fetcher because it carries `dr_sources::anthropic::TIMEOUT`.
+        model: &'a Fetcher,
+        /// `None` serves cached readings only, which is the free path. A miss
+        /// without a key is reported as unread, never as "no effect size".
+        api_key: Option<&'a str>,
+        /// Cap per paper, because one paper can carry dozens of candidate
+        /// sentences and each one is a request.
+        max_statements_per_paper: usize,
+    },
+}
+
+impl ExtractionRoute<'_> {
+    pub const fn is_on(&self) -> bool {
+        matches!(self, Self::On { .. })
+    }
+}
+
+/// What reading one pair's papers produced, and what it cost in attempts.
+///
+/// Carries the funnel rather than only the readings, for `D-046`'s reason: a
+/// zero from a retrieval that never ran looks exactly like a zero about the
+/// world, so a caller has to be able to tell "no paper had full text" from
+/// "every sentence was refused".
+#[derive(Debug, Default)]
+pub struct PairReadings {
+    pub readings: Vec<VerifiedReading>,
+    /// Papers whose full text was fetched and parsed.
+    pub full_text_read: usize,
+    /// Magnitude-bearing sentences that were about this pair.
+    pub statements_about_pair: usize,
+    /// Sentences put to the model.
+    pub attempted: usize,
+    /// Sentences the model read and refused, with the rule that decided.
+    pub refused: Vec<Rejection>,
+    /// Sentences that could not be attempted at all: no credential, or the
+    /// request failed. **Not** evidence that the literature says nothing.
+    pub unread: usize,
+}
+
+/// Why a verified reading still cannot fill Slot 2.
+///
+/// Separate from [`Rejection`], which is about whether the *reading* is sound.
+/// These are about whether a sound reading answers the question Slot 2 asks.
+#[derive(Debug, PartialEq)]
+pub enum Slot2Refusal {
+    /// A promoter reporter or an unstated measurand. Real readings that do not
+    /// fill the slot, exactly as `EffectEvidence::DirectionOnly` is after
+    /// `D-033`. See [`Measurand::can_fill_slot2`].
+    MeasurandCannotFillSlot2 { measurand: Measurand },
+    /// The article reports this compound moving the gene the *other* way.
+    ///
+    /// This is evidence, and it is evidence against the route being scored, so
+    /// it must not be folded into support for it. The curated branch of Engine
+    /// L signs its magnitude to the desired direction; doing that to an
+    /// extracted reading would turn a measured decrease into a fabricated
+    /// increase, which is the `D-033` shape — a number reaching a field that
+    /// means something else.
+    DirectionOpposesTheRoute {
+        reading: Direction,
+        route: Direction,
+    },
+    /// The reading is sound and `MeasuredEffect` still refuses it.
+    NotAnEffect { error: EffectError },
+}
+
+impl Slot2Refusal {
+    pub fn label(&self) -> String {
+        match self {
+            Self::MeasurandCannotFillSlot2 { measurand } => {
+                format!("{measurand:?} does not fill Slot 2")
+            }
+            Self::DirectionOpposesTheRoute { reading, route } => format!(
+                "the article reports {reading:?} and this route needs {route:?}; \
+                 that is evidence against the route, not for it"
+            ),
+            Self::NotAnEffect { error } => error.to_string(),
+        }
     }
 }
 
@@ -314,6 +493,16 @@ pub fn verify(
         };
     };
 
+    // Last, because it is the cheapest to state and the least interesting
+    // when an earlier rule already decided: a reading with no system cannot
+    // become a `MeasuredEffect` whatever else is right about it.
+    let system = proposal.system.trim();
+    if system.is_empty() {
+        return ExtractionOutcome::Rejected {
+            rejection: Rejection::SystemNotStated,
+        };
+    }
+
     ExtractionOutcome::Verified(Box::new(VerifiedReading {
         pmid: document.pmid.get(),
         location,
@@ -323,7 +512,95 @@ pub fn verify(
         fold_change,
         direction,
         measurand: to_measurand(&proposal.measurand, &proposal.measured_entity),
+        system: system.to_string(),
+        condition: ExperimentalCondition::stated(&proposal.condition),
     }))
+}
+
+/// Read the papers linking one chemical to one gene, and verify every answer.
+///
+/// The stage between `D-041`'s retrieval and `D-045`'s reading, as a function
+/// Engine L can call. It performs no scoring and makes no judgement: each
+/// sentence goes to the model and each answer goes through [`verify`].
+///
+/// `chemical_mesh` selects sentences by what the tagger *resolved* a mention to
+/// rather than by its spelling, which is invariant 7's argument applied to
+/// sentence selection and one of the two defects `D-046`'s control found.
+/// `vocab` does the same on the gene side, where the trap is the opposite:
+/// selecting by the human accession alone finds nothing on a paper whose body
+/// tags the mouse ortholog.
+pub async fn read_pair(
+    fetcher: &Fetcher,
+    route: &ExtractionRoute<'_>,
+    pmids: &[Pmid],
+    chemical: &str,
+    chemical_mesh: &str,
+    gene_mention: &str,
+    vocab: &GeneVocabulary,
+) -> PairReadings {
+    let mut out = PairReadings::default();
+    let ExtractionRoute::On {
+        model,
+        api_key,
+        max_statements_per_paper,
+    } = route
+    else {
+        return out;
+    };
+
+    for pmid in pmids {
+        let url = pubtator::urls::export_biocjson(&[*pmid], true);
+        let Ok(resp) = fetcher
+            .get(&CacheKey::today(DbSource::PubTator, &url))
+            .await
+        else {
+            continue;
+        };
+        let Ok(docs) = parse_biocjson(&resp.body) else {
+            continue;
+        };
+        let Some(doc) = docs.into_iter().find(|d| d.pmid == *pmid) else {
+            continue;
+        };
+        out.full_text_read += 1;
+
+        let about: Vec<_> = doc
+            .candidate_statements(false)
+            .into_iter()
+            .filter(|c| c.is_about(chemical_mesh, vocab).is_some())
+            .collect();
+        out.statements_about_pair += about.len();
+
+        for c in about.into_iter().take(*max_statements_per_paper) {
+            let passage = &doc.passages[c.passage_index];
+            let request = ExtractionRequest {
+                pmid: pmid.get(),
+                section: passage.section.as_str(),
+                passage: &passage.text,
+                chemical,
+                gene: gene_mention,
+            };
+            out.attempted += 1;
+            match anthropic::extract(model, *api_key, &request).await {
+                Ok((proposal, _)) => {
+                    match verify(&proposal, &doc, chemical, gene_mention) {
+                        ExtractionOutcome::Verified(r) => out.readings.push(*r),
+                        ExtractionOutcome::Rejected { rejection } => out.refused.push(rejection),
+                        // The model read it and found no effect size, which is
+                        // the expected answer for most candidates and is not a
+                        // refusal of anything.
+                        ExtractionOutcome::NoEffectSize { .. } => {}
+                    }
+                }
+                Err(_) => {
+                    out.attempted -= 1;
+                    out.unread += 1;
+                }
+            }
+        }
+    }
+
+    out
 }
 
 /// One magnitude type reaches the rest of the pipeline.
@@ -406,6 +683,8 @@ mod tests {
             measurand: ProposedMeasurand::Protein,
             quote: "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein"
                 .into(),
+            system: "mdx mouse muscle".into(),
+            condition: "1 nM, 24 h, protein".into(),
             rejection_reason: String::new(),
         }
     }
@@ -478,6 +757,8 @@ mod tests {
             direction: ProposedDirection::Increase,
             measurand: ProposedMeasurand::Unspecified,
             quote: "AngII increased muscle triglyceride by 78%".into(),
+            system: "mdx mouse muscle".into(),
+            condition: "1 nM, 24 h, protein".into(),
             rejection_reason: String::new(),
         };
         let out = verify(&p, &doc, "triglyceride", "AngII");

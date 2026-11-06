@@ -224,7 +224,7 @@ pub fn evaluate_tissue_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
+    use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
     use dr_core::gene::known;
     use dr_core::ids::Pmid;
     use dr_core::provenance::Provenance;
@@ -242,6 +242,7 @@ mod tests {
             1.61,
             Measurand::Transcript,
             "SigCom LINCS L1000 PC3",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )
@@ -265,6 +266,7 @@ mod tests {
             0.75,
             Measurand::TranscriptAndProtein,
             "Pancreatic islets (mRNA and protein expression)",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )
@@ -288,6 +290,7 @@ mod tests {
             1.34,
             Measurand::Transcript,
             "Human iPSC-derived NGN2 glutamatergic neurons",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )
@@ -311,6 +314,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo (qPCR + Western blot)",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p,
         )
@@ -334,6 +338,7 @@ mod tests {
             0.50,
             Measurand::Transcript,
             "Brain cortex neuron culture",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             Provenance::primary(Pmid::new(36058289).unwrap(), None),
         )

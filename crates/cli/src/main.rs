@@ -12,8 +12,8 @@ use dr_bench::{Baselines, BenchmarkReport, EntryRun};
 use dr_core::evidence::{CuratedEvidence, Direction};
 use dr_core::provenance::DbSource;
 use dr_layer1::{
-    BiologicalSex, CaseInput, DimensionStatus, Layer1Report, Layer1Verdict, MolecularConsequence,
-    Zygosity,
+    BiologicalSex, CaseInput, CompositeScore, DimensionStatus, Layer1Report, Layer1Verdict,
+    MolecularConsequence, TopRank, Zygosity,
 };
 use dr_layer2::{Layer2Config, Layer2Report, TargetCompoundReport};
 use dr_layer3::Layer3Report;
@@ -57,6 +57,22 @@ struct Cli {
     /// a withheld run to find less; what it misses is the measurement.
     #[arg(long, global = true)]
     no_curated: bool,
+
+    /// Let Engine L read the full text of the papers it retrieves and fill
+    /// Slot 2 from a verified reading (`D-048`). Off by default, because every
+    /// benchmark figure in this repository was measured with it off and
+    /// because it costs one model call per magnitude-bearing sentence about
+    /// each pair -- which on a benchmark run is thousands.
+    ///
+    /// Without `ANTHROPIC_API_KEY` this serves cached readings only. A sentence
+    /// that is neither cached nor readable is reported as unread, never as a
+    /// pair the literature says nothing about (`D-046`).
+    #[arg(long, global = true)]
+    extract: bool,
+
+    /// Cap on sentences put to the model per paper, under `--extract`.
+    #[arg(long, global = true, default_value_t = 3)]
+    extract_max_statements: usize,
 
     #[command(subcommand)]
     command: Command,
@@ -163,12 +179,67 @@ enum ExtractCmd {
         /// Print every row's outcome, not just the summary.
         #[arg(long)]
         verbose: bool,
+        /// Re-score the readings cached on this date (`YYYY-MM-DD`) instead of
+        /// today's.
+        ///
+        /// A reading is immutable -- the same prompt, passage and model gave
+        /// that answer -- but the date is part of the cache key, so without
+        /// this a measured run stops being re-scoreable the day after it ran
+        /// (`D-048`). Use it to re-read a dated run after changing the scorer.
+        /// A row with no reading on that date falls back to today's and then
+        /// reports as not attempted; nothing is ever back-dated.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<chrono::NaiveDate>,
         /// Retrieve and locate every row without calling the model.
         ///
         /// Measures this route's coverage ceiling — how many rows have full
         /// text and a locatable quote — for free and without a credential.
         /// `D-041`: check what the retrieval returns before concluding
         /// anything about extraction.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Ask whether the literature reports one compound changing one gene by a
+    /// stated amount, and by how much.
+    ///
+    /// The gold set measures how well the route reads a passage someone
+    /// already found. This asks the prior question — whether the passage
+    /// exists — for an arbitrary pair, and prints the funnel: records
+    /// returned, articles whose full text is reachable, sentences stating a
+    /// magnitude about this pair, and verified readings.
+    ///
+    /// Opened for the anchors (`D-046`). Nothing in this repo has ever checked
+    /// whether a paper reports allopurinol changing CDKL2 by some amount; both
+    /// anchors' Slot 2 comes from a hand-read screen or paper that
+    /// `--no-curated` withholds, and if no such paper exists the blinded arm
+    /// cannot exceed 0% recall however good extraction gets.
+    ///
+    /// `--dry-run` stops before the model and needs no credential.
+    Probe {
+        /// Compound name as the literature writes it, e.g. allopurinol.
+        #[arg(long)]
+        chemical: String,
+        /// Gene symbol, e.g. CDKL2. Historical HGNC symbols are queried too
+        /// (`D-008`) unless `--exact-symbol` is given: `ADSS2` was `ADSS`, and
+        /// a pre-2021 paper using the old spelling fails a modern lookup in a
+        /// way that looks like absence rather than error (invariant 3).
+        #[arg(long)]
+        gene: String,
+        /// Do not expand historical HGNC symbols.
+        #[arg(long)]
+        exact_symbol: bool,
+        /// Search result pages to walk. Each is one cached query.
+        #[arg(long, default_value_t = 1)]
+        pages: u32,
+        /// Also read methods, introduction and discussion. Off by default: a
+        /// magnitude there is a protocol quantity or another paper's result.
+        #[arg(long)]
+        all_sections: bool,
+        /// Stop after this many candidate sentences, so a broad pair cannot
+        /// spend an unbounded amount.
+        #[arg(long, default_value_t = 25)]
+        max_statements: usize,
+        /// Retrieve and select without calling the model.
         #[arg(long)]
         dry_run: bool,
     },
@@ -487,6 +558,36 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         );
     }
 
+    // Built once, next to `curated`, and passed down every path for `D-028`'s
+    // reason. `Off` costs nothing and is what the benchmarks measured.
+    let model_fetcher = Fetcher::with_timeout(
+        Cache::new(&cli.cache),
+        dr_sources::http::RetryPolicy::default(),
+        dr_sources::anthropic::TIMEOUT,
+    )
+    .context("building the extraction http client")?;
+    let extract_key = if cli.extract {
+        let k = dr_sources::anthropic::api_key_from_env().ok();
+        if k.is_none() {
+            eprintln!(
+                "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
+                 an uncached sentence reports as unread, not as an absent effect size"
+            );
+        }
+        k
+    } else {
+        None
+    };
+    let route = if cli.extract {
+        dr_layer2::extract::ExtractionRoute::On {
+            model: &model_fetcher,
+            api_key: extract_key.as_deref(),
+            max_statements_per_paper: cli.extract_max_statements,
+        }
+    } else {
+        dr_layer2::extract::ExtractionRoute::Off
+    };
+
     match cli.command {
         Command::Layer1 { what } => {
             let case = match what {
@@ -534,9 +635,15 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     curated,
                     ..Layer2Config::default()
                 };
-                let (_l1, l2) =
-                    dr_layer2::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
-                        .await?;
+                let (_l1, l2) = dr_layer2::run_live_case(
+                    &fetcher,
+                    Path::new("."),
+                    &case,
+                    &config,
+                    l1_inputs,
+                    &route,
+                )
+                .await?;
                 render_layer2(&l2, cli.format, out)?;
             }
             Layer2Cmd::Target {
@@ -567,6 +674,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     // no HGNC lookup in hand, so the ceiling reports
                     // `undetermined` rather than guessing one.
                     (dr_core::GeneClass::Unclassified, None),
+                    &route,
                 )
                 .await?;
                 render_target_compound_report(&rep, cli.format, out)?;
@@ -587,9 +695,15 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     curated,
                     ..Layer2Config::default()
                 };
-                let (_l1, _l2, l3) =
-                    dr_layer3::run_live_case(&fetcher, Path::new("."), &case, &config, l1_inputs)
-                        .await?;
+                let (_l1, _l2, l3) = dr_layer3::run_live_case(
+                    &fetcher,
+                    Path::new("."),
+                    &case,
+                    &config,
+                    l1_inputs,
+                    &route,
+                )
+                .await?;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -750,6 +864,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                                 &case,
                                 &config,
                                 l1_inputs,
+                                &route,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -782,6 +897,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 gold,
                 rows,
                 verbose,
+                as_of,
                 dry_run,
             } => {
                 let set = dr_bench::extract_gold::GoldSet::from_yaml_file(&gold)
@@ -822,22 +938,275 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 )
                 .context("building the extraction http client")?;
                 eprintln!(
-                    "extracting {} of {} gold rows with {} (effort high)",
+                    "extracting {} of {} gold rows with {} (effort high){}",
                     selected.len(),
                     set.rows.len(),
-                    dr_sources::anthropic::MODEL
+                    dr_sources::anthropic::MODEL,
+                    match as_of {
+                        Some(d) => format!(", reading readings cached on {d}"),
+                        None => String::new(),
+                    }
                 );
 
                 let mut outcomes = Vec::with_capacity(selected.len());
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row).await,
+                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
+                            .await,
                     ));
                 }
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
                 render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+            }
+            ExtractCmd::Probe {
+                chemical,
+                gene,
+                exact_symbol,
+                pages,
+                all_sections,
+                max_statements,
+                dry_run,
+            } => {
+                let symbols = symbols_for_query(&gene, exact_symbol);
+                if symbols.len() > 1 {
+                    eprintln!(
+                        "(D-008 symbol history expansion for {gene}: querying {:?})",
+                        symbols
+                    );
+                }
+
+                // Resolve the compound to PubTator's own handle before asking
+                // anything. These handles are case-sensitive and a guessed
+                // casing returns an empty 200, which is indistinguishable from
+                // a literature that reports nothing (`D-046`).
+                let ac = pubtator::urls::autocomplete(&chemical, 10);
+                let resp = fetch(&fetcher, &ac).await?;
+                let entities =
+                    pubtator::parse_entities(&resp).context("resolving the compound name")?;
+                let chem_hit = entities
+                    .iter()
+                    .find(|h| h.biotype == "chemical")
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "PubTator has no chemical entity for {chemical:?}; \
+                             `dr pubtator entity {chemical}` shows what it does have"
+                        )
+                    })?;
+                let e_chem = chem_hit
+                    .entity_id()
+                    .context("the resolved chemical has a malformed handle")?;
+                // The MeSH id, not the name: a sentence is selected by what its
+                // mentions resolved to (invariants 3 and 7).
+                let mesh = if chem_hit.db_id.starts_with("MESH:") {
+                    chem_hit.db_id.clone()
+                } else {
+                    format!("MESH:{}", chem_hit.db_id)
+                };
+
+                // The gene, through HGNC rather than PubTator autocomplete.
+                // Autocomplete is not species-aware: asked for `XDH` it returns
+                // NCBIGene:708046, a non-human ortholog, and human XDH (7498)
+                // is not in the first eight hits. HGNC is human by definition
+                // and also supplies the approved *name* and the aliases a paper
+                // may use instead of the symbol.
+                let hgnc_doc = {
+                    let mut found = None;
+                    for sym in &symbols {
+                        let url = dr_sources::hgnc::urls::fetch_symbol(sym);
+                        let resp = fetch(&fetcher, &url).await?;
+                        let docs = dr_sources::hgnc::parse_fetch(&resp)
+                            .context("parsing the HGNC record")?;
+                        if let Some(d) = docs.into_iter().next() {
+                            found = Some(d);
+                            break;
+                        }
+                    }
+                    found.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "HGNC has no record for {gene:?} (tried {symbols:?}); a symbol \
+                             is not an identity (invariant 3)"
+                        )
+                    })?
+                };
+                let ncbi_gene = hgnc_doc
+                    .entrez_id
+                    .as_deref()
+                    .and_then(|e| e.parse::<u32>().ok());
+                let vocab = dr_sources::bioc::GeneVocabulary::new(
+                    ncbi_gene,
+                    std::iter::once(hgnc_doc.symbol.clone())
+                        .chain(std::iter::once(hgnc_doc.name.clone()))
+                        .chain(hgnc_doc.prev_symbol.iter().cloned())
+                        .chain(hgnc_doc.alias_symbol.iter().cloned()),
+                );
+                eprintln!(
+                    "(resolved {chemical:?} to {} / {mesh}; {gene:?} to {} NCBIGene:{} under {:?})",
+                    e_chem.as_str(),
+                    hgnc_doc.symbol,
+                    ncbi_gene.map_or("-".to_string(), |n| n.to_string()),
+                    vocab.names()
+                );
+
+                // Stage 1: which papers does PubTator link this pair in.
+                let mut hits: Vec<pubtator::SearchHit> = Vec::new();
+                for sym in &symbols {
+                    let e_gene = EntityId::gene(sym);
+                    for page in 1..=pages.max(1) {
+                        let url = pubtator::urls::search_pair(&e_chem, &e_gene, None, Some(page));
+                        let resp = fetch(&fetcher, &url).await?;
+                        let parsed =
+                            pubtator::parse_search(&resp).context("parsing pair search")?;
+                        let empty = parsed.results.is_empty();
+                        hits.extend(parsed.results);
+                        if empty {
+                            break;
+                        }
+                    }
+                }
+                let from_relations = {
+                    let mut p: Vec<u32> = hits.iter().map(|h| h.pmid.get()).collect();
+                    p.sort_unstable();
+                    p.dedup();
+                    p.len()
+                };
+
+                // A second retrieval route, because the first one is a query
+                // type and not the literature. `relations:ANY|@CHEMICAL_X|
+                // @GENE_Y` is an index of typed relations keyed on the gene
+                // *symbol*; free text on the gene's approved **name** finds
+                // papers it does not. Measured: metformin + `ADSS2` returns 1
+                // record and metformin + "adenylosuccinate synthase" returns
+                // 30. `D-041`: before concluding a source lacks something,
+                // check which endpoint you asked.
+                for term in [hgnc_doc.symbol.as_str(), hgnc_doc.name.as_str()] {
+                    if term.trim().is_empty() {
+                        continue;
+                    }
+                    for page in 1..=pages.max(1) {
+                        let url = pubtator::urls::search(&format!("{chemical} {term}"), Some(page));
+                        let resp = fetch(&fetcher, &url).await?;
+                        let parsed =
+                            pubtator::parse_search(&resp).context("parsing free-text search")?;
+                        let empty = parsed.results.is_empty();
+                        hits.extend(parsed.results);
+                        if empty {
+                            break;
+                        }
+                    }
+                }
+
+                hits.sort_by_key(|h| h.pmid.get());
+                hits.dedup_by_key(|h| h.pmid.get());
+
+                let api_key = if dry_run {
+                    None
+                } else {
+                    let k = dr_sources::anthropic::api_key_from_env().ok();
+                    if k.is_none() {
+                        eprintln!(
+                            "ANTHROPIC_API_KEY is not set: cached readings only. \
+                             An uncached candidate will report as unread."
+                        );
+                    }
+                    k
+                };
+                let model_fetcher = Fetcher::with_timeout(
+                    Cache::new(&cli.cache),
+                    dr_sources::http::RetryPolicy::default(),
+                    dr_sources::anthropic::TIMEOUT,
+                )
+                .context("building the extraction http client")?;
+
+                // Stages 2-4: full text, candidate sentences about this pair,
+                // then one reading each.
+                let mut funnel = ProbeFunnel {
+                    chemical: format!("{chemical} ({mesh})"),
+                    gene: format!(
+                        "{} (NCBIGene:{})",
+                        hgnc_doc.symbol,
+                        ncbi_gene.map_or("-".to_string(), |n| n.to_string())
+                    ),
+                    symbols: symbols.clone(),
+                    records: hits.len(),
+                    from_relations,
+                    with_pmcid: 0,
+                    full_text_read: 0,
+                    statements_any_pair: 0,
+                    statements_this_pair: 0,
+                    by_accession: 0,
+                    outcomes: Vec::new(),
+                };
+
+                for hit in &hits {
+                    if hit.pmcid.is_none() {
+                        continue;
+                    }
+                    funnel.with_pmcid += 1;
+                    let url = pubtator::urls::export_biocjson(&[hit.pmid], true);
+                    let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
+                    let Ok(resp) = fetcher.get(&key).await else {
+                        continue;
+                    };
+                    let Ok(docs) = dr_sources::bioc::parse_biocjson(&resp.body) else {
+                        continue;
+                    };
+                    let Some(doc) = docs.into_iter().find(|d| d.pmid == hit.pmid) else {
+                        continue;
+                    };
+                    funnel.full_text_read += 1;
+
+                    let all = doc.candidate_statements(all_sections);
+                    funnel.statements_any_pair += all.len();
+                    let about: Vec<_> = all
+                        .into_iter()
+                        .filter_map(|c| c.is_about(&mesh, &vocab).map(|m| (c, m)))
+                        .collect();
+                    funnel.statements_this_pair += about.len();
+                    funnel.by_accession += about
+                        .iter()
+                        .filter(|(_, m)| *m == dr_sources::bioc::GeneMatch::Accession)
+                        .count();
+
+                    for (c, _basis) in about {
+                        if funnel.outcomes.len() >= max_statements {
+                            break;
+                        }
+                        let sentence = c.sentence.text.trim().to_string();
+                        if dry_run {
+                            funnel.outcomes.push((
+                                hit.pmid.get(),
+                                sentence,
+                                Err("dry run: not read".into()),
+                            ));
+                            continue;
+                        }
+                        let passage = &doc.passages[c.passage_index];
+                        let request = dr_sources::anthropic::ExtractionRequest {
+                            pmid: hit.pmid.get(),
+                            section: passage.section.as_str(),
+                            passage: &passage.text,
+                            chemical: &chemical,
+                            gene: &gene,
+                        };
+                        let outcome = match dr_sources::anthropic::extract(
+                            &model_fetcher,
+                            api_key.as_deref(),
+                            &request,
+                        )
+                        .await
+                        {
+                            Ok((proposal, _)) => Ok(dr_layer2::extract::verify(
+                                &proposal, &doc, &chemical, &gene,
+                            )),
+                            Err(e) => Err(e.to_string()),
+                        };
+                        funnel.outcomes.push((hit.pmid.get(), sentence, outcome));
+                    }
+                }
+
+                render_extraction_probe(&funnel, cli.format, out)?;
             }
         },
     }
@@ -891,6 +1260,7 @@ async fn extract_one_row(
     model_fetcher: &Fetcher,
     api_key: Option<&str>,
     row: &dr_bench::extract_gold::GoldRow,
+    as_of: Option<chrono::NaiveDate>,
 ) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
     let (doc, passage_index) = prepare_row(fetcher, row).await?;
     let passage = &doc.passages[passage_index];
@@ -902,15 +1272,212 @@ async fn extract_one_row(
         chemical: &row.chemical.text,
         gene: &row.gene.text,
     };
-    let (proposal, _response) = dr_sources::anthropic::extract(model_fetcher, api_key, &request)
-        .await
-        .map_err(|e| format!("row {}: {e}", row.n))?;
+    let (proposal, _response) =
+        dr_sources::anthropic::extract_as_of(model_fetcher, api_key, &request, as_of)
+            .await
+            .map_err(|e| format!("row {}: {e}", row.n))?;
     Ok(dr_layer2::extract::verify(
         &proposal,
         &doc,
         &row.chemical.text,
         &row.gene.text,
     ))
+}
+
+/// What one pair's probe found at each stage.
+///
+/// Reported as a funnel rather than a verdict, because the stages fail for
+/// different reasons and collapsing them is the `D-019` population error:
+/// "no effect size" and "no full text" and "no paper" are three different
+/// claims about the world, and only the last one is about the biology.
+struct ProbeFunnel {
+    chemical: String,
+    gene: String,
+    symbols: Vec<String>,
+    records: usize,
+    /// Of those, found by the typed relation index rather than only by free
+    /// text on the gene's name.
+    from_relations: usize,
+    with_pmcid: usize,
+    full_text_read: usize,
+    statements_any_pair: usize,
+    statements_this_pair: usize,
+    /// Of those, matched on the gene's own accession rather than on a name
+    /// HGNC sanctions for it — usually the difference is a non-human ortholog.
+    by_accession: usize,
+    outcomes: Vec<(
+        u32,
+        String,
+        Result<dr_layer2::extract::ExtractionOutcome, String>,
+    )>,
+}
+
+fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write) -> Result<()> {
+    use dr_layer2::extract::ExtractionOutcome;
+
+    let verified: Vec<_> = f
+        .outcomes
+        .iter()
+        .filter_map(|(pmid, _, o)| match o {
+            Ok(ExtractionOutcome::Verified(r)) => Some((*pmid, r)),
+            _ => None,
+        })
+        .collect();
+
+    if matches!(format, Format::Json) {
+        let doc = serde_json::json!({
+            "chemical": f.chemical,
+            "gene": f.gene,
+            "symbols_queried": f.symbols,
+            "funnel": {
+                "records": f.records,
+                "from_relation_index": f.from_relations,
+                "with_pmcid": f.with_pmcid,
+                "full_text_read": f.full_text_read,
+                "statements_any_pair": f.statements_any_pair,
+                "statements_this_pair": f.statements_this_pair,
+                "matched_on_accession": f.by_accession,
+                "read": f.outcomes.len(),
+                "verified": verified.len(),
+            },
+            "readings": verified.iter().map(|(pmid, r)| serde_json::json!({
+                "pmid": pmid,
+                "fold_change": r.fold_change,
+                "log2_fold_change": r.log2_fold_change(),
+                "direction": format!("{:?}", r.direction),
+                "measurand": format!("{:?}", r.measurand),
+                "fills_slot2_measurand": r.measurand_can_fill_slot2(),
+                "agent": r.agent,
+                "measured_entity": r.measured_entity,
+                "quote": r.quote,
+            })).collect::<Vec<_>>(),
+            "not_verified": f.outcomes.iter().filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
+                .map(|(pmid, sentence, o)| serde_json::json!({
+                    "pmid": pmid,
+                    "sentence": sentence,
+                    "why": match o {
+                        Ok(x) => x.reason(),
+                        Err(e) => e.clone(),
+                    },
+                })).collect::<Vec<_>>(),
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        return Ok(());
+    }
+
+    writeln!(out, "LITERATURE PROBE  {} -> {}", f.chemical, f.gene)?;
+    if f.symbols.len() > 1 {
+        writeln!(out, "  symbols queried      {:?} (D-008)", f.symbols)?;
+    }
+    writeln!(
+        out,
+        "  records linking them {} ({} in the relation index, {} only by free text)",
+        f.records,
+        f.from_relations,
+        f.records - f.from_relations
+    )?;
+    writeln!(
+        out,
+        "  full text reachable  {} with a PMCID, {} read",
+        f.with_pmcid, f.full_text_read
+    )?;
+    writeln!(
+        out,
+        "  magnitude sentences  {} for any pair, {} about this pair ({} on its accession, {} on an HGNC name)",
+        f.statements_any_pair,
+        f.statements_this_pair,
+        f.by_accession,
+        f.statements_this_pair - f.by_accession
+    )?;
+    writeln!(
+        out,
+        "  read by the model    {} -> {} verified",
+        f.outcomes.len(),
+        verified.len()
+    )?;
+
+    if f.records == 0 {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  NO PAPER LINKS THIS PAIR. That is a claim about PubTator's index, not"
+        )?;
+        writeln!(
+            out,
+            "  about the literature: check the compound and gene spellings before"
+        )?;
+        writeln!(out, "  concluding anything (`D-041`).")?;
+        return Ok(());
+    }
+
+    if verified.is_empty() {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  NO VERIFIED EFFECT SIZE. Slot 2 cannot be filled from literature for"
+        )?;
+        writeln!(
+            out,
+            "  this pair today. Which stage emptied matters: no PMCID is a retrieval"
+        )?;
+        writeln!(
+            out,
+            "  limit, no sentence about the pair is a reporting limit, and a rejected"
+        )?;
+        writeln!(out, "  reading is an extraction limit.")?;
+    }
+
+    for (pmid, r) in &verified {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "  PMID {pmid}  {:.4}x {:?}  measurand {:?}{}",
+            r.fold_change,
+            r.direction,
+            r.measurand,
+            if r.measurand_can_fill_slot2() {
+                ""
+            } else {
+                "  (cannot fill Slot 2)"
+            }
+        )?;
+        writeln!(out, "    agent    {}", r.agent)?;
+        writeln!(out, "    measured {}", r.measured_entity)?;
+        writeln!(out, "    quote    {}", r.quote)?;
+    }
+
+    let unread: Vec<_> = f
+        .outcomes
+        .iter()
+        .filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
+        .collect();
+    if !unread.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "  NOT VERIFIED  {}", unread.len())?;
+        for (pmid, sentence, o) in unread.iter().take(20) {
+            let why = match o {
+                Ok(x) => x.reason(),
+                Err(e) => e.clone(),
+            };
+            writeln!(out, "    PMID {pmid}  {why}")?;
+            writeln!(
+                out,
+                "      {}",
+                sentence.chars().take(160).collect::<String>()
+            )?;
+        }
+    }
+
+    writeln!(out)?;
+    writeln!(
+        out,
+        "  A verified reading is NOT a Slot 2 fill: a CompoundRef (invariant 7), a"
+    )?;
+    writeln!(
+        out,
+        "  GeneRef (invariant 3) and Levels (`D-044`) are all still missing."
+    )?;
+    Ok(())
 }
 
 fn render_extraction_dry_run(
@@ -1240,25 +1807,10 @@ fn render_fulltext(
     format: Format,
     out: &mut dyn Write,
 ) -> Result<()> {
-    use dr_sources::bioc::AnnotationKind;
-
     if format == Format::Json {
         writeln!(out, "{}", serde_json::to_string_pretty(docs)?)?;
         return Ok(());
     }
-
-    let magnitude = |s: &str| -> bool {
-        let b = s.as_bytes();
-        s.split_whitespace().any(|tok| {
-            tok.trim_end_matches([',', ';', ')', '.'])
-                .strip_suffix("-fold")
-                .and_then(|n| n.parse::<f64>().ok())
-                .is_some()
-        }) || b
-            .windows(1)
-            .enumerate()
-            .any(|(i, _)| s[i..].starts_with('%') && i > 0 && b[i - 1].is_ascii_digit())
-    };
 
     for d in docs {
         writeln!(
@@ -1269,47 +1821,31 @@ fn render_fulltext(
             d.passages.len(),
             d.has_body_text()
         )?;
-        for p in &d.passages {
-            if matches!(p.section, dr_sources::bioc::Section::Reference)
-                || (!all_sections && !p.section.reports_a_measured_result())
-            {
-                continue;
-            }
-            for s in p.sentences() {
-                if !magnitude(&s.text) {
-                    continue;
-                }
-                let genes = p.resolve_in_sentence(&s, &AnnotationKind::Gene);
-                let chems: Vec<_> = p
-                    .resolve_in_sentence(&s, &AnnotationKind::Chemical)
-                    .into_iter()
-                    .filter(|m| !m.annotation.is_vehicle())
-                    .collect();
-                writeln!(
-                    out,
-                    "  [{}{}] {}",
-                    p.section.as_str(),
-                    if p.section.reports_a_measured_result() {
-                        ""
-                    } else {
-                        " NOT-A-RESULT"
-                    },
-                    s.text.trim()
-                )?;
-                for (label, set) in [("gene", &genes), ("chem", &chems)] {
-                    for m in set.iter() {
-                        writeln!(
-                            out,
-                            "      {label}: {:?} {} grounding={}",
-                            m.annotation.text,
-                            m.annotation.identifier.as_deref().unwrap_or("unnormalised"),
-                            if m.grounding.is_annotated_here() {
-                                "annotated"
-                            } else {
-                                "same-form"
-                            }
-                        )?;
-                    }
+        for c in d.candidate_statements(all_sections) {
+            writeln!(
+                out,
+                "  [{}{}] {}",
+                c.section.as_str(),
+                if c.section.reports_a_measured_result() {
+                    ""
+                } else {
+                    " NOT-A-RESULT"
+                },
+                c.sentence.text.trim()
+            )?;
+            for (label, set) in [("gene", &c.genes), ("chem", &c.chemicals)] {
+                for m in set.iter() {
+                    writeln!(
+                        out,
+                        "      {label}: {:?} {} grounding={}",
+                        m.annotation.text,
+                        m.annotation.identifier.as_deref().unwrap_or("unnormalised"),
+                        if m.grounding.is_annotated_here() {
+                            "annotated"
+                        } else {
+                            "same-form"
+                        }
+                    )?;
                 }
             }
         }
@@ -1381,25 +1917,84 @@ fn render_search(
     Ok(())
 }
 
+/// One line saying how much of a candidate's composite is arithmetic and how
+/// much is the assumption that unscored dimensions resemble the scored ones
+/// (`D-047`).
+fn composite_summary(c: &CompositeScore) -> String {
+    match c {
+        CompositeScore::NotApplicable => {
+            "composite: n/a -- the seven dimensions do not describe this route, so its score is \
+             a route prior and does not compare with a paralog's"
+                .to_string()
+        }
+        CompositeScore::NothingMeasured => {
+            "composite: no dimension scored, so the seven-dimension mean is anywhere in \
+             [0.000, 1.000]"
+                .to_string()
+        }
+        CompositeScore::Measured { .. } => format!(
+            "composite: [{:.3}, {:.3}] over all seven, point estimate {:.3} over the {:.0}% \
+             that was scored; {:.0}% of the weight is unmeasured",
+            c.floor(),
+            c.ceiling(),
+            c.point_estimate().unwrap_or_default(),
+            (1.0 - c.unknown_weight()) * 100.0,
+            c.unknown_weight() * 100.0
+        ),
+    }
+}
+
+/// Whether the first row of the ranked list is a finding, in one paragraph
+/// (`D-047`). `D-042`'s rule: a list position is not an answer, so the report
+/// says which it is.
+fn top_rank_summary(top: &TopRank) -> String {
+    match top {
+        TopRank::NoCandidates => "TOP RANK: no candidates.".to_string(),
+        TopRank::Decided { symbol, margin } => format!(
+            "TOP RANK: {symbol}, decided. Its composite floor clears every rival ceiling by \
+             {margin:.3}, so no values the unscored dimensions could take reorder it."
+        ),
+        TopRank::Contested {
+            symbol,
+            contested_by,
+            decided_against,
+        } => format!(
+            "TOP RANK: {symbol} leads the list and the lead is CONTESTED by {} of {}: {}. \
+             Decided against the other {decided_against}. A contested pair's gap in point \
+             estimates is partly a statement about which dimensions each had measured, not \
+             about the genes (OQ-12); scoring the unscored dimensions on both is what settles \
+             it.",
+            contested_by.len(),
+            contested_by.len() + decided_against,
+            contested_by.join(", ")
+        ),
+    }
+}
+
 fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> Result<()> {
     match format {
         Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
         Format::Csv => {
             writeln!(
                 out,
-                "rank,target_symbol,target_accession,role,direction,composite_score,scored_dimensions,abundance_ratio,abundance_tissue,ceiling_risk,slot1_tier,slot1_citation"
+                "rank,target_symbol,target_accession,role,direction,composite_score,composite_floor,composite_ceiling,scored_dimensions,abundance_ratio,abundance_tissue,ceiling_risk,slot1_tier,slot1_citation"
             )?;
             if let Layer1Verdict::Targets { candidates, .. } = &report.verdict {
                 for (i, c) in candidates.iter().enumerate() {
                     writeln!(
                         out,
-                        "{},{},{},{:?},{:?},{:.4},{},{},{},{:?},{:?},{:?}",
+                        "{},{},{},{:?},{:?},{:.4},{:.4},{:.4},{},{},{},{:?},{:?},{:?}",
                         i + 1,
                         c.target.symbol(),
                         c.target.accession(),
                         c.role,
                         c.direction,
                         c.composite_score,
+                        // The bounds travel with the point estimate: a CSV
+                        // reader sorting on `composite_score` alone is making
+                        // `OQ-12`'s comparison.
+                        c.composite.floor(),
+                        c.composite.ceiling(),
                         c.scored_dimensions,
                         // Empty, never 0: a missing ratio is not a ratio of zero.
                         c.abundance
@@ -1497,10 +2092,12 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                             "paralog_abundance",
                             c.abundance.summary()
                         )?;
+                        writeln!(out, "       = {}", composite_summary(&c.composite))?;
                         for flag in &c.ceiling.flags {
                             writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
                         }
                     }
+                    writeln!(out, "\n{}", top_rank_summary(&report.verdict.top_rank()))?;
                     if !dropped.is_empty() {
                         writeln!(out, "\nDropped by ceiling:")?;
                         for d in dropped {
@@ -1558,7 +2155,7 @@ fn render_target_compound_report(
         Format::Csv => {
             writeln!(
                 out,
-                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,condition,provenance"
             )?;
             write_target_compound_csv_rows(rep, out)?;
         }
@@ -1584,6 +2181,21 @@ fn ceiling_note(eff: &dr_core::MeasuredEffect, class: dr_core::GeneClass) -> Str
             eff.measurand()
         ),
         EvidenceCeiling::Undetermined => " [ceiling: undetermined -- gene class unresolved]".into(),
+    }
+}
+
+/// Which experiment produced the magnitude (`D-048`).
+///
+/// Printed next to every effect for the same reason the measurand is: one
+/// article reports the same compound and gene at several conditions and is
+/// right about all of them, so a reader comparing two numbers has to be able
+/// to see whether they are about the same experiment. An unstated condition
+/// prints as such rather than being omitted, because a blank reads as
+/// "nothing to say" and an absent field reads as "never asked".
+fn condition_note(eff: &dr_core::MeasuredEffect) -> String {
+    match eff.condition().description() {
+        Some(d) => format!(", condition: {d}"),
+        None => ", condition not stated".to_string(),
     }
 }
 
@@ -1624,7 +2236,7 @@ fn render_layer2(report: &Layer2Report, format: Format, out: &mut dyn Write) -> 
         Format::Csv => {
             writeln!(
                 out,
-                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,provenance"
+                "target_symbol,target_accession,direction,engine,compound,log2_fc,fold_change,padj,l1000_tier,isoform_resolved,context_or_note,condition,provenance"
             )?;
             for tr in &report.target_reports {
                 write_target_compound_csv_rows(tr, out)?;
@@ -1719,12 +2331,19 @@ fn write_target_compound_csv_rows(
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     for lh in &tr.literature_hits {
-        let (lfc, fc, padj, ctx, prov) = match &lh.measured_effect {
+        let (lfc, fc, padj, ctx, cond, prov) = match &lh.measured_effect {
             Some(eff) => (
                 format!("{:.3}", eff.log2_fold_change()),
                 format!("{:.2}", eff.fold_change()),
                 eff.padj().map(|p| format!("{p:.4}")).unwrap_or_default(),
                 eff.context().to_string(),
+                // Empty where the source does not state it. A reader
+                // comparing two rows needs to see that the cell was asked and
+                // came back blank, which is why the column is always present.
+                eff.condition()
+                    .description()
+                    .unwrap_or_default()
+                    .to_string(),
                 eff.provenance().citation(),
             ),
             None => {
@@ -1738,13 +2357,14 @@ fn write_target_compound_csv_rows(
                     String::new(),
                     String::new(),
                     lh.isoform_note.clone(),
+                    String::new(),
                     first_pmid,
                 )
             }
         };
         writeln!(
             out,
-            "{},{},{:?},EngineL,{},{},{},{},n/a,{},{},{}",
+            "{},{},{:?},EngineL,{},{},{},{},n/a,{},{},{},{}",
             tr.target.symbol(),
             tr.target.accession(),
             tr.direction,
@@ -1754,6 +2374,7 @@ fn write_target_compound_csv_rows(
             padj,
             lh.isoform_resolved,
             csv_escape(&ctx),
+            csv_escape(&cond),
             csv_escape(&prov)
         )?;
     }
@@ -1780,7 +2401,7 @@ fn write_target_compound_csv_rows(
         };
         writeln!(
             out,
-            "{},{},{:?},EngineS,{},{},{},{},{},true,{},{}",
+            "{},{},{:?},EngineS,{},{},{},{},{},true,{},{},{}",
             tr.target.symbol(),
             tr.target.accession(),
             tr.direction,
@@ -1790,6 +2411,7 @@ fn write_target_compound_csv_rows(
             padj,
             tier_str,
             csv_escape(sh.effect.context()),
+            csv_escape(sh.effect.condition().description().unwrap_or_default()),
             csv_escape(&sh.effect.provenance().citation())
         )?;
     }
@@ -1825,11 +2447,12 @@ fn write_target_compound_table(
                 // measurand cannot answer Slot 2 is labelled as such rather
                 // than as ready.
                 Some(eff) if eff.can_fill_slot2() => format!(
-                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {}){}{}",
+                    "SLOT-2 READY ({:.2}x {}, log2FC={:+.2}, context: {}{}){}{}",
                     eff.fold_change(),
                     eff.measurand(),
                     eff.log2_fold_change(),
                     eff.context(),
+                    condition_note(eff),
                     // The ceiling says whether this measurand could ever show
                     // the target's product *working*, given what the gene does
                     // (`D-044`). It labels; it does not withhold the hit.
@@ -1837,10 +2460,11 @@ fn write_target_compound_table(
                     levels_note(eff),
                 ),
                 Some(eff) => format!(
-                    "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {})",
+                    "effect size present but NOT Slot-2 eligible ({:.2}x {}, context: {}{})",
                     eff.fold_change(),
                     eff.measurand(),
-                    eff.context()
+                    eff.context(),
+                    condition_note(eff)
                 ),
                 None => format!(
                     "relation {:?} via {} (isoform_resolved={}: {})",
@@ -1865,18 +2489,27 @@ fn write_target_compound_table(
             // The ceiling and the absolute levels belong on this line as much
             // as on Engine L's: the CDKL5 anchor's Slot 2 comes from here, and
             // it is the fill whose ceiling the reader most needs to see.
-            let (ceiling, levels) = match sh.effect.quantified() {
-                Some(eff) => (ceiling_note(eff, tr.target_class), levels_note(eff)),
-                None => (String::new(), String::new()),
+            // The condition belongs here for the same reason: this is where
+            // the CDKL5 anchor's 2.53x is printed, and a screen states the
+            // dose and duration it was run at (`D-048`). A direction-only hit
+            // has no magnitude, so it has no condition and prints none.
+            let (ceiling, levels, condition) = match sh.effect.quantified() {
+                Some(eff) => (
+                    ceiling_note(eff, tr.target_class),
+                    levels_note(eff),
+                    condition_note(eff),
+                ),
+                None => (String::new(), String::new(), String::new()),
             };
             writeln!(
                 out,
-                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}{}{}",
+                "  [Engine S] {:<22} | {:?} (tissue_matched={}) | {} | {}{}{}{}",
                 sh.compound,
                 sh.source_kind,
                 sh.tissue_matched,
                 sh.effect.summary(),
                 sh.effect.context(),
+                condition,
                 ceiling,
                 levels
             )?;
@@ -2750,6 +3383,7 @@ mod tests {
                     role: TargetRole::CompensatingParalog,
                     direction: Direction::Up,
                     composite_score: 0.8,
+                    composite: dr_layer1::CompositeScore::measured(0.8, 0.70).unwrap(),
                     scored_dimensions: 4,
                     rationale: "good paralog".into(),
                     slot1_evidence: dr_core::Evidence {
@@ -3069,7 +3703,7 @@ mod tests {
                 &CacheKey::today(
                     DbSource::PubTator,
                     pubtator::urls::relations(
-                        &EntityId::chemical("ALLOPURINOL"),
+                        &EntityId::chemical_in_pubtator_casing("Allopurinol"),
                         Some("CAUSE"),
                         None,
                     ),
@@ -3126,7 +3760,7 @@ mod tests {
 
     #[test]
     fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
+        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
         use dr_core::provenance::L1000Tier;
         use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
         use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
@@ -3144,6 +3778,7 @@ mod tests {
             2.12,
             Measurand::Transcript,
             "C57BL/6J mouse gastrocnemius, RT-qPCR",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )
@@ -3340,7 +3975,7 @@ mod tests {
 
     #[test]
     fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::{Levels, Measurand, MeasuredEffect};
+        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
         use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
         use dr_layer2::signature::ProposedScreen;
         use dr_layer3::counter_evidence::{
@@ -3368,6 +4003,7 @@ mod tests {
             0.85,
             Measurand::TranscriptAndProtein,
             "Rat skeletal muscle in vivo",
+            ExperimentalCondition::Unstated,
             Levels::NotAvailable,
             p.clone(),
         )

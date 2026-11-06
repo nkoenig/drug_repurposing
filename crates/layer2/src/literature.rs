@@ -9,15 +9,19 @@
 //!    [`dr_core::Pmid`] articles (`Provenance::Primary`), clean supporting
 //!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
 
+use crate::extract::{ExtractionRoute, VerifiedReading};
 use dr_core::evidence::{
-    CuratedEvidence, Direction, EffectError, Levels, Measurand, MeasuredEffect,
+    CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
+    MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
+use dr_sources::bioc::GeneVocabulary;
 use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType, SearchHit};
 use dr_sources::{CacheKey, Fetcher};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LiteratureError {
@@ -78,6 +82,18 @@ pub struct CuratedPaperMeasurement {
     pub measurand: Measurand,
     pub padj: Option<f64>,
     pub context: &'static str,
+    /// Which experiment inside `context` produced the magnitude (`D-048`):
+    /// dose, duration, and the molecular form where the paper distinguishes
+    /// them.
+    ///
+    /// **Empty on both entries, and that is the honest value, not a stub.**
+    /// These two numbers were hand-read into this table without their
+    /// conditions, and the papers are not in the repository, so a dose written
+    /// here now would be invented. `ExperimentalCondition::stated` maps the
+    /// empty string to `Unstated`, so the gap is reported rather than papered
+    /// over. It is worth closing by re-reading the two papers: these are the
+    /// measurements both anchor emissions rest on.
+    pub condition: &'static str,
     pub locus: &'static str,
     pub isoform_resolution_note: &'static str,
 }
@@ -95,6 +111,7 @@ pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
         measurand: Measurand::TranscriptAndProtein,
         padj: Some(0.03),
         context: "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
+        condition: "",
         locus: "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)",
         isoform_resolution_note: "Resolved via antibody immunogen ABclonal A6516 -> residues 1-280 of NP_001117.2 -> UniProt P30520 -> ADSS2 [NCBIGene:159]",
     },
@@ -108,6 +125,7 @@ pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
         measurand: Measurand::TranscriptAndProtein,
         padj: Some(0.04),
         context: "Pancreatic islets (mRNA and protein expression)",
+        condition: "",
         locus: "Abstract & Results",
         isoform_resolution_note: "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]",
     },
@@ -115,11 +133,18 @@ pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
 
 /// Evaluate a set of pre-fetched `(matched_symbol, Relation, Vec<SearchHit>)` tuples
 /// for `target` and `desired_direction`.
+///
+/// `extracted` holds readings already verified against the articles they came
+/// from (`D-048`), paired with the compound name as [`clean_chemical_name`]
+/// writes it. It is empty under [`crate::extract::ExtractionRoute::Off`],
+/// which is what every benchmark figure in this repository was measured under.
+/// A curated measurement still wins where both exist: a human read that paper.
 pub fn evaluate_literature_relations(
     target: &GeneRef,
     desired_direction: Direction,
     relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
     curated: CuratedEvidence,
+    extracted: &[(String, VerifiedReading)],
 ) -> Vec<LiteratureCompoundHit> {
     let mut hits = Vec::new();
 
@@ -188,6 +213,7 @@ pub fn evaluate_literature_relations(
                 signed_lfc,
                 cur.measurand.clone(),
                 cur.context,
+                ExperimentalCondition::stated(cur.condition),
                 Levels::NotAvailable,
                 prov,
             )
@@ -196,6 +222,34 @@ pub fn evaluate_literature_relations(
                 eff = eff.with_padj(q);
             }
             (true, cur.isoform_resolution_note.to_string(), Some(eff))
+        } else if let Some(eff) = extracted
+            .iter()
+            .filter(|(c, _)| c.eq_ignore_ascii_case(&compound))
+            .filter_map(|(_, r)| {
+                r.to_measured_effect(&compound, target.clone(), desired_direction)
+                    .ok()
+            })
+            // Several readings of one pair are the normal case and they are
+            // not interchangeable (`D-041`): prefer the one whose measurand
+            // reaches closest to the gene product working, and break a tie on
+            // the larger magnitude so the choice is deterministic rather than
+            // retrieval-order dependent.
+            .max_by(|a, b| {
+                measurand_rank(a.measurand())
+                    .cmp(&measurand_rank(b.measurand()))
+                    .then_with(|| {
+                        a.log2_fold_change()
+                            .abs()
+                            .total_cmp(&b.log2_fold_change().abs())
+                    })
+            })
+        {
+            let note = format!(
+                "Slot 2 extracted and verified against the article: {} ({})",
+                eff.provenance().citation(),
+                eff.condition()
+            );
+            (true, note, Some(eff))
         } else if inline_matches_target {
             (
                 true,
@@ -259,6 +313,7 @@ pub async fn run_engine_l(
     target: &GeneRef,
     desired_direction: Direction,
     curated: CuratedEvidence,
+    route: &ExtractionRoute<'_>,
 ) -> Result<Vec<LiteratureCompoundHit>, LiteratureError> {
     let mut relations_with_hits = Vec::new();
 
@@ -287,12 +342,129 @@ pub async fn run_engine_l(
         }
     }
 
+    // Reading the papers is a second pass over what retrieval found, because
+    // it costs a model call per sentence and must not run for a relation the
+    // direction filter above already dropped.
+    let extracted = if route.is_on() {
+        read_retrieved_papers(fetcher, target, route, &relations_with_hits).await
+    } else {
+        Vec::new()
+    };
+
     Ok(evaluate_literature_relations(
         target,
         desired_direction,
         relations_with_hits,
         curated,
+        &extracted,
     ))
+}
+
+/// Put every retrieved paper for every candidate compound to the model.
+///
+/// Resolves each compound name to PubTator's own MeSH handle before selecting
+/// sentences, because a mention is selected by what the tagger resolved it to
+/// and not by its spelling (`D-046`). A compound that does not resolve is
+/// skipped rather than matched by name: invariant 7's rule, one layer up from
+/// the approval gate.
+async fn read_retrieved_papers(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+    route: &ExtractionRoute<'_>,
+    relations_with_hits: &[(String, Relation, Vec<SearchHit>)],
+) -> Vec<(String, VerifiedReading)> {
+    // The gene side, from the accession the target already carries plus the
+    // symbols a paper may spell it with (`D-008`). Narrower than the probe's
+    // HGNC-backed vocabulary, which also holds the approved *name* and the
+    // aliases: a paper writing only the full protein name is missed here.
+    let ncbi = match target.accession() {
+        Accession::NcbiGene(id) => Some(*id),
+        _ => None,
+    };
+    let vocab = GeneVocabulary::new(
+        ncbi,
+        target
+            .query_symbols()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
+    );
+
+    let mut out: Vec<(String, VerifiedReading)> = Vec::new();
+    let mut resolved: BTreeMap<String, Option<String>> = BTreeMap::new();
+
+    for (matched_symbol, rel, hits) in relations_with_hits {
+        // The symbol the relation was *retrieved* under, not the canonical one.
+        // `other_endpoint` returns `source` whenever `source` is not the
+        // queried handle, so querying with `@GENE_ADSS2` against a relation
+        // whose source is `@GENE_ADSS` hands back the gene, this loop sees no
+        // `@CHEMICAL_` prefix, and the pair is skipped without a word. That is
+        // `D-008`'s symbol history as a silent false negative.
+        let partner = rel.other_endpoint(&EntityId::gene(matched_symbol));
+        if !partner.starts_with("@CHEMICAL_") {
+            continue;
+        }
+        let compound = clean_chemical_name(partner);
+        if compound.is_empty() || hits.is_empty() {
+            continue;
+        }
+
+        let mesh = match resolved.get(&compound) {
+            Some(m) => m.clone(),
+            None => {
+                let m = resolve_chemical_mesh(fetcher, &compound).await;
+                resolved.insert(compound.clone(), m.clone());
+                m
+            }
+        };
+        let Some(mesh) = mesh else { continue };
+
+        let pmids: Vec<Pmid> = hits.iter().map(|h| h.pmid).collect();
+        let readings = crate::extract::read_pair(
+            fetcher,
+            route,
+            &pmids,
+            &compound,
+            &mesh,
+            target.symbol(),
+            &vocab,
+        )
+        .await;
+        for r in readings.readings {
+            out.push((compound.clone(), r));
+        }
+    }
+
+    out
+}
+
+/// One compound name to PubTator's MeSH id, or `None` when it does not resolve.
+async fn resolve_chemical_mesh(fetcher: &Fetcher, compound: &str) -> Option<String> {
+    let url = pubtator::urls::autocomplete(compound, 10);
+    let resp = fetcher
+        .get(&CacheKey::today(DbSource::PubTator, &url))
+        .await
+        .ok()?;
+    let hits = pubtator::parse_entities(&resp.body).ok()?;
+    let hit = hits.iter().find(|h| h.biotype == "chemical")?;
+    if hit.db_id.starts_with("MESH:") {
+        Some(hit.db_id.clone())
+    } else {
+        Some(format!("MESH:{}", hit.db_id))
+    }
+}
+
+/// How close a measurand gets to the gene product doing its job (`D-044`).
+///
+/// Only used to choose between two readings that both fill Slot 2, never to
+/// gate one: `can_fill_slot2` already decided that.
+fn measurand_rank(m: &Measurand) -> u8 {
+    match m {
+        Measurand::Activity => 3,
+        Measurand::TranscriptAndProtein => 2,
+        Measurand::Protein => 1,
+        _ => 0,
+    }
 }
 
 fn clean_chemical_name(entity_id: &str) -> String {
@@ -370,6 +542,7 @@ mod tests {
                 ("ADSS2".into(), rel_non_chem, vec![]),
             ],
             CuratedEvidence::Admitted,
+            &[],
         );
 
         assert_eq!(out.len(), 2);
@@ -410,6 +583,7 @@ mod tests {
             Direction::Up,
             vec![("ADSS".into(), rel, vec![hit])],
             CuratedEvidence::Admitted,
+            &[],
         );
         assert_eq!(out.len(), 1);
         assert!(!out[0].isoform_resolved);
