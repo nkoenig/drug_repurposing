@@ -6,6 +6,32 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-06 (session 9u, sixth pass) — the controlled A/B, and the new counter's first finding
+
+Closed the comparison `D-048` was quoted without, and the instrument built in the fifth pass paid for itself twice on its first real run.
+
+**Verified — `D-048` moves no metric, now measured rather than argued.** Two live runs of the 32-entry generated set against **one cache date, same flags, only the binary differing** (`D-032`'s requirement for a controlled A/B): arm A a worktree at `1219337` (pre-`D-048`), arm B carrying `D-048`/`D-049`/`D-050`. **All 31 shared entry reports are byte-identical.** Recall `@1 0.0%`, MRR 0.000, negatives 19 scored / 19 rejected / 0 false positives, 0 unlabelled emissions, 100% abstention — identical in both arms. Arm A 1 h 52 m, arm B 4 m 39 s on the cache arm A warmed.
+
+**The single difference is weather.** BM-M020 failed in arm A (`api.fda.gov` 500 on `openfda.generic_name:"PROLINE"`, all 4 `D-029` attempts exhausted) and ran in arm B, which propagates as entries ran 15→16, failed 1→0, all-withheld 10→11, positives scored 12→13, coverage 33.7%→34.8% (30→31 of 89 pairs). The query returns 200 on re-send. It moved toward the arm holding the warm cache, which is the direction the design predicted — so coverage is read first and the metric differences are read only against identical coverage.
+
+**Verified — `D-051` and `D-052` change no report.** Arm B's binary was built at 06:11:52 and predates both. Re-running the same set on current `main` against the same cache is byte-identical to arm B. Checked rather than assumed: the arms were identified by the strings in the binaries (`condition not stated` present in arm B, absent in arm A), not by when they were built.
+
+**Verified — `D-052`'s progress output works, and its first run corrected me.** The live anchor arm prints per-entry and run-total lines on stderr with the report unchanged on stdout:
+
+```
+[1/2] BM-001 ran in 0.6s | 63 request(s): 63 cached, 0 live (100% cached)
+[2/2] BM-002 ran in 14.7s | 447 request(s): 447 cached, 0 live (100% cached)
+2 entr(ies) in 15.3s | 510 request(s): 510 cached, 0 live (100% cached)
+```
+
+**510 of 510 cached, 0 live** — that `--live` anchor run was a complete replay, and without the counter I would have reported it as a live measurement. That is exactly `D-032`'s missing figure.
+
+**Not verified — 10 requests per run fail non-retryably and nothing says which** (`OQ-22`). The generated-set run reports `7379 request(s): 7369 cached, 10 live, 10 failed`, all 10 confined to BM-M001 (DMD) and BM-M007 (RYR1), 5 each. Reproducible: two consecutive warm runs give the same counts and byte-identical reports, and a failed fetch is never cached (`D-029`) so the same requests are re-attempted every run. **BM-M007 completes in 0.3s**, which rules out a retried transport failure — `D-029`'s backoff is 0.5s/1s/2s over 4 attempts — so these fail on the first attempt, leaving a 4xx or an unparseable body. Which source and which query is **unknown**: the counter is a total, `bench run --live` is the only command that prints it, and no diagnostic names the request. The report is identical whether they fail or not, so either they are on a path already blocked upstream or this is another discarded outcome; I cannot tell which yet, and 0.14% of requests failing silently is small enough to misread as noise and wrong enough to be worth naming.
+
+**State:** 476 tests, 0 failures; clippy `-D warnings` clean; fmt clean. `main` at `fcc3cf6`.
+
+---
+
 ## 2026-11-06 (session 9u, fifth pass) — a live run now says what it is doing, and I had just got that wrong by hand
 
 Built `OQ-21`'s no-dependency half, prompted by getting the diagnosis wrong myself an hour earlier.
@@ -155,6 +181,8 @@ And the reader-facing result, which is the point of the field:
 ```
 
 The screen's dose and duration were in `ScreenEntry` all along and now print next to the number; the hand-read literature entry says plainly that it does not know. That is the gap made visible rather than closed.
+
+**Verified by controlled A/B on 2026-11-06 — see the sixth pass below.** Nothing moved: 31 of 31 shared entry reports byte-identical, every metric identical, the one differing entry an OpenFDA outage. The structural argument that follows is what the A/B then confirmed, and it was the only evidence at the time.
 
 **Not verified — this is not a clean before/after.** The argument that nothing moved is structural: the route is off unless asked, a test asserts Engine L's unchanged behaviour with no readings, and a second test asserts the condition changes nothing a gate decides (all six non-test readers are a report line, a CSV cell, or the accessor). The live run above was **fully cold**, because every source keys by `CacheKey::today` — it wrote ~470 fresh cache files for 2026-11-06. So its figures measure retrieval drift as well as this change (`D-032`); that the headline metrics land on the documented numbers is a strong positive signal and not a controlled comparison. A real A/B needs two runs on one cache date.
 
