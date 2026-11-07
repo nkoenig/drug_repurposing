@@ -547,11 +547,38 @@ async fn structural_evidence(
     disease_uniprot: Option<&str>,
     paralog_uniprot: Option<&str>,
 ) -> StructuralEvidence {
-    use dr_sources::{alphafold, foldseek, uniprot};
-
-    if !foldseek::is_available() {
+    if !dr_sources::foldseek::is_available() {
         return StructuralEvidence::NotRun;
     }
+    compare_structures(
+        fetcher,
+        work_dir,
+        disease_uniprot,
+        paralog_uniprot,
+        &dr_sources::foldseek::tm_score,
+    )
+    .await
+}
+
+/// How dimension 2 turns two staged models into a TM-score.
+type TmScore<'a> =
+    dyn Fn(&Path, &Path, &Path) -> Result<f64, dr_sources::foldseek::FoldseekError> + Sync + 'a;
+
+/// Dimension 2 once Foldseek is known to be on PATH: stage both models, carve
+/// the shared domain, and map every outcome of `tm_score` to its own state.
+///
+/// `tm_score` is [`dr_sources::foldseek::tm_score`] in the pipeline. It is a
+/// parameter so the staging, carving and outcome mapping are testable without
+/// the binary.
+async fn compare_structures(
+    fetcher: &Fetcher,
+    work_dir: &Path,
+    disease_uniprot: Option<&str>,
+    paralog_uniprot: Option<&str>,
+    tm_score: &TmScore<'_>,
+) -> StructuralEvidence {
+    use dr_sources::{alphafold, foldseek, uniprot};
+
     let (Some(q_acc), Some(t_acc)) = (disease_uniprot, paralog_uniprot) else {
         return StructuralEvidence::NoStructure {
             reason: "no UniProt accession for one or both genes".into(),
@@ -634,7 +661,7 @@ async fn structural_evidence(
     if std::fs::create_dir_all(&tmp).is_err() {
         return StructuralEvidence::NotRun;
     }
-    match foldseek::tm_score(&q_path, &t_path, &tmp) {
+    match tm_score(&q_path, &t_path, &tmp) {
         Ok(tm) => StructuralEvidence::Measured {
             tm_score: tm,
             summary: foldseek::summarize(tm, &full[0].0, &full[1].0, &basis),
@@ -1346,6 +1373,28 @@ mod tests {
             other => panic!("expected Targets, got {other:?}"),
         }
 
+        // A structure directory with no UniProt accession on either gene
+        // cannot compute dimension 2, whether or not Foldseek is installed,
+        // and nothing is fetched trying.
+        let structures = root.join("structures");
+        std::fs::create_dir_all(&structures).unwrap();
+        let with_dir = run_live_full(
+            &fetcher,
+            &case,
+            Layer1Inputs {
+                redundancy: None,
+                structure_dir: Some(&structures),
+            },
+        )
+        .await
+        .unwrap();
+        let Layer1Verdict::Targets { candidates, .. } = &with_dir.verdict else {
+            panic!("expected Targets");
+        };
+        let dims = candidates[0].dimensions.as_ref().unwrap();
+        assert!(!dims.structural_similarity.is_scored());
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+
         // Also test unresolved symbol error path.
         cache_empty_symbol(&fetcher, "NOT_A_GENE");
         case.gene_symbol = "NOT_A_GENE".into();
@@ -1371,5 +1420,401 @@ mod tests {
                 r#"{"response":{"numFound":0,"docs":[]}}"#,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn there_is_no_first_place_without_a_candidate_and_a_sole_candidate_leads_by_nothing() {
+        let abstained = Layer1Verdict::Abstained {
+            reason: "r".into(),
+            dropped: vec![],
+            would_change_this: vec![],
+        };
+        assert_eq!(abstained.top_rank(), TopRank::NoCandidates);
+        let empty = Layer1Verdict::Targets {
+            candidates: vec![],
+            dropped: vec![],
+        };
+        assert_eq!(empty.top_rank(), TopRank::NoCandidates);
+
+        let mut case = cdkl5_case();
+        case.consequence = MolecularConsequence::HypomorphicMissense;
+        let d_hgnc = cdkl5_hgnc();
+        let report = evaluate_case(
+            &case,
+            d_hgnc.to_gene_ref().unwrap(),
+            &d_hgnc,
+            &sample_prov(DbSource::Hgnc),
+            &[],
+            None,
+            vec![],
+        );
+        assert_eq!(
+            report.verdict.top_rank(),
+            TopRank::Decided {
+                symbol: "CDKL5".into(),
+                margin: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn an_autosomal_heterozygous_loss_keeps_a_wild_type_allele_at_the_lower_route_prior() {
+        // Not X-linked, so a heterozygous nonsense variant leaves one intact
+        // allele in every cell and the disease gene's own route opens, at the
+        // prior for a null allele rather than a hypomorph's.
+        let mut d_hgnc = cdkl5_hgnc();
+        d_hgnc.location = Some("14q32.33".into());
+        let mut case = cdkl5_case();
+        case.consequence = MolecularConsequence::NonsenseOrFrameshiftWithNmd;
+        let report = evaluate_case(
+            &case,
+            d_hgnc.to_gene_ref().unwrap(),
+            &d_hgnc,
+            &sample_prov(DbSource::Hgnc),
+            &[],
+            None,
+            vec![cdkl2_bundle()],
+        );
+        let Layer1Verdict::Targets { candidates, .. } = &report.verdict else {
+            panic!("expected Targets");
+        };
+        let direct = candidates
+            .iter()
+            .find(|c| c.role == TargetRole::DiseaseGeneResidualAllele)
+            .expect("a residual allele opens the direct route");
+        assert_eq!(direct.composite_score, 0.55);
+        // A route prior is not a dimension mean and is never decided against one.
+        assert_eq!(direct.composite, CompositeScore::NotApplicable);
+        assert!(direct.dimensions.is_none());
+        assert!(direct.abundance.ratio().is_none());
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.role == TargetRole::CompensatingParalog)
+        );
+    }
+
+    #[test]
+    fn computable_dimensions_names_only_the_inputs_supplied() {
+        assert!(Layer1Inputs::default().computable_dimensions().is_empty());
+        let lib = dr_sources::paralog_redundancy::ParalogRedundancyLibrary::default();
+        let dir = std::env::temp_dir();
+        let both = Layer1Inputs {
+            redundancy: Some(&lib),
+            structure_dir: Some(&dir),
+        };
+        assert_eq!(
+            both.computable_dimensions(),
+            vec!["structural_similarity", "functional_redundancy"]
+        );
+        // Unknown tissue suppresses a fitness negative rather than asserting one.
+        assert!(!fitness_readout_is_relevant(&[]));
+        assert!(fitness_readout_is_relevant(&["Lung".into()]));
+    }
+
+    // ---- dimension 2 without the Foldseek binary -------------------------
+
+    const AF_PREDICTION_CDKL5: &str =
+        include_str!("../tests/fixtures/structure/alphafold_prediction_O76039.json");
+    const AF_PREDICTION_CDKL2: &str =
+        include_str!("../tests/fixtures/structure/alphafold_prediction_Q92772.json");
+    const AF_PDB_CDKL5: &str =
+        include_str!("../tests/fixtures/structure/alphafold_O76039_ca_1-20.pdb");
+    const AF_PDB_CDKL2: &str =
+        include_str!("../tests/fixtures/structure/alphafold_Q92772_ca_1-20.pdb");
+    const DOMAINS_CDKL5: &str =
+        include_str!("../tests/fixtures/structure/uniprot_domains_O76039.json");
+    const DOMAINS_CDKL2: &str =
+        include_str!("../tests/fixtures/structure/uniprot_domains_Q92772.json");
+
+    fn structure_scratch(name: &str) -> (Fetcher, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("dr-layer1-dim2-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        (Fetcher::new(Cache::new(root.join("cache"))).unwrap(), work)
+    }
+
+    fn seed_model(fetcher: &Fetcher, acc: &str, prediction: &str, pdb: &str, domains: &str) {
+        let af = dr_sources::alphafold::source();
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    af.clone(),
+                    format!("https://alphafold.ebi.ac.uk/api/prediction/{acc}"),
+                ),
+                prediction,
+            )
+            .unwrap();
+        let sref = dr_sources::alphafold::parse_prediction(prediction).unwrap();
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(af, sref.cif_url.replace(".cif", ".pdb")),
+                pdb,
+            )
+            .unwrap();
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    DbSource::UniProt,
+                    format!(
+                        "https://rest.uniprot.org/uniprotkb/{acc}.json?fields=ft_domain,length"
+                    ),
+                ),
+                domains,
+            )
+            .unwrap();
+    }
+
+    fn seed_both(fetcher: &Fetcher) {
+        seed_model(
+            fetcher,
+            "O76039",
+            AF_PREDICTION_CDKL5,
+            AF_PDB_CDKL5,
+            DOMAINS_CDKL5,
+        );
+        seed_model(
+            fetcher,
+            "Q92772",
+            AF_PREDICTION_CDKL2,
+            AF_PDB_CDKL2,
+            DOMAINS_CDKL2,
+        );
+    }
+
+    /// Residues of a PDB fixture's CA records.
+    fn residues(path: &Path) -> Vec<u32> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("ATOM"))
+            .map(|l| l[22..26].trim().parse().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn two_kinase_domains_are_compared_over_the_domain_and_the_basis_says_so() {
+        let (fetcher, work) = structure_scratch("domain");
+        seed_both(&fetcher);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let ev = compare_structures(
+            &fetcher,
+            &work,
+            Some("O76039"),
+            Some("Q92772"),
+            &|q, t, _| {
+                seen.lock()
+                    .unwrap()
+                    .push((residues(q), residues(t), q.to_path_buf()));
+                Ok(0.959)
+            },
+        )
+        .await;
+
+        // `D-027`: the carve keeps only each protein's annotated kinase
+        // domain -- CDKL5 13-297, CDKL2 4-287 -- out of residues 1-20.
+        let (q, t, q_path) = seen.lock().unwrap()[0].clone();
+        assert!(q_path.to_string_lossy().ends_with("AF-O76039-F1-dom.pdb"));
+        assert_eq!(q, (13..=20).collect::<Vec<_>>());
+        assert_eq!(t, (4..=20).collect::<Vec<_>>());
+        match ev {
+            StructuralEvidence::Measured {
+                tm_score,
+                summary,
+                provenance,
+            } => {
+                assert_eq!(tm_score, 0.959);
+                assert!(
+                    summary.contains("domain only, 13-297 vs 4-287"),
+                    "{summary}"
+                );
+                assert!(provenance.citation().contains("AF-O76039-F1"));
+                assert!(provenance.citation().contains("AF-Q92772-F1"));
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_carve_that_keeps_nothing_falls_back_to_the_whole_protein_and_says_so() {
+        let (fetcher, work) = structure_scratch("whole");
+        // CDKL5 residues 1-3 only: none of them is in its 13-297 kinase domain.
+        let n_terminal: String = AF_PDB_CDKL5
+            .lines()
+            .filter(|l| !l.starts_with("ATOM") || l[22..26].trim().parse::<u32>().unwrap() <= 3)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        seed_model(
+            &fetcher,
+            "O76039",
+            AF_PREDICTION_CDKL5,
+            &n_terminal,
+            DOMAINS_CDKL5,
+        );
+        seed_model(
+            &fetcher,
+            "Q92772",
+            AF_PREDICTION_CDKL2,
+            AF_PDB_CDKL2,
+            DOMAINS_CDKL2,
+        );
+        let ev = compare_structures(
+            &fetcher,
+            &work,
+            Some("O76039"),
+            Some("Q92772"),
+            &|q, _, _| {
+                assert!(q.to_string_lossy().ends_with("-full.pdb"));
+                Ok(0.632)
+            },
+        )
+        .await;
+        let StructuralEvidence::Measured { summary, .. } = ev else {
+            panic!("expected a measurement, got {ev:?}");
+        };
+        assert!(summary.contains("whole protein"), "{summary}");
+    }
+
+    #[tokio::test]
+    async fn a_domain_lookup_that_fails_compares_whole_proteins() {
+        let (fetcher, work) = structure_scratch("no-domains");
+        seed_both(&fetcher);
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    DbSource::UniProt,
+                    "https://rest.uniprot.org/uniprotkb/Q92772.json?fields=ft_domain,length",
+                ),
+                "<html>503</html>",
+            )
+            .unwrap();
+        let ev = compare_structures(
+            &fetcher,
+            &work,
+            Some("O76039"),
+            Some("Q92772"),
+            &|_, t, _| {
+                assert!(t.to_string_lossy().ends_with("AF-Q92772-F1-full.pdb"));
+                Ok(0.5)
+            },
+        )
+        .await;
+        assert!(
+            matches!(ev, StructuralEvidence::Measured { ref summary, .. } if summary.contains("whole protein"))
+        );
+    }
+
+    #[tokio::test]
+    async fn every_foldseek_outcome_is_its_own_state() {
+        use dr_sources::foldseek::FoldseekError;
+        let (fetcher, work) = structure_scratch("outcomes");
+        seed_both(&fetcher);
+        let run = |f: fn() -> FoldseekError| {
+            let fetcher = &fetcher;
+            let work = &work;
+            async move {
+                compare_structures(
+                    fetcher,
+                    work,
+                    Some("O76039"),
+                    Some("Q92772"),
+                    &move |_, _, _| Err(f()),
+                )
+                .await
+            }
+        };
+
+        // Both structures exist and share no fold: a measurement at the floor.
+        let none = run(|| FoldseekError::NoAlignment {
+            query: "q".into(),
+            target: "t".into(),
+        })
+        .await;
+        assert_eq!(none, StructuralEvidence::NoAlignment);
+        // A missing binary is a setup gap, not a finding about the proteins.
+        assert_eq!(
+            run(|| FoldseekError::NotInstalled).await,
+            StructuralEvidence::NotRun
+        );
+        match run(|| FoldseekError::Failed {
+            status: "exit status: 1".into(),
+            stderr: "segfault".into(),
+        })
+        .await
+        {
+            StructuralEvidence::NoStructure { reason } => {
+                assert!(reason.starts_with("foldseek failed"), "{reason}")
+            }
+            other => panic!("expected NoStructure, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn no_accession_or_no_model_is_no_structure_and_never_a_score() {
+        let (fetcher, work) = structure_scratch("missing");
+        let never =
+            |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
+                panic!("Foldseek must not run without two models")
+            };
+        match compare_structures(&fetcher, &work, None, Some("Q92772"), &never).await {
+            StructuralEvidence::NoStructure { reason } => assert!(reason.contains("UniProt")),
+            other => panic!("expected NoStructure, got {other:?}"),
+        }
+
+        // AlphaFold answers with an empty prediction list.
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    dr_sources::alphafold::source(),
+                    "https://alphafold.ebi.ac.uk/api/prediction/P21817",
+                ),
+                "[]",
+            )
+            .unwrap();
+        match compare_structures(&fetcher, &work, Some("P21817"), Some("Q92772"), &never).await {
+            StructuralEvidence::NoStructure { reason } => {
+                assert!(
+                    reason.contains("AlphaFold has no usable model for P21817"),
+                    "{reason}"
+                )
+            }
+            other => panic!("expected NoStructure, got {other:?}"),
+        }
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_work_directory_that_cannot_hold_the_models_does_not_run_foldseek() {
+        let (fetcher, work) = structure_scratch("staging");
+        seed_both(&fetcher);
+        let never =
+            |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
+                panic!("Foldseek must not run")
+            };
+        // The directory does not exist, so the first model cannot be written.
+        let gone = work.join("does-not-exist");
+        match compare_structures(&fetcher, &gone, Some("O76039"), Some("Q92772"), &never).await {
+            StructuralEvidence::NoStructure { reason } => {
+                assert!(
+                    reason.starts_with("could not stage AF-O76039-F1"),
+                    "{reason}"
+                )
+            }
+            other => panic!("expected NoStructure, got {other:?}"),
+        }
+        // A file where Foldseek's scratch directory goes.
+        std::fs::write(work.join("foldseek-tmp"), "").unwrap();
+        assert_eq!(
+            compare_structures(&fetcher, &work, Some("O76039"), Some("Q92772"), &never).await,
+            StructuralEvidence::NotRun
+        );
     }
 }
