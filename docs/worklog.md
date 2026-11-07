@@ -6,6 +6,18 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-07 (session 9v) — the two rules the human chose, the tissue weight, and free copies (`D-062`, `D-063`, `D-064`)
+
+**Verified by controlled A/B, one UTC date, only the binary differing:** every METRICS line identical across three arms and the anchor report byte-identical. The majority rule contradicts 143 of 479 eligible candidates (253 under the any-opposing rule). The replication rule cuts eligible Slot 3 fills from 8 to 2; none of `D-060`'s 8 replicates, and pazopanib and tetrabenazine → AGT on BM-M020 do. 845 pass, 0 fail, 7 ignored, line coverage 98.3%. clippy and fmt clean.
+
+**Verified before building:** `enrich/rank`'s single-gene z is the rank rescaled, so its FDR cannot fall below about 0.5; `fetch/rank` returns at most 4,000 signatures with a `200`, so the client batches at 2,000 and refuses a short reply.
+
+**Measured, not built into a gate:** the tissue transfer weight (`D-063`), same-side w 0.020–0.039 over four tissues. How it enters Slot 3 is the team's to set (`D-058` step 5).
+
+**Not verified:** that repeat signatures are independent (the binomial assumes so and says so); the PDF splitter beyond three PDFs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank (`D-062`, open for review).
+
+---
+
 ## 2026-11-06 (session 9u, fourteenth pass) — counter-evidence reads the literature it was always handed empty (`D-061`)
 
 **Verified:** all three production calls of `evaluate_counter_evidence` passed `&[]`, and `run_engine_l` dropped the opposing relations at its direction filter. Fixed by carrying them as `CounterLiterature` on the Layer 2 report, with the response's provenance replacing `Utc::now()`. One new test, plus the existing ones migrated to the state. 500 pass, 0 fail, 7 ignored. clippy and fmt clean.
