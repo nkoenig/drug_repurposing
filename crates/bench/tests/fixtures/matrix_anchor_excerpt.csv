@@ -1,0 +1,6 @@
+mondo_id,drug_name,drugbank_id,rank_drug,drugs_scored,quantile_drug,is_known_positive,is_known_negative
+MONDO:0100039,Clozapine,DB00363,31,1748,0.017734553775743706,false,false
+MONDO:0100039,Allopurinol,DB00437,56,1748,0.032036613272311214,false,false
+MONDO:0100039,Ganaxolone,DB05087,650,1748,0.3718535469107552,false,false
+
+MONDO:0014877,Metformin,DB00331,857,1748,0.4902745995423341,false,false
