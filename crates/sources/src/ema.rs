@@ -378,3 +378,106 @@ impl<'a> EmaLookup<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Workbooks in EMA's layout (`bench/ema/make_fixture.py`), each missing
+    //! one thing the loader depends on: `ema_no_header.xlsx` has the banner
+    //! and no `Category` row, `ema_missing_sheet.xlsx` names a sheet whose
+    //! part is absent, and `ema_blank_substance.xlsx` has no banner, a human
+    //! row naming no substance, and one single-substance authorisation.
+
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_workbook_is_an_open_error_naming_it() {
+        for name in ["no-such-register.xlsx", "unpaywall_404.html"] {
+            let err = EmaRegister::from_xlsx(&fixture(name)).unwrap_err();
+            assert!(matches!(err, EmaError::Open { .. }), "{name}: {err}");
+            assert!(err.to_string().contains(name), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_workbook_whose_sheet_cannot_be_read_is_an_open_error() {
+        let err = EmaRegister::from_xlsx(&fixture("ema_missing_sheet.xlsx")).unwrap_err();
+        assert!(matches!(err, EmaError::Open { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_workbook_with_no_header_row_is_not_an_empty_register() {
+        // An empty register would resolve every name to "not in the register",
+        // a claim about the compounds from a file that was never read.
+        let err = EmaRegister::from_xlsx(&fixture("ema_no_header.xlsx")).unwrap_err();
+        assert!(matches!(err, EmaError::NoHeader { .. }), "{err}");
+        assert!(
+            err.to_string().contains("no `Category` header row"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_row_naming_no_substance_is_not_loaded_and_an_undated_file_says_so() {
+        let r = EmaRegister::from_xlsx(&fixture("ema_blank_substance.xlsx")).unwrap();
+        assert_eq!(r.len(), 1, "only Fixtamol names a substance");
+        assert!(!r.is_empty());
+        assert_eq!(r.generated_on(), None);
+        let lookup = EmaLookup::Register(&r);
+        assert!(
+            lookup.provenance().ends_with("generated date not stated"),
+            "{}",
+            lookup.provenance()
+        );
+    }
+
+    #[test]
+    fn a_lookup_with_no_register_concludes_nothing() {
+        let none = EmaLookup::default();
+        assert!(!none.was_consulted());
+        assert_eq!(none.resolve("fixtamol"), None);
+        assert!(none.provenance().contains("NOT evidence of no approval"));
+    }
+
+    #[test]
+    fn a_loaded_register_is_consulted_and_dates_its_answers() {
+        let r = EmaRegister::from_xlsx(&fixture("ema_fixture.xlsx")).unwrap();
+        let lookup = EmaLookup::Register(&r);
+        assert!(lookup.was_consulted());
+        assert!(matches!(lookup.resolve("fixtamol"), Some(Ok(_))));
+        assert_eq!(
+            lookup.resolve("imeglimin"),
+            Some(Err(EmaMiss::NotInTheRegister))
+        );
+        assert_eq!(
+            lookup.provenance(),
+            "ema: 4 human product(s), 2 authorised, generated 06/11/2026 - 18:00"
+        );
+    }
+
+    #[test]
+    fn each_miss_says_which_claim_it_is() {
+        let absent = EmaMiss::NotInTheRegister.to_string();
+        assert!(absent.contains("nationally"), "{absent}");
+        let combo = EmaMiss::OnlyCombinations {
+            products: 2,
+            substances: 3,
+        }
+        .to_string();
+        assert!(combo.contains("matched 2 EMA authorisation(s)"), "{combo}");
+        assert!(combo.contains("(3 in the narrowest)"), "{combo}");
+        let gone = EmaMiss::PresentButNotAuthorised {
+            product: "EMEA/H/C/000003".into(),
+            status: "Withdrawn".into(),
+        }
+        .to_string();
+        assert!(gone.contains("EMEA/H/C/000003"), "{gone}");
+        assert!(gone.contains("\"Withdrawn\", not Authorised"), "{gone}");
+    }
+}

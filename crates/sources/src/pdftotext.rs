@@ -252,4 +252,72 @@ mod tests {
         drop(a);
         assert!(!kept.exists());
     }
+
+    fn bin(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/bin")
+            .join(name)
+    }
+
+    /// `tests/fixtures/bin/fake-pdftotext` writes one word, or only
+    /// whitespace when the PDF's first line says `no-text`.
+    fn fake() -> PdfToText {
+        PdfToText {
+            binary: bin("fake-pdftotext"),
+            ..PdfToText::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_text_the_converter_writes_is_returned() {
+        assert_eq!(
+            fake().convert(b"%PDF-1.4\n").await.unwrap().trim(),
+            "Results"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pdf_with_no_text_layer_is_no_text_not_an_empty_paper() {
+        assert_eq!(
+            fake().convert(b"%PDF-1.4 no-text\n").await,
+            Err(PdfError::NoText)
+        );
+    }
+
+    #[tokio::test]
+    async fn text_over_the_output_limit_is_refused() {
+        let p = PdfToText {
+            max_output_bytes: 4,
+            ..fake()
+        };
+        assert_eq!(
+            p.convert(b"%PDF-1.4\n").await,
+            Err(PdfError::OutputTooLarge { bytes: 8, limit: 4 })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_converter_that_cannot_be_started_is_told_apart_from_a_missing_one() {
+        // Present but with no interpreter behind it: the spawn says NotFound,
+        // which is the converter missing.
+        let p = PdfToText {
+            binary: bin("fake-missing-interpreter"),
+            ..PdfToText::default()
+        };
+        assert!(matches!(
+            p.convert(b"%PDF-1.4\n").await,
+            Err(PdfError::ToolMissing { .. })
+        ));
+        // Present and not executable: an I/O failure, not a missing tool.
+        let p = PdfToText {
+            binary: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/pdftotext_22028826.txt"),
+            ..PdfToText::default()
+        };
+        assert!(p.is_available(), "the file exists");
+        assert!(
+            matches!(p.convert(b"%PDF-1.4\n").await, Err(PdfError::Io(_))),
+            "a file that cannot be executed"
+        );
+    }
 }

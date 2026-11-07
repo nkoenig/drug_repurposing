@@ -454,8 +454,15 @@ pub async fn fetch_drug_label(
     fetcher: &Fetcher,
     compound: &str,
 ) -> Result<Option<(OpenFdaLabel, Provenance)>, OpenFdaError> {
-    let url = urls::label_by_generic_name(compound, 3);
-    let key = CacheKey::today(DbSource::OpenFda, &url);
+    fetch_label_at(fetcher, &urls::label_by_generic_name(compound, 3)).await
+}
+
+/// [`fetch_drug_label`] for an already-built query URL.
+async fn fetch_label_at(
+    fetcher: &Fetcher,
+    url: &str,
+) -> Result<Option<(OpenFdaLabel, Provenance)>, OpenFdaError> {
+    let key = CacheKey::today(DbSource::OpenFda, url);
     let resp = match fetcher.get(&key).await {
         Ok(r) => r,
         Err(FetchError::Status { status: 404, .. }) => fetcher
@@ -564,5 +571,293 @@ mod tests {
         assert!(prov.citation().contains("openfda"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // `openfda_regulatory_states.json` bundles eight responses from the live
+    // cache, one per regulatory state; `openfda_label_haloperidol.json` is a
+    // three-label response whose second label carries every pre-PLR warning
+    // section. Both keep openFDA's keys and identifiers verbatim and cut long
+    // text, so a misspelled field name fails here as it would against the API
+    // (`D-038`).
+    use crate::test_support::{Seeded, fixture, serve};
+
+    fn best(case: &str) -> OpenFdaLabel {
+        let bundle: serde_json::Value =
+            serde_json::from_str(&fixture("openfda_regulatory_states.json")).unwrap();
+        parse_best_label(&bundle[case].to_string())
+            .unwrap()
+            .unwrap_or_else(|| panic!("{case} has a label"))
+    }
+
+    #[test]
+    fn an_nda_label_is_an_approval_with_its_application_number() {
+        let lbl = best("helium_nda");
+        match lbl.regulatory_status("helium") {
+            RegulatoryStatus::Approved {
+                pathway,
+                application_number,
+                accession,
+            } => {
+                assert_eq!(pathway, ApprovalPathway::NewDrug);
+                assert_eq!(application_number, "NDA205843");
+                assert_eq!(accession, CompoundAccession::unii("206GF3GB41").unwrap());
+            }
+            other => panic!("expected Approved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unrecognised_application_prefix_is_still_an_approval_and_names_its_prefix() {
+        // `BN770923`: a blood-establishment licence, neither NDA, ANDA nor BLA.
+        match best("sodium_citrate_bn").regulatory_status("sodium citrate") {
+            RegulatoryStatus::Approved {
+                pathway,
+                application_number,
+                ..
+            } => {
+                assert_eq!(
+                    pathway,
+                    ApprovalPathway::Other {
+                        prefix: "BN".into()
+                    }
+                );
+                assert_eq!(application_number, "BN770923");
+            }
+            other => panic!("expected Approved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_monograph_reference_is_lawful_marketing_and_never_an_approval() {
+        for (case, reference) in [
+            ("smelling_salts_monograph", "M011"),
+            ("hypochlorous_acid_505g", "505G(a)(3)"),
+        ] {
+            match best(case).regulatory_status(case) {
+                RegulatoryStatus::MarketedUnderMonograph {
+                    reference: r,
+                    accession,
+                } => {
+                    assert_eq!(r, reference, "{case}");
+                    assert!(matches!(accession, CompoundAccession::Unii(_)), "{case}");
+                }
+                other => panic!("{case}: expected a monograph, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_with_no_application_number_establishes_nothing() {
+        // The homeopathic population: a genuine label, an identity, and no
+        // approval of any kind.
+        assert_eq!(
+            best("coumarin_no_application").regulatory_status("coumarin"),
+            RegulatoryStatus::MarketedWithoutApproval {
+                accession: CompoundAccession::unii("A4VZ22K1WT").unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn with_no_unii_the_rxcui_is_the_identity() {
+        let lbl = best("hydroquinone_rxcui_only");
+        assert!(lbl.openfda.unii.is_empty());
+        assert_eq!(
+            lbl.regulatory_status("hydroquinone"),
+            RegulatoryStatus::MarketedWithoutApproval {
+                accession: CompoundAccession::rxcui("197795").unwrap()
+            }
+        );
+    }
+
+    #[test]
+    fn a_label_with_no_identifier_is_unresolved_under_the_name_asked() {
+        // Sodium iodide I-131 carries an ANDA and neither a UNII nor an RxCUI:
+        // an application number with no substance identity cannot be emitted.
+        let lbl = best("sodium_iodide_i131_no_identifier");
+        assert_eq!(lbl.primary_name(), "SODIUM IODIDE I-131");
+        assert_eq!(
+            lbl.regulatory_status("Sodium iodide I 131"),
+            RegulatoryStatus::Unresolved {
+                queried_as: "Sodium iodide I 131".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_combination_cannot_pin_one_substance() {
+        let lbl = best("soy_isoflavones_combination");
+        assert!(!lbl.is_single_ingredient());
+        assert_eq!(
+            lbl.regulatory_status("soy isoflavones"),
+            RegulatoryStatus::AmbiguousCombination {
+                label_name: "SOY ISOFLAVONES".into(),
+                substance_count: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn a_label_naming_nothing_is_unknown_and_resolves_to_nothing() {
+        let lbl: OpenFdaLabel = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
+        assert_eq!(lbl.primary_name(), "unknown");
+        assert!(!lbl.indication_mentions("seizure"));
+        assert!(lbl.find_warning_matches(&["seizure"], true).is_empty());
+    }
+
+    fn haloperidol() -> OpenFdaLabel {
+        let env: serde_json::Value =
+            serde_json::from_str(&fixture("openfda_label_haloperidol.json")).unwrap();
+        serde_json::from_value(env["results"][1].clone()).unwrap()
+    }
+
+    #[test]
+    fn every_pre_plr_section_is_scanned_and_reported_under_its_own_name() {
+        let lbl = haloperidol();
+        assert!(!lbl.safe_handling_warning.is_empty());
+        assert!(!lbl.general_precautions.is_empty());
+        let kws = [
+            "",
+            "mortality",
+            "comatose",
+            "neutropenia",
+            "bronchopneumonia",
+            "overdosage",
+            "tachycardia",
+        ];
+        let with_adverse = lbl.find_warning_matches(&kws, true);
+        let sections: std::collections::BTreeSet<LabelSection> =
+            with_adverse.iter().map(|m| m.section).collect();
+        for s in [
+            LabelSection::BoxedWarning,
+            LabelSection::Contraindications,
+            LabelSection::Warnings,
+            LabelSection::Precautions,
+            LabelSection::SafeHandlingWarning,
+            LabelSection::AdverseReactions,
+        ] {
+            assert!(sections.contains(&s), "no match reported in {s:?}");
+        }
+        assert!(
+            with_adverse.iter().all(|m| !m.keyword.is_empty()),
+            "an empty keyword matches nothing"
+        );
+        let bronch = with_adverse
+            .iter()
+            .find(|m| m.keyword == "bronchopneumonia")
+            .unwrap();
+        assert_eq!(bronch.section, LabelSection::Precautions);
+
+        let without = lbl.find_warning_matches(&kws, false);
+        assert!(
+            without
+                .iter()
+                .all(|m| m.section != LabelSection::AdverseReactions)
+        );
+        assert_eq!(
+            without.len() + 1,
+            with_adverse.len(),
+            "adverse reactions add exactly the one paragraph"
+        );
+    }
+
+    #[test]
+    fn the_indication_is_read_only_to_discount_and_a_blank_term_names_nothing() {
+        let lbl = haloperidol();
+        assert!(lbl.indication_mentions("Psychotic Disorders"));
+        assert!(!lbl.indication_mentions("seizure"));
+        assert!(!lbl.indication_mentions("   "));
+        // The indication names psychotic disorders; no scan of any section may
+        // report a match from it.
+        let hits = lbl.find_warning_matches(&["manifestations of psychotic disorders"], true);
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+
+    #[test]
+    fn a_section_reports_the_key_openfda_sends_and_only_two_are_prohibitions() {
+        for s in [
+            LabelSection::BoxedWarning,
+            LabelSection::Contraindications,
+            LabelSection::WarningsAndCautions,
+            LabelSection::Warnings,
+            LabelSection::Precautions,
+            LabelSection::SafeHandlingWarning,
+            LabelSection::AdverseReactions,
+        ] {
+            assert_eq!(
+                serde_json::to_value(s).unwrap(),
+                serde_json::Value::String(s.as_str().into()),
+                "{s:?}"
+            );
+            assert_eq!(
+                s.is_regulatory_prohibition(),
+                matches!(
+                    s,
+                    LabelSection::BoxedWarning | LabelSection::Contraindications
+                ),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_404_is_cached_as_no_label_and_the_next_run_stays_offline() {
+        // `D-029`: a 404 is openFDA saying it has no label, which is an answer.
+        let (root, seen) = serve(vec![(
+            "404 Not Found",
+            "",
+            r#"{"error":{"code":"NOT_FOUND","message":"No matches found!"}}"#.into(),
+        )])
+        .await;
+        let s = Seeded::new("openfda-404");
+        let url = format!("{root}/drug/label.json?search=x");
+        assert_eq!(fetch_label_at(&s.fetcher, &url).await.unwrap(), None);
+        assert_eq!(s.fetcher.traffic().absent, 1);
+        assert_eq!(
+            s.cache
+                .get(&CacheKey::today(DbSource::OpenFda, &url))
+                .unwrap()
+                .unwrap()
+                .body,
+            r#"{"results":[]}"#
+        );
+        assert_eq!(fetch_label_at(&s.fetcher, &url).await.unwrap(), None);
+        assert_eq!(seen.hits(), 1, "the second ask is answered from the cache");
+    }
+
+    #[tokio::test]
+    async fn a_host_failure_is_an_http_error_and_is_not_cached_as_no_label() {
+        let (root, _) = serve(vec![("503 Service Unavailable", "", "down".into())]).await;
+        let s = Seeded::new("openfda-503");
+        let url = format!("{root}/drug/label.json?search=x");
+        let err = fetch_label_at(&s.fetcher, &url).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OpenFdaError::Http(FetchError::Status { status: 503, .. })
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().starts_with("HTTP error querying OpenFDA"));
+        assert!(
+            s.cache
+                .get(&CacheKey::today(DbSource::OpenFda, &url))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_an_openfda_envelope_is_a_json_error() {
+        let s = Seeded::new("openfda-html");
+        let url = urls::label_by_generic_name("Allopurinol", 3);
+        s.put(
+            &CacheKey::today(DbSource::OpenFda, &url),
+            "<html>maintenance</html>",
+        );
+        let err = fetch_drug_label(&s.fetcher, "Allopurinol")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OpenFdaError::Json(_)), "{err}");
     }
 }

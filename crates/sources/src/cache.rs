@@ -232,4 +232,67 @@ mod tests {
         // separate step with a separate type. See invariant 2.
         assert_eq!(Cache::provenance_for(&key()).tier(), EvidenceTier::Database);
     }
+
+    fn scratch(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("dr-cache-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        let _ = fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn a_named_source_gets_its_own_slugged_directory() {
+        let k = CacheKey::new(
+            DbSource::Other("AlphaFold+Foldseek".into()),
+            "q",
+            NaiveDate::from_ymd_opt(2026, 10, 17).unwrap(),
+        );
+        assert!(
+            k.relative_path()
+                .starts_with("other-alphafold-foldseek/2026-10-17"),
+            "{:?}",
+            k.relative_path()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_an_error_not_a_miss() {
+        // A miss would send the run back to the network and file a second
+        // answer for the same day; an entry that exists and cannot be read
+        // has to stop the run instead.
+        let root = scratch("unreadable");
+        let c = Cache::new(&root);
+        fs::create_dir_all(c.path_for(&key())).unwrap();
+        let err = c.get(&key()).unwrap_err();
+        let CacheError::Io { path, .. } = &err;
+        assert_eq!(path, &c.path_for(&key()));
+        assert!(err.to_string().starts_with("cache io at"), "{err}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_cache_root_that_is_a_file_cannot_be_written_and_says_where() {
+        let root = scratch("root-is-a-file");
+        fs::write(&root, "not a directory").unwrap();
+        let err = Cache::new(&root).put(&key(), "[]").unwrap_err();
+        let CacheError::Io { path, .. } = &err;
+        assert!(path.starts_with(&root), "{path:?}");
+        assert_ne!(
+            path,
+            &Cache::new(&root).path_for(&key()),
+            "the parent failed"
+        );
+        let _ = fs::remove_file(root);
+    }
+
+    #[test]
+    fn an_entry_path_taken_by_a_directory_cannot_be_written() {
+        let root = scratch("entry-is-a-dir");
+        let c = Cache::new(&root);
+        fs::create_dir_all(c.path_for(&key())).unwrap();
+        let err = c.put(&key(), "[]").unwrap_err();
+        let CacheError::Io { path, .. } = &err;
+        assert_eq!(path, &c.path_for(&key()));
+        let _ = fs::remove_dir_all(root);
+    }
 }
