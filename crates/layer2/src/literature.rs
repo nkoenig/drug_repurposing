@@ -326,6 +326,7 @@ pub async fn run_engine_l(
     route: &ExtractionRoute<'_>,
 ) -> Result<EngineLOutput, LiteratureError> {
     let mut relations_with_hits = Vec::new();
+    let mut supporting = Vec::new();
     let mut opposing = Vec::new();
 
     for sym in target.query_symbols() {
@@ -342,7 +343,12 @@ pub async fn run_engine_l(
                 continue;
             }
             match rel.relation.direction() {
-                Some(d) if d == desired_direction => {}
+                // Kept as well as searched: Layer 3 weighs it against the
+                // opposing relations (`D-062`).
+                Some(d) if d == desired_direction => supporting.push(SourcedRelation {
+                    relation: rel.clone(),
+                    provenance: rel_resp.provenance.clone(),
+                }),
                 // `D-061`: an opposing relation is the counter-evidence Layer 3
                 // looks for. This filter used to drop it here.
                 Some(_) => {
@@ -381,7 +387,10 @@ pub async fn run_engine_l(
             &extracted,
         ),
         funnel,
-        counter_literature: CounterLiterature::Searched { opposing },
+        counter_literature: CounterLiterature::Searched {
+            supporting,
+            opposing,
+        },
     })
 }
 
@@ -396,9 +405,8 @@ pub async fn run_engine_l(
 pub struct EngineLOutput {
     pub hits: Vec<LiteratureCompoundHit>,
     pub funnel: ExtractionFunnel,
-    /// The chemical relations Engine L fetched whose direction opposes the
-    /// route (`D-061`). They were dropped at the direction filter, so Layer 3's
-    /// counter-evidence check was always handed an empty list.
+    /// The chemical relations on the target in both directions, for Layer 3's
+    /// counter-evidence check (`D-061`, `D-062`).
     pub counter_literature: CounterLiterature,
 }
 
@@ -421,9 +429,16 @@ pub struct SourcedRelation {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum CounterLiterature {
-    /// Every PubTator relation on the target's symbols was fetched; these are
-    /// the chemical relations whose direction opposes the route.
-    Searched { opposing: Vec<SourcedRelation> },
+    /// Every PubTator relation on the target's symbols was fetched. Both
+    /// directions are kept, because whether opposing literature contradicts a
+    /// route depends on how much literature supports it (`D-062`).
+    Searched {
+        /// Chemical relations whose direction is the route's.
+        #[serde(default)]
+        supporting: Vec<SourcedRelation>,
+        /// Chemical relations whose direction opposes the route.
+        opposing: Vec<SourcedRelation>,
+    },
     /// No relation search ran for this pair, e.g. a pathway node Engine L
     /// never queried. The `Default` exists only so that a report serialized
     /// before `D-061` still deserializes.

@@ -72,6 +72,11 @@ pub enum SlotFailure {
     /// not an absence because the retrieval succeeded — the number is in hand
     /// and it does not mean what the slot asks.
     MeasurandCannotAnswerSlot2,
+    /// More indexed publications say the compound moves the target the wrong
+    /// way than say it moves it the right way (`D-062`). A failure whether or
+    /// not an effect size is in hand: the literature has answered Slot 2's
+    /// question, and the answer is the opposite direction.
+    ContradictedByLiterature,
 }
 
 impl fmt::Display for SlotFailure {
@@ -81,6 +86,9 @@ impl fmt::Display for SlotFailure {
             Self::DirectionCheckNotPassed => "direction check did not pass",
             Self::MeasurandCannotAnswerSlot2 => {
                 "effect size does not measure the gene product's abundance or activity"
+            }
+            Self::ContradictedByLiterature => {
+                "more publications report the opposite direction than the route's"
             }
         };
         f.write_str(s)
@@ -466,6 +474,7 @@ pub struct CandidateBuilder {
     compound_to_target: Option<MeasuredEffect>,
     tissue_context: Option<Evidence>,
     safety: Option<SafetyVerdict>,
+    contradicted_by_literature: bool,
 }
 
 /// Why a candidate was not emitted.
@@ -487,6 +496,11 @@ pub enum BuildError {
         "Slot 2 effect size measures {measurand}, which is not the gene product's abundance or activity"
     )]
     MeasurandCannotAnswerSlot2 { measurand: String },
+    /// `D-062`: the opposing literature outnumbers the supporting literature.
+    #[error(
+        "Slot 2 is contradicted: more publications report the opposite direction than the route's"
+    )]
+    ContradictedByLiterature,
     /// `OQ-15`: a candidate must resolve to a drug with regulatory approval.
     /// Anything else is a `proposed_screens` output. This is **not** a missing
     /// slot — the evidence may be complete and the thing still not be a drug.
@@ -528,6 +542,13 @@ impl CandidateBuilder {
         self
     }
 
+    /// Record that the literature contradicts the route (`D-062`). Slot 2 then
+    /// fails whether or not an effect size was supplied.
+    pub fn contradicted_by_literature(mut self) -> Self {
+        self.contradicted_by_literature = true;
+        self
+    }
+
     /// The state of all four slots.
     ///
     /// This is what an abstention report must read. The predecessor,
@@ -551,6 +572,9 @@ impl CandidateBuilder {
             // `D-037` gave for Slot 4 — a gate that is right and a tally that
             // is silent is the defect, not the gate.
             compound_to_target: match &self.compound_to_target {
+                _ if self.contradicted_by_literature => SlotState::FilledButFailed {
+                    failure: SlotFailure::ContradictedByLiterature,
+                },
                 None => SlotState::Unfilled,
                 Some(e) if !e.can_fill_slot2() => SlotState::FilledButFailed {
                     failure: SlotFailure::MeasurandCannotAnswerSlot2,
@@ -582,6 +606,15 @@ impl CandidateBuilder {
     /// Emit the candidate, or say exactly why not.
     pub fn build(self) -> Result<Candidate, BuildError> {
         let missing = self.unfilled();
+        // A contradicted Slot 2 is failed, not unfilled, so `unfilled()` does
+        // not list it and it must be checked before the unwraps below.
+        if self.contradicted_by_literature {
+            return Err(if missing.is_empty() {
+                BuildError::ContradictedByLiterature
+            } else {
+                BuildError::Missing(MissingSlots(missing))
+            });
+        }
         if !missing.is_empty() {
             return Err(BuildError::Missing(MissingSlots(missing)));
         }
@@ -733,6 +766,38 @@ mod tests {
         assert_eq!(c.target().symbol(), "CDKL2");
         assert!((c.compound_to_target().fold_change() - 2.53).abs() < 1e-9);
         assert!(!c.rests_on_inference());
+    }
+
+    /// `D-062`: a contradiction blocks with four slots supplied, and it is
+    /// Slot 2's own failure whether or not an effect size was supplied, so a
+    /// tally counts it rather than reading an empty slot.
+    #[test]
+    fn a_contradiction_fails_slot_two_with_or_without_an_effect_size() {
+        let with_effect = full().contradicted_by_literature();
+        assert_eq!(
+            with_effect.slot_report().compound_to_target.failure(),
+            Some(SlotFailure::ContradictedByLiterature)
+        );
+        assert_eq!(
+            with_effect.build().unwrap_err(),
+            BuildError::ContradictedByLiterature
+        );
+
+        let without_effect = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .tissue_context(ev("ev-2", "expressed in cortex"))
+            .safety(safe())
+            .contradicted_by_literature();
+        let report = without_effect.slot_report();
+        assert_eq!(
+            report.compound_to_target.failure(),
+            Some(SlotFailure::ContradictedByLiterature)
+        );
+        assert!(report.unfilled().is_empty());
+        assert_eq!(
+            without_effect.build().unwrap_err(),
+            BuildError::ContradictedByLiterature
+        );
     }
 
     #[test]

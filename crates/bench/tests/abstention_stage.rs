@@ -394,3 +394,30 @@ fn the_stage_labels_are_distinct() {
     sorted.dedup();
     assert_eq!(sorted.len(), 3, "labels must not collide: {labels:?}");
 }
+
+/// `D-062`: a contradiction is counted as a Slot 2 failure and named apart
+/// from the other Slot 2 failure, so the summary shows it.
+#[test]
+fn a_contradiction_is_counted_as_a_slot_two_failure_and_named() {
+    use dr_bench::metrics::SlotTally;
+    let filled = SlotState::Filled;
+    let report = |slot2| SlotReport {
+        target_justification: filled,
+        compound_to_target: slot2,
+        tissue_context: SlotState::Unfilled,
+        safety_direction: filled,
+    };
+    let reports = [
+        report(SlotState::FilledButFailed {
+            failure: SlotFailure::ContradictedByLiterature,
+        }),
+        report(SlotState::FilledButFailed {
+            failure: SlotFailure::MeasurandCannotAnswerSlot2,
+        }),
+        report(SlotState::Unfilled),
+    ];
+    let t = SlotTally::of(reports.iter());
+    assert_eq!(t.counts(Slot::CompoundToTarget).failed, 2);
+    assert_eq!(t.counts(Slot::CompoundToTarget).unfilled, 1);
+    assert_eq!(t.contradicted, 1);
+}

@@ -145,57 +145,59 @@ pub fn evaluate_counter_evidence(
     let comp_upper = compound.to_ascii_uppercase();
     let sym_upper = target_symbol.to_ascii_uppercase();
 
-    let (opposing, search_state): (&[SourcedRelation], LiteratureSearch) = match literature {
-        CounterLiterature::Searched { opposing } => (
-            opposing,
-            LiteratureSearch::Searched {
-                opposing_on_target: opposing.len(),
-            },
-        ),
-        CounterLiterature::NotSearched => (&[], LiteratureSearch::NotSearched),
-    };
+    let (supporting, opposing, search_state): (&[SourcedRelation], &[SourcedRelation], _) =
+        match literature {
+            CounterLiterature::Searched {
+                supporting,
+                opposing,
+            } => (
+                supporting.as_slice(),
+                opposing.as_slice(),
+                LiteratureSearch::Searched {
+                    opposing_on_target: opposing.len(),
+                },
+            ),
+            CounterLiterature::NotSearched => (&[][..], &[][..], LiteratureSearch::NotSearched),
+        };
 
-    // 1. Check PubTator 3 relations for opposing chemical->gene direction on the same target.
-    for SourcedRelation {
-        relation: rel,
-        provenance,
-    } in opposing
+    // 1. Weigh PubTator 3's relations between this compound and the target, in
+    // both directions (`D-062`). Any single opposing relation used to block,
+    // so one paper outweighed any number on the other side; on the generated
+    // set that blocked 253 of 479 eligible candidates (`D-061`).
+    let for_route = PublicationTally::of(supporting, &comp_upper, |d| d == desired_direction);
+    let against_route = PublicationTally::of(opposing, &comp_upper, |d| d != desired_direction);
+    if let Some(provenance) = against_route
+        .provenance
+        .clone()
+        .filter(|_| against_route.publications > 0)
     {
-        let Some(rel_dir) = rel.direction() else {
-            continue;
-        };
-        if rel_dir == desired_direction {
-            continue;
-        }
-        let chem_handle = if rel.source.starts_with("@CHEMICAL_") {
-            &rel.source
-        } else if rel.target.starts_with("@CHEMICAL_") {
-            &rel.target
-        } else {
-            continue;
-        };
-        let chem_clean = chem_handle
-            .strip_prefix("@CHEMICAL_")
-            .unwrap_or(chem_handle)
-            .replace('_', " ")
-            .to_ascii_uppercase();
-        if chem_clean == comp_upper {
-            items.push(CounterEvidenceItem {
-                compound: compound.to_string(),
-                target_symbol: target_symbol.to_string(),
-                severity: CounterEvidenceSeverity::ContradictsDirection,
-                summary: format!(
-                    "PubTator 3 indexes {} opposing {:?} relation ({:?}) between {} and {} ({} publication(s))",
-                    rel.publications, rel_dir, rel.relation, compound, target_symbol, rel.publications
-                ),
-                source_type: SourceType::CuratedDatabase,
-                // The response's own provenance, carrying its query date. This
-                // was `Utc::now()`, which dated the claim to the print run and
-                // made two runs of the same cache differ (`D-061`).
-                provenance: provenance.clone(),
-                contrasts_with: None,
-            });
-        }
+        let contradicts = against_route.publications > for_route.publications;
+        items.push(CounterEvidenceItem {
+            compound: compound.to_string(),
+            target_symbol: target_symbol.to_string(),
+            severity: if contradicts {
+                CounterEvidenceSeverity::ContradictsDirection
+            } else {
+                CounterEvidenceSeverity::WeakensMechanisticClaim
+            },
+            summary: format!(
+                "PubTator 3 indexes {} publication(s) for {compound} moving {target_symbol} against the route ({}) and {} for it ({}); {}",
+                against_route.publications,
+                against_route.describe(),
+                for_route.publications,
+                for_route.describe(),
+                if contradicts {
+                    "the opposing literature outnumbers the supporting literature"
+                } else {
+                    "mixed literature, reported and not blocking"
+                },
+            ),
+            source_type: SourceType::CuratedDatabase,
+            // The response's own provenance, carrying its query date, so two
+            // runs of the same cache agree (`D-061`).
+            provenance,
+            contrasts_with: None,
+        });
     }
 
     // 2. Curated primary-literature counter-evidence & source-type audits (`ARCHITECTURE.md` §5).
@@ -255,6 +257,72 @@ pub fn evaluate_counter_evidence(
     }
 }
 
+/// Publications PubTator indexes for one compound and one direction.
+///
+/// `publications` sums the relation-level counts PubTator reports. A paper
+/// indexed under two relation types (`positive_correlate` and `stimulate`,
+/// say) counts twice, the same way on both sides, so the comparison is
+/// between like quantities and not between distinct papers.
+struct PublicationTally {
+    publications: u32,
+    relations: Vec<String>,
+    provenance: Option<Provenance>,
+}
+
+impl PublicationTally {
+    /// Relations naming `compound_upper` as the chemical partner, with a
+    /// direction `keep` accepts. A relation returned under two query symbols
+    /// is counted once.
+    fn of(
+        relations: &[SourcedRelation],
+        compound_upper: &str,
+        keep: impl Fn(Direction) -> bool,
+    ) -> Self {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut t = Self {
+            publications: 0,
+            relations: Vec::new(),
+            provenance: None,
+        };
+        for SourcedRelation {
+            relation: rel,
+            provenance,
+        } in relations
+        {
+            let Some(dir) = rel.direction() else {
+                continue;
+            };
+            if !keep(dir) || chemical_partner(rel).as_deref() != Some(compound_upper) {
+                continue;
+            }
+            if !seen.insert((format!("{:?}", rel.relation), &rel.source, &rel.target)) {
+                continue;
+            }
+            t.publications += rel.publications;
+            t.relations
+                .push(format!("{:?} x{}", rel.relation, rel.publications));
+            t.provenance.get_or_insert_with(|| provenance.clone());
+        }
+        t
+    }
+
+    fn describe(&self) -> String {
+        if self.relations.is_empty() {
+            "none".to_string()
+        } else {
+            self.relations.join(", ")
+        }
+    }
+}
+
+/// The chemical endpoint of a relation, as an upper-case name.
+fn chemical_partner(rel: &dr_sources::pubtator::Relation) -> Option<String> {
+    [&rel.source, &rel.target]
+        .into_iter()
+        .find_map(|h| h.strip_prefix("@CHEMICAL_"))
+        .map(|c| c.replace('_', " ").to_ascii_uppercase())
+}
+
 /// Tag all four slots of an emitted candidate with their structural [`SourceType`]s.
 pub fn tag_candidate_sources(
     slot1: &Evidence,
@@ -299,20 +367,93 @@ mod tests {
 
     use dr_sources::pubtator::{Relation, RelationType};
 
+    fn sourced(relations: Vec<Relation>) -> Vec<SourcedRelation> {
+        relations
+            .into_iter()
+            .map(|relation| SourcedRelation {
+                relation,
+                provenance: Provenance::database(
+                    DbSource::PubTator,
+                    "relations?e1=@GENE_CDKL2",
+                    chrono::Utc.with_ymd_and_hms(2026, 11, 6, 0, 0, 0).unwrap(),
+                ),
+            })
+            .collect()
+    }
+
     fn searched(opposing: Vec<Relation>) -> CounterLiterature {
         CounterLiterature::Searched {
-            opposing: opposing
-                .into_iter()
-                .map(|relation| SourcedRelation {
-                    relation,
-                    provenance: Provenance::database(
-                        DbSource::PubTator,
-                        "relations?e1=@GENE_CDKL2",
-                        chrono::Utc.with_ymd_and_hms(2026, 11, 6, 0, 0, 0).unwrap(),
-                    ),
-                })
-                .collect(),
+            supporting: vec![],
+            opposing: sourced(opposing),
         }
+    }
+
+    fn rel(kind: RelationType, chem: &str, publications: u32) -> Relation {
+        Relation {
+            relation: kind,
+            source: format!("@CHEMICAL_{chem}"),
+            target: "@GENE_CDKL2".into(),
+            publications,
+        }
+    }
+
+    /// `D-062`: opposing literature blocks only when it outnumbers the
+    /// supporting literature; a mixed record is reported and does not block.
+    #[test]
+    fn opposing_literature_blocks_only_when_it_outnumbers_the_supporting_literature() {
+        let lit = |for_route: u32, against: u32| CounterLiterature::Searched {
+            supporting: sourced(vec![rel(
+                RelationType::PositiveCorrelate,
+                "TestChem",
+                for_route,
+            )]),
+            opposing: sourced(vec![rel(
+                RelationType::NegativeCorrelate,
+                "TestChem",
+                against,
+            )]),
+        };
+
+        let mixed = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(5, 3));
+        assert!(!mixed.has_contradiction());
+        assert!(
+            mixed.has_mechanistic_weakness(),
+            "a mixed record is still reported"
+        );
+        assert_eq!(
+            mixed.items[0].severity,
+            CounterEvidenceSeverity::WeakensMechanisticClaim
+        );
+
+        let tie = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(3, 3));
+        assert!(!tie.has_contradiction(), "a tie does not outnumber");
+
+        let outnumbered = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(1, 4));
+        assert!(outnumbered.has_contradiction());
+        assert!(outnumbered.items[0].summary.contains("4 publication(s)"));
+
+        // Supporting literature about another compound does not count.
+        let other = CounterLiterature::Searched {
+            supporting: sourced(vec![rel(RelationType::PositiveCorrelate, "OtherChem", 50)]),
+            opposing: sourced(vec![rel(RelationType::NegativeCorrelate, "TestChem", 1)]),
+        };
+        assert!(
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &other)
+                .has_contradiction()
+        );
+
+        // One relation returned under two query symbols counts once.
+        let doubled = CounterLiterature::Searched {
+            supporting: sourced(vec![rel(RelationType::PositiveCorrelate, "TestChem", 3)]),
+            opposing: sourced(vec![
+                rel(RelationType::NegativeCorrelate, "TestChem", 2),
+                rel(RelationType::NegativeCorrelate, "TestChem", 2),
+            ]),
+        };
+        assert!(
+            !evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &doubled)
+                .has_contradiction()
+        );
     }
 
     use chrono::TimeZone;
@@ -341,7 +482,7 @@ mod tests {
         assert_eq!(
             hit.items[0].provenance,
             match &lit {
-                CounterLiterature::Searched { opposing } => opposing[0].provenance.clone(),
+                CounterLiterature::Searched { opposing, .. } => opposing[0].provenance.clone(),
                 CounterLiterature::NotSearched => unreachable!(),
             },
             "a finding is dated by its query, not by the print run"
@@ -363,7 +504,10 @@ mod tests {
 
     #[test]
     fn oxypurinol_surfaces_sekine_2023_counter_evidence_and_opposing_pubtator_edges_are_flagged() {
-        let none = CounterLiterature::Searched { opposing: vec![] };
+        let none = CounterLiterature::Searched {
+            supporting: vec![],
+            opposing: vec![],
+        };
         let oxy = evaluate_counter_evidence("Oxypurinol", "XDH", Direction::Down, &none);
         assert!(oxy.has_mechanistic_weakness());
         assert!(!oxy.has_contradiction());
