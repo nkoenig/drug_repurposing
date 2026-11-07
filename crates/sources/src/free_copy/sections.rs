@@ -336,7 +336,11 @@ pub fn starts_a_legend(line: &str) -> bool {
         "Table",
         "TABLE",
     ];
+    // Springer and BMC continue a legend across pages behind this marker.
     let t = line.trim_start();
+    let t = t
+        .strip_prefix("(See figure on previous page.)")
+        .map_or(t, str::trim_start);
     let Some(rest) = PREFIXES.iter().find_map(|p| t.strip_prefix(p)) else {
         return false;
     };
@@ -358,8 +362,14 @@ pub fn starts_a_legend(line: &str) -> bool {
     if rest.starts_with(['.', ':', '|']) {
         return true;
     }
+    // A title word: capitalised, or a symbol with a capital or a digit in it
+    // (`cGAS-STING`, `mTORC1`). A sentence citing a figure continues with a
+    // lower-case word (`Fig. 3 and`, `Figure 2 shows`).
     let after = rest.trim_start();
-    rest.starts_with(char::is_whitespace) && after.starts_with(|c: char| c.is_uppercase())
+    let word = after.split_whitespace().next().unwrap_or("");
+    rest.starts_with(char::is_whitespace)
+        && (word.starts_with(|c: char| c.is_uppercase())
+            || word.chars().any(|c| c.is_uppercase() || c.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -399,5 +409,10 @@ mod tests {
         assert!(!starts_a_legend("Fig. 5B–C, nabumetone treatment resulted"));
         assert!(!starts_a_legend("Figure 2B shows the response"));
         assert!(!starts_a_legend("Figures were prepared in ImageJ"));
+        assert!(starts_a_legend("Fig. 1 cGAS-STING signaling pathway"));
+        assert!(starts_a_legend(
+            "(See figure on previous page.) Fig. 2 cGAS-STING signaling pathway"
+        ));
+        assert!(!starts_a_legend("Fig. 4 for the dose response"));
     }
 }

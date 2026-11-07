@@ -29,6 +29,11 @@ pub mod urls {
             urlencoding::encode(&format!("EXT_ID:{pmid} AND SRC:MED"))
         )
     }
+
+    /// The open-access full text of one PMC article, as JATS XML.
+    pub fn full_text_xml(pmcid: &str) -> String {
+        format!("{API_ROOT}/{}/fullTextXML", urlencoding::encode(pmcid))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +96,8 @@ pub struct EuropePmcRecord {
     pub pmcid: Option<String>,
     pub is_open_access: bool,
     pub in_pmc: bool,
+    /// Europe PMC holds the full text itself.
+    pub in_epmc: bool,
     /// `authMan`, `epmcAuthMan` or `nihAuthMan`: the copy Europe PMC holds is
     /// an author manuscript rather than the publisher's version.
     pub author_manuscript: bool,
@@ -100,6 +107,15 @@ pub struct EuropePmcRecord {
 }
 
 impl EuropePmcRecord {
+    /// The URL of Europe PMC's own open-access full text, when it has one:
+    /// open access, held by Europe PMC, and with a PMCID to ask under.
+    pub fn full_text_xml_url(&self) -> Option<String> {
+        if !(self.is_open_access && self.in_epmc) {
+            return None;
+        }
+        self.pmcid.as_deref().map(urls::full_text_xml)
+    }
+
     /// Links to a PDF that is free to read.
     pub fn free_pdf_links(&self) -> impl Iterator<Item = &FullTextLink> {
         self.links.iter().filter(|l| l.is_free_pdf())
@@ -155,6 +171,8 @@ struct RawRecord {
     is_open_access: Option<String>,
     #[serde(default, rename = "inPMC")]
     in_pmc: Option<String>,
+    #[serde(default, rename = "inEPMC")]
+    in_epmc: Option<String>,
     #[serde(default)]
     auth_man: Option<String>,
     #[serde(default)]
@@ -228,6 +246,7 @@ pub fn parse_core_record(body: &str, pmid: u32) -> Result<Option<EuropePmcRecord
         author_manuscript: yes(&r.auth_man) || yes(&r.epmc_auth_man) || yes(&r.nih_auth_man),
         is_open_access: yes(&r.is_open_access),
         in_pmc: yes(&r.in_pmc),
+        in_epmc: yes(&r.in_epmc),
         doi: non_empty(r.doi),
         pmcid: non_empty(r.pmcid),
         license: non_empty(r.license),

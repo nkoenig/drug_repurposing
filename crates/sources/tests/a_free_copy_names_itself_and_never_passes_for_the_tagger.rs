@@ -21,8 +21,8 @@ use dr_sources::bioc::{
 };
 use dr_sources::europepmc::{self, Availability};
 use dr_sources::free_copy::{
-    self, ChemicalNames, CopyFailure, CopyIndex, CopyVersion, EuropePmcLookup, FreeCopyCitation,
-    FreeCopySearch, FreeCopyVerdict,
+    self, ChemicalNames, CopyFailure, CopyFormat, CopyIndex, CopyVersion, EuropePmcLookup,
+    FreeCopyCitation, FreeCopySearch, FreeCopyVerdict,
 };
 use dr_sources::pdftotext::{PdfError, PdfToText};
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail, UnpaywallLookup};
@@ -85,6 +85,7 @@ fn plos_copy() -> FreeCopyCitation {
         version: best.version,
         license: best.license,
         found_by: CopyIndex::Unpaywall,
+        format: free_copy::CopyFormat::Pdf,
         retrieved: None,
     }
 }
@@ -321,11 +322,19 @@ fn the_two_indexes_are_merged_and_the_better_described_entry_wins() {
         record: unpaywall::parse_record(&fixture("unpaywall_journal.pone.0026169.json")).unwrap(),
     };
     let c = free_copy::candidates(&epmc("europepmc_core_22028826.json", 22028826), &up);
-    assert_eq!(c.len(), 2, "the PLOS PDF is listed by both and kept once");
-    assert_eq!(c[0].host, "journals.plos.org");
-    assert_eq!(c[0].found_by, CopyIndex::Unpaywall);
-    assert_eq!(c[0].version, CopyVersion::Published);
-    assert_eq!(c[1].host, "europepmc.org");
+    assert_eq!(c.len(), 3, "the PLOS PDF is listed by both and kept once");
+    // Europe PMC's own marked-up text comes first.
+    assert_eq!(c[0].format, CopyFormat::JatsXml);
+    assert!(
+        c[0].url.ends_with("/PMC3197614/fullTextXML"),
+        "{}",
+        c[0].url
+    );
+    assert_eq!(c[0].license.as_deref(), Some("cc by"));
+    assert_eq!(c[1].host, "journals.plos.org");
+    assert_eq!(c[1].found_by, CopyIndex::Unpaywall);
+    assert_eq!(c[1].version, CopyVersion::Published);
+    assert_eq!(c[2].host, "europepmc.org");
 }
 
 fn search(europepmc: EuropePmcLookup, unpaywall: UnpaywallLookup) -> FreeCopySearch {
@@ -615,46 +624,103 @@ fn the_document_names_its_copy() {
     assert!(shown.contains("published version"), "{shown}");
 }
 
-#[tokio::test]
-async fn extracted_text_is_cached_under_the_copy_url_and_reread_without_a_download() {
-    // Seed the text cache as a previous run would have; `read` must take it
-    // from disk and never touch the network for the PDF.
-    let dir = scratch("text-cache");
+/// A cache holding what one paper's lookups returned. `europepmc_record` is
+/// the captured record, edited where a test says so.
+fn seeded_cache(name: &str, europepmc_record: &str) -> (PathBuf, Fetcher) {
+    let dir = scratch(name);
     let cache = Cache::new(&dir);
-    let copy = plos_copy();
-    cache
-        .put(
-            &CacheKey::today(free_copy::text_source(), &copy.url),
-            &fixture("pdftotext_22028826.txt"),
-        )
-        .unwrap();
-    cache
-        .put(
-            &CacheKey::today(
-                dr_core::provenance::DbSource::Other("europepmc".into()),
-                europepmc::urls::core_record(22028826),
-            ),
-            &fixture("europepmc_core_22028826.json"),
-        )
-        .unwrap();
-    cache
-        .put(
-            &unpaywall::cache_key("10.1371/journal.pone.0026169"),
-            &fixture("unpaywall_journal.pone.0026169.json"),
-        )
-        .unwrap();
-    let fetcher = Fetcher::new(cache).unwrap();
-    let reader = free_copy::FreeCopyReader {
+    let put = |k: CacheKey, body: &str| {
+        cache.put(&k, body).unwrap();
+    };
+    put(
+        CacheKey::today(free_copy::text_source(), &plos_copy().url),
+        &fixture("pdftotext_22028826.txt"),
+    );
+    put(
+        CacheKey::today(
+            dr_core::provenance::DbSource::Other("europepmc".into()),
+            europepmc::urls::core_record(22028826),
+        ),
+        europepmc_record,
+    );
+    put(
+        CacheKey::today(
+            dr_core::provenance::DbSource::Other("europepmc".into()),
+            europepmc::urls::full_text_xml("PMC3197614"),
+        ),
+        &fixture("europepmc_fulltext_PMC3197614.xml"),
+    );
+    put(
+        unpaywall::cache_key("10.1371/journal.pone.0026169"),
+        &fixture("unpaywall_journal.pone.0026169.json"),
+    );
+    (dir.clone(), Fetcher::new(cache).unwrap())
+}
+
+fn configured() -> free_copy::FreeCopyReader {
+    free_copy::FreeCopyReader {
         unpaywall: UnpaywallAccess::Configured(UnpaywallEmail::parse("a@b.example").unwrap()),
         pdf: PdfToText::default(),
         max_copies_tried: 3,
-    };
-    let s = free_copy::read(&fetcher, &reader, pmid(22028826), None).await;
+    }
+}
+
+#[tokio::test]
+async fn europe_pmcs_own_text_is_read_first_and_says_it_is_xml() {
+    let (dir, fetcher) = seeded_cache("jats", &fixture("europepmc_core_22028826.json"));
+    let s = free_copy::read(&fetcher, &configured(), pmid(22028826), None).await;
     assert_eq!(s.verdict(), FreeCopyVerdict::Read);
     assert_eq!(fetcher.traffic().live_fetches, 0, "{}", fetcher.traffic());
     let doc = s.document.unwrap();
     let copy = doc.origin.free_copy().unwrap();
-    assert!(copy.retrieved.is_some());
+    assert_eq!(copy.format, CopyFormat::JatsXml);
+    assert!(copy.to_string().contains("JATS XML"));
     assert_eq!(doc.pmcid.as_deref(), Some("PMC3197614"));
+
+    // The publisher's markup places the same sentences the PDF splitter does.
+    assert_eq!(
+        section_of(
+            &doc,
+            "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein"
+        ),
+        Section::Results
+    );
+    assert_eq!(
+        section_of(
+            &doc,
+            "Nabumetone produced a statistically significant, 1.8-fold increase in utrophin A mRNA."
+        ),
+        Section::FreeCopyLegend
+    );
+    assert_eq!(
+        section_of(
+            &doc,
+            "nabumetone, is able to upregulate endogenous utrophin mRNA"
+        ),
+        Section::Abstract
+    );
+    assert_eq!(
+        section_of(&doc, "In conclusion, we have taken a novel approach"),
+        Section::Discussion
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_pdf_copy_is_read_from_cached_text_without_a_download() {
+    // The captured record with `inEPMC` set to N, standing in for a paper
+    // Europe PMC lists but does not hold: the PDF copies are what is left.
+    let record =
+        fixture("europepmc_core_22028826.json").replace(r#""inEPMC":"Y""#, r#""inEPMC":"N""#);
+    assert!(record.contains(r#""inEPMC":"N""#), "the edit applied");
+    let (dir, fetcher) = seeded_cache("pdf", &record);
+    let s = free_copy::read(&fetcher, &configured(), pmid(22028826), None).await;
+    assert_eq!(s.verdict(), FreeCopyVerdict::Read);
+    assert_eq!(fetcher.traffic().live_fetches, 0, "{}", fetcher.traffic());
+    let doc = s.document.unwrap();
+    let copy = doc.origin.free_copy().unwrap();
+    assert_eq!(copy.format, CopyFormat::Pdf);
+    assert_eq!(copy.host, "journals.plos.org");
+    assert!(copy.retrieved.is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

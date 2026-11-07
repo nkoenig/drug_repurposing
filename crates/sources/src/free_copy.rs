@@ -23,6 +23,7 @@
 //!
 //! [`Grounding::NameMatchOnly`]: crate::bioc::Grounding::NameMatchOnly
 
+pub mod jats;
 pub mod sections;
 
 use crate::bioc::{
@@ -86,6 +87,18 @@ impl CopyVersion {
     }
 }
 
+/// What a copy's bytes are, which decides how its text is extracted and
+/// how its sections are placed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyFormat {
+    /// A PDF, converted with `pdftotext`; sections guessed by [`sections`].
+    #[default]
+    Pdf,
+    /// Europe PMC's JATS XML; sections from the publisher's markup ([`jats`]).
+    JatsXml,
+}
+
 /// Which index listed a copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +119,8 @@ pub struct FreeCopyCitation {
     pub version: CopyVersion,
     pub license: Option<String>,
     pub found_by: CopyIndex,
+    #[serde(default)]
+    pub format: CopyFormat,
     /// The date the text was extracted, which is the date in its cache key.
     pub retrieved: Option<NaiveDate>,
 }
@@ -114,10 +129,14 @@ impl std::fmt::Display for FreeCopyCitation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "free copy {} ({}, {}, licence {}",
+            "free copy {} ({}, {}{}, licence {}",
             self.url,
             self.host,
             self.version.label(),
+            match self.format {
+                CopyFormat::Pdf => "",
+                CopyFormat::JatsXml => ", JATS XML",
+            },
             self.license.as_deref().unwrap_or("not stated")
         )?;
         if let Some(d) = self.retrieved {
@@ -189,7 +208,8 @@ impl ChemicalNames {
     }
 }
 
-/// Build a free copy's document from its extracted text.
+/// Build a free copy's document from its extracted text: `pdftotext` output
+/// or JATS XML, as `copy.format` says.
 pub fn to_document(
     pmid: Pmid,
     pmcid: Option<String>,
@@ -197,7 +217,11 @@ pub fn to_document(
     copy: FreeCopyCitation,
 ) -> BiocDocument {
     let mut offset = 0usize;
-    let passages = sections::split(text)
+    let placed = match copy.format {
+        CopyFormat::Pdf => sections::split(text),
+        CopyFormat::JatsXml => jats::split(text),
+    };
+    let passages = placed
         .into_iter()
         .map(|(section, text)| {
             let p = BiocPassage {
@@ -443,6 +467,26 @@ pub fn candidates(
     unpaywall: &UnpaywallLookup,
 ) -> Vec<FreeCopyCitation> {
     let mut out: Vec<FreeCopyCitation> = Vec::new();
+    // Europe PMC's own full text first: the publisher's section markup rather
+    // than a layout guess, and no PDF host to refuse the download.
+    if let EuropePmcLookup::Record(r) = europepmc {
+        if let Some(url) = r.full_text_xml_url() {
+            out.push(FreeCopyCitation {
+                host: host_of(&url),
+                version: if r.author_manuscript {
+                    CopyVersion::AcceptedManuscript
+                } else {
+                    CopyVersion::Published
+                },
+                license: r.license.clone(),
+                found_by: CopyIndex::EuropePmc,
+                format: CopyFormat::JatsXml,
+                host_type: Some("repository".into()),
+                retrieved: None,
+                url,
+            });
+        }
+    }
     if let UnpaywallLookup::Located { record } = unpaywall {
         for l in record.pdf_locations() {
             let Some(url) = l.url_for_pdf.clone() else {
@@ -455,6 +499,7 @@ pub fn candidates(
                 version: l.version,
                 license: l.license.clone(),
                 found_by: CopyIndex::Unpaywall,
+                format: CopyFormat::Pdf,
                 retrieved: None,
             });
         }
@@ -468,6 +513,7 @@ pub fn candidates(
                 version: r.version_of(l),
                 license: r.license_of(l),
                 found_by: CopyIndex::EuropePmc,
+                format: CopyFormat::Pdf,
                 retrieved: None,
             });
         }
@@ -476,7 +522,7 @@ pub fn candidates(
     // first occurrence is the better-described one.
     let mut seen = std::collections::HashSet::new();
     out.retain(|c| seen.insert(c.url.clone()));
-    out.sort_by_key(|c| c.version.rank());
+    out.sort_by_key(|c| (c.version.rank(), c.format != CopyFormat::JatsXml));
     out
 }
 
@@ -502,8 +548,19 @@ pub async fn europepmc_lookup(fetcher: &Fetcher, pmid: Pmid) -> EuropePmcLookup 
 async fn copy_text(
     fetcher: &Fetcher,
     pdf: &PdfToText,
-    url: &str,
+    copy: &FreeCopyCitation,
 ) -> Result<(String, NaiveDate), CopyFailure> {
+    let url = copy.url.as_str();
+    if copy.format == CopyFormat::JatsXml {
+        let key = CacheKey::today(DbSource::Other("europepmc".into()), url);
+        return fetcher
+            .get(&key)
+            .await
+            .map(|r| (r.body, key.date))
+            .map_err(|e| CopyFailure::Download {
+                reason: e.to_string(),
+            });
+    }
     let key = CacheKey::today(text_source(), url);
     if let Ok(Some(hit)) = fetcher.cached(&key) {
         return Ok((hit.body, key.date));
@@ -562,7 +619,7 @@ pub async fn read(
         .into_iter()
         .take(reader.max_copies_tried)
     {
-        match copy_text(fetcher, &reader.pdf, &copy.url).await {
+        match copy_text(fetcher, &reader.pdf, &copy).await {
             Ok((text, date)) => {
                 copy.retrieved = Some(date);
                 search.tried.push((copy.clone(), Ok(text.len())));
@@ -598,6 +655,7 @@ mod tests {
             version: v,
             license: None,
             found_by: CopyIndex::Unpaywall,
+            format: CopyFormat::Pdf,
             retrieved: None,
         };
         let mut v = [
