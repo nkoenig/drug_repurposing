@@ -1,7 +1,7 @@
 //! Commands run end to end through `execute_with`, over a seeded cache.
 //!
 //! Every PubTator, HGNC and model response used here was captured from the
-//! live service (`crates/cli/fixtures/`), except where a test needs an empty
+//! live service (`crates/cli/tests/fixtures/`), except where a test needs an empty
 //! or malformed answer and says so. `Offline::run` fails a test that fetches
 //! anything live.
 
@@ -788,7 +788,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
         pubtator::urls::autocomplete("CDKL2", 10),
         r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
     );
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let ema = fixtures.join("ema_fixture.xlsx");
     let flister = fixtures.join("flister2024_h1299_excerpt.tsv");
     // Dede 2020 is picked by any extension other than `.tsv`.

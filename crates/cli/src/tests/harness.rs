@@ -107,10 +107,10 @@ impl Drop for Offline {
     }
 }
 
-/// A committed fixture under `crates/cli/fixtures/`.
+/// A committed fixture under `crates/cli/tests/fixtures/`.
 pub fn fixture(name: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures")
+        .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()))
 }
