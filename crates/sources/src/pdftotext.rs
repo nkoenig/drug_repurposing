@@ -297,6 +297,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_conversion_reports_its_status_and_stderr() {
+        match fake().convert(b"%PDF-1.4 fails\n").await {
+            Err(PdfError::ToolFailed { status, stderr }) => {
+                assert!(status.contains('1'), "{status}");
+                assert_eq!(stderr, "Syntax Error: Couldn't read xref table\n");
+            }
+            other => panic!("expected ToolFailed, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversion_past_its_time_limit_is_killed_not_awaited() {
+        let p = PdfToText {
+            timeout: Duration::from_millis(50),
+            ..fake()
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(
+            p.convert(b"%PDF-1.4 slow\n").await,
+            Err(PdfError::TimedOut { seconds: 0 })
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
     async fn a_converter_that_cannot_be_started_is_told_apart_from_a_missing_one() {
         // Present but with no interpreter behind it: the spawn says NotFound,
         // which is the converter missing.

@@ -298,4 +298,43 @@ mod tests {
             "front matter dropped"
         );
     }
+
+    #[test]
+    fn an_entity_this_decoder_does_not_know_is_kept_as_written() {
+        assert_eq!(decode("p &nbsp; 0.05"), "p &nbsp; 0.05");
+        assert_eq!(decode("&#xZZ; &#;"), "&#xZZ; &#;");
+    }
+
+    #[test]
+    fn back_matter_outside_the_reference_list_is_labelled_and_not_admitted() {
+        let xml = "<article><body><sec sec-type=\"results\"><p>X raised G 2-fold.</p></sec></body>\
+                   <back><ack><p>Funded by grant 3-fold.</p></ack></back></article>";
+        let got = split(xml);
+        let ack = got.iter().find(|(_, t)| t.contains("Funded")).unwrap();
+        assert_eq!(ack.0, Section::FrontOrBackMatter);
+        assert!(!ack.0.reports_a_measured_result());
+    }
+
+    #[test]
+    fn markup_inside_an_alternatives_block_is_dropped() {
+        // `<alternatives>` holds the same formula twice (MathML and TeX);
+        // reading both would duplicate it into the sentence.
+        let xml = "<article><body><sec sec-type=\"results\"><p>Ratio <alternatives>\
+                   <mml:math><mml:mn>2</mml:mn></mml:math><tex-math>2</tex-math>\
+                   </alternatives> fold.</p></sec></body></article>";
+        let got = split(xml);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].1, "Ratio fold.");
+    }
+
+    #[test]
+    fn text_outside_the_article_a_stray_close_and_a_cut_off_tag_are_survived() {
+        let xml = "preamble <article></p><body><sec sec-type=\"results\"><p>X raised G 2-fold.</p>\
+                   </sec></body></article> trailing <p";
+        let got = split(xml);
+        assert_eq!(
+            got,
+            vec![(Section::Results, "X raised G 2-fold.".to_string())]
+        );
+    }
 }

@@ -91,26 +91,35 @@ impl Seen {
 /// Serve `script` in order on a local port, repeating the last entry once it
 /// runs out. Returns `http://127.0.0.1:<port>` and a record of the requests.
 pub async fn serve(script: Vec<Canned>) -> (String, Seen) {
+    serve_raw(
+        script
+            .into_iter()
+            .map(|(status, headers, body)| {
+                format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            })
+            .collect(),
+    )
+    .await
+}
+
+/// As [`serve`], writing each response exactly as given, head and body.
+pub async fn serve_raw(script: Vec<String>) -> (String, Seen) {
     assert!(!script.is_empty());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Seen::default();
     let record = seen.clone();
     tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
+        while let Ok((mut stream, _)) = listener.accept().await {
             let n = record.hits.fetch_add(1, Ordering::SeqCst);
-            let (status, headers, body) = script[n.min(script.len() - 1)].clone();
             let request = read_request(&mut stream).await;
             record.requests.lock().unwrap().push(request);
-            let resp = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
+            let resp = &script[n.min(script.len() - 1)];
             let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.write_all(body.as_bytes()).await;
         }
     });
     (format!("http://{addr}"), seen)
@@ -120,28 +129,19 @@ pub async fn serve(script: Vec<Canned>) -> (String, Seen) {
 async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
-    loop {
-        let Ok(n) = stream.read(&mut chunk).await else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
+    while let Ok(n @ 1..) = stream.read(&mut chunk).await {
         buf.extend_from_slice(&chunk[..n]);
-        let text = String::from_utf8_lossy(&buf);
-        if let Some(head_end) = text.find("\r\n\r\n") {
-            let declared = text[..head_end]
-                .lines()
-                .find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.eq_ignore_ascii_case("content-length")
-                        .then(|| v.trim().parse::<usize>().ok())
-                        .flatten()
-                })
-                .unwrap_or(0);
-            if buf.len() >= head_end + 4 + declared {
-                break;
-            }
+        let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+        let declared = |head: &str| {
+            head.lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        if let Some(head_end) = text.find("\r\n\r\n")
+            && buf.len() >= head_end + 4 + declared(&text[..head_end])
+        {
+            break;
         }
     }
     String::from_utf8_lossy(&buf).into_owned()

@@ -1273,4 +1273,301 @@ mod tests {
             assert!(!status_is_retryable(s), "{s} must not be retried");
         }
     }
+
+    use crate::test_support::{Seeded, serve, serve_raw};
+
+    fn fast(name: &str) -> (Seeded, Fetcher) {
+        let s = Seeded::new(name);
+        let f = Fetcher::with_retry_policy(s.cache.clone(), FAST).unwrap();
+        (s, f)
+    }
+
+    #[test]
+    fn the_counters_say_absent_and_failed_only_when_there_were_some() {
+        let t = TrafficCounts {
+            cache_hits: 1,
+            live_fetches: 3,
+            failures: 1,
+            absent: 1,
+        };
+        assert_eq!(
+            t.to_string(),
+            "4 request(s): 1 cached, 3 live, 1 absent, 1 failed"
+        );
+    }
+
+    #[test]
+    fn each_failure_kind_says_who_owns_the_fix() {
+        assert_eq!(
+            FailureKind::NoSuchRecord.to_string(),
+            "no such record (404, an answer)"
+        );
+        assert_eq!(FailureKind::HostRefused.to_string(), "host refused");
+        assert_eq!(
+            FailureKind::RequestRejected { status: 400 }.to_string(),
+            "request rejected (400, likely ours)"
+        );
+        assert_eq!(
+            FailureKind::BodyUnusable.to_string(),
+            "body unusable (likely ours)"
+        );
+        let once = FailedRequest {
+            source: DbSource::Hgnc,
+            url: "http://h/x".into(),
+            kind: FailureKind::HostRefused,
+            attempts: 1,
+        };
+        assert_eq!(once.to_string(), "Hgnc: host refused — http://h/x");
+        let thrice = FailedRequest {
+            attempts: 3,
+            ..once
+        };
+        assert!(thrice.to_string().ends_with(" (after 3 attempts)"));
+    }
+
+    #[tokio::test]
+    async fn a_url_we_built_wrong_is_not_retried_and_is_ours() {
+        // `is_builder` is our bug: retrying it would hide it behind a delay.
+        let (s, f) = fast("builder");
+        let key = CacheKey::today(DbSource::Hgnc, "not a url");
+        let err = f.get(&key).await.unwrap_err();
+        assert!(matches!(err, FetchError::Http(_)), "{err}");
+        assert_eq!(FailureKind::of(&err), FailureKind::BodyUnusable);
+        let log = f.failures();
+        assert_eq!(log.entries()[0].attempts, 1);
+        assert!(log.entries()[0].kind.is_probably_ours());
+        assert!(s.cache.get(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_cache_failure_is_classified_as_ours() {
+        let err = FetchError::Cache(CacheError::Io {
+            path: "/x".into(),
+            source: std::io::Error::other("disk full"),
+        });
+        assert_eq!(FailureKind::of(&err), FailureKind::BodyUnusable);
+    }
+
+    #[test]
+    fn a_shown_url_replaces_the_real_one_in_every_error() {
+        let shown = "unpaywall:10.1/x";
+        let secret = "http://h/v2/10.1/x?email=someone@example.org";
+        let cases = [
+            FetchError::Status {
+                url: secret.into(),
+                status: 503,
+                attempts: 4,
+            },
+            FetchError::Unavailable {
+                url: secret.into(),
+                attempts: 4,
+                reason: format!("error sending request for url ({secret})"),
+            },
+            FetchError::Malformed {
+                url: secret.into(),
+                reason: "html".into(),
+            },
+            FetchError::EmptyBody {
+                url: secret.into(),
+                attempts: 4,
+            },
+            FetchError::TooLarge {
+                url: secret.into(),
+                limit: 8,
+            },
+        ];
+        for err in cases {
+            let kind = FailureKind::of(&err);
+            let scrubbed = with_url_shown_as(err, shown);
+            let text = scrubbed.to_string();
+            assert!(!text.contains("someone"), "{text}");
+            assert!(text.contains(shown), "{text}");
+            assert_eq!(FailureKind::of(&scrubbed), kind, "the class survives");
+        }
+        let cache = FetchError::Cache(CacheError::Io {
+            path: "/x".into(),
+            source: std::io::Error::other("disk full"),
+        });
+        assert!(matches!(
+            with_url_shown_as(cache, shown),
+            FetchError::Cache(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_transport_error_on_a_private_request_carries_no_address() {
+        let (s, f) = fast("private-transport");
+        let key = CacheKey::today(DbSource::Other("unpaywall".into()), "unpaywall:10.1/x");
+        let err = f
+            .get_keyed_privately(
+                &key,
+                "http://127.0.0.1:1/v2/x?email=someone@example.org",
+                "someone@example.org",
+            )
+            .await
+            .unwrap_err();
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("someone"), "{shown}");
+        assert!(
+            matches!(err, FetchError::Unavailable { attempts: 3, .. }),
+            "{err}"
+        );
+        // A builder error's text can quote the URL too; it is stripped.
+        let err = f
+            .get_keyed_privately(
+                &key,
+                "someone@example.org is not a url",
+                "someone@example.org",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FetchError::Http(_)), "{err}");
+        assert!(!format!("{err}").contains("someone"), "{err}");
+        drop(s);
+    }
+
+    #[tokio::test]
+    async fn a_private_request_with_no_secret_caches_the_body_as_sent() {
+        let (root, _) = serve(vec![("200 OK", "", r#"{"ok":true}"#.into())]).await;
+        let (s, f) = fast("private-no-secret");
+        let key = CacheKey::today(DbSource::Hgnc, "hgnc:x");
+        let got = f
+            .get_keyed_privately(&key, &format!("{root}/x"), "")
+            .await
+            .unwrap();
+        assert_eq!(got.body, r#"{"ok":true}"#);
+        assert_eq!(s.cache.get(&key).unwrap().unwrap().body, r#"{"ok":true}"#);
+        assert!(
+            f.get_keyed_privately(&key, "unused", "")
+                .await
+                .unwrap()
+                .from_cache
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_returns_its_bytes_and_is_never_cached() {
+        let (root, seen) = serve(vec![("200 OK", "", "%PDF-1.4 bytes".into())]).await;
+        let (s, f) = fast("bytes");
+        let url = format!("{root}/paper.pdf");
+        let got = f
+            .get_bytes(&DbSource::Hgnc, &url, "application/pdf", 1024)
+            .await
+            .unwrap();
+        assert_eq!(got, b"%PDF-1.4 bytes");
+        assert!(
+            seen.requests()[0]
+                .to_ascii_lowercase()
+                .contains("accept: application/pdf")
+        );
+        assert_eq!(f.traffic().live_fetches, 1);
+        assert!(
+            s.cache
+                .get(&CacheKey::today(DbSource::Hgnc, &url))
+                .unwrap()
+                .is_none(),
+            "the bytes are needed once and never stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_over_its_declared_limit_stops_before_reading() {
+        let (root, _) = serve(vec![("200 OK", "", "x".repeat(64))]).await;
+        let (_s, f) = fast("bytes-declared");
+        let url = format!("{root}/big.pdf");
+        let err = f
+            .get_bytes(&DbSource::Hgnc, &url, "application/pdf", 16)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FetchError::TooLarge { limit: 16, .. }),
+            "{err}"
+        );
+        assert!(err.to_string().contains("more than 16 bytes"));
+        let log = f.failures();
+        let failed = &log.entries()[0];
+        assert_eq!(failed.source, DbSource::Hgnc);
+        assert_eq!(failed.url, url);
+        assert_eq!(failed.kind, FailureKind::BodyUnusable);
+    }
+
+    #[tokio::test]
+    async fn a_download_with_no_declared_length_is_cut_off_at_its_limit() {
+        // Chunked, so the limit is enforced while reading, not from a header.
+        let chunk = "x".repeat(10);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+             a\r\n{chunk}\r\na\r\n{chunk}\r\na\r\n{chunk}\r\n0\r\n\r\n"
+        );
+        let (root, _) = serve_raw(vec![resp.clone()]).await;
+        let (_s, f) = fast("bytes-chunked");
+        let err = f
+            .get_bytes(&DbSource::Hgnc, &format!("{root}/x"), "*/*", 16)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FetchError::TooLarge { limit: 16, .. }),
+            "{err}"
+        );
+
+        // Under the limit, every chunk arrives.
+        let (root, _) = serve_raw(vec![resp]).await;
+        let got = f
+            .get_bytes(&DbSource::Hgnc, &format!("{root}/x"), "*/*", 64)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn an_empty_download_is_retried_like_any_empty_200() {
+        let (root, seen) = serve(vec![("200 OK", "", String::new())]).await;
+        let (_s, f) = fast("bytes-empty");
+        let err = f
+            .get_bytes(&DbSource::Hgnc, &format!("{root}/x"), "*/*", 64)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FetchError::EmptyBody { attempts: 3, .. }),
+            "{err}"
+        );
+        assert_eq!(seen.hits(), 3);
+        assert_eq!(f.failures().entries()[0].attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn a_derived_payload_is_stored_and_read_back_as_a_hit() {
+        let (_s, f) = fast("store");
+        assert_eq!(f.retry_policy(), FAST);
+        let key = CacheKey::today(DbSource::Other("free-copy-text".into()), "https://x/p.pdf");
+        assert!(f.cached(&key).unwrap().is_none());
+        assert_eq!(f.traffic().cache_hits, 0, "a miss is not a hit");
+        let stored = f.store(&key, "Results").unwrap();
+        assert!(!stored.from_cache);
+        let hit = f.cached(&key).unwrap().unwrap();
+        assert_eq!(hit.body, "Results");
+        assert_eq!(f.traffic().cache_hits, 1);
+        assert_eq!(f.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn extra_headers_are_sent_and_never_reach_the_cache_key() {
+        let (root, seen) = serve(vec![("200 OK", "", r#"{"ok":true}"#.into())]).await;
+        let (s, f) = fast("headers");
+        let key = CacheKey::today(DbSource::Other("anthropic".into()), "model:request-body");
+        f.post_json_with_headers(
+            &key,
+            &format!("{root}/v1/messages"),
+            r#"{"q":1}"#,
+            &[("x-api-key", "sk-test-not-a-key".to_string())],
+        )
+        .await
+        .unwrap();
+        let req = seen.requests()[0].to_ascii_lowercase();
+        assert!(req.contains("x-api-key: sk-test-not-a-key"), "{req}");
+        assert!(req.contains("content-type: application/json"), "{req}");
+        assert!(req.ends_with(r#"{"q":1}"#), "{req}");
+        assert!(!key.relative_path().to_string_lossy().contains("sk-test"));
+        assert!(s.cache.get(&key).unwrap().is_some());
+    }
 }
