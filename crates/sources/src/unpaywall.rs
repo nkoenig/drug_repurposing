@@ -235,8 +235,15 @@ pub enum UnpaywallLookup {
     NoDoi,
     /// Unpaywall answered 404: it has no record of this DOI.
     NoRecord { doi: String },
-    /// Unpaywall knows the DOI and lists no copy with a PDF link.
+    /// Unpaywall knows the DOI and lists no open copy at all.
     NoPdfCopy {
+        doi: String,
+        oa_status: Option<String>,
+    },
+    /// Unpaywall lists an open copy, but only as a web page: no location has
+    /// a PDF link. A copy exists; this route cannot read it. Measured
+    /// 2026-11-07: PMID 39706642 (`gold`) and PMID 40523327 (`hybrid`).
+    OpenWithoutPdf {
         doi: String,
         oa_status: Option<String>,
     },
@@ -277,6 +284,10 @@ pub fn classify(
             Ok(record) if record.pdf_locations().next().is_some() => {
                 UnpaywallLookup::Located { record }
             }
+            Ok(record) if record.is_oa => UnpaywallLookup::OpenWithoutPdf {
+                doi,
+                oa_status: record.oa_status,
+            },
             Ok(record) => UnpaywallLookup::NoPdfCopy {
                 doi,
                 oa_status: record.oa_status,

@@ -4,10 +4,13 @@
 //! Engine L reads full text through PubTator's export, which covers PMC. A
 //! paper outside PMC often has a free copy anyway: an open-access PDF on the
 //! publisher's site, an accepted manuscript in a repository, a preprint.
-//! Europe PMC and Unpaywall index those. This module asks both, downloads the
-//! best-ranked copy, converts it with `pdftotext`, places its sections, and
-//! returns it as a [`BiocDocument`] so the rest of the funnel — magnitude
-//! sentences, [`BiocDocument::locate_verbatim`], `verify` — runs unchanged.
+//! Europe PMC and Unpaywall index those. This module asks both and reads the
+//! best-ranked copy that yields text: Europe PMC's own JATS XML when it holds
+//! the article open access ([`jats`]), otherwise a PDF converted with
+//! `pdftotext` ([`sections`]). Copies closer to the published version come
+//! first and a preprint last. The text is returned as a [`BiocDocument`] so
+//! the rest of the funnel — magnitude sentences,
+//! [`BiocDocument::locate_verbatim`], `verify` — runs unchanged.
 //!
 //! Three things keep a free copy from passing for PubTator's text:
 //!
@@ -16,8 +19,9 @@
 //! - **Mentions are name matches, not tagger annotations.** [`ground`] adds
 //!   [`MentionSource::NameMatch`] annotations, which resolve as
 //!   [`Grounding::NameMatchOnly`], never as either tagger tier.
-//! - **Sections are guessed conservatively** ([`sections`]), and figure legends
-//!   are labelled but not admitted.
+//! - **Sections are placed conservatively**, from markup where there is some
+//!   and by a heading splitter where there is not, and figure and table
+//!   legends are labelled but not admitted.
 //!
 //! Off by default (`--free-copies`), so no existing figure moves.
 //!
@@ -403,7 +407,10 @@ pub enum FreeCopyVerdict {
     Read,
     /// Copies were listed and none yielded text.
     CopyUnreadable,
-    /// Both indexes answered and neither lists a free PDF.
+    /// An index lists an open copy only as a web page, which this route does
+    /// not read. A copy exists; the zero is about the route.
+    OpenCopyNotReadable,
+    /// Both indexes answered and neither lists an open copy.
     NoOpenCopy,
     /// Europe PMC lists none, and Unpaywall could not be asked for want of a
     /// DOI.
@@ -426,6 +433,7 @@ impl FreeCopyVerdict {
         match self {
             Self::Read => "text extracted",
             Self::CopyUnreadable => "copy listed, no text extracted",
+            Self::OpenCopyNotReadable => "open only as a web page",
             Self::NoOpenCopy => "no open copy listed",
             Self::NoDoi => "no DOI, Unpaywall not asked",
             Self::UnpaywallNotConfigured => "Unpaywall not configured",
@@ -442,6 +450,15 @@ impl FreeCopySearch {
         if !self.tried.is_empty() {
             return FreeCopyVerdict::CopyUnreadable;
         }
+        let europepmc_lists_a_free_page = matches!(
+            &self.europepmc,
+            EuropePmcLookup::Record(r) if r.links.iter().any(|l| l.availability.is_free())
+        );
+        if europepmc_lists_a_free_page
+            || matches!(self.unpaywall, UnpaywallLookup::OpenWithoutPdf { .. })
+        {
+            return FreeCopyVerdict::OpenCopyNotReadable;
+        }
         if matches!(self.europepmc, EuropePmcLookup::Unavailable { .. })
             || matches!(self.unpaywall, UnpaywallLookup::Unavailable { .. })
         {
@@ -453,6 +470,7 @@ impl FreeCopySearch {
             UnpaywallLookup::NoRecord { .. } | UnpaywallLookup::NoPdfCopy { .. } => {
                 FreeCopyVerdict::NoOpenCopy
             }
+            UnpaywallLookup::OpenWithoutPdf { .. } => FreeCopyVerdict::OpenCopyNotReadable,
             // Located with nothing tried cannot happen: a located record has
             // a PDF link and every listed link is tried up to the cap.
             UnpaywallLookup::Located { .. } => FreeCopyVerdict::CopyUnreadable,
@@ -553,13 +571,19 @@ async fn copy_text(
     let url = copy.url.as_str();
     if copy.format == CopyFormat::JatsXml {
         let key = CacheKey::today(DbSource::Other("europepmc".into()), url);
-        return fetcher
-            .get(&key)
+        let body = fetcher
+            .get_accepting(&key, "application/xml")
             .await
-            .map(|r| (r.body, key.date))
             .map_err(|e| CopyFailure::Download {
                 reason: e.to_string(),
+            })?
+            .body;
+        if !body.contains("<article") {
+            return Err(CopyFailure::Download {
+                reason: "the full-text response is not a JATS article".into(),
             });
+        }
+        return Ok((body, key.date));
     }
     let key = CacheKey::today(text_source(), url);
     if let Ok(Some(hit)) = fetcher.cached(&key) {

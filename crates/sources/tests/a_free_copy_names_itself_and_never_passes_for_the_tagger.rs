@@ -724,3 +724,67 @@ async fn a_pdf_copy_is_read_from_cached_text_without_a_download() {
     assert!(copy.retrieved.is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Europe PMC's full-text endpoint answers a JSON-only `Accept` with 406,
+/// which is what the default client sends. Measured 2026-11-07 on
+/// `PMC11353366/fullTextXML`.
+#[tokio::test]
+async fn the_full_text_request_asks_for_xml() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let (status, body) = if req.contains("accept: application/xml") {
+                ("200 OK", "<article>ok</article>")
+            } else {
+                ("406 Not Acceptable", "")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    let fetcher = Fetcher::with_retry_policy(
+        Cache::new(scratch("accept")),
+        dr_sources::http::RetryPolicy::none(),
+    )
+    .unwrap();
+    let key = CacheKey::today(
+        dr_core::provenance::DbSource::Other("europepmc".into()),
+        format!("http://{addr}/PMC1/fullTextXML"),
+    );
+    let got = fetcher
+        .get_accepting(&key, "application/xml")
+        .await
+        .unwrap();
+    assert_eq!(got.body, "<article>ok</article>");
+}
+
+/// Gold open access with only a landing page: a copy exists and this route
+/// cannot read it, which is not "no open copy".
+#[test]
+fn an_open_copy_with_no_pdf_link_is_not_reported_as_no_copy() {
+    let doi = "10.1016/j.jphs.2024.11.006";
+    let resp = dr_sources::CachedResponse {
+        body: fixture("unpaywall_j.jphs.2024.11.006.json"),
+        provenance: Cache::provenance_for(&unpaywall::cache_key(doi)),
+        from_cache: true,
+    };
+    let got = unpaywall::classify(doi.into(), Ok(resp));
+    assert_eq!(
+        got,
+        UnpaywallLookup::OpenWithoutPdf {
+            doi: doi.into(),
+            oa_status: Some("gold".into()),
+        }
+    );
+    let s = search(epmc("europepmc_core_36058289.json", 36058289), got);
+    assert_eq!(s.verdict(), FreeCopyVerdict::OpenCopyNotReadable);
+    assert!(!s.verdict().is_about_the_paper());
+}

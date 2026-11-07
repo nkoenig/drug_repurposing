@@ -672,6 +672,29 @@ impl Fetcher {
         Ok(self.cache.put(key, &body)?)
     }
 
+    /// As [`Fetcher::get`], asking for `accept` instead of JSON. Europe PMC's
+    /// full-text endpoint answers a JSON-only `Accept` with 406.
+    pub async fn get_accepting(
+        &self,
+        key: &CacheKey,
+        accept: &'static str,
+    ) -> Result<CachedResponse, FetchError> {
+        if let Some(hit) = self.cache.get(key)? {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+        let body = self
+            .send_retrying(&key.query, || {
+                self.client
+                    .get(&key.query)
+                    .header(reqwest::header::ACCEPT, accept)
+            })
+            .await
+            .inspect_err(|e| self.record_failure(key, &key.query, e))?;
+        Ok(self.cache.put(key, &body)?)
+    }
+
     /// As [`Fetcher::get`], for a request URL that carries something which
     /// must stay out of the cache, the failure log and every error message.
     ///
