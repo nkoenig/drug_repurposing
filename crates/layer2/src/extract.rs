@@ -1046,4 +1046,317 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn every_rejection_label_names_its_rule_and_its_operands() {
+        let cases = [
+            (
+                Rejection::QuoteNotInArticle,
+                "quote is not in the retrieved article",
+            ),
+            (
+                Rejection::SectionCannotReportAResult {
+                    section: "discussion".into(),
+                },
+                "section `discussion` cannot report this paper's own result",
+            ),
+            (
+                Rejection::RolesSwapped {
+                    agent: "AngII".into(),
+                    measured: "triglyceride".into(),
+                },
+                "roles swapped: agent `AngII`, measured `triglyceride`",
+            ),
+            (
+                Rejection::AnotherAgentOwnsTheNumber {
+                    agent: "TNF-alpha".into(),
+                    candidate: "E2".into(),
+                },
+                "the number belongs to `TNF-alpha`, not to `E2`",
+            ),
+            (
+                Rejection::AgentIsNotACompound {
+                    agent: "siRNA".into(),
+                },
+                "`siRNA` is not a compound",
+            ),
+            (
+                Rejection::MeasurandIsNotAGeneProduct {
+                    measured: "muscle mass".into(),
+                },
+                "`muscle mass` is not the gene's product",
+            ),
+            (
+                Rejection::MagnitudeIsNotAnEffectSize {
+                    kind: MagnitudeKind::ResidualLevel,
+                },
+                "ResidualLevel is not a magnitude of change",
+            ),
+            (
+                Rejection::MagnitudeMissing,
+                "claimed an effect size with no magnitude",
+            ),
+            (
+                Rejection::DirectionNotStated,
+                "no direction, so the magnitude cannot be signed",
+            ),
+            (
+                Rejection::MagnitudeNotPositive { magnitude: 0.0 },
+                "fold change 0 is not positive",
+            ),
+            (
+                Rejection::SystemNotStated,
+                "the passage does not say what system the measurement was made in",
+            ),
+        ];
+        for (rejection, label) in cases {
+            assert_eq!(rejection.label(), label);
+        }
+        assert!(!Rejection::SystemNotStated.checked_against_the_article());
+    }
+
+    #[test]
+    fn a_claimed_effect_with_no_number_is_rejected() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.magnitude = None;
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MagnitudeMissing
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_or_non_finite_fold_is_not_a_magnitude() {
+        let doc = article("RESULTS", PASSAGE);
+        for m in [0.0, f64::INFINITY, f64::NAN] {
+            let mut p = good();
+            p.magnitude = Some(m);
+            assert!(
+                matches!(
+                    verify(&p, &doc, "nabumetone", "utrophin"),
+                    ExtractionOutcome::Rejected {
+                        rejection: Rejection::MagnitudeNotPositive { .. }
+                    }
+                ),
+                "{m}"
+            );
+        }
+        // `verify` never reaches it with another kind, and the conversion
+        // still refuses one rather than reading it as a fold.
+        assert_eq!(as_fold_change(40.0, MagnitudeKind::ResidualLevel), None);
+        assert_eq!(
+            as_fold_change(-26.0, MagnitudeKind::PercentChange),
+            Some(1.26)
+        );
+    }
+
+    #[test]
+    fn a_no_change_finding_is_not_signed_into_an_effect() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.direction = ProposedDirection::NoChange;
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::DirectionNotStated
+            }
+        );
+    }
+
+    #[test]
+    fn a_reading_that_never_says_where_it_measured_is_refused() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.system = "   ".into();
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::SystemNotStated
+            }
+        );
+    }
+
+    #[test]
+    fn a_not_a_gene_product_measurand_is_rejected_even_when_the_flag_says_otherwise() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.measurand = ProposedMeasurand::NotAGeneProduct;
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MeasurandIsNotAGeneProduct { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn an_empty_agent_never_names_the_candidate() {
+        assert!(!names_the_same_thing("", "nabumetone"));
+        assert!(!names_the_same_thing("--", "nabumetone"));
+        assert!(names_the_same_thing("Nabumetone (25 uM)", "nabumetone"));
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.agent = String::new();
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::AnotherAgentOwnsTheNumber { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn every_proposed_measurand_maps_to_its_evidence_type() {
+        let cases = [
+            (ProposedMeasurand::Transcript, Measurand::Transcript),
+            (ProposedMeasurand::Protein, Measurand::Protein),
+            (
+                ProposedMeasurand::TranscriptAndProtein,
+                Measurand::TranscriptAndProtein,
+            ),
+            (
+                ProposedMeasurand::PromoterReporter,
+                Measurand::PromoterReporter,
+            ),
+            (ProposedMeasurand::Activity, Measurand::Activity),
+            (ProposedMeasurand::Unspecified, Measurand::Unspecified),
+            (
+                ProposedMeasurand::NotAGeneProduct,
+                Measurand::NotAGeneProduct("muscle mass".into()),
+            ),
+        ];
+        for (proposed, expected) in cases {
+            assert_eq!(to_measurand(&proposed, "muscle mass"), expected);
+        }
+        // Only these admit a Slot 2 fill (`D-043`).
+        let doc = article("RESULTS", PASSAGE);
+        for (proposed, fills) in [
+            (ProposedMeasurand::Transcript, true),
+            (ProposedMeasurand::TranscriptAndProtein, true),
+            (ProposedMeasurand::Activity, true),
+            (ProposedMeasurand::PromoterReporter, false),
+        ] {
+            let mut p = good();
+            p.measurand = proposed.clone();
+            let ExtractionOutcome::Verified(r) = verify(&p, &doc, "nabumetone", "utrophin") else {
+                panic!("{proposed:?} should verify");
+            };
+            assert_eq!(r.measurand_can_fill_slot2(), fills, "{proposed:?}");
+        }
+    }
+
+    #[test]
+    fn an_unrecognised_section_is_named_rather_than_blank() {
+        assert_eq!(section_label(&Section::Unknown(String::new())), "unknown");
+        assert_eq!(
+            section_label(&Section::Unknown("SUPPL_TABLE".into())),
+            "unknown:SUPPL_TABLE"
+        );
+        assert_eq!(section_label(&Section::Results), "results");
+    }
+
+    #[test]
+    fn an_outcome_reason_names_what_decided() {
+        let doc = article("RESULTS", PASSAGE);
+        let verified = verify(&good(), &doc, "nabumetone", "utrophin");
+        assert!(verified.is_verified());
+        assert_eq!(
+            verified.reason(),
+            format!(
+                "1.2000x increase on utrophin protein ({})",
+                Measurand::Protein.label()
+            )
+        );
+
+        let mut down = good();
+        down.direction = ProposedDirection::Decrease;
+        let decreased = verify(&down, &doc, "nabumetone", "utrophin");
+        assert!(
+            decreased.reason().contains("decrease"),
+            "{}",
+            decreased.reason()
+        );
+
+        let refused = ExtractionOutcome::NoEffectSize {
+            reason: "rule 3".into(),
+        };
+        assert!(!refused.is_verified());
+        assert_eq!(refused.reason(), "no effect size: rule 3");
+
+        let rejected = ExtractionOutcome::Rejected {
+            rejection: Rejection::MagnitudeMissing,
+        };
+        assert!(!rejected.is_verified());
+        assert_eq!(
+            rejected.reason(),
+            "rejected: claimed an effect size with no magnitude"
+        );
+    }
+
+    #[test]
+    fn a_verified_reading_becomes_a_slot_two_effect_only_on_its_own_terms() {
+        let doc = article("RESULTS", PASSAGE);
+        let ExtractionOutcome::Verified(r) = verify(&good(), &doc, "nabumetone", "utrophin") else {
+            panic!("expected a verified reading");
+        };
+        let utrn = GeneRef::new(dr_core::ids::Accession::ncbi_gene(7402).unwrap(), "UTRN");
+
+        let eff = r
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap();
+        assert_eq!(eff.measurand(), &Measurand::Protein);
+        assert_eq!(eff.levels(), &Levels::NotAvailable);
+        // "In Figure 5B-C, " precedes the quote.
+        assert_eq!(r.locus(), "results at offset 16");
+
+        // A decrease is evidence against an upregulation route, never re-signed.
+        let refusal = r
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Down)
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            Slot2Refusal::DirectionOpposesTheRoute {
+                reading: Direction::Up,
+                route: Direction::Down
+            }
+        );
+        assert!(refusal.label().contains("evidence against the route"));
+
+        let mut reporter = (*r).clone();
+        reporter.measurand = Measurand::PromoterReporter;
+        let refusal = reporter
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap_err();
+        assert_eq!(refusal.label(), "PromoterReporter does not fill Slot 2");
+
+        // A reading that cannot name a valid PMID has no citation to carry.
+        let mut uncited = (*r).clone();
+        uncited.pmid = 0;
+        let refusal = uncited
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap_err();
+        assert!(matches!(refusal, Slot2Refusal::NotAnEffect { .. }));
+        assert_eq!(refusal.label(), EffectError::NoContext.to_string());
+    }
+
+    #[test]
+    fn the_route_is_off_unless_a_caller_turns_it_on() {
+        assert!(!ExtractionRoute::Off.is_on());
+        let fetcher = Fetcher::new(dr_sources::Cache::new(
+            std::env::temp_dir().join("dr-layer2-route-is-on"),
+        ))
+        .unwrap();
+        assert!(
+            ExtractionRoute::On {
+                model: &fetcher,
+                api_key: None,
+                max_statements_per_paper: 1,
+                free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
+            }
+            .is_on()
+        );
+    }
 }

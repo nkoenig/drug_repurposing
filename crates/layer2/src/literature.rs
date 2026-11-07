@@ -908,4 +908,363 @@ mod tests {
         assert!(!out[0].isoform_resolved);
         assert!(out[0].measured_effect.is_none());
     }
+
+    fn search_hit(pmid: u32, text_hl: &str) -> SearchHit {
+        SearchHit {
+            pmid: Pmid::new(pmid).unwrap(),
+            title: "A paper".into(),
+            journal: "J Biol".into(),
+            authors: vec![],
+            date: None,
+            doi: None,
+            pmcid: None,
+            text_hl: text_hl.into(),
+        }
+    }
+
+    fn metformin_on_adss() -> Relation {
+        Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS".into(),
+            publications: 1,
+        }
+    }
+
+    #[test]
+    fn a_relation_with_no_cited_paper_or_no_compound_name_is_not_a_hit() {
+        let adss2 = known::adss2().unwrap();
+        let nameless = Relation {
+            source: "@CHEMICAL_".into(),
+            ..metformin_on_adss()
+        };
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![
+                // Retrieved, but no paper supports it: nothing to cite.
+                ("ADSS".into(), metformin_on_adss(), vec![]),
+                ("ADSS".into(), nameless, vec![search_hit(1, "x")]),
+            ],
+            CuratedEvidence::Admitted,
+            &[],
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_blinded_run_never_reads_the_curated_table() {
+        // `D-044`: the same paper that fills Slot 2 under `Admitted` fills
+        // nothing under `Withheld`, and the hit is still reported.
+        let adss2 = known::adss2().unwrap();
+        let cheng = search_hit(
+            36058289,
+            "@<m>CHEMICAL_Metformin</m> regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@",
+        );
+        let admitted = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![("ADSS".into(), metformin_on_adss(), vec![cheng.clone()])],
+            CuratedEvidence::Admitted,
+            &[],
+        );
+        assert!(admitted[0].measured_effect.is_some());
+
+        let withheld = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![("ADSS".into(), metformin_on_adss(), vec![cheng])],
+            CuratedEvidence::Withheld,
+            &[],
+        );
+        assert_eq!(withheld.len(), 1);
+        assert!(withheld[0].measured_effect.is_none());
+        // The rat ortholog tag and the pre-rename symbol cannot resolve the
+        // isoform without the hand-read antibody note.
+        assert!(!withheld[0].isoform_resolved);
+    }
+
+    #[test]
+    fn a_curated_measurement_for_a_downregulation_route_is_signed_down() {
+        let adss2 = known::adss2().unwrap();
+        let rel = Relation {
+            relation: RelationType::NegativeCorrelate,
+            ..metformin_on_adss()
+        };
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Down,
+            vec![("ADSS".into(), rel, vec![search_hit(36058289, "x")])],
+            CuratedEvidence::Admitted,
+            &[],
+        );
+        let eff = out[0].measured_effect.as_ref().unwrap();
+        assert_eq!(eff.direction(), Direction::Down);
+        assert!((eff.log2_fold_change() + 0.85).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_inline_tag_of_the_target_accession_resolves_the_isoform_without_an_effect() {
+        let adss2 = known::adss2().unwrap();
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![(
+                "ADSS".into(),
+                metformin_on_adss(),
+                vec![search_hit(
+                    30000001,
+                    "@<m>CHEMICAL_Metformin</m> raised @<m>GENE_ADSS</m> @GENE_159 @@@ADSS@@@",
+                )],
+            )],
+            CuratedEvidence::Admitted,
+            &[],
+        );
+        assert!(out[0].isoform_resolved);
+        assert!(
+            out[0]
+                .isoform_note
+                .starts_with("Inline PubTator 3 annotation"),
+            "{}",
+            out[0].isoform_note
+        );
+        // Resolving which gene a paper means is not an effect size.
+        assert!(out[0].measured_effect.is_none());
+    }
+
+    #[test]
+    fn between_two_readings_of_one_measurand_the_larger_magnitude_wins() {
+        use dr_core::evidence::ExperimentalCondition;
+        use dr_sources::bioc::{QuoteLocation, Section};
+        let reading = |pmid: u32, fold: f64| VerifiedReading {
+            pmid,
+            location: QuoteLocation {
+                section: Section::Results,
+                passage_index: 0,
+                offset_in_passage: 0,
+            },
+            quote: "q".into(),
+            agent: "Metformin".into(),
+            measured_entity: "ADSS2 protein".into(),
+            fold_change: fold,
+            direction: Direction::Up,
+            measurand: Measurand::Protein,
+            system: "C2C12 myotubes".into(),
+            condition: ExperimentalCondition::stated(""),
+            text: Default::default(),
+        };
+        let adss2 = known::adss2().unwrap();
+        let out = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            vec![(
+                "ADSS".into(),
+                metformin_on_adss(),
+                vec![search_hit(30000002, "x")],
+            )],
+            CuratedEvidence::Admitted,
+            &[
+                ("Metformin".into(), reading(30000002, 1.5)),
+                ("metformin".into(), reading(30000003, 2.0)),
+                ("Metformin".into(), reading(30000004, 1.2)),
+            ],
+        );
+        let eff = out[0].measured_effect.as_ref().unwrap();
+        assert!((eff.log2_fold_change() - 1.0).abs() < 1e-9);
+        assert_eq!(measurand_rank(&Measurand::Transcript), 0);
+    }
+
+    #[test]
+    fn the_vocabulary_basis_prints_what_it_was_built_from() {
+        assert_eq!(
+            GeneVocabularyBasis::no_papers_read(),
+            GeneVocabularyBasis::NoPapersRead
+        );
+        let hgnc = GeneVocabularyBasis::HgncRecord {
+            symbol: "UTRN".into(),
+            names: 5,
+        };
+        assert_eq!(hgnc.to_string(), "HGNC record for UTRN (5 names)");
+        assert!(hgnc.reaches_a_paper_that_writes_the_name());
+        let thin = GeneVocabularyBasis::SymbolsOnly { names: 1 };
+        assert_eq!(thin.to_string(), "symbols only (1 names)");
+        assert!(!thin.reaches_a_paper_that_writes_the_name());
+        assert_eq!(
+            GeneVocabularyBasis::NoPapersRead.to_string(),
+            "no papers read"
+        );
+    }
+
+    fn scratch_fetcher(name: &str) -> Fetcher {
+        let p = std::env::temp_dir().join(format!("dr-layer2-lit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        Fetcher::new(dr_sources::Cache::new(p)).unwrap()
+    }
+
+    /// Make a cache entry unreadable by putting a directory where its file
+    /// goes, so a fetch fails without touching the network.
+    fn unreadable(fetcher: &Fetcher, key: &CacheKey) {
+        std::fs::create_dir_all(fetcher.cache().path_for(key)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_hgnc_record_supplies_the_ncbi_id_a_non_ncbi_target_lacks() {
+        let fetcher = scratch_fetcher("vocab-ensembl");
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("UTRN")),
+                include_str!("../tests/fixtures/utrn/hgnc_utrn.json"),
+            )
+            .unwrap();
+        let utrn = GeneRef::new(Accession::ensembl("ENSG00000152818").unwrap(), "UTRN");
+        let (vocab, basis) = gene_vocabulary(&fetcher, &utrn).await;
+        assert!(matches!(
+            basis,
+            GeneVocabularyBasis::HgncRecord { ref symbol, .. } if symbol == "UTRN"
+        ));
+        assert!(vocab.names().iter().any(|n| n == "utrophin"));
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn an_hgnc_lookup_that_fails_or_answers_nothing_falls_back_to_symbols() {
+        let fetcher = scratch_fetcher("vocab-fallback");
+        // The current symbol's entry cannot be read; the prior symbol's body
+        // is not HGNC JSON. Neither is a record, so neither is used.
+        let target =
+            GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2").with_prior_symbol("ADSS");
+        unreadable(
+            &fetcher,
+            &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("ADSS2")),
+        );
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("ADSS")),
+                "<html>502 Bad Gateway</html>",
+            )
+            .unwrap();
+        let (vocab, basis) = gene_vocabulary(&fetcher, &target).await;
+        assert_eq!(basis, GeneVocabularyBasis::SymbolsOnly { names: 2 });
+        assert_eq!(vocab.names().len(), 2);
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_compound_resolves_only_to_a_chemical_mesh_id() {
+        let fetcher = scratch_fetcher("resolve-mesh");
+        let key =
+            |q: &str| CacheKey::today(DbSource::PubTator, pubtator::urls::autocomplete(q, 10));
+        fetcher
+            .cache()
+            .put(
+                &key("Nabumetone"),
+                include_str!("../tests/fixtures/utrn/autocomplete_nabumetone.json"),
+            )
+            .unwrap();
+        let mesh = |n: Option<ChemicalNames>| n.map(|n| n.mesh().to_string());
+        let nabumetone = resolve_chemical_mesh(&fetcher, "Nabumetone").await;
+        assert_eq!(
+            nabumetone.as_ref().map(|n| n.mesh()),
+            Some("MESH:D000077430")
+        );
+        // The asked-for name and PubTator's own both select sentences.
+        assert_eq!(nabumetone.unwrap().names(), ["nabumetone"]);
+
+        // An id already carrying its prefix is not prefixed twice.
+        fetcher
+            .cache()
+            .put(
+                &key("prefixed"),
+                r#"[{"_id":"@CHEMICAL_X","biotype":"chemical","db_id":"MESH:C000610115","db":"ncbi_mesh","name":"X"}]"#,
+            )
+            .unwrap();
+        assert_eq!(
+            mesh(resolve_chemical_mesh(&fetcher, "prefixed").await).as_deref(),
+            Some("MESH:C000610115")
+        );
+
+        // A name that grounds only to a gene is not a compound.
+        fetcher
+            .cache()
+            .put(
+                &key("UTRN"),
+                r#"[{"_id":"@GENE_UTRN","biotype":"gene","db_id":"7402","db":"ncbi_gene","name":"UTRN"}]"#,
+            )
+            .unwrap();
+        assert_eq!(mesh(resolve_chemical_mesh(&fetcher, "UTRN").await), None);
+
+        // A body that is not an entity list, and a fetch that fails.
+        fetcher.cache().put(&key("garbled"), "{").unwrap();
+        assert_eq!(mesh(resolve_chemical_mesh(&fetcher, "garbled").await), None);
+        unreadable(&fetcher, &key("unreadable"));
+        assert_eq!(
+            mesh(resolve_chemical_mesh(&fetcher, "unreadable").await),
+            None
+        );
+
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn run_engine_l_drops_wrong_direction_and_non_chemical_partners_before_searching() {
+        // Only the relation that survives both filters may be searched: the
+        // other two have no seeded search, so reaching for one would be a
+        // live fetch, which the traffic counter catches.
+        let fetcher = scratch_fetcher("engine-l-filters");
+        let adss1 = known::adss1().unwrap();
+        for sym in adss1.query_symbols() {
+            fetcher
+                .cache()
+                .put(
+                    &CacheKey::today(
+                        DbSource::PubTator,
+                        pubtator::urls::relations(&EntityId::gene(sym), None, None),
+                    ),
+                    "[]",
+                )
+                .unwrap();
+        }
+        let rels = r#"[{"type":"negative_correlate","source":"@CHEMICAL_Alanosine","target":"@GENE_ADSS1","publications":3},{"type":"positive_correlate","source":"@GENE_MYOD1","target":"@GENE_ADSS1","publications":2},{"type":"positive_correlate","source":"@CHEMICAL_Metformin","target":"@GENE_ADSS1","publications":1}]"#;
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::relations(&EntityId::gene(adss1.symbol()), None, None),
+                ),
+                rels,
+            )
+            .unwrap();
+        let kept = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Metformin".into(),
+            target: "@GENE_ADSS1".into(),
+            publications: 1,
+        };
+        fetcher
+            .cache()
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search_relation(&kept, None),
+                ),
+                r#"{"results":[{"pmid":30000005,"title":"t","journal":"j","text_hl":"x"}],"count":1}"#,
+            )
+            .unwrap();
+
+        let out = run_engine_l(
+            &fetcher,
+            &adss1,
+            Direction::Up,
+            CuratedEvidence::Admitted,
+            &ExtractionRoute::Off,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.hits.len(), 1);
+        assert_eq!(out.hits[0].compound, "Metformin");
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+    }
 }
