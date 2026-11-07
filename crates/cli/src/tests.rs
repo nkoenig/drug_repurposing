@@ -1,3 +1,6 @@
+mod execute;
+mod harness;
+
 use super::*;
 use dr_core::ids::{Accession, Pmid};
 
@@ -136,6 +139,7 @@ fn renderers_format_table_csv_and_json_cleanly() {
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_entities(&hits, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_entities(&hits, fmt, w));
         assert!(!buf.is_empty());
     }
 
@@ -148,6 +152,7 @@ fn renderers_format_table_csv_and_json_cleanly() {
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_relations(&rels, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_relations(&rels, fmt, w));
         assert!(!buf.is_empty());
     }
 
@@ -170,6 +175,7 @@ fn renderers_format_table_csv_and_json_cleanly() {
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_search(&search, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_search(&search, fmt, w));
         assert!(!buf.is_empty());
     }
 }
@@ -268,6 +274,7 @@ fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_layer1(&report, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_layer1(&report, fmt, w));
         assert!(!buf.is_empty());
     }
 
@@ -295,9 +302,9 @@ fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
 
 #[tokio::test]
 async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
-    let root = std::env::temp_dir().join(format!("dr-cli-exec-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let cache = Cache::new(&root);
+    let env = harness::Offline::new("exec");
+    let root = env.root.clone();
+    let cache = env.cache();
 
     // Seed PubTator cache entries
     cache
@@ -378,64 +385,31 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
         .unwrap();
 
     let mut out = Vec::new();
-    execute(
-        Cli::parse_from([
-            "dr",
-            "--cache",
-            root.to_str().unwrap(),
-            "pubtator",
-            "entity",
-            "CDKL2",
-        ]),
-        &mut out,
-    )
-    .await
-    .unwrap();
+    env.run_into(&["pubtator", "entity", "CDKL2"], &mut out)
+        .await
+        .unwrap();
 
-    execute(
-        Cli::parse_from([
-            "dr",
-            "--cache",
-            root.to_str().unwrap(),
-            "pubtator",
-            "relations",
-            "ADSS2",
-        ]),
-        &mut out,
-    )
-    .await
-    .unwrap();
+    env.run_into(&["pubtator", "relations", "ADSS2"], &mut out)
+        .await
+        .unwrap();
 
-    execute(
-        Cli::parse_from([
-            "dr",
-            "--cache",
-            root.to_str().unwrap(),
+    env.run_into(
+        &[
             "pubtator",
             "search",
             "--e1",
             "@CHEMICAL_Metformin",
             "--e2",
             "@GENE_ADSS",
-        ]),
+        ],
         &mut out,
     )
     .await
     .unwrap();
 
-    execute(
-        Cli::parse_from([
-            "dr",
-            "--cache",
-            root.to_str().unwrap(),
-            "layer1",
-            "gene",
-            "CDKL2",
-        ]),
-        &mut out,
-    )
-    .await
-    .unwrap();
+    env.run_into(&["layer1", "gene", "CDKL2"], &mut out)
+        .await
+        .unwrap();
 
     let yaml_path = root.join("case.yaml");
     std::fs::write(
@@ -443,19 +417,9 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
         "case_id: t\ndisease_name: d\ngene_symbol: CDKL2\nconsequence: hypomorphic_missense\nzygosity: heterozygous\n",
     )
     .unwrap();
-    execute(
-        Cli::parse_from([
-            "dr",
-            "--cache",
-            root.to_str().unwrap(),
-            "layer1",
-            "run",
-            yaml_path.to_str().unwrap(),
-        ]),
-        &mut out,
-    )
-    .await
-    .unwrap();
+    env.run_into(&["layer1", "run", yaml_path.to_str().unwrap()], &mut out)
+        .await
+        .unwrap();
 
     // Seed PubTator relations and Open Targets pathway_drugs for CDKL2 Layer 2 run
     cache
@@ -487,11 +451,8 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
         .unwrap();
 
     for fmt in ["table", "csv", "json"] {
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
+        env.run_into(
+            &[
                 "--format",
                 fmt,
                 "layer2",
@@ -501,17 +462,14 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
                 "up",
                 "--sigcom-limit",
                 "0",
-            ]),
+            ],
             &mut out,
         )
         .await
         .unwrap();
 
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
+        env.run_into(
+            &[
                 "--format",
                 fmt,
                 "layer2",
@@ -519,7 +477,7 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
                 yaml_path.to_str().unwrap(),
                 "--sigcom-limit",
                 "0",
-            ]),
+            ],
             &mut out,
         )
         .await
@@ -549,13 +507,19 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
             "[]",
         )
         .unwrap();
+    // The direction check asks with the name as given and a lower-case type.
+    env.seed_pubtator(
+        pubtator::urls::relations(
+            &EntityId::chemical_in_pubtator_casing("ALLOPURINOL"),
+            Some("cause"),
+            None,
+        ),
+        "[]",
+    );
 
     for fmt in ["table", "csv", "json"] {
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
+        env.run_into(
+            &[
                 "--format",
                 fmt,
                 "layer3",
@@ -565,17 +529,14 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
                 "CDKL5 deficiency disorder",
                 "--target",
                 "CDKL2",
-            ]),
+            ],
             &mut out,
         )
         .await
         .unwrap();
 
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
+        env.run_into(
+            &[
                 "--format",
                 fmt,
                 "layer3",
@@ -583,7 +544,7 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
                 yaml_path.to_str().unwrap(),
                 "--sigcom-limit",
                 "0",
-            ]),
+            ],
             &mut out,
         )
         .await
@@ -592,12 +553,12 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
 
     assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
     assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn render_layer2_formats_all_engines_across_table_csv_and_json() {
+/// An ADSS1 Layer 2 report exercising every engine: a Slot-2-ready Engine L
+/// hit and a relation-only one, a direction-only Engine S hit with a proposed
+/// screen, Engine P and Engine K.
+fn adss1_layer2_report() -> Layer2Report {
     use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
     use dr_core::provenance::L1000Tier;
     use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
@@ -715,7 +676,7 @@ fn render_layer2_formats_all_engines_across_table_csv_and_json() {
         adjusted_score: 1.5,
     };
 
-    let report = Layer2Report {
+    Layer2Report {
         case_id: "adss1-test".into(),
         disease_name: "ADSS1 myopathy".into(),
         disease_gene: GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1"),
@@ -754,11 +715,16 @@ fn render_layer2_formats_all_engines_across_table_csv_and_json() {
             top_contraindications: vec![],
             audited_compounds: vec![kg_row],
         }),
-    };
+    }
+}
 
+#[test]
+fn render_layer2_formats_all_engines_across_table_csv_and_json() {
+    let report = adss1_layer2_report();
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_layer2(&report, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_layer2(&report, fmt, w));
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("Metformin"));
         assert!(text.contains("D-ribose"));
@@ -781,6 +747,7 @@ fn render_bench_formats_the_real_labeled_set_across_table_csv_and_json() {
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_bench(&report, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_bench(&report, fmt, w));
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("BM-001"), "{fmt:?} names the entries");
         assert!(text.contains("Allopurinol"), "{fmt:?} names the labels");
@@ -813,8 +780,9 @@ fn render_bench_reports_an_undefined_rate_as_n_a_not_zero() {
     assert_eq!(pct(Some(1.0)), "100.0%");
 }
 
-#[test]
-fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
+/// An ADSS1 Layer 3 report with one emitted candidate (metformin -> ADSS2),
+/// one withheld (oxypurinol, Slot 2 unfilled) and one proposed screen.
+fn adss1_layer3_report() -> Layer3Report {
     use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
     use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
     use dr_layer2::signature::ProposedScreen;
@@ -909,7 +877,7 @@ fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
         literature: dr_layer3::counter_evidence::LiteratureSearch::NotSearched,
     };
 
-    let report = Layer3Report {
+    Layer3Report {
         case,
         disease_gene: adss1,
         hazard_keywords: vec!["myopathy".into()],
@@ -961,11 +929,16 @@ fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
             rationale: "confirm in muscle".into(),
             shortlist_compounds: vec!["sirolimus".into()],
         }],
-    };
+    }
+}
 
+#[test]
+fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
+    let report = adss1_layer3_report();
     for fmt in [Format::Table, Format::Csv, Format::Json] {
         let mut buf = Vec::new();
         render_layer3(&report, fmt, &mut buf).unwrap();
+        harness::assert_write_errors_propagate(|w| render_layer3(&report, fmt, w));
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("Metformin"));
         assert!(text.contains("OXYPURINOL"));

@@ -1,0 +1,1002 @@
+//! Commands run end to end through `execute_with`, over a seeded cache.
+//!
+//! Every PubTator, HGNC and model response used here was captured from the
+//! live service (`crates/cli/fixtures/`), except where a test needs an empty
+//! or malformed answer and says so. `Offline::run` fails a test that fetches
+//! anything live.
+
+use super::super::*;
+use super::harness::{Offline, fixture, repo_path};
+
+const NABUMETONE_UTROPHIN_PMID: u32 = 22028826;
+
+fn pmid(n: u32) -> dr_core::Pmid {
+    dr_core::Pmid::new(n).unwrap()
+}
+
+fn full_text_url(n: u32) -> String {
+    pubtator::urls::export_biocjson(&[pmid(n)], true)
+}
+
+/// Everything `dr extract probe --chemical nabumetone --gene UTRN` asks for,
+/// as PubTator and HGNC answered it. The two free-text searches are trimmed
+/// to the records whose full text is seeded: the one paper that carries the
+/// known answer, and none.
+fn seed_nabumetone_utrn_probe(env: &Offline) {
+    env.seed_pubtator(
+        pubtator::urls::autocomplete("nabumetone", 10),
+        &fixture("pubtator_autocomplete_nabumetone.json"),
+    );
+    env.seed_pubtator(
+        hgnc::urls::fetch_symbol("UTRN"),
+        &fixture("hgnc_fetch_symbol_utrn.json"),
+    );
+    env.seed_pubtator(
+        pubtator::urls::search_pair(
+            &EntityId::parse("@CHEMICAL_Nabumetone").unwrap(),
+            &EntityId::gene("UTRN"),
+            None,
+            Some(1),
+        ),
+        &fixture("pubtator_search_pair_nabumetone_utrn.json"),
+    );
+    env.seed_pubtator(
+        pubtator::urls::search("nabumetone UTRN", Some(1)),
+        &fixture("pubtator_search_nabumetone_utrn.json"),
+    );
+    env.seed_pubtator(
+        pubtator::urls::search("nabumetone utrophin", Some(1)),
+        &fixture("pubtator_search_nabumetone_utrophin.json"),
+    );
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+}
+
+/// The CDKL2 case and every response Layers 1-3 ask for to run it. Ensembl
+/// returns no paralogs, so the case runs to an abstention without a single
+/// live request.
+fn seed_cdkl2_case(env: &Offline) -> PathBuf {
+    env.seed(
+        DbSource::Hgnc,
+        hgnc::urls::fetch_symbol("CDKL2"),
+        r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:1782","symbol":"CDKL2","ensembl_gene_id":"ENSG00000138769","entrez_id":"8999"}]}}"#,
+    );
+    env.seed(
+        DbSource::Gtex,
+        dr_sources::gtex::urls::reference_gene("ENSG00000138769"),
+        r#"{"data":[]}"#,
+    );
+    env.seed(
+        DbSource::OpenTargets,
+        dr_sources::opentargets::cache_query_key("ENSG00000138769"),
+        r#"{"data":{"target":null}}"#,
+    );
+    env.seed(
+        DbSource::Ensembl,
+        dr_sources::ensembl::urls::paralogues_by_id("ENSG00000138769"),
+        r#"{"data":[]}"#,
+    );
+    env.seed_pubtator(
+        pubtator::urls::relations(&EntityId::gene("CDKL2"), None, None),
+        "[]",
+    );
+    env.seed(
+        DbSource::OpenTargets,
+        dr_sources::opentargets::pathway_cache_query_key("ENSG00000138769"),
+        r#"{"data":{"target":{"id":"ENSG00000138769","approvedSymbol":"CDKL2","pathways":[],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":0,"rows":[]}}}}"#,
+    );
+    // Engine P's second seed is XDH, through which allopurinol is proposed
+    // and then checked by Layer 3.
+    env.seed(
+        DbSource::OpenTargets,
+        dr_sources::opentargets::pathway_cache_query_key("ENSG00000158125"),
+        r#"{"data":{"target":{"id":"ENSG00000158125","approvedSymbol":"XDH","pathways":[],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":1,"rows":[{"id":"r1","maxClinicalStage":"APPROVAL","drug":{"id":"CHEMBL1467","name":"ALLOPURINOL","drugType":"Small molecule","maximumClinicalStage":"APPROVAL","mechanismsOfAction":{"rows":[{"actionType":"INHIBITOR","mechanismOfAction":"XDH inhibitor"}]}}}]}}}}"#,
+    );
+    env.seed(
+        DbSource::OpenFda,
+        dr_sources::openfda::urls::label_by_generic_name("ALLOPURINOL", 3),
+        r#"{"results":[]}"#,
+    );
+    env.seed_pubtator(
+        pubtator::urls::relations(
+            &EntityId::chemical_in_pubtator_casing("ALLOPURINOL"),
+            Some("cause"),
+            None,
+        ),
+        "[]",
+    );
+    env.write(
+        "cdkl2.yaml",
+        "case_id: t\ndisease_name: d\ngene_symbol: CDKL2\nconsequence: hypomorphic_missense\nzygosity: heterozygous\n",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// dr pubtator
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fulltext_prints_each_magnitude_sentence_with_its_grounded_mentions() {
+    let env = Offline::new("fulltext");
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+
+    let table = env
+        .ok(&["pubtator", "fulltext", "22028826", "--full"])
+        .await;
+    assert!(
+        table.starts_with("PMID:22028826  pmcid PMC3197614"),
+        "header names the PMID and PMC id:\n{table}"
+    );
+    assert!(table.contains("body_text true"), "{table}");
+    // The result PMID 22028826 is known for, with the gene grounded.
+    assert!(table.contains("1.8-fold increase"), "{table}");
+    assert!(table.contains("gene: "), "{table}");
+    assert!(table.contains("grounding="), "{table}");
+    assert!(
+        !table.contains("NOT-A-RESULT"),
+        "sections that cannot hold a result stay hidden by default:\n{table}"
+    );
+
+    let every = env
+        .ok(&[
+            "pubtator",
+            "fulltext",
+            "22028826",
+            "--full",
+            "--all-sections",
+        ])
+        .await;
+    assert!(every.len() > table.len(), "--all-sections shows more");
+    assert!(every.contains("NOT-A-RESULT"), "{every}");
+
+    let json = env
+        .ok(&[
+            "--format", "json", "pubtator", "fulltext", "22028826", "--full",
+        ])
+        .await;
+    let docs: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(docs[0]["pmid"], 22028826);
+}
+
+#[tokio::test]
+async fn fulltext_refuses_a_pmid_of_zero_before_fetching() {
+    let env = Offline::new("fulltext-zero");
+    let err = env.err(&["pubtator", "fulltext", "0"]).await;
+    assert!(err.contains("a PMID must be a positive integer"), "{err}");
+
+    // The same through `execute`, which builds its own fetcher: the PMID is
+    // refused before that fetcher is asked for anything.
+    let cli = Cli::try_parse_from([
+        "dr",
+        "--cache",
+        env.root.to_str().unwrap(),
+        "pubtator",
+        "fulltext",
+        "0",
+    ])
+    .unwrap();
+    let err = execute(cli, &mut Vec::new()).await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("a PMID must be a positive integer"),
+        "{err:#}"
+    );
+}
+
+#[tokio::test]
+async fn search_takes_a_raw_query_or_an_entity_pair_and_nothing_else() {
+    let env = Offline::new("search");
+    let url = pubtator::urls::search_pair(
+        &EntityId::parse("@CHEMICAL_Nabumetone").unwrap(),
+        &EntityId::gene("UTRN"),
+        None,
+        Some(1),
+    );
+    env.seed_pubtator(&url, &fixture("pubtator_search_pair_nabumetone_utrn.json"));
+
+    let table = env
+        .ok(&[
+            "pubtator",
+            "search",
+            "relations:ANY|@CHEMICAL_Nabumetone|@GENE_UTRN",
+            "--page",
+            "1",
+        ])
+        .await;
+    assert!(table.starts_with("total hits: 1 (page 1/1)"), "{table}");
+    assert!(table.contains("PMID:22028826  PLoS One"), "{table}");
+    assert!(
+        table.contains("  title:   Drug Discovery for Duchenne"),
+        "{table}"
+    );
+
+    // The same URL by the other route, as CSV.
+    let csv = env
+        .ok(&[
+            "--format",
+            "csv",
+            "pubtator",
+            "search",
+            "--e1",
+            "@CHEMICAL_Nabumetone",
+            "--e2",
+            "@GENE_UTRN",
+            "--page",
+            "1",
+        ])
+        .await;
+    let mut lines = csv.lines();
+    assert_eq!(
+        lines.next(),
+        Some("pmid,date,journal,doi,genes,title,snippet")
+    );
+    assert!(lines.next().unwrap().starts_with("PMID:22028826,"), "{csv}");
+
+    let neither = env.err(&["pubtator", "search"]).await;
+    assert!(
+        neither.contains("provide either a positional <QUERY>"),
+        "{neither}"
+    );
+    let both = env
+        .err(&["pubtator", "search", "q", "--e1", "@GENE_UTRN"])
+        .await;
+    assert!(
+        both.contains("provide either a positional <QUERY>"),
+        "{both}"
+    );
+    let bad = env
+        .err(&["pubtator", "search", "--e1", "UTRN", "--e2", "@GENE_UTRN"])
+        .await;
+    assert!(bad.contains("parsing --e1"), "{bad}");
+}
+
+#[tokio::test]
+async fn entity_reports_a_malformed_response_as_a_parse_error() {
+    let env = Offline::new("entity-bad");
+    env.seed_pubtator(pubtator::urls::autocomplete("CDKL2", 10), "not json");
+    let err = env.err(&["pubtator", "entity", "CDKL2"]).await;
+    assert!(err.contains("parsing entities"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// dr extract probe
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn probe_dry_run_reports_the_funnel_and_reads_nothing() {
+    let env = Offline::new("probe-dry");
+    seed_nabumetone_utrn_probe(&env);
+
+    let table = env
+        .ok(&[
+            "extract",
+            "probe",
+            "--chemical",
+            "nabumetone",
+            "--gene",
+            "UTRN",
+            "--dry-run",
+        ])
+        .await;
+    assert!(
+        table.starts_with("LITERATURE PROBE  nabumetone (MESH:D000077430) -> UTRN (NCBIGene:7402)"),
+        "{table}"
+    );
+    // One paper, found by both routes, so it counts once.
+    assert!(
+        table.contains("records linking them 1 (1 in the relation index, 0 only by free text)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("full text reachable  1 with a PMCID, 1 read"),
+        "{table}"
+    );
+    // The body tags mouse utrophin, so every match is on a name HGNC
+    // sanctions and none on the human accession (`D-046`).
+    assert!(table.contains("0 on its accession"), "{table}");
+    assert!(table.contains("NO VERIFIED EFFECT SIZE"), "{table}");
+    assert!(table.contains("dry run: not read"), "{table}");
+    assert!(table.contains("1.8-fold increase in"), "{table}");
+    assert!(
+        table.contains("A verified reading is NOT a Slot 2 fill"),
+        "{table}"
+    );
+
+    let json = env
+        .ok(&[
+            "--format",
+            "json",
+            "extract",
+            "probe",
+            "--chemical",
+            "nabumetone",
+            "--gene",
+            "UTRN",
+            "--dry-run",
+            "--max-statements",
+            "2",
+        ])
+        .await;
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["funnel"]["records"], 1);
+    assert_eq!(doc["funnel"]["full_text_read"], 1);
+    assert_eq!(doc["funnel"]["read"], 2, "capped by --max-statements");
+    assert_eq!(doc["funnel"]["verified"], 0);
+    assert_eq!(doc["symbols_queried"], serde_json::json!(["UTRN"]));
+    assert_eq!(doc["not_verified"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["not_verified"][0]["why"], "dry run: not read");
+}
+
+#[tokio::test]
+async fn probe_without_a_credential_reports_sentences_as_unread_not_as_absent() {
+    let env = Offline::new("probe-nokey");
+    seed_nabumetone_utrn_probe(&env);
+
+    let table = env
+        .ok(&[
+            "extract",
+            "probe",
+            "--chemical",
+            "nabumetone",
+            "--gene",
+            "UTRN",
+            "--exact-symbol",
+            "--max-statements",
+            "1",
+        ])
+        .await;
+    assert!(
+        table.contains("read by the model    1 -> 0 verified"),
+        "{table}"
+    );
+    assert!(table.contains("NOT VERIFIED  1"), "{table}");
+    assert!(
+        table.contains("ANTHROPIC_API_KEY"),
+        "the reason names the missing credential:\n{table}"
+    );
+}
+
+#[tokio::test]
+async fn probe_says_which_identity_failed_to_resolve() {
+    let env = Offline::new("probe-unresolved");
+    seed_nabumetone_utrn_probe(&env);
+    // Asked for a gene name, autocomplete returns only a gene.
+    env.seed_pubtator(
+        pubtator::urls::autocomplete("UTRN", 10),
+        r#"[{"_id":"@GENE_UTRN","biotype":"gene","db_id":"7402","db":"ncbi_gene","name":"UTRN"}]"#,
+    );
+    let err = env
+        .err(&["extract", "probe", "--chemical", "UTRN", "--gene", "UTRN"])
+        .await;
+    assert!(
+        err.contains("PubTator has no chemical entity for \"UTRN\""),
+        "{err}"
+    );
+
+    env.seed_pubtator(
+        hgnc::urls::fetch_symbol("NOTAGENE"),
+        r#"{"responseHeader":{"status":0,"QTime":0},"response":{"numFound":0,"start":0,"numFoundExact":true,"docs":[]}}"#,
+    );
+    let err = env
+        .err(&[
+            "extract",
+            "probe",
+            "--chemical",
+            "nabumetone",
+            "--gene",
+            "NOTAGENE",
+        ])
+        .await;
+    assert!(err.contains("HGNC has no record for \"NOTAGENE\""), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// dr extract score
+// ---------------------------------------------------------------------------
+
+fn gold() -> String {
+    repo_path("bench/extract/effect_size_gold.yaml")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The 2026-11-06 reading of gold row 5 (nabumetone -> utrophin protein,
+/// 1.2-fold), placed where `--as-of 2026-11-06` looks for it. The file name is
+/// the digest of the request body, so a change to the prompt, schema or model
+/// moves it and this reading stops matching -- which the scorer then reports
+/// as "not attempted", never as a paid call, because no credential is given.
+fn seed_row5_reading(env: &Offline) {
+    let dir = env.path("other-anthropic-extraction/2026-11-06");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("59259c8ce4195e0bb4f8c7d5d3b122b6.json"),
+        fixture("anthropic_reading_22028826_nabumetone_utrophin_2026-11-06.json"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn score_dry_run_separates_reachable_rows_from_retrieval_failures() {
+    let env = Offline::new("score-dry");
+    let gold = gold();
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+    // Row 4's request answered with a different article, and row 1's with a
+    // body that is not BioC JSON: two different retrieval failures.
+    env.seed_pubtator(
+        full_text_url(21188136),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+    env.seed_pubtator(full_text_url(8972391), "not json");
+
+    let table = env
+        .ok(&[
+            "extract",
+            "score",
+            "--gold",
+            &gold,
+            "--rows",
+            "1,4,5",
+            "--dry-run",
+        ])
+        .await;
+    assert!(
+        table.contains("1 of 3 rows have full text and a locatable quote"),
+        "{table}"
+    );
+    assert!(
+        table.contains("1 of those carry a `usable` label"),
+        "{table}"
+    );
+    assert!(table.contains("UNREACHABLE"), "{table}");
+    assert!(
+        table.contains("row  4  gold wrong   PMID 21188136 is not in the response"),
+        "{table}"
+    );
+    assert!(
+        table.contains("row  1  gold wrong   parsing full text for PMID 8972391"),
+        "{table}"
+    );
+
+    let json = env
+        .ok(&[
+            "--format",
+            "json",
+            "extract",
+            "score",
+            "--gold",
+            &gold,
+            "--rows",
+            "1,4,5",
+            "--dry-run",
+        ])
+        .await;
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["rows"], 3);
+    assert_eq!(doc["reachable"], 1);
+    assert_eq!(doc["reachable_usable"], 1);
+    assert_eq!(doc["unreachable"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn score_rescoring_a_dated_run_needs_no_credential() {
+    let env = Offline::new("score-asof");
+    let gold = gold();
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+    seed_row5_reading(&env);
+
+    let table = env
+        .ok(&[
+            "extract",
+            "score",
+            "--gold",
+            &gold,
+            "--rows",
+            "5",
+            "--as-of",
+            "2026-11-06",
+            "--verbose",
+        ])
+        .await;
+    assert!(
+        table.contains("model route     1 attempted | 39 not attempted"),
+        "the cached reading was found:\n{table}"
+    );
+    assert!(
+        table.contains(
+            "proposed      1 = 1 agreed + 0 on an alternate reading + 0 disagreed + 0 false positive"
+        ),
+        "{table}"
+    );
+    assert!(
+        table.contains("precision     100.0% against this row"),
+        "{table}"
+    );
+    assert!(table.contains("measurand     100.0% right"), "{table}");
+    assert!(table.contains("PER ROW"), "{table}");
+    assert!(
+        table.contains("row  5  gold usable  agreed, measurand right"),
+        "{table}"
+    );
+    // The gold set's own baseline is printed beside the route.
+    assert!(
+        table.contains("gold set        40 rows, 18 usable (22 wrong)"),
+        "{table}"
+    );
+
+    let json = env
+        .ok(&[
+            "--format",
+            "json",
+            "extract",
+            "score",
+            "--gold",
+            &gold,
+            "--rows",
+            "5",
+            "--as-of",
+            "2026-11-06",
+        ])
+        .await;
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["model_route"]["attempted"], 1);
+    assert_eq!(doc["model_route"]["agreed"], 1);
+    assert_eq!(doc["model_route"]["false_positives"], 0);
+    assert_eq!(doc["baseline"]["rows"], 40);
+    let row5 = doc["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["row"] == 5)
+        .unwrap();
+    assert_eq!(row5["gold_verdict"], "usable");
+    assert_eq!(row5["proposed"], true);
+}
+
+#[tokio::test]
+async fn score_without_a_reading_or_a_credential_reports_not_attempted() {
+    let env = Offline::new("score-nokey");
+    let gold = gold();
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+
+    let table = env
+        .ok(&["extract", "score", "--gold", &gold, "--rows", "5"])
+        .await;
+    assert!(
+        table.contains("model route     0 attempted | 40 not attempted"),
+        "{table}"
+    );
+    assert!(
+        table.contains("precision     n/a — nothing proposed"),
+        "{table}"
+    );
+    assert!(table.contains("recall        n/a"), "{table}");
+    assert!(
+        table.contains("measurand     n/a — no agreed row carries one"),
+        "{table}"
+    );
+
+    let err = env
+        .err(&["extract", "score", "--gold", "/nonexistent/gold.yaml"])
+        .await;
+    assert!(err.contains("loading the gold set"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// dr bench run
+// ---------------------------------------------------------------------------
+
+/// A labeled set with one runnable entry, one whose case file is missing, and
+/// one with no curated variant. Synthetic: it exists to drive the CLI, and its
+/// labels are not findings.
+fn write_labeled_set(env: &Offline, case: &Path) -> PathBuf {
+    let missing = env.path("missing-case.yaml");
+    env.write(
+        "labeled_set.yaml",
+        &format!(
+            r#"description: CLI test fixture, not a benchmark
+entries:
+  - entry_id: T-001
+    disease: {{ mondo_id: "MONDO:0000001", name: Test disorder one }}
+    causal_gene_symbol: CDKL2
+    case: {{ case: runnable, case_path: "{case}" }}
+    labels: []
+    unscorable_reason: test entry with no labels
+  - entry_id: T-002
+    disease: {{ mondo_id: "MONDO:0000002", name: Test disorder two }}
+    causal_gene_symbol: CDKL2
+    case: {{ case: runnable, case_path: "{missing}" }}
+    labels: []
+    unscorable_reason: test entry with no labels
+  - entry_id: T-003
+    disease: {{ mondo_id: "MONDO:0000003", name: Test disorder three }}
+    causal_gene_symbol: CDKL5
+    case: {{ case: unavailable, reason: "no curated variant for this test entry" }}
+    labels:
+      - drug_name: Allopurinol
+        basis: {{ basis: uncontrolled_open_label_cohort }}
+        provenance:
+          kind: database
+          source: {{ other: cli-test-fixture }}
+          accession: "cli test fixture"
+          queried: "2026-10-22T00:00:00Z"
+"#,
+            case = case.display(),
+            missing = missing.display(),
+        ),
+    )
+}
+
+#[tokio::test]
+async fn bench_without_live_reports_entries_as_not_attempted() {
+    let env = Offline::new("bench-static");
+    let case = seed_cdkl2_case(&env);
+    let set = write_labeled_set(&env, &case);
+    let matrix = env.write(
+        "matrix.csv",
+        "mondo_id,drug_name,rank_drug,drugs_scored\nMONDO:0000003,Allopurinol,56,1748\n",
+    );
+
+    let table = env
+        .ok(&[
+            "bench",
+            "run",
+            "--labeled-set",
+            set.to_str().unwrap(),
+            "--matrix-baseline",
+            matrix.to_str().unwrap(),
+        ])
+        .await;
+    assert!(
+        table.contains("T-001  Test disorder one [CDKL2]"),
+        "{table}"
+    );
+    assert!(table.contains("status: NOT ATTEMPTED"), "{table}");
+    assert!(
+        table.contains("matrix"),
+        "the loaded arm is named:\n{table}"
+    );
+    assert!(table.contains("#56/1748"), "{table}");
+    assert!(table.contains("entries         3 total"), "{table}");
+
+    let csv = env
+        .ok(&[
+            "--format",
+            "csv",
+            "bench",
+            "run",
+            "--labeled-set",
+            set.to_str().unwrap(),
+        ])
+        .await;
+    assert!(
+        csv.starts_with(
+            "entry_id,disease,gene,entry_status,drug,verdict,basis,outcome,our_rank,baseline_arms,detail\n"
+        ),
+        "{csv}"
+    );
+    // An entry with no labels still gets a row.
+    assert!(
+        csv.contains("T-001,Test disorder one,CDKL2,not_attempted,,,,NO LABELS"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("T-003,Test disorder three,CDKL5,not_attempted,Allopurinol"),
+        "{csv}"
+    );
+
+    let err = env
+        .err(&["bench", "run", "--labeled-set", "/nonexistent/set.yaml"])
+        .await;
+    assert!(err.contains("loading labeled set"), "{err}");
+    let err = env
+        .err(&[
+            "bench",
+            "run",
+            "--labeled-set",
+            set.to_str().unwrap(),
+            "--matrix-baseline",
+            "/nonexistent/matrix.csv",
+        ])
+        .await;
+    assert!(err.contains("loading baseline arms"), "{err}");
+}
+
+#[tokio::test]
+async fn bench_live_runs_each_runnable_entry_and_reports_a_failed_one_as_failed() {
+    let env = Offline::new("bench-live");
+    let case = seed_cdkl2_case(&env);
+    let set = write_labeled_set(&env, &case);
+
+    let table = env
+        .ok(&[
+            "bench",
+            "run",
+            "--labeled-set",
+            set.to_str().unwrap(),
+            "--live",
+            "--sigcom-limit",
+            "0",
+        ])
+        .await;
+    assert!(
+        table.contains("T-001  Test disorder one [CDKL2]\n    status: ran"),
+        "{table}"
+    );
+    assert!(
+        table.contains("T-002  Test disorder two [CDKL2]\n    status: FAILED — loading case"),
+        "a missing case file is a failed entry, not an abstention:\n{table}"
+    );
+    assert!(table.contains("1 failed"), "{table}");
+
+    let csv = env
+        .ok(&[
+            "--format",
+            "csv",
+            "bench",
+            "run",
+            "--labeled-set",
+            set.to_str().unwrap(),
+            "--live",
+            "--sigcom-limit",
+            "0",
+        ])
+        .await;
+    assert!(
+        csv.contains("T-002,Test disorder two,CDKL2,failed,,,,NO LABELS,,,"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("T-001,Test disorder one,CDKL2,ran:abstained:"),
+        "{csv}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Layer commands and global inputs
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_case_command_names_the_case_file_it_could_not_load() {
+    let env = Offline::new("missing-case");
+    for cmd in ["layer1", "layer2", "layer3"] {
+        let err = env.err(&[cmd, "run", "/nonexistent/case.yaml"]).await;
+        assert!(
+            err.contains("loading case /nonexistent/case.yaml"),
+            "{cmd}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
+    let env = Offline::new("globals");
+    env.seed_pubtator(
+        pubtator::urls::autocomplete("CDKL2", 10),
+        r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
+    );
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let ema = fixtures.join("ema_fixture.xlsx");
+    let flister = fixtures.join("flister2024_h1299_excerpt.tsv");
+    // Dede 2020 is picked by any extension other than `.tsv`.
+    let dede = env.write("dede2020.txt", &fixture("dede2020_zdlfc_excerpt.tsv"));
+
+    for redundancy in [&flister, &dede] {
+        let out = env
+            .ok(&[
+                "--ema",
+                ema.to_str().unwrap(),
+                "--redundancy",
+                redundancy.to_str().unwrap(),
+                "--no-curated",
+                "--extract",
+                "pubtator",
+                "entity",
+                "CDKL2",
+            ])
+            .await;
+        assert!(out.contains("@GENE_CDKL2"), "{out}");
+    }
+
+    let err = env
+        .err(&[
+            "--redundancy",
+            "/nonexistent/gi.tsv",
+            "pubtator",
+            "entity",
+            "CDKL2",
+        ])
+        .await;
+    assert!(err.contains("loading paralog redundancy table"), "{err}");
+    let err = env
+        .err(&[
+            "--ema",
+            "/nonexistent/ema.xlsx",
+            "pubtator",
+            "entity",
+            "CDKL2",
+        ])
+        .await;
+    assert!(err.contains("loading EMA medicines report"), "{err}");
+}
+
+#[test]
+fn the_structure_directory_is_created_when_asked_for_and_absent_otherwise() {
+    let env = Offline::new("structures");
+    assert_eq!(prepare_structure_dir(None).unwrap(), None);
+    let dir = env.path("structures/nested");
+    assert_eq!(
+        prepare_structure_dir(Some(&dir)).unwrap(),
+        Some(dir.clone())
+    );
+    assert!(dir.is_dir());
+}
+
+#[tokio::test]
+async fn a_gene_resolves_through_its_previous_symbol_when_the_current_one_misses() {
+    let env = Offline::new("resolve-gene");
+    let none = r#"{"responseHeader":{"status":0,"QTime":0},"response":{"numFound":0,"start":0,"numFoundExact":true,"docs":[]}}"#;
+    env.seed(DbSource::Hgnc, hgnc::urls::fetch_symbol("DMDL"), none);
+    env.seed(
+        DbSource::Hgnc,
+        hgnc::urls::fetch_prev_symbol("DMDL"),
+        &fixture("hgnc_fetch_symbol_utrn.json"),
+    );
+    let g = resolve_gene_for_cli(&env.fetcher, "DMDL").await.unwrap();
+    assert_eq!(g.symbol(), "UTRN");
+
+    env.seed(DbSource::Hgnc, hgnc::urls::fetch_symbol("NOTAGENE"), none);
+    env.seed(
+        DbSource::Hgnc,
+        hgnc::urls::fetch_prev_symbol("NOTAGENE"),
+        none,
+    );
+    let err = resolve_gene_for_cli(&env.fetcher, "NOTAGENE")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("could not resolve gene symbol \"NOTAGENE\" in HGNC"),
+        "{err}"
+    );
+    env.assert_offline();
+}
+
+#[tokio::test]
+async fn probe_skips_records_it_cannot_read_and_counts_only_the_ones_it_did() {
+    let env = Offline::new("probe-skips");
+    // A MeSH id already carrying its prefix is used as given.
+    env.seed_pubtator(
+        pubtator::urls::autocomplete("metformin", 10),
+        r#"[{"_id":"@CHEMICAL_Metformin","biotype":"chemical","db_id":"MESH:D008687","db":"ncbi_mesh","name":"Metformin"}]"#,
+    );
+    // An HGNC record with no approved name: the free-text route then has
+    // only the symbol to search on.
+    env.seed_pubtator(
+        hgnc::urls::fetch_symbol("ADSS2"),
+        r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:292","symbol":"ADSS2","entrez_id":"159","prev_symbol":["ADSS"]}]}}"#,
+    );
+    let chem = EntityId::parse("@CHEMICAL_Metformin").unwrap();
+    let empty = r#"{"results":[],"count":0,"page_size":10,"current":1,"total_pages":0}"#;
+    // Three records the relation index returns under the current symbol: one
+    // with no PMC copy, one whose full text is not BioC JSON, and one whose
+    // full text is another article.
+    env.seed_pubtator(
+        pubtator::urls::search_pair(&chem, &EntityId::gene("ADSS2"), None, Some(1)),
+        r#"{"results":[{"pmid":36058289,"title":"a"},{"pmid":40638403,"pmcid":"PMC1","title":"b"},{"pmid":11111111,"pmcid":"PMC2","title":"c"}],"count":3,"page_size":10,"current":1,"total_pages":1}"#,
+    );
+    env.seed_pubtator(
+        pubtator::urls::search_pair(&chem, &EntityId::gene("ADSS2"), None, Some(2)),
+        empty,
+    );
+    env.seed_pubtator(
+        pubtator::urls::search_pair(&chem, &EntityId::gene("ADSS"), None, Some(1)),
+        empty,
+    );
+    env.seed_pubtator(pubtator::urls::search("metformin ADSS2", Some(1)), empty);
+    env.seed_pubtator(full_text_url(40638403), "not json");
+    env.seed_pubtator(
+        full_text_url(11111111),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+
+    let table = env
+        .ok(&[
+            "extract",
+            "probe",
+            "--chemical",
+            "metformin",
+            "--gene",
+            "ADSS2",
+            "--pages",
+            "2",
+            "--dry-run",
+        ])
+        .await;
+    assert!(
+        table.contains("LITERATURE PROBE  metformin (MESH:D008687) -> ADSS2 (NCBIGene:159)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("symbols queried      [\"ADSS2\", \"ADSS\"] (D-008)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("records linking them 3 (3 in the relation index, 0 only by free text)"),
+        "{table}"
+    );
+    assert!(
+        table.contains("full text reachable  2 with a PMCID, 0 read"),
+        "neither unreadable article counts as read:\n{table}"
+    );
+    assert!(table.contains("NO VERIFIED EFFECT SIZE"), "{table}");
+}
+
+#[tokio::test]
+async fn score_dry_run_reports_a_quote_missing_from_the_retrieved_article() {
+    let env = Offline::new("score-quote");
+    // Row 4's PMID, answered with an article that carries that PMID and not
+    // that quote.
+    env.seed_pubtator(
+        full_text_url(21188136),
+        &fixture("pubtator_biocjson_22028826.json")
+            .replace("\"pmid\": 22028826", "\"pmid\": 21188136"),
+    );
+    let table = env
+        .ok(&[
+            "extract",
+            "score",
+            "--gold",
+            &gold(),
+            "--rows",
+            "4",
+            "--dry-run",
+        ])
+        .await;
+    assert!(
+        table.contains("the gold quote for row 4 is not in the retrieved full text"),
+        "{table}"
+    );
+}
+
+#[tokio::test]
+async fn a_direction_check_on_a_disease_with_no_hazard_family_is_not_cleared() {
+    let env = Offline::new("direction-no-keywords");
+    env.seed(
+        DbSource::OpenFda,
+        dr_sources::openfda::urls::label_by_generic_name("ALLOPURINOL", 3),
+        r#"{"results":[]}"#,
+    );
+    env.seed_pubtator(
+        pubtator::urls::relations(
+            &EntityId::chemical_in_pubtator_casing("ALLOPURINOL"),
+            Some("cause"),
+            None,
+        ),
+        "[]",
+    );
+    let table = env
+        .ok(&["layer3", "direction", "ALLOPURINOL", "--disease", "gout"])
+        .await;
+    assert!(
+        table.contains("=== Layer 3 Direction & Safety Check: ALLOPURINOL -> TARGET (gout) ==="),
+        "{table}"
+    );
+    assert!(
+        table.contains("Direction check passed: false"),
+        "no keyword derives from `gout`, so the check fails closed:\n{table}"
+    );
+}
