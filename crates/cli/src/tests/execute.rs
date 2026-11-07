@@ -1000,3 +1000,92 @@ async fn a_direction_check_on_a_disease_with_no_hazard_family_is_not_cleared() {
         "no keyword derives from `gout`, so the check fails closed:\n{table}"
     );
 }
+
+/// The probe's third route. PMID 22028826 stands in for a paper outside PMC:
+/// PubTator's full-text key is seeded with its real abstract-only export, so
+/// the paper has no body and goes to `--free-copies`. Europe PMC's record and
+/// JATS text, Unpaywall's record and `pdftotext`'s output for the PDF it
+/// lists are all seeded as captured, so the route reads a copy offline
+/// whether or not `DR_UNPAYWALL_EMAIL` is set where the test runs.
+#[tokio::test]
+async fn probe_reads_a_free_copy_of_a_paper_pubtator_has_no_body_for() {
+    let env = Offline::new("probe-free");
+    seed_nabumetone_utrn_probe(&env);
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_abstract_22028826.json"),
+    );
+    let europepmc = DbSource::Other("europepmc".into());
+    env.seed(
+        europepmc.clone(),
+        dr_sources::europepmc::urls::core_record(NABUMETONE_UTROPHIN_PMID),
+        &fixture("europepmc_core_22028826.json"),
+    );
+    env.seed(
+        europepmc,
+        dr_sources::europepmc::urls::full_text_xml("PMC3197614"),
+        &fixture("europepmc_fulltext_PMC3197614.xml"),
+    );
+    env.cache()
+        .put(
+            &dr_sources::unpaywall::cache_key("10.1371/journal.pone.0026169"),
+            &fixture("unpaywall_journal.pone.0026169.json"),
+        )
+        .unwrap();
+    env.seed(
+        dr_sources::free_copy::text_source(),
+        "https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0026169&type=printable",
+        &fixture("pdftotext_22028826.txt"),
+    );
+
+    let args = [
+        "--free-copies",
+        "extract",
+        "probe",
+        "--chemical",
+        "nabumetone",
+        "--gene",
+        "UTRN",
+        "--dry-run",
+    ];
+    let table = env.ok(&args).await;
+    assert!(
+        table.contains("full text reachable  1 with a PMCID, 1 read"),
+        "{table}"
+    );
+    assert!(
+        table.contains("free copies          1 without PubTator full text -> "),
+        "{table}"
+    );
+    assert!(table.contains(" 1 text extracted"), "{table}");
+    assert!(table.contains("    PMID 22028826 "), "{table}");
+    // The copy's sentences about the pair are new: the abstract carried none.
+    let line = table
+        .lines()
+        .find(|l| l.contains("magnitude sentences") && l.contains("not already"))
+        .unwrap();
+    assert!(!line.contains("0 about this pair"), "{line}");
+
+    let mut json_args = vec!["--format", "json"];
+    json_args.extend_from_slice(&args);
+    let doc: serde_json::Value = serde_json::from_str(&env.ok(&json_args).await).unwrap();
+    let fc = &doc["free_copies"];
+    assert_eq!(fc["without_pubtator_full_text"], 1);
+    assert_eq!(fc["text_extracted"], 1);
+    assert_eq!(fc["papers"][0]["pmid"], NABUMETONE_UTROPHIN_PMID);
+    assert_eq!(fc["papers"][0]["verdict"], "Read");
+    assert!(fc["new_statements_this_pair"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn free_copies_outside_extraction_say_they_do_nothing() {
+    let env = Offline::new("free-noop");
+    env.seed_pubtator(
+        pubtator::urls::autocomplete("CDKL2", 10),
+        r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
+    );
+    let out = env
+        .ok(&["--free-copies", "pubtator", "entity", "CDKL2"])
+        .await;
+    assert!(out.contains("@GENE_CDKL2"), "{out}");
+}
