@@ -587,7 +587,20 @@ async fn main() -> Result<()> {
 
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
+    let api_key = dr_sources::anthropic::api_key_from_env().ok();
+    execute_with(cli, &fetcher, api_key, out).await
+}
 
+/// [`execute`] with the REST fetcher and the model credential supplied by the
+/// caller, so a test can run any command over a seeded cache with retries off,
+/// check afterwards that nothing was fetched live, and be certain no model call
+/// is paid for whatever its environment holds.
+async fn execute_with(
+    cli: Cli,
+    fetcher: &Fetcher,
+    api_key: Option<String>,
+    out: &mut dyn Write,
+) -> Result<()> {
     // Resolved once, here, and passed to every command that runs Layer 1 —
     // including through Layer 2, Layer 3 and the benchmark. Both flags are
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
@@ -633,7 +646,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     )
     .context("building the extraction http client")?;
     let extract_key = if cli.extract {
-        let k = dr_sources::anthropic::api_key_from_env().ok();
+        let k = api_key.clone();
         if k.is_none() {
             eprintln!(
                 "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
@@ -691,7 +704,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 },
             };
 
-            let report = dr_layer1::run_live_full(&fetcher, &case, l1_inputs).await?;
+            let report = dr_layer1::run_live_full(fetcher, &case, l1_inputs).await?;
             render_layer1(&report, cli.format, out)?;
         }
 
@@ -710,7 +723,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, l2) = dr_layer2::run_live_case(
-                    &fetcher,
+                    fetcher,
                     Path::new("."),
                     &case,
                     &config,
@@ -726,7 +739,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 tissues,
                 sigcom_limit,
             } => {
-                let target = resolve_gene_for_cli(&fetcher, &symbol).await?;
+                let target = resolve_gene_for_cli(fetcher, &symbol).await?;
                 let l1000_path = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
                 let l1000_index = if l1000_path.exists() {
                     L1000Index::from_gzip_path(l1000_path)?
@@ -735,7 +748,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 };
                 let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
                 let rep = dr_layer2::run_for_target(
-                    &fetcher,
+                    fetcher,
                     &target,
                     direction.into(),
                     &tissues,
@@ -770,7 +783,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, _l2, l3) = dr_layer3::run_live_case(
-                    &fetcher,
+                    fetcher,
                     Path::new("."),
                     &case,
                     &config,
@@ -817,7 +830,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 }
                 let onsides = dr_layer3::direction::OnSidesLibrary::builtin();
                 let verdict = dr_layer3::direction::run_direction_check(
-                    &fetcher, &compound, &target, None, &kws, &onsides, &ema,
+                    fetcher, &compound, &target, None, &kws, &onsides, &ema,
                 )
                 .await?;
                 let (verdict, compound_ref) = verdict;
@@ -832,7 +845,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         Command::Pubtator { what } => match what {
             PubTatorCmd::Entity { query, limit } => {
                 let url = pubtator::urls::autocomplete(&query, limit);
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let hits = pubtator::parse_entities(&resp).context("parsing entities")?;
                 render_entities(&hits, cli.format, out)?;
             }
@@ -854,7 +867,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 for sym in &symbols {
                     let e1 = EntityId::gene(sym);
                     let url = pubtator::urls::relations(&e1, r#type.as_deref(), None);
-                    let resp = fetch(&fetcher, &url).await?;
+                    let resp = fetch(fetcher, &url).await?;
                     let mut parsed =
                         pubtator::parse_relations(&resp).context("parsing relations")?;
                     rels.append(&mut parsed);
@@ -881,7 +894,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ),
                 };
 
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let parsed = pubtator::parse_search(&resp).context("parsing search response")?;
                 render_search(&parsed, cli.format, out)?;
             }
@@ -896,7 +909,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     .collect::<Result<Vec<_>, _>>()
                     .context("a PMID must be a positive integer")?;
                 let url = pubtator::urls::export_biocjson(&ids, full);
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let docs = dr_sources::bioc::parse_biocjson(&resp)
                     .context("parsing BioC JSON full-text response")?;
                 render_fulltext(&docs, all_sections, cli.format, out)?;
@@ -957,7 +970,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
 
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
-                                &fetcher,
+                                fetcher,
                                 Path::new("."),
                                 &case,
                                 &config,
@@ -1079,7 +1092,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 if dry_run {
                     let mut prepared = Vec::with_capacity(selected.len());
                     for row in &selected {
-                        prepared.push((row.n, prepare_row(&fetcher, row).await.map(|_| ())));
+                        prepared.push((row.n, prepare_row(fetcher, row).await.map(|_| ())));
                     }
                     render_extraction_dry_run(&prepared, &set, cli.format, out)?;
                     return Ok(());
@@ -1088,7 +1101,6 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 // Absent is not fatal: every reading already cached is
                 // served from disk, so a re-score after a change to the
                 // scorer costs nothing and needs no credential.
-                let api_key = dr_sources::anthropic::api_key_from_env().ok();
                 if api_key.is_none() {
                     eprintln!(
                         "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
@@ -1119,7 +1131,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
+                        extract_one_row(fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
                             .await,
                     ));
                 }
@@ -1149,7 +1161,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 // casing returns an empty 200, which is indistinguishable from
                 // a literature that reports nothing (`D-046`).
                 let ac = pubtator::urls::autocomplete(&chemical, 10);
-                let resp = fetch(&fetcher, &ac).await?;
+                let resp = fetch(fetcher, &ac).await?;
                 let entities =
                     pubtator::parse_entities(&resp).context("resolving the compound name")?;
                 let chem_hit = entities
@@ -1183,7 +1195,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let mut found = None;
                     for sym in &symbols {
                         let url = dr_sources::hgnc::urls::fetch_symbol(sym);
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let docs = dr_sources::hgnc::parse_fetch(&resp)
                             .context("parsing the HGNC record")?;
                         if let Some(d) = docs.into_iter().next() {
@@ -1223,7 +1235,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let e_gene = EntityId::gene(sym);
                     for page in 1..=pages.max(1) {
                         let url = pubtator::urls::search_pair(&e_chem, &e_gene, None, Some(page));
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let parsed =
                             pubtator::parse_search(&resp).context("parsing pair search")?;
                         let empty = parsed.results.is_empty();
@@ -1254,7 +1266,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     }
                     for page in 1..=pages.max(1) {
                         let url = pubtator::urls::search(&format!("{chemical} {term}"), Some(page));
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let parsed =
                             pubtator::parse_search(&resp).context("parsing free-text search")?;
                         let empty = parsed.results.is_empty();
@@ -1271,7 +1283,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let api_key = if dry_run {
                     None
                 } else {
-                    let k = dr_sources::anthropic::api_key_from_env().ok();
+                    let k = api_key.clone();
                     if k.is_none() {
                         eprintln!(
                             "ANTHROPIC_API_KEY is not set: cached readings only. \
@@ -1384,7 +1396,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     for hit in lacking {
                         fc.without_full_text += 1;
                         let search = dr_sources::free_copy::read(
-                            &fetcher,
+                            fetcher,
                             reader,
                             hit.pmid,
                             hit.doi.as_deref(),
@@ -3636,979 +3648,4 @@ async fn fetch(fetcher: &Fetcher, url: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dr_core::ids::{Accession, Pmid};
-
-    /// The abstention line is the reader-facing artifact that `D-035` broke:
-    /// it printed `slot4 0` while Slot 4 was blocking 36 of 59 candidates.
-    /// It must now show both blocking states, both populations, and the
-    /// identity rejections that are not slots at all.
-    #[test]
-    fn the_abstention_line_shows_both_states_and_both_populations() {
-        use dr_bench::metrics::{SlotCounts, SlotTally};
-
-        let stage = AbstentionStage::AllWithheld {
-            considered: 59,
-            eligible: 16,
-            slots: SlotTally {
-                population: 59,
-                compound_to_target: SlotCounts {
-                    unfilled: 59,
-                    failed: 0,
-                },
-                safety_direction: SlotCounts {
-                    unfilled: 0,
-                    failed: 36,
-                },
-                ..Default::default()
-            },
-            eligible_slots: SlotTally {
-                population: 16,
-                tissue_context: SlotCounts {
-                    unfilled: 16,
-                    failed: 0,
-                },
-                ..Default::default()
-            },
-            hazard_keywords_missing: false,
-        };
-        let text = describe_abstention(&stage);
-
-        // The failure that used to be invisible.
-        assert!(text.contains("slot4 0/36"), "{text}");
-        // The population that used to be silently folded in.
-        assert!(text.contains("43 of them are not approved drugs"), "{text}");
-        assert!(text.contains("16 eligible"), "{text}");
-        // Both tallies, each labelled with which population it is over.
-        assert!(text.contains("over the 16 ELIGIBLE"), "{text}");
-        assert!(text.contains("over all 59 considered"), "{text}");
-        assert!(text.contains("(unfilled/failed)"), "{text}");
-        assert!(
-            text.contains("0 slot2 failure(s) contradicted by the literature"),
-            "{text}"
-        );
-    }
-    use dr_core::{Confidence, Direction, GeneRef, Provenance, RiskTier};
-    use dr_layer1::{
-        CeilingAssessment, CeilingFlag, DroppedParalog, ParalogDimensions, TargetCandidate,
-        TargetRole, VariantAssessment,
-    };
-    use dr_sources::ensembl;
-    use dr_sources::gtex;
-    use dr_sources::hgnc;
-    use dr_sources::opentargets;
-
-    #[test]
-    fn cli_enums_map_cleanly_and_symbol_expansion_works() {
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::NonsenseOrFrameshiftWithNmd),
-            MolecularConsequence::NonsenseOrFrameshiftWithNmd
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::DeletionNoTranscript),
-            MolecularConsequence::DeletionNoTranscript
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::CanonicalSpliceLoss),
-            MolecularConsequence::CanonicalSpliceLoss
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::HypomorphicMissense),
-            MolecularConsequence::HypomorphicMissense
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::DominantNegative),
-            MolecularConsequence::DominantNegative
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::GainOfFunction),
-            MolecularConsequence::GainOfFunction
-        );
-
-        assert_eq!(
-            Zygosity::from(CliZygosity::Heterozygous),
-            Zygosity::Heterozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::Homozygous),
-            Zygosity::Homozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::CompoundHeterozygous),
-            Zygosity::CompoundHeterozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::Hemizygous),
-            Zygosity::Hemizygous
-        );
-        assert_eq!(BiologicalSex::from(CliSex::Female), BiologicalSex::Female);
-        assert_eq!(BiologicalSex::from(CliSex::Male), BiologicalSex::Male);
-
-        assert_eq!(symbols_for_query("ADSS2", false), vec!["ADSS2", "ADSS"]);
-        assert_eq!(symbols_for_query("ADSS2", true), vec!["ADSS2"]);
-        assert_eq!(symbols_for_query("UNKNOWN_XYZ", false), vec!["UNKNOWN_XYZ"]);
-    }
-
-    #[test]
-    fn renderers_format_table_csv_and_json_cleanly() {
-        let hits = vec![
-            pubtator::EntityHit {
-                id: "@GENE_CDKL2".into(),
-                biotype: "gene".into(),
-                db_id: "8999".into(),
-                db: "ncbi_gene".into(),
-                name: "CDKL2".into(),
-                description: String::new(),
-                r#match: String::new(),
-            },
-            pubtator::EntityHit {
-                id: "@VARIANT_rs1".into(),
-                biotype: "variant".into(),
-                db_id: "rs1".into(),
-                db: "litvar".into(),
-                name: "rs1".into(),
-                description: String::new(),
-                r#match: String::new(),
-            },
-        ];
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_entities(&hits, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let rels = vec![pubtator::Relation {
-            relation: pubtator::RelationType::PositiveCorrelate,
-            source: "@CHEMICAL_Metformin".into(),
-            target: "@GENE_ADSS".into(),
-            publications: 1,
-        }];
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_relations(&rels, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let search = pubtator::SearchResponse {
-            results: vec![pubtator::SearchHit {
-                pmid: Pmid::new(36058289).unwrap(),
-                title: "Metformin study".into(),
-                journal: "Eur J Pharmacol".into(),
-                authors: vec![],
-                date: Some("2022-10-15".into()),
-                doi: Some("10.1016/test".into()),
-                pmcid: None,
-                text_hl: "regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in muscle.".into(),
-            }],
-            count: 1,
-            page_size: 10,
-            current: 1,
-            total_pages: 1,
-        };
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_search(&search, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-    }
-
-    #[test]
-    fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
-        let p = Provenance::primary(Pmid::new(38326557).unwrap(), None);
-        let scored = DimensionStatus::Scored {
-            score: Confidence::new(0.8).unwrap(),
-            summary: "ok".into(),
-            provenance: p.clone(),
-        };
-        let unscored = DimensionStatus::Unscored {
-            reason: "not run".into(),
-        };
-        let dims = ParalogDimensions {
-            sequence_similarity: scored.clone(),
-            structural_similarity: unscored.clone(),
-            substrate_overlap: scored.clone(),
-            expression_overlap: scored.clone(),
-            knockout_phenotype_overlap: unscored.clone(),
-            published_compensation: scored.clone(),
-            functional_redundancy: unscored,
-        };
-        let case = CaseInput {
-            case_id: "c1".into(),
-            disease_name: "CDKL5 disorder".into(),
-            disease_id: None,
-            gene_symbol: "CDKL5".into(),
-            variant_hgvs: None,
-            consequence: MolecularConsequence::DeletionNoTranscript,
-            zygosity: Zygosity::Heterozygous,
-            sex: Some(BiologicalSex::Female),
-            target_tissues: vec!["Brain_Cortex".into()],
-            phenotypes_hpo: vec![],
-            current_medications_rxnorm: vec![],
-            age_at_onset: None,
-            prior_treatments: vec![],
-        };
-        let va = VariantAssessment::evaluate(&case, true);
-        let g_cdkl2 = GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2");
-        let report = Layer1Report {
-            case: case.clone(),
-            disease_gene: GeneRef::new(Accession::ncbi_gene(6792).unwrap(), "CDKL5"),
-            variant_assessment: va.clone(),
-            verdict: Layer1Verdict::Targets {
-                candidates: vec![TargetCandidate {
-                    target: g_cdkl2.clone(),
-                    role: TargetRole::CompensatingParalog,
-                    direction: Direction::Up,
-                    composite_score: 0.8,
-                    composite: dr_layer1::CompositeScore::measured(0.8, 0.70).unwrap(),
-                    scored_dimensions: 4,
-                    rationale: "good paralog".into(),
-                    slot1_evidence: dr_core::Evidence {
-                        id: dr_core::EvidenceId::new("ev-1").unwrap(),
-                        claim: dr_core::ClaimType::FunctionallyRedundantWith,
-                        subject: "CDKL2".into(),
-                        object: "CDKL5".into(),
-                        provenance: p.clone(),
-                        confidence: Confidence::new(0.8).unwrap(),
-                        statement: "good paralog".into(),
-                    },
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Moderate,
-                        flags: vec![CeilingFlag {
-                            summary: "EMT flag".into(),
-                            tier: RiskTier::Moderate,
-                            provenance: p.clone(),
-                        }],
-                    },
-                    dimensions: Some(dims),
-                    abundance: dr_layer1::ParalogAbundance::Measured {
-                        ratio: 0.441,
-                        tissue: "Brain_Cortex".into(),
-                        paralog_tpm: 3.57879,
-                        disease_tpm: 8.11125,
-                        units: "TPM".into(),
-                        precision: dr_layer1::AbundancePrecision::Coarse,
-                        per_tissue: vec![("Brain_Cortex".into(), 0.441)],
-                        provenance: p.clone(),
-                    },
-                    class: dr_core::GeneClass::KinaseOrPhosphatase,
-                    class_source: Some("Kinase".into()),
-                }],
-                dropped: vec![DroppedParalog {
-                    target: g_cdkl2.clone(),
-                    reason: "blocked".into(),
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Prohibitive,
-                        flags: vec![],
-                    },
-                }],
-            },
-        };
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer1(&report, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let abstained = Layer1Report {
-            case,
-            disease_gene: g_cdkl2.clone(),
-            variant_assessment: va,
-            verdict: Layer1Verdict::Abstained {
-                reason: "none".into(),
-                dropped: vec![DroppedParalog {
-                    target: g_cdkl2,
-                    reason: "blocked".into(),
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Prohibitive,
-                        flags: vec![],
-                    },
-                }],
-                would_change_this: vec!["run Engine P".into()],
-            },
-        };
-        let mut buf = Vec::new();
-        render_layer1(&abstained, Format::Table, &mut buf).unwrap();
-        assert!(String::from_utf8(buf).unwrap().contains("ABSTAINED"));
-    }
-
-    #[tokio::test]
-    async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
-        let root = std::env::temp_dir().join(format!("dr-cli-exec-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let cache = Cache::new(&root);
-
-        // Seed PubTator cache entries
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::autocomplete("CDKL2", 10),
-                ),
-                r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("ADSS2"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("ADSS"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::search_pair(
-                        &EntityId::parse("@CHEMICAL_Metformin").unwrap(),
-                        &EntityId::gene("ADSS"),
-                        None,
-                        None,
-                    ),
-                ),
-                r#"{"results":[],"count":0,"page_size":10,"current":1,"total_pages":0}"#,
-            )
-            .unwrap();
-
-        // Seed Layer 1 cache entries for CDKL2
-        cache
-            .put(
-                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL2")),
-                r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:1782","symbol":"CDKL2","ensembl_gene_id":"ENSG00000138769","entrez_id":"8999"}]}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::Gtex,
-                    gtex::urls::reference_gene("ENSG00000138769"),
-                ),
-                r#"{"data":[]}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::cache_query_key("ENSG00000138769"),
-                ),
-                r#"{"data":{"target":null}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::Ensembl,
-                    ensembl::urls::paralogues_by_id("ENSG00000138769"),
-                ),
-                r#"{"data":[]}"#,
-            )
-            .unwrap();
-
-        let mut out = Vec::new();
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "entity",
-                "CDKL2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "relations",
-                "ADSS2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "search",
-                "--e1",
-                "@CHEMICAL_Metformin",
-                "--e2",
-                "@GENE_ADSS",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "layer1",
-                "gene",
-                "CDKL2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        let yaml_path = root.join("case.yaml");
-        std::fs::write(
-            &yaml_path,
-            "case_id: t\ndisease_name: d\ngene_symbol: CDKL2\nconsequence: hypomorphic_missense\nzygosity: heterozygous\n",
-        )
-        .unwrap();
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "layer1",
-                "run",
-                yaml_path.to_str().unwrap(),
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        // Seed PubTator relations and Open Targets pathway_drugs for CDKL2 Layer 2 run
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("CDKL2"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::pathway_cache_query_key("ENSG00000138769"),
-                ),
-                r#"{"data":{"target":{"id":"ENSG00000138769","approvedSymbol":"CDKL2","pathways":[{"pathwayId":"R-HSA-1","pathway":"Kinase signaling","topLevelTerm":"Signal Transduction"}],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":0,"rows":[]}}}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::pathway_cache_query_key("ENSG00000158125"),
-                ),
-                r#"{"data":{"target":{"id":"ENSG00000158125","approvedSymbol":"XDH","pathways":[],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":1,"rows":[{"id":"r1","maxClinicalStage":"APPROVAL","drug":{"id":"CHEMBL1467","name":"ALLOPURINOL","drugType":"Small molecule","maximumClinicalStage":"APPROVAL","mechanismsOfAction":{"rows":[{"actionType":"INHIBITOR","mechanismOfAction":"XDH inhibitor"}]}}}]}}}}"#,
-            )
-            .unwrap();
-
-        for fmt in ["table", "csv", "json"] {
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer2",
-                    "target",
-                    "CDKL2",
-                    "--direction",
-                    "up",
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer2",
-                    "run",
-                    yaml_path.to_str().unwrap(),
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-        }
-
-        // Seed OpenFDA and PubTator chemical relations for Layer 3 direction & run
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenFda,
-                    dr_sources::openfda::urls::label_by_generic_name("ALLOPURINOL", 3),
-                ),
-                r#"{"results":[]}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(
-                        &EntityId::chemical_in_pubtator_casing("Allopurinol"),
-                        Some("CAUSE"),
-                        None,
-                    ),
-                ),
-                "[]",
-            )
-            .unwrap();
-
-        for fmt in ["table", "csv", "json"] {
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer3",
-                    "direction",
-                    "ALLOPURINOL",
-                    "--disease",
-                    "CDKL5 deficiency disorder",
-                    "--target",
-                    "CDKL2",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer3",
-                    "run",
-                    yaml_path.to_str().unwrap(),
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-        }
-
-        assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
-        assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
-        use dr_core::provenance::L1000Tier;
-        use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
-        use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
-        use dr_layer2::pathway::{PathwayDrugCandidate, PathwayNode, PathwayReport};
-        use dr_layer2::signature::{
-            ProposedScreen, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
-        };
-        use dr_sources::opentargets::PathwayEntry;
-
-        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
-        let g_adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
-        let eff = MeasuredEffect::new(
-            "Metformin",
-            g_adss2.clone(),
-            2.12,
-            Measurand::Transcript,
-            "C57BL/6J mouse gastrocnemius, RT-qPCR",
-            ExperimentalCondition::Unstated,
-            Levels::NotAvailable,
-            p.clone(),
-        )
-        .unwrap()
-        .with_padj(0.01);
-
-        let tr = TargetCompoundReport {
-            extraction: dr_layer2::literature::ExtractionFunnel::not_run(),
-            target: g_adss2.clone(),
-            target_class: dr_core::GeneClass::MetabolicEnzyme,
-            class_source: Some("Ligase".into()),
-            direction: Direction::Up,
-            slot1_justification: None,
-            literature_hits: vec![
-                LiteratureCompoundHit {
-                    compound: "Metformin, HCl".into(),
-                    chemical_entity_id: "@CHEMICAL_Metformin".into(),
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    matched_gene_symbol: "ADSS".into(),
-                    relation_type: pubtator::RelationType::PositiveCorrelate,
-                    papers: vec![CitedLiteraturePaper {
-                        pmid: Pmid::new(36058289).unwrap(),
-                        title: "Metformin study".into(),
-                        journal: "Eur J Pharmacol".into(),
-                        date: Some("2022-10-15".into()),
-                        snippet: "snippet".into(),
-                        mentioned_ncbi_genes: vec![],
-                        provenance: p.clone(),
-                    }],
-                    isoform_resolved: true,
-                    isoform_note: "curated".into(),
-                    measured_effect: Some(eff.clone()),
-                },
-                LiteratureCompoundHit {
-                    compound: "OtherCompound".into(),
-                    chemical_entity_id: "@CHEMICAL_Other".into(),
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    matched_gene_symbol: "ADSS".into(),
-                    relation_type: pubtator::RelationType::PositiveCorrelate,
-                    papers: vec![],
-                    isoform_resolved: false,
-                    isoform_note: "unresolved".into(),
-                    measured_effect: None,
-                },
-            ],
-            signature_report: TargetSignatureReport {
-                target: g_adss2.clone(),
-                direction: Direction::Up,
-                l1000_tier: L1000Tier::Bing,
-                l1000_matched_symbol: Some("ADSS".into()),
-                l1000_queried: true,
-                hits: vec![SignatureCompoundHit {
-                    compound: "pinitol".into(),
-                    source_kind: SignatureSourceKind::SigComLincsL1000,
-                    cell_line_or_model: "PC3".into(),
-                    dose: Some("1 uM".into()),
-                    timepoint: Some("24 h".into()),
-                    tissue_matched: false,
-                    // A SigCom LINCS hit: direction known, magnitude never
-                    // measured (`D-033`). This fixture exercises the CSV and
-                    // human-readable paths that must leave the effect-size
-                    // columns empty rather than print a rank statistic.
-                    effect: dr_layer2::signature::EffectEvidence::DirectionOnly {
-                        direction: Direction::Up,
-                        statistic: "SigCom LINCS L1000 PC3 single-gene rank enrichment \
-                                    z=1.7319 (not a fold change), L1000 tier Bing, \
-                                    dose=1 uM, time=24 h"
-                            .into(),
-                        provenance: eff.provenance().clone(),
-                    },
-                    tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
-                }],
-                proposed_screen: Some(ProposedScreen {
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    recommended_cell_model: "Myotubes".into(),
-                    recommended_readout: "qPCR".into(),
-                    rationale: "confirm in muscle".into(),
-                    shortlist_compounds: vec!["pinitol".into()],
-                }),
-            },
-            slot2_effects: vec![eff],
-            counter_literature: dr_layer2::literature::CounterLiterature::NotSearched,
-        };
-
-        let kg_row = KgPriorRow {
-            rank: 1,
-            drug_id: "DB001".into(),
-            drug: "TestDrug".into(),
-            score: 1.5,
-            percentile: 99.9,
-            promiscuous_hub: false,
-            collapsed_embedding: false,
-            adjusted_score: 1.5,
-        };
-
-        let report = Layer2Report {
-            case_id: "adss1-test".into(),
-            disease_name: "ADSS1 myopathy".into(),
-            disease_gene: GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1"),
-            target_reports: vec![tr],
-            pathway_report: Some(PathwayReport {
-                seed_symbol: "ADSS1".into(),
-                seed_ensembl_id: "ENSG00000185100".into(),
-                pathways: vec![PathwayEntry {
-                    pathway_id: "R-HSA-73817".into(),
-                    pathway: "Purine biosynthesis".into(),
-                    top_level_term: Some("Metabolism".into()),
-                }],
-                inspected_nodes: vec![PathwayNode {
-                    ensembl_id: "ENSG00000116748".into(),
-                    symbol: "AMPD1".into(),
-                    interaction_score: None,
-                    relationship: "cycle partner".into(),
-                }],
-                drug_candidates: vec![PathwayDrugCandidate {
-                    compound: "D-ribose, oral".into(),
-                    chembl_id: "DB001".into(),
-                    max_clinical_stage: "APPROVAL".into(),
-                    action_type: "SUBSTRATE".into(),
-                    mechanism_of_action: "Purine pool substrate".into(),
-                    pathway_node_symbol: "AMPD1".into(),
-                    pathway_node_ensembl: "ENSG00000116748".into(),
-                    node_relationship: "cycle partner".into(),
-                    provenance: p,
-                }],
-            }),
-            kg_prior_report: Some(KgPriorReport {
-                total_drugs_scored: 10,
-                promiscuous_hubs_flagged: 1,
-                collapsed_embeddings_flagged: 0,
-                top_indications: vec![kg_row.clone()],
-                top_contraindications: vec![],
-                audited_compounds: vec![kg_row],
-            }),
-        };
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer2(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("Metformin"));
-            assert!(text.contains("D-ribose"));
-        }
-    }
-
-    #[test]
-    fn render_bench_formats_the_real_labeled_set_across_table_csv_and_json() {
-        use dr_bench::Baselines;
-        use std::path::Path;
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let set = LabeledSet::from_yaml_file(root.join("bench/labeled_set.yaml"))
-            .expect("the committed labeled set loads");
-        // No MATRIX extract: the data directory is gitignored, so the arm is
-        // absent here. That is exactly the case the renderer must not dress up.
-        let baselines =
-            Baselines::load_for(&set, &root, None).expect("TxGNN arms load from txgnn/");
-        let report = dr_bench::score_all(&set, &Default::default(), &baselines, 100);
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_bench(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("BM-001"), "{fmt:?} names the entries");
-            assert!(text.contains("Allopurinol"), "{fmt:?} names the labels");
-            assert!(
-                text.contains("txgnn:indication"),
-                "{fmt:?} names the baseline arm it used"
-            );
-        }
-
-        // The table must say "n/a" rather than print 0.0% for a rate nothing
-        // was measured over, and must not claim a MATRIX comparison it lacks.
-        let mut buf = Vec::new();
-        render_bench(&report, Format::Table, &mut buf).unwrap();
-        let table = String::from_utf8(buf).unwrap();
-        assert!(table.contains("n/a"), "undefined rates render as n/a");
-        assert!(table.contains("NOT ATTEMPTED"));
-        assert!(
-            table.contains("no labels: contributes behaviour, not scores"),
-            "the unscorable ADSS1 entry is called out"
-        );
-        assert!(!table.contains("matrix #"), "no MATRIX arm was loaded");
-    }
-
-    #[test]
-    fn render_bench_reports_an_undefined_rate_as_n_a_not_zero() {
-        // Guards the distinction directly: pct(None) and pct(Some(0.0)) must
-        // never render the same, or a reader concludes we measured and failed.
-        assert_eq!(pct(None), "n/a");
-        assert_eq!(pct(Some(0.0)), "0.0%");
-        assert_eq!(pct(Some(1.0)), "100.0%");
-    }
-
-    #[test]
-    fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
-        use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
-        use dr_layer2::signature::ProposedScreen;
-        use dr_layer3::counter_evidence::{
-            CounterEvidenceItem, CounterEvidenceReport, CounterEvidenceSeverity, SourceType,
-            TaggedSource,
-        };
-        use dr_layer3::isoform::{IsoformMethod, IsoformResolution};
-        use dr_layer3::{VerifiedCandidate, WithheldCandidate, build_drugmech_path};
-
-        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
-        let adss1 = GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1");
-        let adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
-        let s1 = Evidence {
-            id: EvidenceId::new("s1").unwrap(),
-            claim: ClaimType::ParalogOf,
-            subject: "ADSS2".into(),
-            object: "ADSS1".into(),
-            provenance: p.clone(),
-            confidence: Confidence::new(0.84).unwrap(),
-            statement: "ADSS2 paralog".into(),
-        };
-        let eff = MeasuredEffect::new(
-            "Metformin",
-            adss2.clone(),
-            0.85,
-            Measurand::TranscriptAndProtein,
-            "Rat skeletal muscle in vivo",
-            ExperimentalCondition::Unstated,
-            Levels::NotAvailable,
-            p.clone(),
-        )
-        .unwrap();
-        let s3 = Evidence {
-            id: EvidenceId::new("s3").unwrap(),
-            claim: ClaimType::ExpressedIn,
-            subject: "ADSS2".into(),
-            object: "Muscle_Skeletal".into(),
-            provenance: p.clone(),
-            confidence: Confidence::new(0.85).unwrap(),
-            statement: "Muscle delivery verified".into(),
-        };
-        let safety = SafetyVerdict {
-            direction_check_passed: true,
-            risk: RiskTier::Low,
-            supporting: vec![s3.clone()],
-            flags: vec![dr_core::candidate::SafetyFlag::informational(
-                "caution lactic acidosis",
-            )],
-        };
-        let metformin = dr_core::compound::CompoundRef::new(
-            "Metformin",
-            dr_core::compound::RegulatoryStatus::Approved {
-                pathway: dr_core::compound::ApprovalPathway::NewDrug,
-                application_number: "NDA208026".into(),
-                accession: dr_core::compound::CompoundAccession::unii("786Z46389E").unwrap(),
-            },
-        );
-        let cand = CandidateBuilder::new(metformin, adss2.clone())
-            .target_justification(s1)
-            .compound_to_target(eff)
-            .tissue_context(s3)
-            .safety(safety)
-            .build()
-            .unwrap();
-        let case = CaseInput {
-            case_id: "adss1".into(),
-            disease_name: "ADSS1 myopathy".into(),
-            disease_id: None,
-            gene_symbol: "ADSS1".into(),
-            variant_hgvs: None,
-            consequence: MolecularConsequence::HypomorphicMissense,
-            zygosity: Zygosity::CompoundHeterozygous,
-            sex: None,
-            target_tissues: vec!["Muscle_Skeletal".into()],
-            phenotypes_hpo: vec!["myopathy".into()],
-            current_medications_rxnorm: vec![],
-            age_at_onset: None,
-            prior_treatments: vec![],
-        };
-        let path = build_drugmech_path(&case, &adss1, &cand);
-        let ce = CounterEvidenceReport {
-            items: vec![CounterEvidenceItem {
-                compound: "Metformin".into(),
-                target_symbol: "ADSS2".into(),
-                source_type: SourceType::PeerReviewed,
-                severity: CounterEvidenceSeverity::WeakensMechanisticClaim,
-                summary: "test counter-evidence".into(),
-                contrasts_with: Some("Allopurinol".into()),
-                provenance: p,
-            }],
-            literature: dr_layer3::counter_evidence::LiteratureSearch::NotSearched,
-        };
-
-        let report = Layer3Report {
-            case,
-            disease_gene: adss1,
-            hazard_keywords: vec!["myopathy".into()],
-            layer1_targets: 1,
-            targets_examined: 1,
-            emitted_candidates: vec![VerifiedCandidate {
-                candidate: cand,
-                source_engine: "EngineL".into(),
-                isoform_resolution: IsoformResolution::Resolved {
-                    accession: Accession::ncbi_gene(159).unwrap(),
-                    symbol: "ADSS2".into(),
-                    method: IsoformMethod::AntibodyImmunogenVerified,
-                    note: "ABclonal A6516 -> P30520".into(),
-                },
-                mechanism_path: path,
-                counter_evidence: ce.clone(),
-                source_tags: vec![TaggedSource {
-                    slot_or_role: "Slot 2".into(),
-                    source_type: SourceType::PeerReviewed,
-                    citation: "PMID:36058289".into(),
-                    is_inferred: false,
-                }],
-                rests_on_inference: false,
-            }],
-            withheld_candidates: vec![WithheldCandidate {
-                compound_ref: dr_core::compound::CompoundRef::unresolved("Oxypurinol"),
-                compound: "OXYPURINOL".into(),
-                target: adss2.clone(),
-                source_engine: "EngineP".into(),
-                isoform_resolution: IsoformResolution::Unresolved {
-                    symbol_queried: "ADSS".into(),
-                    reason: "pathway".into(),
-                },
-                slots: dr_core::SlotReport {
-                    target_justification: dr_core::SlotState::Filled,
-                    compound_to_target: dr_core::SlotState::Unfilled,
-                    tissue_context: dr_core::SlotState::Filled,
-                    safety_direction: dr_core::SlotState::Filled,
-                },
-                build_error: "missing slots".into(),
-                rationale: "no measured effect".into(),
-                counter_evidence: ce,
-            }],
-            proposed_screens: vec![ProposedScreen {
-                target: adss2,
-                direction: Direction::Up,
-                recommended_cell_model: "Myotubes".into(),
-                recommended_readout: "qPCR".into(),
-                rationale: "confirm in muscle".into(),
-                shortlist_compounds: vec!["sirolimus".into()],
-            }],
-        };
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer3(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("Metformin"));
-            assert!(text.contains("OXYPURINOL"));
-        }
-    }
-}
+mod tests;
