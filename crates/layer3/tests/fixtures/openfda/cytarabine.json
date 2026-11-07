@@ -1,0 +1,46 @@
+{
+ "results": [
+  {
+   "id": "038a9b4b-a951-4c8c-be74-00a4a64eedd1",
+   "set_id": "1be2668b-d76f-4c65-aea9-86c5c40889a2",
+   "openfda": {
+    "generic_name": [
+     "CYTARABINE"
+    ],
+    "brand_name": [
+     "Cytarabine"
+    ],
+    "substance_name": [
+     "CYTARABINE"
+    ],
+    "unii": [
+     "04079A1RDZ"
+    ],
+    "rxcui": [
+     "240416"
+    ],
+    "application_number": [
+     "ANDA206190"
+    ]
+   },
+   "boxed_warning": [
+    "WARNING Only physicians experienced in cancer chemotherapy should use cytarabine. For induction therapy patients should be treated in a facility with laboratory and supportive resources sufficient to monitor drug tolerance and protect and maintain a patient compromised by drug toxicity. The main toxic effect of cytarabine is bone marrow suppression with leukopenia, thrombocytopenia and anemia. Less serious toxicity includes nausea, vomiting, diarrhea and abdominal pain, oral ulceration, and hepatic dysfunction. The physician must judge possible benefit to the patient against known toxic effect"
+   ],
+   "contraindications": [
+    "CONTRAINDICATIONS Cytarabine is contraindicated in those patients who are hypersensitive to the drug."
+   ],
+   "warnings": [
+    "WARNINGS ( See boxed WARNING ) Cytarabine is a potent bone marrow suppressant. Therapy should be started cautiously in patients with pre-existing drug-induced bone marrow suppression. Patients receiving this drug must be under close medical supervision and, during induction therapy, should have leucocyte and platelet counts performed daily. Bone marrow examinations should be performed frequently after blasts have disappeared from the peripheral blood. Facilities should be available for management of complications, possibly fatal, of bone marrow suppression (infection resulting from granulocyto"
+   ],
+   "precautions": [
+    "PRECAUTIONS General Precautions Patients receiving cytarabine must be monitored closely. Frequent platelet and leukocyte counts and bone marrow examinations are mandatory. Consider suspending or modifying therapy when drug-induced marrow depression has resulted in a platelet count under 50,000 or a polymorphonuclear granulocyte count under 1,000/mm 3 . Counts of formed elements in the peripheral blood may continue to fall after the drug is stopped and reach lowest values after drug-free intervals of 12 to 24 days. When indicated, restart therapy when definite signs of marrow recovery appear (o"
+   ],
+   "general_precautions": [
+    "General Precautions Patients receiving cytarabine must be monitored closely. Frequent platelet and leukocyte counts and bone marrow examinations are mandatory. Consider suspending or modifying therapy when drug-induced marrow depression has resulted in a platelet count under 50,000 or a polymorphonuclear granulocyte count under 1,000/mm 3 . Counts of formed elements in the peripheral blood may continue to fall after the drug is stopped and reach lowest values after drug-free intervals of 12 to 24 days. When indicated, restart therapy when definite signs of marrow recovery appear (on successive"
+   ],
+   "indications_and_usage": [
+    "INDICATIONS AND USAGE Cytarabine Injection in combination with other approved anticancer drugs is indicated for remission induction in acute non-lymphocytic leukemia of adults and children. It has also been found useful in the treatment of acute lymphocytic leukemia and the blast phase of chronic myelocytic leukemia. Intrathecal administration of Cytarabine Injection is indicated in the prophylaxis and treatment of meningeal leukemia."
+   ]
+  }
+ ]
+}

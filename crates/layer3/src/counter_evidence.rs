@@ -545,4 +545,97 @@ mod tests {
         assert_eq!(met.items.len(), 1);
         assert_eq!(met.items[0].source_type, SourceType::PeerReviewed);
     }
+
+    #[test]
+    fn every_provenance_tier_is_tagged_with_the_kind_of_source_it_is() {
+        let when = chrono::Utc.with_ymd_and_hms(2026, 10, 30, 0, 0, 0).unwrap();
+        let db = |s: DbSource| Provenance::database(s, "x", when);
+        let cases = [
+            (db(DbSource::OpenFda), SourceType::RegulatoryLabel),
+            (db(DbSource::OnSides), SourceType::RegulatoryLabel),
+            (db(DbSource::DrugCentral), SourceType::RegulatoryLabel),
+            (
+                db(DbSource::SigComLincs),
+                SourceType::ComputationalPrediction,
+            ),
+            (db(DbSource::Lincs), SourceType::ComputationalPrediction),
+            (
+                db(DbSource::MatrixEveryCure),
+                SourceType::ComputationalPrediction,
+            ),
+            (db(DbSource::Gtex), SourceType::CuratedDatabase),
+            (db(DbSource::PubTator), SourceType::CuratedDatabase),
+            (
+                Provenance::computed("foldseek", "9", 0),
+                SourceType::ComputationalPrediction,
+            ),
+            // An inference is tagged at the lowest tier there is, beside a
+            // slide-deck assertion, never beside a paper.
+            (
+                Provenance::inferred(vec![], "pathway logic"),
+                SourceType::ExpertCorrespondence,
+            ),
+            (
+                Provenance::primary(Pmid::new(36058289).unwrap(), None),
+                SourceType::PeerReviewed,
+            ),
+        ];
+        for (prov, want) in cases {
+            assert_eq!(SourceType::from_provenance(&prov), want, "{prov:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_directed_opposing_relation_naming_this_compound_is_weighed() {
+        let rel = |relation: RelationType, source: &str, target: &str| Relation {
+            relation,
+            source: source.into(),
+            target: target.into(),
+            publications: 4,
+        };
+        let ignored = searched(vec![
+            // No direction at all.
+            rel(RelationType::Cause, "@CHEMICAL_TestChem", "@GENE_CDKL2"),
+            // Filed as opposing but pointing the route's way.
+            rel(
+                RelationType::PositiveCorrelate,
+                "@CHEMICAL_TestChem",
+                "@GENE_CDKL2",
+            ),
+            // Opposing, but no chemical on either side.
+            rel(
+                RelationType::NegativeCorrelate,
+                "@GENE_CDKL5",
+                "@GENE_CDKL2",
+            ),
+            // Opposing, about a different chemical.
+            rel(RelationType::Inhibit, "@CHEMICAL_OtherChem", "@GENE_CDKL2"),
+        ]);
+        let r = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &ignored);
+        assert!(r.items.is_empty(), "{:?}", r.items);
+        // The search still ran, and says how many opposing relations it read.
+        assert_eq!(
+            r.literature,
+            LiteratureSearch::Searched {
+                opposing_on_target: 4
+            }
+        );
+
+        // The chemical may sit on either side of the relation, and its
+        // PubTator underscores read as spaces.
+        let reversed = searched(vec![rel(
+            RelationType::Inhibit,
+            "@GENE_CDKL2",
+            "@CHEMICAL_Test_Chem",
+        )]);
+        let r = evaluate_counter_evidence("Test Chem", "CDKL2", Direction::Up, &reversed);
+        assert!(r.has_contradiction());
+        assert!(
+            r.items[0]
+                .summary
+                .contains("4 publication(s) for Test Chem moving CDKL2 against the route (Inhibit x4) and 0 for it (none)"),
+            "{}",
+            r.items[0].summary
+        );
+    }
 }

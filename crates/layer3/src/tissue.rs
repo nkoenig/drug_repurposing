@@ -432,4 +432,42 @@ mod tests {
         let passed = eval(&test(5, 0.001));
         assert!(passed.slot3_evidence.is_some(), "{}", passed.rationale);
     }
+
+    #[test]
+    fn a_case_with_no_classifiable_tissue_matches_no_context() {
+        // Never a match: crediting Slot 3 to a case whose target tissue we do
+        // not know is `D-020`'s fail-open shape (invariant 6).
+        assert!(!context_matches_target_tissues("NGN2 neurons", &[]));
+        assert!(!context_matches_target_tissues(
+            "NGN2 neurons",
+            &["Not_A_Tissue".into()]
+        ));
+        assert!(context_matches_target_tissues(
+            "NGN2 neurons",
+            &["Brain_Cortex".into()]
+        ));
+    }
+
+    #[test]
+    fn a_literature_measurement_in_the_wrong_tissue_is_withheld_with_both_tissues_named() {
+        let cdkl2 = known::cdkl2().unwrap();
+        let p = Provenance::primary(Pmid::new(38326557).unwrap(), None);
+        let eval = evaluate_tissue_context(
+            "Allopurinol",
+            &cdkl2,
+            "primary hepatocytes",
+            &p,
+            None,
+            false,
+            &TissueReplication::NotApplicable,
+            &[],
+        );
+        assert!(eval.slot3_evidence.is_none());
+        assert!(eval.needs_tissue_matched_screen);
+        assert!(
+            eval.rationale.contains("'primary hepatocytes'"),
+            "{}",
+            eval.rationale
+        );
+    }
 }

@@ -1,0 +1,488 @@
+//! `verify_live`: the Layer 3 half of a live run, driven from a seeded cache.
+//!
+//! Every pair Layer 2 names gets one direction check and one identity
+//! resolution, both read from the same OpenFDA label (`D-036`), and a non-US
+//! register is consulted only when the US label establishes no approval
+//! (`D-056`). The test asserts the run was served entirely from disk, so a
+//! pair whose URL the test forgot to seed fails here rather than reaching the
+//! network.
+//!
+//! The OpenFDA bodies under `tests/fixtures/openfda/` are real cached
+//! `/drug/label.json` responses for allopurinol, clozapine and cytarabine,
+//! cut to their first record, the identity fields and the sections the
+//! direction check reads, each section truncated at 600 characters. A name
+//! with no label is seeded with `{"results":[]}`, which is exactly what
+//! `openfda::fetch_drug_label` caches when the API answers 404.
+
+use dr_core::candidate::{SlotFailure, SlotState};
+use dr_core::compound::{NonUsJurisdiction, RegulatoryStatus};
+use dr_core::evidence::{
+    ClaimType, Confidence, Direction, Evidence, ExperimentalCondition, Levels, Measurand,
+    MeasuredEffect,
+};
+use dr_core::gene::known;
+use dr_core::ids::{EvidenceId, Pmid};
+use dr_core::provenance::{DbSource, L1000Tier, Provenance};
+use dr_core::{GeneClass, RiskTier};
+use dr_layer1::{
+    CaseInput, CeilingAssessment, CeilingFlag, CompositeScore, Layer1Report, Layer1Verdict,
+    MolecularConsequence, ParalogAbundance, TargetCandidate, TargetRole, VariantAssessment,
+    Zygosity,
+};
+use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
+use dr_layer2::literature::{CounterLiterature, ExtractionFunnel, LiteratureCompoundHit};
+use dr_layer2::pathway::{PathwayDrugCandidate, PathwayReport};
+use dr_layer2::replication::TissueReplication;
+use dr_layer2::signature::{
+    EffectEvidence, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
+};
+use dr_layer2::{Layer2Report, TargetCompoundReport};
+use dr_layer3::{Layer3Report, verify_live};
+use dr_sources::cache::Cache;
+use dr_sources::ema::{EmaLookup, EmaRegister};
+use dr_sources::pubtator::{self, EntityId, RelationType};
+use dr_sources::{CacheKey, Fetcher, openfda};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const ALLOPURINOL_LABEL: &str = include_str!("fixtures/openfda/allopurinol.json");
+const CLOZAPINE_LABEL: &str = include_str!("fixtures/openfda/clozapine.json");
+const CYTARABINE_LABEL: &str = include_str!("fixtures/openfda/cytarabine.json");
+/// What `fetch_drug_label` caches for a 404.
+const NO_LABEL: &str = r#"{"results":[]}"#;
+
+fn case() -> CaseInput {
+    CaseInput {
+        case_id: "cdkl5_live".into(),
+        disease_name: "CDKL5 deficiency disorder".into(),
+        disease_id: Some("MONDO:0010396".into()),
+        gene_symbol: "CDKL5".into(),
+        variant_hgvs: None,
+        consequence: MolecularConsequence::DeletionNoTranscript,
+        zygosity: Zygosity::Heterozygous,
+        sex: None,
+        target_tissues: vec!["Brain_Cortex".into()],
+        phenotypes_hpo: vec!["HP:0001250".into()],
+        current_medications_rxnorm: vec![],
+        age_at_onset: None,
+        prior_treatments: vec![],
+    }
+}
+
+fn rarebase() -> Provenance {
+    Provenance::primary(Pmid::new(38326557).unwrap(), Some("Rarebase screen".into()))
+}
+
+fn slot1() -> Evidence {
+    Evidence {
+        id: EvidenceId::new("slot1-cdkl2").unwrap(),
+        claim: ClaimType::FunctionallyRedundantWith,
+        subject: "CDKL2".into(),
+        object: "CDKL5".into(),
+        provenance: rarebase(),
+        confidence: Confidence::new(0.85).unwrap(),
+        statement: "CDKL2 is a CDKL5 paralog".into(),
+    }
+}
+
+fn ceiling() -> CeilingAssessment {
+    CeilingAssessment {
+        risk_tier: RiskTier::Moderate,
+        flags: vec![CeilingFlag {
+            summary: "CDKL2 has an EMT role in breast cancer".into(),
+            tier: RiskTier::Moderate,
+            provenance: Provenance::primary(Pmid::new(25187166).unwrap(), None),
+        }],
+    }
+}
+
+fn layer1(case: &CaseInput) -> Layer1Report {
+    Layer1Report {
+        case: case.clone(),
+        disease_gene: known::cdkl5().unwrap(),
+        variant_assessment: VariantAssessment::evaluate(case, true),
+        verdict: Layer1Verdict::Targets {
+            candidates: vec![TargetCandidate {
+                target: known::cdkl2().unwrap(),
+                role: TargetRole::CompensatingParalog,
+                direction: Direction::Up,
+                composite_score: 0.615,
+                composite: CompositeScore::measured(0.615, 0.80).unwrap(),
+                scored_dimensions: 5,
+                rationale: "top paralog".into(),
+                slot1_evidence: slot1(),
+                ceiling: ceiling(),
+                dimensions: None,
+                abundance: ParalogAbundance::NotMeasured {
+                    reason: "test fixture".into(),
+                },
+                class: GeneClass::KinaseOrPhosphatase,
+                class_source: Some("Kinase".into()),
+            }],
+            dropped: vec![],
+        },
+    }
+}
+
+fn allopurinol_effect() -> MeasuredEffect {
+    MeasuredEffect::new(
+        "Allopurinol",
+        known::cdkl2().unwrap(),
+        2.53_f64.log2(),
+        Measurand::Transcript,
+        "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)",
+        ExperimentalCondition::stated("10 uM, 24 h"),
+        Levels::NotAvailable,
+        rarebase(),
+    )
+    .unwrap()
+}
+
+fn literature_hit(compound: &str, effect: Option<MeasuredEffect>) -> LiteratureCompoundHit {
+    LiteratureCompoundHit {
+        compound: compound.into(),
+        chemical_entity_id: format!("@CHEMICAL_{compound}"),
+        target: known::cdkl2().unwrap(),
+        direction: Direction::Up,
+        relation_type: RelationType::PositiveCorrelate,
+        matched_gene_symbol: "CDKL2".into(),
+        isoform_resolved: true,
+        isoform_note: "inline NCBIGene:8999".into(),
+        papers: vec![],
+        measured_effect: effect,
+    }
+}
+
+fn layer2() -> Layer2Report {
+    let cdkl2 = known::cdkl2().unwrap();
+    Layer2Report {
+        case_id: "cdkl5_live".into(),
+        disease_name: "CDKL5 deficiency disorder".into(),
+        disease_gene: known::cdkl5().unwrap(),
+        target_reports: vec![TargetCompoundReport {
+            extraction: ExtractionFunnel::not_run(),
+            target: cdkl2.clone(),
+            target_class: GeneClass::KinaseOrPhosphatase,
+            class_source: Some("Kinase".into()),
+            direction: Direction::Up,
+            slot1_justification: Some(slot1()),
+            // Allopurinol appears twice for the same target, once per engine:
+            // one direction check, and one emission.
+            literature_hits: vec![
+                literature_hit("Cytarabine", None),
+                literature_hit("Allopurinol", Some(allopurinol_effect())),
+            ],
+            signature_report: TargetSignatureReport {
+                target: cdkl2.clone(),
+                direction: Direction::Up,
+                l1000_tier: L1000Tier::Bing,
+                l1000_matched_symbol: Some("CDKL2".into()),
+                l1000_queried: true,
+                hits: vec![
+                    SignatureCompoundHit {
+                        compound: "Allopurinol".into(),
+                        source_kind: SignatureSourceKind::DirectCellScreen,
+                        cell_line_or_model: "NGN2 neurons".into(),
+                        dose: Some("10 uM".into()),
+                        timepoint: Some("24 h".into()),
+                        tissue_matched: true,
+                        tissue_replication: TissueReplication::NotApplicable,
+                        effect: EffectEvidence::Quantified(Box::new(allopurinol_effect())),
+                    },
+                    // In the committed EMA fixture as a single-substance
+                    // authorised product, and with no US label.
+                    SignatureCompoundHit {
+                        compound: "Fixtamol".into(),
+                        source_kind: SignatureSourceKind::SigComLincsL1000,
+                        cell_line_or_model: "NEU".into(),
+                        dose: Some("10 uM".into()),
+                        timepoint: Some("24 h".into()),
+                        tissue_matched: true,
+                        // No replication test ran for this hit.
+                        tissue_replication: TissueReplication::NotTested,
+                        effect: EffectEvidence::DirectionOnly {
+                            direction: Direction::Up,
+                            statistic: "rank enrichment z=1.73 (not a fold change)".into(),
+                            provenance: rarebase(),
+                        },
+                    },
+                ],
+                proposed_screen: None,
+            },
+            slot2_effects: vec![allopurinol_effect()],
+            counter_literature: CounterLiterature::NotSearched,
+        }],
+        pathway_report: Some(PathwayReport {
+            seed_symbol: "CDKL5".into(),
+            seed_ensembl_id: "ENSG00000008086".into(),
+            pathways: vec![],
+            inspected_nodes: vec![],
+            drug_candidates: vec![
+                pathway_drug("OXYPURINOL", "CHEMBL859"),
+                // Not one of the audited comparators, so it is never checked
+                // and never reported.
+                pathway_drug("Febuxostat", "CHEMBL1164729"),
+            ],
+        }),
+        kg_prior_report: Some(KgPriorReport {
+            total_drugs_scored: 7957,
+            promiscuous_hubs_flagged: 4,
+            collapsed_embeddings_flagged: 2496,
+            top_indications: vec![KgPriorRow {
+                rank: 1,
+                drug_id: "DB00363".into(),
+                drug: "Clozapine".into(),
+                score: 3.548,
+                percentile: 100.0,
+                promiscuous_hub: false,
+                collapsed_embedding: false,
+                adjusted_score: 3.548,
+            }],
+            top_contraindications: vec![],
+            audited_compounds: vec![],
+        }),
+    }
+}
+
+fn pathway_drug(compound: &str, chembl: &str) -> PathwayDrugCandidate {
+    PathwayDrugCandidate {
+        compound: compound.into(),
+        chembl_id: chembl.into(),
+        max_clinical_stage: "PHASE_2_3".into(),
+        action_type: "INHIBITOR".into(),
+        mechanism_of_action: "Xanthine dehydrogenase inhibitor".into(),
+        pathway_node_symbol: "XDH".into(),
+        pathway_node_ensembl: "ENSG00000158125".into(),
+        node_relationship: "purine salvage partner".into(),
+        provenance: rarebase(),
+    }
+}
+
+fn seed(cache: &Cache, compound: &str, label: &str) {
+    cache
+        .put(
+            &CacheKey::today(
+                DbSource::OpenFda,
+                openfda::urls::label_by_generic_name(compound, 3),
+            ),
+            label,
+        )
+        .unwrap();
+    let handle = format!(
+        "@CHEMICAL_{}",
+        openfda::normalize_drug_name(compound).replace(' ', "_")
+    );
+    cache
+        .put(
+            &CacheKey::today(
+                DbSource::PubTator,
+                pubtator::urls::relations(&EntityId::parse(&handle).unwrap(), Some("cause"), None),
+            ),
+            "[]",
+        )
+        .unwrap();
+}
+
+/// One directory per call: the tests run concurrently and each removes its own.
+fn scratch_dir(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dr-l3-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn ema_fixture() -> EmaRegister {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../sources/tests/fixtures/ema_fixture.xlsx");
+    EmaRegister::from_xlsx(&path).expect("the committed EMA fixture loads")
+}
+
+async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
+    let dir = scratch_dir("verify-live");
+    let cache = Cache::new(&dir);
+    seed(&cache, "Allopurinol", ALLOPURINOL_LABEL);
+    seed(&cache, "Clozapine", CLOZAPINE_LABEL);
+    seed(&cache, "Cytarabine", CYTARABINE_LABEL);
+    seed(&cache, "Fixtamol", NO_LABEL);
+    seed(&cache, "OXYPURINOL", NO_LABEL);
+    let fetcher = Fetcher::new(cache).unwrap();
+    let register = ema_fixture();
+
+    let case = case();
+    let l3 = verify_live(
+        &fetcher,
+        &case,
+        &layer1(&case),
+        &layer2(),
+        &EmaLookup::Register(&register),
+    )
+    .await
+    .expect("every URL is seeded");
+    let traffic = fetcher.traffic();
+    let _ = std::fs::remove_dir_all(&dir);
+    (l3, traffic)
+}
+
+#[tokio::test]
+async fn every_pair_is_checked_once_and_from_the_cache() {
+    let (l3, traffic) = run().await;
+    // Five distinct (compound, target) pairs, two requests each: the label and
+    // the PubTator CAUSE relations. Allopurinol's second engine does not cost
+    // a second check, and Febuxostat is never asked about.
+    assert_eq!(traffic.live_fetches, 0, "{traffic:?}");
+    assert_eq!(traffic.cache_hits, 10, "{traffic:?}");
+    assert_eq!(l3.layer1_targets, 1);
+    assert_eq!(l3.targets_examined, 1);
+    assert!(l3.hazard_keywords.iter().any(|k| k == "seizure"));
+}
+
+#[tokio::test]
+async fn allopurinol_is_emitted_once_with_its_label_accession_and_its_ceiling() {
+    let (l3, _) = run().await;
+    assert_eq!(
+        l3.emitted_candidates.len(),
+        1,
+        "{:#?}",
+        l3.withheld_candidates
+    );
+    let vc = &l3.emitted_candidates[0];
+    let compound = vc.candidate.compound();
+    assert_eq!(compound.name(), "Allopurinol");
+    assert_eq!(compound.label_name(), Some("ALLOPURINOL"));
+    assert!(compound.is_approved());
+    assert_eq!(
+        compound.accession().map(ToString::to_string),
+        Some("UNII:63CZ7GJN5I".to_string())
+    );
+    // The Layer 1c ceiling travels into Slot 4 and sets its tier.
+    let safety = vc.candidate.safety();
+    assert_eq!(safety.risk, RiskTier::Moderate);
+    assert!(safety.direction_check_passed);
+    assert!(
+        safety
+            .flags
+            .iter()
+            .any(|f| f.message.contains("EMT role in breast cancer")),
+        "{:?}",
+        safety.flags
+    );
+    assert!(vc.source_engine.starts_with("Engine S"));
+}
+
+#[tokio::test]
+async fn a_drug_with_no_us_label_resolves_through_the_eu_register_and_still_fails_slot_four() {
+    let (l3, _) = run().await;
+    let fixtamol = l3
+        .withheld_candidates
+        .iter()
+        .find(|w| w.compound == "Fixtamol")
+        .expect("withheld");
+    // The identity is an EU approval: emittable as a compound...
+    assert!(matches!(
+        fixtamol.compound_ref.status(),
+        RegulatoryStatus::ApprovedOutsideUs {
+            jurisdiction: NonUsJurisdiction::EuropeanUnion,
+            ..
+        }
+    ));
+    assert!(fixtamol.compound_ref.is_emittable());
+    // ...but no US label was read, so Slot 4 fails closed, and a rank
+    // statistic leaves Slot 2 unfilled.
+    assert_eq!(
+        fixtamol.slots.safety_direction,
+        SlotState::FilledButFailed {
+            failure: SlotFailure::DirectionCheckNotPassed
+        }
+    );
+    assert!(fixtamol.slots.compound_to_target.is_unfilled());
+}
+
+#[tokio::test]
+async fn a_name_neither_register_knows_stays_unresolved() {
+    let (l3, _) = run().await;
+    let oxy = l3
+        .withheld_candidates
+        .iter()
+        .find(|w| w.compound == "OXYPURINOL")
+        .expect("withheld");
+    assert!(matches!(
+        oxy.compound_ref.status(),
+        RegulatoryStatus::Unresolved { .. }
+    ));
+    assert_eq!(oxy.source_engine, "Engine P (Pathway -> XDH)");
+    assert!(
+        l3.withheld_candidates
+            .iter()
+            .all(|w| w.compound != "Febuxostat")
+    );
+}
+
+#[tokio::test]
+async fn clozapine_is_withheld_for_the_boxed_warning_and_not_for_the_indication() {
+    let (l3, _) = run().await;
+    let cloz = l3
+        .withheld_candidates
+        .iter()
+        .find(|w| w.compound == "Clozapine")
+        .expect("withheld");
+    assert!(cloz.compound_ref.is_approved());
+    assert_eq!(
+        cloz.slots.safety_direction,
+        SlotState::FilledButFailed {
+            failure: SlotFailure::DirectionCheckNotPassed
+        }
+    );
+    assert!(
+        cloz.rationale.contains("direction check FAILED"),
+        "{}",
+        cloz.rationale
+    );
+    assert!(
+        cloz.rationale.contains("boxed_warning"),
+        "{}",
+        cloz.rationale
+    );
+    assert!(
+        !cloz.rationale.contains("clinical setting"),
+        "{}",
+        cloz.rationale
+    );
+
+    let cytarabine = l3
+        .withheld_candidates
+        .iter()
+        .find(|w| w.compound == "Cytarabine")
+        .expect("withheld");
+    assert!(cytarabine.compound_ref.is_approved());
+    assert!(cytarabine.slots.compound_to_target.is_unfilled());
+}
+
+#[tokio::test]
+async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
+    let dir = scratch_dir("verify-live-abstained");
+    let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
+    let case = case();
+    let l1 = Layer1Report {
+        verdict: Layer1Verdict::Abstained {
+            reason: "no usable paralog".into(),
+            dropped: vec![],
+            would_change_this: vec![],
+        },
+        ..layer1(&case)
+    };
+    let l2 = Layer2Report {
+        target_reports: vec![],
+        pathway_report: None,
+        kg_prior_report: None,
+        ..layer2()
+    };
+    let l3 = verify_live(&fetcher, &case, &l1, &l2, &EmaLookup::NotConfigured)
+        .await
+        .unwrap();
+    assert_eq!(fetcher.traffic().total(), 0);
+    assert_eq!(l3.layer1_targets, 0);
+    assert!(l3.emitted_candidates.is_empty() && l3.withheld_candidates.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
