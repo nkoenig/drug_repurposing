@@ -15,7 +15,7 @@
 use dr_core::evidence::{Direction, Evidence};
 use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
-use dr_sources::pubtator::{Relation, RelationType};
+use dr_layer2::literature::{CounterLiterature, SourcedRelation};
 use serde::{Deserialize, Serialize};
 
 /// Structural tag classifying the nature of a source (`ARCHITECTURE.md` §5).
@@ -91,10 +91,28 @@ pub struct CounterEvidenceItem {
     pub contrasts_with: Option<String>,
 }
 
+/// Whether this audit read the literature or only the compiled-in audits (`D-061`).
+///
+/// Until `D-061` every production call passed an empty relation list, so every
+/// report looked like a literature search that found nothing. It never ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum LiteratureSearch {
+    /// PubTator's relations on the target were read; `opposing_on_target`
+    /// opposed the route, for any compound.
+    Searched { opposing_on_target: usize },
+    /// No relation search exists for this pair, so only the compiled-in audits
+    /// ran. Not a clean result.
+    #[default]
+    NotSearched,
+}
+
 /// Full counter-evidence audit for one `(compound, target)` pair.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CounterEvidenceReport {
     pub items: Vec<CounterEvidenceItem>,
+    #[serde(default)]
+    pub literature: LiteratureSearch,
 }
 
 impl CounterEvidenceReport {
@@ -113,18 +131,36 @@ impl CounterEvidenceReport {
 
 /// Evaluate counter-evidence for `(compound, target_symbol, desired_direction)`
 /// from PubTator 3 relations on the target gene plus curated primary-literature audits.
+///
+/// `literature` is a required argument and a state rather than a slice: an
+/// empty slice was the only thing any caller ever passed, and it read exactly
+/// like a search that found nothing (`D-061`).
 pub fn evaluate_counter_evidence(
     compound: &str,
     target_symbol: &str,
     desired_direction: Direction,
-    target_relations: &[Relation],
+    literature: &CounterLiterature,
 ) -> CounterEvidenceReport {
     let mut items = Vec::new();
     let comp_upper = compound.to_ascii_uppercase();
     let sym_upper = target_symbol.to_ascii_uppercase();
 
+    let (opposing, search_state): (&[SourcedRelation], LiteratureSearch) = match literature {
+        CounterLiterature::Searched { opposing } => (
+            opposing,
+            LiteratureSearch::Searched {
+                opposing_on_target: opposing.len(),
+            },
+        ),
+        CounterLiterature::NotSearched => (&[], LiteratureSearch::NotSearched),
+    };
+
     // 1. Check PubTator 3 relations for opposing chemical->gene direction on the same target.
-    for rel in target_relations {
+    for SourcedRelation {
+        relation: rel,
+        provenance,
+    } in opposing
+    {
         let Some(rel_dir) = rel.direction() else {
             continue;
         };
@@ -153,11 +189,10 @@ pub fn evaluate_counter_evidence(
                     rel.publications, rel_dir, rel.relation, compound, target_symbol, rel.publications
                 ),
                 source_type: SourceType::CuratedDatabase,
-                provenance: Provenance::database(
-                    DbSource::PubTator,
-                    format!("{}|{}|{}", rel.source, String::from(rel.relation.clone()), rel.target),
-                    chrono::Utc::now(),
-                ),
+                // The response's own provenance, carrying its query date. This
+                // was `Utc::now()`, which dated the claim to the print run and
+                // made two runs of the same cache differ (`D-061`).
+                provenance: provenance.clone(),
                 contrasts_with: None,
             });
         }
@@ -214,9 +249,10 @@ pub fn evaluate_counter_evidence(
         });
     }
 
-    let _ = RelationType::NegativeCorrelate;
-
-    CounterEvidenceReport { items }
+    CounterEvidenceReport {
+        items,
+        literature: search_state,
+    }
 }
 
 /// Tag all four slots of an emitted candidate with their structural [`SourceType`]s.
@@ -261,9 +297,74 @@ pub fn tag_candidate_sources(
 mod tests {
     use super::*;
 
+    use dr_sources::pubtator::{Relation, RelationType};
+
+    fn searched(opposing: Vec<Relation>) -> CounterLiterature {
+        CounterLiterature::Searched {
+            opposing: opposing
+                .into_iter()
+                .map(|relation| SourcedRelation {
+                    relation,
+                    provenance: Provenance::database(
+                        DbSource::PubTator,
+                        "relations?e1=@GENE_CDKL2",
+                        chrono::Utc.with_ymd_and_hms(2026, 11, 6, 0, 0, 0).unwrap(),
+                    ),
+                })
+                .collect(),
+        }
+    }
+
+    use chrono::TimeZone;
+
+    /// `D-061`: the opposing relations reach the check, the finding carries
+    /// the query's date rather than the clock's, and a pair nobody searched
+    /// says so instead of reading as clean.
+    #[test]
+    fn an_opposing_relation_blocks_and_an_unsearched_pair_says_it_was_not_searched() {
+        let rel = Relation {
+            relation: RelationType::NegativeCorrelate,
+            source: "@CHEMICAL_TestChem".into(),
+            target: "@GENE_CDKL2".into(),
+            publications: 3,
+        };
+        let lit = searched(vec![rel]);
+
+        let hit = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit);
+        assert!(hit.has_contradiction());
+        assert_eq!(
+            hit.literature,
+            LiteratureSearch::Searched {
+                opposing_on_target: 1
+            }
+        );
+        assert_eq!(
+            hit.items[0].provenance,
+            match &lit {
+                CounterLiterature::Searched { opposing } => opposing[0].provenance.clone(),
+                CounterLiterature::NotSearched => unreachable!(),
+            },
+            "a finding is dated by its query, not by the print run"
+        );
+
+        // A different compound on the same target is not contradicted.
+        let other = evaluate_counter_evidence("OtherChem", "CDKL2", Direction::Up, &lit);
+        assert!(!other.has_contradiction());
+
+        let never = evaluate_counter_evidence(
+            "TestChem",
+            "CDKL2",
+            Direction::Up,
+            &CounterLiterature::NotSearched,
+        );
+        assert!(!never.has_contradiction());
+        assert_eq!(never.literature, LiteratureSearch::NotSearched);
+    }
+
     #[test]
     fn oxypurinol_surfaces_sekine_2023_counter_evidence_and_opposing_pubtator_edges_are_flagged() {
-        let oxy = evaluate_counter_evidence("Oxypurinol", "XDH", Direction::Down, &[]);
+        let none = CounterLiterature::Searched { opposing: vec![] };
+        let oxy = evaluate_counter_evidence("Oxypurinol", "XDH", Direction::Down, &none);
         assert!(oxy.has_mechanistic_weakness());
         assert!(!oxy.has_contradiction());
         assert!(oxy.items[0].summary.contains("Sekine et al. 2023"));
@@ -281,17 +382,22 @@ mod tests {
             target: "@GENE_CDKL2".into(),
             publications: 3,
         };
-        let opp = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &[opposing_rel]);
+        let opp = evaluate_counter_evidence(
+            "TestChem",
+            "CDKL2",
+            Direction::Up,
+            &searched(vec![opposing_rel]),
+        );
         assert!(opp.has_contradiction());
 
-        let allo = evaluate_counter_evidence("Allopurinol", "CDKL2", Direction::Up, &[]);
+        let allo = evaluate_counter_evidence("Allopurinol", "CDKL2", Direction::Up, &none);
         assert_eq!(allo.items.len(), 1);
         assert_eq!(
             allo.items[0].severity,
             CounterEvidenceSeverity::Informational
         );
 
-        let met = evaluate_counter_evidence("Metformin", "ADSS2", Direction::Up, &[]);
+        let met = evaluate_counter_evidence("Metformin", "ADSS2", Direction::Up, &none);
         assert_eq!(met.items.len(), 1);
         assert_eq!(met.items[0].source_type, SourceType::PeerReviewed);
     }
