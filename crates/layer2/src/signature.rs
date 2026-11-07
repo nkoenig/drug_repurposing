@@ -41,6 +41,11 @@ pub enum SignatureError {
     },
     #[error("parsing screen YAML: {0}")]
     Yaml(#[from] serde_yml::Error),
+    #[error(
+        "SigCom returned {limit} signatures for cell line {cell_line}, the request's ceiling; \
+         the list may be truncated, so it is refused rather than used partially"
+    )]
+    SignatureListTruncated { cell_line: String, limit: usize },
 }
 
 /// Source class of a signature measurement.
@@ -591,6 +596,72 @@ pub async fn run_engine_s(
                 let sig = lincs::parse_signature(&sig_resp.body)?;
                 sigcom_hits.push((hit, sig, sig_resp.provenance));
             }
+
+            // `D-060`: the ranking above is over every cell type and its top
+            // few are nearly always cancer lines, so a brain or muscle case
+            // never saw the neuron and muscle signatures L1000 holds (`D-059`).
+            // Rank again within that tissue's own cell lines. This only widens
+            // where Engine S looks: `evaluate_signatures` still decides Slot 3
+            // from each signature's own tissue label.
+            let mut seen: std::collections::BTreeSet<String> =
+                sigcom_hits.iter().map(|(h, _, _)| h.uuid.clone()).collect();
+            for tissue in dr_core::tissue::resolve_all(target_tissues) {
+                let cells = lincs::tissue_matched_cell_lines(tissue);
+                if cells.is_empty() {
+                    continue;
+                }
+                let mut ids = Vec::new();
+                for cell in cells {
+                    let url = lincs::urls::chemical_signatures_in_cell_line(cell);
+                    let resp = fetcher
+                        .get(&CacheKey::today(DbSource::SigComLincs, &url))
+                        .await?;
+                    let parsed = lincs::parse_signature_ids(&resp.body)?;
+                    if parsed.len() >= lincs::SIGNATURE_LIST_LIMIT {
+                        return Err(SignatureError::SignatureListTruncated {
+                            cell_line: (*cell).to_string(),
+                            limit: lincs::SIGNATURE_LIST_LIMIT,
+                        });
+                    }
+                    ids.extend(parsed.into_iter().map(|s| s.id));
+                }
+                if ids.is_empty() {
+                    continue;
+                }
+                let body =
+                    lincs::urls::enrich_rank_within_body(&uuid, &ids, sigcom_limit, "l1000_cp");
+                let key = lincs::urls::enrich_rank_within_cache_key(
+                    &uuid,
+                    sigcom_limit,
+                    "l1000_cp",
+                    cells,
+                    ids.len(),
+                );
+                let resp = fetcher
+                    .post_json(
+                        &CacheKey::today(DbSource::SigComLincs, &key),
+                        &rank_url,
+                        &body,
+                    )
+                    .await?;
+                let parsed = lincs::parse_enrich_rank(&resp.body)?;
+                for hit in parsed
+                    .results
+                    .into_iter()
+                    .filter(|h| h.direction == want_dir)
+                    .take(sigcom_limit)
+                {
+                    if !seen.insert(hit.uuid.clone()) {
+                        continue;
+                    }
+                    let sig_url = lincs::urls::signature_by_id(&hit.uuid);
+                    let sig_resp = fetcher
+                        .get(&CacheKey::today(DbSource::SigComLincs, &sig_url))
+                        .await?;
+                    let sig = lincs::parse_signature(&sig_resp.body)?;
+                    sigcom_hits.push((hit, sig, sig_resp.provenance));
+                }
+            }
             break;
         }
     }
@@ -857,6 +928,99 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 .recommended_cell_model
                 .contains("Patient-derived iPSC")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `D-060`: a muscle case ranks again within the muscle cell lines, and the
+    /// tissue gate — not the retrieval table — decides which hit fills Slot 3.
+    #[tokio::test]
+    async fn a_muscle_case_also_ranks_within_muscle_cell_lines() {
+        use dr_sources::cache::Cache;
+
+        let dir = std::env::temp_dir().join(format!("dr-l2-sig-muscle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let adss2 = known::adss2().unwrap();
+        let screens = ScreenLibrary::default();
+        let uuid = "00000000-0000-0000-0000-000000000159";
+        let put = |key: CacheKey, body: &str| cache.put(&key, body).unwrap();
+
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::entity_by_symbol("ADSS2"),
+            ),
+            "[]",
+        );
+        put(
+            CacheKey::today(DbSource::SigComLincs, lincs::urls::entity_by_symbol("ADSS")),
+            &format!(r#"[{{"id":"{uuid}","meta":{{"symbol":"ADSS"}}}}]"#),
+        );
+        // Unrestricted: the top hit is a cancer line, as it nearly always is.
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::enrich_rank_cache_key(uuid, 1, "l1000_cp"),
+            ),
+            r#"{"results":[{"uuid":"sig-pc3","zscore":2.1,"p-value":0.01,"fdr":0.1,"direction":1,"type":"up"}]}"#,
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::chemical_signatures_in_cell_line("SKB"),
+            ),
+            r#"[{"id":"sig-skb"}]"#,
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::chemical_signatures_in_cell_line("SKL"),
+            ),
+            "[]",
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::enrich_rank_within_cache_key(uuid, 1, "l1000_cp", &["SKB", "SKL"], 1),
+            ),
+            r#"{"results":[{"uuid":"sig-skb","zscore":1.4,"p-value":0.15,"fdr":1.0,"direction":1,"type":"up"}]}"#,
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::signature_by_id("sig-pc3"),
+            ),
+            r#"{"id":"sig-pc3","meta":{"pert_name":"pinitol","pert_type":"Chemical","cell_line":"PC3","tissue":"prostate"}}"#,
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::signature_by_id("sig-skb"),
+            ),
+            r#"{"id":"sig-skb","meta":{"pert_name":"metformin","pert_type":"Chemical","pert_dose":"10 uM","pert_time":"24 h","cell_line":"SKB","tissue":"skeletal muscle organ"}}"#,
+        );
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let rep = run_engine_s(
+            &fetcher,
+            &adss2,
+            Direction::Up,
+            &["Muscle_Skeletal".into()],
+            &idx,
+            &screens,
+            1,
+        )
+        .await
+        .unwrap();
+
+        let by_cell: Vec<(&str, bool)> = rep
+            .hits
+            .iter()
+            .map(|h| (h.cell_line_or_model.as_str(), h.tissue_matched))
+            .collect();
+        assert_eq!(by_cell, vec![("PC3", false), ("SKB", true)]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

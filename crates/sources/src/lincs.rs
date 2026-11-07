@@ -14,6 +14,7 @@
 use dr_core::gene::GeneRef;
 use dr_core::ids::Accession;
 use dr_core::provenance::L1000Tier;
+use dr_core::tissue::Tissue;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -278,8 +279,94 @@ pub struct SigComSignatureMeta {
     pub pubchem_id: Option<serde_json::Value>,
 }
 
+/// L1000 cell lines whose signatures speak to `tissue`. **Retrieval only** (`D-060`).
+///
+/// `POST /enrich/rank` ranks a gene's signatures over every cell type, and the
+/// top few are nearly always cancer lines: CDKL2's best neuron signature ranks
+/// 212th, so a limit of 3 never reaches it. This table says where else to look.
+/// It decides nothing — Slot 3 is still decided by
+/// `dr_core::tissue::match_evidence` on each returned signature's own tissue
+/// label (invariant 6), so a cell line listed here that SigCom labelled
+/// otherwise would still fail the gate.
+///
+/// Brain is neurons only: neural progenitors (`NPC`) wait on the calibration
+/// `OQ-26` asks for, which is what can say whether a progenitor counts
+/// (`D-059`). Skeletal muscle includes myoblasts (`SKB`) because they are
+/// nearly all the muscle data L1000 holds — 2,450 compounds against 169 for
+/// `SKL` — and carry the same progenitor question, so every hit names its
+/// cell line in the report.
+pub fn tissue_matched_cell_lines(tissue: Tissue) -> &'static [&'static str] {
+    match tissue {
+        Tissue::Brain => &["NEU"],
+        Tissue::SkeletalMuscle => &["SKB", "SKL"],
+        _ => &[],
+    }
+}
+
+/// Ceiling on one cell line's signature list. A response this long may be
+/// truncated, so reaching it is an error rather than a silently partial list.
+/// The largest list in use is NEU at 4,452 (2026-11-06).
+pub const SIGNATURE_LIST_LIMIT: usize = 20_000;
+
+/// One row of `GET /metadata-api/signatures?filter={..."fields":["id"]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureId {
+    pub id: String,
+}
+
+pub fn parse_signature_ids(body: &str) -> Result<Vec<SigComSignatureId>, LincsError> {
+    Ok(serde_json::from_str(body)?)
+}
+
 pub mod urls {
-    use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE};
+    use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE, SIGNATURE_LIST_LIMIT};
+
+    /// `GET /metadata-api/signatures?filter=...`: the id of every chemical
+    /// perturbation signature in one cell line.
+    pub fn chemical_signatures_in_cell_line(cell_line: &str) -> String {
+        let filter = serde_json::json!({
+            "where": { "meta.cell_line": cell_line, "meta.pert_type": "Chemical" },
+            "fields": ["id"],
+            "limit": SIGNATURE_LIST_LIMIT,
+        })
+        .to_string();
+        format!(
+            "{SIGCOM_METADATA_BASE}/signatures?filter={}",
+            urlencoding::encode(&filter)
+        )
+    }
+
+    /// Body for single-gene rank enrichment restricted to `signatures`.
+    pub fn enrich_rank_within_body(
+        entity_uuid: &str,
+        signatures: &[String],
+        limit: usize,
+        database: &str,
+    ) -> String {
+        serde_json::json!({
+            "entities": [entity_uuid],
+            "signatures": signatures,
+            "limit": limit,
+            "database": database,
+        })
+        .to_string()
+    }
+
+    /// Cache key for a restricted rank enrichment. Names the cell lines and the
+    /// size of the signature list, which a same-day cached metadata response
+    /// fixes, rather than embedding thousands of ids in the key.
+    pub fn enrich_rank_within_cache_key(
+        entity_uuid: &str,
+        limit: usize,
+        database: &str,
+        cell_lines: &[&str],
+        n_signatures: usize,
+    ) -> String {
+        format!(
+            "{SIGCOM_DATA_BASE}/enrich/rank#entity={entity_uuid}&limit={limit}&db={database}&within={}:{n_signatures}",
+            cell_lines.join(",")
+        )
+    }
 
     /// `GET /metadata-api/entities?filter={"where":{"meta.symbol":"<SYMBOL>"}}`
     pub fn entity_by_symbol(symbol: &str) -> String {
@@ -431,5 +518,34 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(urls::enrich_rank_body("u1", 5, "l1000_cp").contains("l1000_cp"));
         assert!(urls::enrich_rank_cache_key("u1", 5, "l1000_cp").contains("limit=5"));
         assert!(urls::signature_by_id("u1").ends_with("/signatures/u1"));
+    }
+
+    #[test]
+    fn tissue_matched_retrieval_names_neurons_and_muscle_and_nothing_else() {
+        // `D-060`: neurons only for brain; progenitors wait on `OQ-26`.
+        assert_eq!(tissue_matched_cell_lines(Tissue::Brain), &["NEU"]);
+        assert_eq!(
+            tissue_matched_cell_lines(Tissue::SkeletalMuscle),
+            &["SKB", "SKL"]
+        );
+        assert!(tissue_matched_cell_lines(Tissue::Kidney).is_empty());
+
+        let url = urls::chemical_signatures_in_cell_line("NEU");
+        let decoded = urlencoding::decode(&url).unwrap();
+        assert!(decoded.contains(r#""meta.cell_line":"NEU""#));
+        assert!(decoded.contains(r#""meta.pert_type":"Chemical""#));
+        assert!(decoded.contains(&format!(r#""limit":{SIGNATURE_LIST_LIMIT}"#)));
+
+        let body = urls::enrich_rank_within_body("u1", &["s1".into(), "s2".into()], 3, "l1000_cp");
+        assert!(body.contains(r#""signatures":["s1","s2"]"#));
+
+        // The restricted key must differ from the unrestricted one, or a
+        // restricted response would be served for an unrestricted query.
+        let within = urls::enrich_rank_within_cache_key("u1", 3, "l1000_cp", &["SKB", "SKL"], 2);
+        assert_ne!(within, urls::enrich_rank_cache_key("u1", 3, "l1000_cp"));
+        assert!(within.ends_with("&within=SKB,SKL:2"));
+
+        let ids = parse_signature_ids(r#"[{"id":"a"},{"id":"b"}]"#).unwrap();
+        assert_eq!(ids.len(), 2);
     }
 }
