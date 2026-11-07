@@ -84,6 +84,13 @@ pub enum FetchError {
     /// on success.
     #[error("{url} returned an empty body after {attempts} attempt(s)")]
     EmptyBody { url: String, attempts: u32 },
+    /// The body outgrew the limit the caller set, and reading stopped there.
+    ///
+    /// Only [`Fetcher::get_bytes`] sets a limit: a downloaded document is
+    /// untrusted, and an unbounded read is a way for one URL to exhaust the
+    /// disk or the memory of a run.
+    #[error("{url} sent more than {limit} bytes; reading stopped")]
+    TooLarge { url: String, limit: usize },
 }
 
 /// Statuses worth retrying: the host is saying "not now", not "no".
@@ -316,7 +323,9 @@ impl FailureKind {
                 }
             }
             FetchError::Unavailable { .. } => Self::HostRefused,
-            FetchError::EmptyBody { .. } | FetchError::Malformed { .. } => Self::BodyUnusable,
+            FetchError::EmptyBody { .. }
+            | FetchError::Malformed { .. }
+            | FetchError::TooLarge { .. } => Self::BodyUnusable,
             FetchError::Http(_) | FetchError::Cache(_) => Self::BodyUnusable,
         }
     }
@@ -431,6 +440,88 @@ impl FailureLog {
     }
 }
 
+/// How [`Fetcher::send_retrying_as`] reads a successful body.
+#[derive(Debug, Clone, Copy)]
+enum BodyMode {
+    Text,
+    /// Raw bytes, stopping with [`FetchError::TooLarge`] past `limit`.
+    Bytes {
+        limit: usize,
+    },
+}
+
+enum Body {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl Body {
+    fn is_blank(&self) -> bool {
+        match self {
+            Self::Text(t) => t.trim().is_empty(),
+            Self::Bytes(b) => b.is_empty(),
+        }
+    }
+}
+
+async fn read_body(
+    mut resp: reqwest::Response,
+    mode: BodyMode,
+    url: &str,
+) -> Result<Body, FetchError> {
+    match mode {
+        BodyMode::Text => Ok(Body::Text(resp.text().await.map_err(FetchError::Http)?)),
+        BodyMode::Bytes { limit } => {
+            let too_large = || FetchError::TooLarge {
+                url: url.to_string(),
+                limit,
+            };
+            if resp.content_length().is_some_and(|n| n > limit as u64) {
+                return Err(too_large());
+            }
+            let mut out = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(FetchError::Http)? {
+                if out.len() + chunk.len() > limit {
+                    return Err(too_large());
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(Body::Bytes(out))
+        }
+    }
+}
+
+/// Replace `url` with `shown` in an error, so a URL carrying a credential or
+/// a contact address never reaches a message, a log or a report.
+fn with_url_shown_as(error: FetchError, shown: &str) -> FetchError {
+    let shown = shown.to_string();
+    match error {
+        FetchError::Http(e) => FetchError::Http(e.without_url()),
+        FetchError::Status {
+            status, attempts, ..
+        } => FetchError::Status {
+            url: shown,
+            status,
+            attempts,
+        },
+        // A transport error's text can quote the URL, so it is replaced.
+        FetchError::Unavailable { attempts, .. } => FetchError::Unavailable {
+            url: shown,
+            attempts,
+            reason: "transport failure; detail withheld because the request URL carries a \
+                     contact address"
+                .to_string(),
+        },
+        FetchError::Malformed { reason, .. } => FetchError::Malformed { url: shown, reason },
+        FetchError::EmptyBody { attempts, .. } => FetchError::EmptyBody {
+            url: shown,
+            attempts,
+        },
+        FetchError::TooLarge { limit, .. } => FetchError::TooLarge { url: shown, limit },
+        FetchError::Cache(c) => FetchError::Cache(c),
+    }
+}
+
 impl Fetcher {
     pub fn new(cache: Cache) -> Result<Self, FetchError> {
         Self::with_retry_policy(cache, RetryPolicy::default())
@@ -490,6 +581,22 @@ impl Fetcher {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
+        match self.send_retrying_as(url, BodyMode::Text, make).await? {
+            Body::Text(t) => Ok(t),
+            Body::Bytes(_) => unreachable!("text mode returns text"),
+        }
+    }
+
+    /// [`Fetcher::send_retrying`] with the body read as `mode` asks.
+    async fn send_retrying_as<F>(
+        &self,
+        url: &str,
+        mode: BodyMode,
+        make: F,
+    ) -> Result<Body, FetchError>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
         let mut attempt: u32 = 1;
         loop {
             let wait = match make().send().await {
@@ -499,12 +606,12 @@ impl Fetcher {
                         // A body-read failure is not retried: the request was
                         // processed and re-sending it answers a different
                         // question than "did this work".
-                        let body = resp.text().await.map_err(FetchError::Http)?;
+                        let body = read_body(resp, mode, url).await?;
                         // An empty `200` is retried (`OQ-17`). Restricted to
                         // 200 on purpose: a `204 No Content` is an answer and
                         // its empty body is the answer, so retrying it would
                         // be the mistake `status_is_retryable` avoids.
-                        if status.as_u16() != 200 || !body.trim().is_empty() {
+                        if status.as_u16() != 200 || !body.is_blank() {
                             return Ok(body);
                         }
                         if attempt >= self.retry.max_attempts {
@@ -563,6 +670,85 @@ impl Fetcher {
             .await
             .inspect_err(|e| self.record_failure(key, &key.query, e))?;
         Ok(self.cache.put(key, &body)?)
+    }
+
+    /// As [`Fetcher::get`], for a request URL that carries something which
+    /// must stay out of the cache, the failure log and every error message.
+    ///
+    /// `key.query` names the request on its own and is what is stored, logged
+    /// and reported; `url` is only sent. `secret` is scrubbed from the body
+    /// before it is cached, so a service that echoes it back cannot write it
+    /// to disk. Unpaywall is the reason: it requires a contact address on
+    /// every request, and that address goes to Unpaywall and nowhere else.
+    pub async fn get_keyed_privately(
+        &self,
+        key: &CacheKey,
+        url: &str,
+        secret: &str,
+    ) -> Result<CachedResponse, FetchError> {
+        if let Some(hit) = self.cache.get(key)? {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+        let body = self
+            .send_retrying(url, || self.client.get(url))
+            .await
+            .map_err(|e| with_url_shown_as(e, &key.query))
+            .inspect_err(|e| self.record_failure(key, &key.query, e))?;
+        let body = if secret.is_empty() {
+            body
+        } else {
+            body.replace(secret, "<redacted>")
+        };
+        Ok(self.cache.put(key, &body)?)
+    }
+
+    /// Download `url` as raw bytes, at most `limit` of them, **without
+    /// caching**.
+    ///
+    /// For documents whose bytes are not what is kept: a PDF is converted to
+    /// text and the text is cached under its own key (see [`Fetcher::cached`]
+    /// and [`Fetcher::store`]), so the bytes are needed once and never stored.
+    /// Retried and counted as [`Fetcher::get`] is, and recorded under `source`
+    /// when it fails.
+    pub async fn get_bytes(
+        &self,
+        source: &DbSource,
+        url: &str,
+        accept: &'static str,
+        limit: usize,
+    ) -> Result<Vec<u8>, FetchError> {
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+        let key = CacheKey::today(source.clone(), url);
+        let body = self
+            .send_retrying_as(url, BodyMode::Bytes { limit }, || {
+                self.client.get(url).header(reqwest::header::ACCEPT, accept)
+            })
+            .await
+            .inspect_err(|e| self.record_failure(&key, url, e))?;
+        Ok(match body {
+            Body::Bytes(b) => b,
+            Body::Text(t) => t.into_bytes(),
+        })
+    }
+
+    /// The cached body for `key`, counted as a cache hit, or `None`.
+    ///
+    /// For a payload this crate derives rather than downloads -- the text of
+    /// a PDF -- where [`Fetcher::get`]'s fetch-on-miss does not apply.
+    pub fn cached(&self, key: &CacheKey) -> Result<Option<CachedResponse>, FetchError> {
+        let hit = self.cache.get(key)?;
+        if hit.is_some() {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(hit)
+    }
+
+    /// Store a derived payload under `key`. The other half of
+    /// [`Fetcher::cached`].
+    pub fn store(&self, key: &CacheKey, body: &str) -> Result<CachedResponse, FetchError> {
+        Ok(self.cache.put(key, body)?)
     }
 
     /// Classify a failed live fetch and keep its identity (`OQ-22`).
