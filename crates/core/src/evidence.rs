@@ -834,4 +834,110 @@ mod tests {
         assert_eq!(down.l1000_tier(), None);
         assert_eq!(down.provenance().tier(), EvidenceTier::Primary);
     }
+
+    #[test]
+    fn each_measurand_prints_what_it_measured() {
+        let labels: Vec<String> = [
+            Measurand::Transcript,
+            Measurand::Protein,
+            Measurand::TranscriptAndProtein,
+            Measurand::PromoterReporter,
+            Measurand::Activity,
+            Measurand::Unspecified,
+        ]
+        .iter()
+        .map(|m| m.to_string())
+        .collect();
+        assert_eq!(
+            labels,
+            [
+                "mRNA",
+                "protein",
+                "mRNA and protein",
+                "promoter reporter",
+                "activity",
+                "unspecified"
+            ]
+        );
+        // Something that is not the gene's product says so in the display and
+        // carries only its own words in the label.
+        let mass = Measurand::NotAGeneProduct("muscle mass".into());
+        assert_eq!(mass.label(), "muscle mass");
+        assert_eq!(mass.to_string(), "not a gene product (muscle mass)");
+        assert!(!mass.can_fill_slot2());
+    }
+
+    #[test]
+    fn levels_vocabulary_prints_its_own_words() {
+        assert_eq!(
+            [LevelUnits::Tpm, LevelUnits::Counts, LevelUnits::Protein].map(|u| u.to_string()),
+            ["TPM", "counts", "protein"]
+        );
+        assert_eq!(
+            [
+                ContextMatch::Exact,
+                ContextMatch::Transferred,
+                ContextMatch::Mismatched
+            ]
+            .map(|c| c.to_string()),
+            ["exact", "transferred", "mismatched"]
+        );
+        // The blinded arm is the one that must never be mistaken for the
+        // default, so its label names the blinding.
+        assert_eq!(
+            CuratedEvidence::Withheld.to_string(),
+            "curated evidence withheld (blinded)"
+        );
+        assert_eq!(CuratedEvidence::default(), CuratedEvidence::Admitted);
+        assert_eq!(
+            CuratedEvidence::Admitted.to_string(),
+            "curated evidence admitted"
+        );
+        assert!(CuratedEvidence::Admitted.admits_curated());
+        assert!(!CuratedEvidence::Withheld.admits_curated());
+    }
+
+    #[test]
+    fn a_blank_condition_is_unstated_rather_than_an_empty_statement() {
+        let c = ExperimentalCondition::stated("  10 uM, 24 h ");
+        assert!(c.is_stated());
+        assert_eq!(c.description(), Some("10 uM, 24 h"));
+        assert_eq!(c.to_string(), "10 uM, 24 h");
+
+        let blank = ExperimentalCondition::stated("   ");
+        assert_eq!(blank, ExperimentalCondition::Unstated);
+        assert!(!blank.is_stated());
+        assert_eq!(blank.description(), None);
+        assert_eq!(blank.to_string(), "condition not stated");
+    }
+
+    #[test]
+    fn an_effect_exposes_what_it_was_built_from() {
+        let e = MeasuredEffect::new(
+            "Allopurinol",
+            known::cdkl2().unwrap(),
+            2.53_f64.log2(),
+            Measurand::Transcript,
+            "NGN2 glutamatergic neurons",
+            ExperimentalCondition::stated("10 uM, 24 h"),
+            Levels::NotAvailable,
+            rarebase_screen(),
+        )
+        .unwrap();
+        assert_eq!(e.condition().description(), Some("10 uM, 24 h"));
+        assert_eq!(e.tier(), EvidenceTier::Primary);
+
+        let ev = Evidence {
+            id: crate::ids::EvidenceId::new("ev-1").unwrap(),
+            claim: ClaimType::ParalogOf,
+            subject: "CDKL2".into(),
+            object: "CDKL5".into(),
+            provenance: rarebase_screen(),
+            confidence: Confidence::new(0.8).unwrap(),
+            statement: "paralog".into(),
+        };
+        assert_eq!(ev.tier(), EvidenceTier::Primary);
+        assert_eq!(ev.confidence.get(), 0.8);
+        assert_eq!(f64::from(ev.confidence), 0.8);
+    }
 }

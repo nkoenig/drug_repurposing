@@ -946,4 +946,124 @@ mod tests {
         assert!(reason.contains("monograph M003"), "{reason}");
         assert!(reason.contains("proposed_screens"), "{reason}");
     }
+
+    #[test]
+    fn a_prohibitive_tier_is_reported_ahead_of_a_failed_direction_check() {
+        // Both halves of the verdict fail. `slot_report` and `build` must name
+        // the same one, or the tally and the gate tell different stories.
+        let both = SafetyVerdict {
+            risk: RiskTier::Prohibitive,
+            flags: vec![SafetyFlag::hazard("boxed warning: seizures")],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        let builder = full().safety(both);
+        let report = builder.slot_report();
+        assert_eq!(
+            report.safety_direction,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::ProhibitiveRisk
+            }
+        );
+        assert_eq!(report.safety_direction.label(), "failed");
+        assert_eq!(
+            report.to_string(),
+            "1 of 4 slots blocked: safety direction: failed (risk tier is prohibitive)"
+        );
+        // Failed is not unfilled: the narrow question still finds nothing.
+        assert!(builder.unfilled().is_empty());
+        assert_eq!(builder.build().unwrap_err(), BuildError::ProhibitiveRisk);
+    }
+
+    #[test]
+    fn a_full_report_says_so_and_every_state_has_its_own_word() {
+        let report = full().slot_report();
+        assert!(report.all_filled());
+        assert_eq!(report.to_string(), "all four slots filled");
+        assert_eq!(SlotState::Unfilled.label(), "unfilled");
+        assert_eq!(SlotState::Filled.label(), "filled");
+        assert_eq!(SlotState::Filled.to_string(), "filled");
+        assert_eq!(SlotState::Unfilled.failure(), None);
+        assert_eq!(
+            SlotState::FilledButFailed {
+                failure: SlotFailure::MeasurandCannotAnswerSlot2
+            }
+            .to_string(),
+            "failed (effect size does not measure the gene product's abundance or activity)"
+        );
+    }
+
+    #[test]
+    fn only_a_hazard_or_an_unperformed_check_blocks() {
+        let cases = [
+            (SafetyFlag::hazard("h"), true, "hazard"),
+            (SafetyFlag::not_performed("n"), true, "not evaluated"),
+            (
+                SafetyFlag::discounted("d"),
+                false,
+                "clinical setting, discounted",
+            ),
+            (SafetyFlag::target_ceiling("t"), false, "target ceiling"),
+            (SafetyFlag::informational("i"), false, "informational"),
+        ];
+        for (flag, blocks, label) in cases {
+            assert_eq!(flag.blocks(), blocks, "{label}");
+            assert_eq!(flag.kind.label(), label);
+            // A flag displays as its message and nothing else, because the
+            // message is what a withheld record quotes.
+            assert_eq!(flag.to_string(), flag.message);
+        }
+    }
+
+    #[test]
+    fn a_failure_reason_quotes_every_blocking_flag_and_never_a_discounted_one() {
+        // Clozapine's shape (`D-042`): one discounted match and one hazard on
+        // the same label. The reason must be the hazard, whatever the order.
+        let clozapine = SafetyVerdict {
+            risk: RiskTier::High,
+            flags: vec![
+                SafetyFlag::discounted("seizure in warnings: treated as the clinical setting"),
+                SafetyFlag::hazard("boxed_warning: seizure"),
+                SafetyFlag::not_performed("no hazard keywords for this case"),
+            ],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        assert!(clozapine.flags_and_verdict_agree());
+        assert_eq!(
+            clozapine.failure_reason().unwrap(),
+            "boxed_warning: seizure AND no hazard keywords for this case"
+        );
+        // A passing check has no failure to explain.
+        assert_eq!(safe().failure_reason(), None);
+        assert!(safe().flags_and_verdict_agree());
+    }
+
+    #[test]
+    fn a_failed_check_with_no_blocking_flag_says_its_reason_is_missing() {
+        let unsourced = SafetyVerdict {
+            risk: RiskTier::Moderate,
+            flags: vec![SafetyFlag::informational("label consulted")],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        // The flags and the boolean disagree, and the report must not paper
+        // over that by quoting the nearest string.
+        assert!(!unsourced.flags_and_verdict_agree());
+        let reason = unsourced.failure_reason().unwrap();
+        assert!(reason.contains("no blocking flag was recorded"), "{reason}");
+        assert!(
+            reason.contains("the reason is missing, not absent"),
+            "{reason}"
+        );
+        assert!(!reason.contains("label consulted"), "{reason}");
+
+        // And a passed check carrying a blocking flag disagrees the other way.
+        let contradictory = SafetyVerdict {
+            direction_check_passed: true,
+            flags: vec![SafetyFlag::hazard("myopathy")],
+            ..unsourced
+        };
+        assert!(!contradictory.flags_and_verdict_agree());
+    }
 }
