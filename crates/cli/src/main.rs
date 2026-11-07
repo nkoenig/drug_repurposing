@@ -227,7 +227,7 @@ enum ExtractCmd {
     ///
     /// Opened for the anchors (`D-046`). Nothing in this repo has ever checked
     /// whether a paper reports allopurinol changing CDKL2 by some amount; both
-    /// anchors' Slot 2 comes from a hand-read screen or paper that
+    /// anchors' Slot 2 comes from a hand-entered screen or paper that
     /// `--no-curated` withholds, and if no such paper exists the blinded arm
     /// cannot exceed 0% recall however good extraction gets.
     ///
@@ -580,7 +580,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     };
     if cli.no_curated {
         eprintln!(
-            "note: {} -- hand-read anchor measurements are not available to this run",
+            "note: {} -- hand-entered anchor measurements are not available to this run",
             CuratedEvidence::Withheld
         );
     }

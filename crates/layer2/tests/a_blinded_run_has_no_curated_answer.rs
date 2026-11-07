@@ -99,9 +99,11 @@ entries:
 fn the_curated_literature_table_is_the_adss2_anchors_answer() {
     use dr_layer2::literature::CURATED_LITERATURE_MEASUREMENTS;
 
-    // Two rows, both ADSS2, both hand-read from full text. The same situation
-    // as the screen library and for the same reason: the metformin result is
-    // not something Engine L extracted, it is something a person typed in.
+    // Two rows, both ADSS2, both typed in by hand. The same situation as the
+    // screen library and for the same reason: the metformin result is not
+    // something Engine L extracted. It is not the same in provenance — the
+    // screen row traces to this project's own study PDF and neither of these
+    // two magnitudes traces anywhere (`D-057`, `OQ-24`).
     assert_eq!(CURATED_LITERATURE_MEASUREMENTS.len(), 2);
     for c in CURATED_LITERATURE_MEASUREMENTS {
         assert_eq!(
