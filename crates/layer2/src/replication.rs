@@ -381,6 +381,49 @@ mod tests {
     }
 
     #[test]
+    fn a_downregulation_route_reads_the_bottom_of_the_ranking() {
+        let mut o = vec![
+            obs("d1", "Lowers", 3),
+            obs("d2", "Lowers", 10),
+            obs("d3", "Lowers", 1),
+            obs("d4", "Lowers", 20),
+            obs("d5", "Lowers", 30),
+            obs("d6", "Lowers", 40),
+            obs("one", "Near", 2),
+        ];
+        for i in 0..200 {
+            o.push(obs(&format!("bg{i}"), &format!("Background{i}"), 6000));
+        }
+        let t = ReplicationTable::build(Direction::Down, &["NEU", "NPC"], 12327, &o);
+        assert!(t.covers_cell_line("NPC"));
+        assert!(!t.covers_cell_line("PC3"));
+        assert_eq!(t.compounds_tested(), 202);
+
+        // With no room for near misses only the drug that replicates is
+        // nominated, represented by its most decreased signature.
+        let nominated = t.nominate(0);
+        assert_eq!(nominated.len(), 1);
+        assert_eq!(nominated[0].compound, "Lowers");
+        assert_eq!(
+            (nominated[0].signature_id.as_str(), nominated[0].rank),
+            ("d3", 1)
+        );
+
+        let tested = TissueReplication::Tested(nominated[0].test.clone());
+        assert!(tested.replicated());
+        assert!(tested.describe().contains("6 of 6 signature(s) in NEU+NPC"));
+        assert!(tested.describe().contains("treated as independent"));
+        assert_eq!(
+            TissueReplication::NotApplicable.describe(),
+            "replication rule does not apply"
+        );
+        assert_eq!(
+            TissueReplication::NotTested.describe(),
+            "replication not tested"
+        );
+    }
+
+    #[test]
     fn an_untested_hit_does_not_count_as_replicated() {
         assert!(!TissueReplication::NotTested.replicated());
         assert!(!TissueReplication::NotApplicable.replicated());

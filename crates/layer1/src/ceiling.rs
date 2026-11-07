@@ -185,4 +185,81 @@ mod tests {
         assert_eq!(c.risk_tier, RiskTier::Prohibitive);
         assert!(c.blocks_target());
     }
+
+    fn liability(event: Option<&str>, direction: Option<&str>) -> SafetyLiability {
+        SafetyLiability {
+            event: event.map(String::from),
+            event_id: None,
+            effects: vec![SafetyEffect {
+                direction: direction.map(String::from),
+                dosing: None,
+            }],
+            biosamples: vec![],
+        }
+    }
+
+    #[test]
+    fn only_activation_hazards_flag_and_only_oncogenic_ones_block() {
+        let profile = TargetProfile {
+            id: "ENSG00000000002".into(),
+            approved_symbol: "GENE2".into(),
+            safety_liabilities: vec![
+                // Raising the gene is the intervention, so an activation hazard
+                // matters and an inhibition hazard does not.
+                liability(Some("cardiac arrhythmia"), Some("Activation")),
+                liability(Some("hepatotoxicity"), Some("Inhibition")),
+                liability(None, None),
+            ],
+            hallmarks: Some(Hallmarks {
+                cancer_hallmarks: vec![CancerHallmark {
+                    label: "evading growth suppressors".into(),
+                    description: String::new(),
+                    impact: Some("suppresses".into()),
+                }],
+            }),
+            mouse_phenotypes: vec![],
+        };
+        let p = db_prov(DbSource::OpenTargets);
+        let c = evaluate_ceiling(Some((&profile, &p)), &[], None);
+        assert_eq!(c.risk_tier, RiskTier::Moderate);
+        assert!(!c.blocks_target());
+        assert_eq!(c.flags.len(), 1);
+        assert_eq!(
+            c.flags[0].summary,
+            "Open Targets safety liability: cardiac arrhythmia"
+        );
+    }
+
+    #[test]
+    fn a_pubtator_relation_flags_only_when_it_raises_an_oncogenic_disease() {
+        let rel = |relation, source: &str, target: &str| Relation {
+            relation,
+            source: source.into(),
+            target: target.into(),
+            publications: 2,
+        };
+        let rels = vec![
+            // Disease on the target side, named by any of the oncogenic terms.
+            rel(
+                RelationType::Cause,
+                "@GENE_X",
+                "@DISEASE_Carcinoma_Hepatocellular",
+            ),
+            rel(RelationType::Stimulate, "@DISEASE_Breast_Cancer", "@GENE_X"),
+            rel(RelationType::Stimulate, "@DISEASE_Brain_Tumor", "@GENE_X"),
+            // A disease, but not an oncogenic one.
+            rel(RelationType::Stimulate, "@DISEASE_Epilepsy", "@GENE_X"),
+            // Not a disease at all, and not a raising relation.
+            rel(RelationType::Stimulate, "@GENE_Y", "@GENE_X"),
+            rel(RelationType::Associate, "@DISEASE_Neoplasms", "@GENE_X"),
+        ];
+        let p = db_prov(DbSource::PubTator);
+        let c = evaluate_ceiling(None, &rels, Some(&p));
+        assert_eq!(c.flags.len(), 3);
+        assert_eq!(c.risk_tier, RiskTier::Moderate);
+        assert!(c.flags[0].summary.contains("Carcinoma_Hepatocellular"));
+
+        // Relations whose provenance was never recorded are not read.
+        assert!(evaluate_ceiling(None, &rels, None).flags.is_empty());
+    }
 }

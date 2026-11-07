@@ -1226,4 +1226,215 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn rank_hit(direction: i32, hit_type: &str, fdr: Option<f64>) -> SigComRankHit {
+        SigComRankHit {
+            uuid: "u3".into(),
+            zscore: EnrichmentZ::new(-1.7),
+            p_value: Some(0.02),
+            fdr,
+            direction,
+            hit_type: hit_type.into(),
+        }
+    }
+
+    fn signature(pert_name: Option<&str>) -> SigComSignature {
+        SigComSignature {
+            id: "u3".into(),
+            meta: lincs::SigComSignatureMeta {
+                pert_name: pert_name.map(String::from),
+                pert_type: Some("Chemical".into()),
+                pert_dose: None,
+                pert_time: None,
+                cell_line: None,
+                tissue: None,
+                cmap_id: None,
+                pubchem_id: None,
+            },
+        }
+    }
+
+    fn prov() -> Provenance {
+        Provenance::database(
+            DbSource::SigComLincs,
+            "u3",
+            Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_signature_with_no_name_or_no_direction_or_the_wrong_one_is_not_a_hit() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let adss2 = known::adss2().unwrap();
+        let report = evaluate_signatures(
+            &adss2,
+            Direction::Down,
+            &["Muscle_Skeletal".into()],
+            &idx,
+            &ScreenLibrary::default(),
+            vec![
+                (rank_hit(-1, "down", None), signature(None), prov()),
+                (rank_hit(-1, "down", None), signature(Some("  ")), prov()),
+                (rank_hit(0, "", None), signature(Some("noisy")), prov()),
+                (rank_hit(1, "up", None), signature(Some("raises")), prov()),
+                (
+                    rank_hit(-1, "down", None),
+                    signature(Some("lowers")),
+                    prov(),
+                ),
+            ],
+            TissueRanking::none(),
+        );
+        assert!(report.l1000_queried);
+        assert_eq!(report.hits.len(), 1);
+        let hit = &report.hits[0];
+        assert_eq!(hit.compound, "lowers");
+        assert_eq!(hit.cell_line_or_model, "L1000 cell line");
+        assert_eq!(hit.effect.direction(), Direction::Down);
+        // No FDR in the response: the statistic says nothing about one rather
+        // than printing a placeholder.
+        let EffectEvidence::DirectionOnly { statistic, .. } = &hit.effect else {
+            panic!("a rank hit is direction-only");
+        };
+        assert!(!statistic.contains("FDR"), "{statistic}");
+        assert!(statistic.contains("dose=n/a, time=n/a"), "{statistic}");
+        // A signature with no tissue never satisfies Slot 3.
+        assert!(!hit.tissue_matched);
+    }
+
+    #[test]
+    fn a_direct_screen_entry_is_admitted_only_for_its_gene_and_the_route_direction() {
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let cdkl2 = known::cdkl2().unwrap();
+        let base = ScreenLibrary::builtin().entries.remove(0);
+        let cited = ScreenEntry {
+            compound: "Cited".into(),
+            pmid: Some(22028826),
+            padj: None,
+            dose: None,
+            timepoint: None,
+            ..base.clone()
+        };
+        let library = ScreenLibrary {
+            entries: vec![
+                // Another gene by both accession and symbol.
+                ScreenEntry {
+                    compound: "OtherGene".into(),
+                    target_symbol: "CDKL1".into(),
+                    target_ncbi_gene_id: 8814,
+                    ..base.clone()
+                },
+                // A zero fold change states no direction at all.
+                ScreenEntry {
+                    compound: "Flat".into(),
+                    log2_fold_change: 0.0,
+                    ..base.clone()
+                },
+                // Measured, but it moved the gene the wrong way for this route.
+                ScreenEntry {
+                    compound: "Lowers".into(),
+                    log2_fold_change: -1.0,
+                    ..base.clone()
+                },
+                cited,
+            ],
+        };
+        let report = evaluate_signatures(
+            &cdkl2,
+            Direction::Up,
+            &["Brain_Cortex".into()],
+            &idx,
+            &library,
+            vec![],
+            TissueRanking::none(),
+        );
+        assert_eq!(report.hits.len(), 1);
+        let hit = &report.hits[0];
+        assert_eq!(hit.compound, "Cited");
+        let eff = hit.effect.quantified().unwrap();
+        assert_eq!(hit.effect.direction(), Direction::Up);
+        // A published screen is cited by its PMID, not by a dataset label.
+        assert_eq!(
+            eff.provenance().tier(),
+            dr_core::provenance::EvidenceTier::Primary
+        );
+        assert!(eff.padj().is_none());
+        assert_eq!(eff.condition(), &ExperimentalCondition::Unstated);
+    }
+
+    #[test]
+    fn the_proposed_cell_model_follows_the_tissue_category() {
+        assert!(recommend_cell_model(&["Heart_Left_Ventricle".into()]).contains("cardiomyocytes"));
+        assert!(recommend_cell_model(&["Nerve_Tibial".into()]).contains("peripheral"));
+        // A kidney cortex is not a brain cortex (`D-032`).
+        assert!(recommend_cell_model(&["Kidney_Cortex".into()]).contains("Patient-derived"));
+    }
+
+    #[test]
+    fn a_screen_file_that_cannot_be_read_is_an_io_error_naming_it() {
+        let path = std::env::temp_dir().join("dr-l2-no-such-screens-file.yaml");
+        let _ = std::fs::remove_file(&path);
+        match ScreenLibrary::from_yaml_file(&path) {
+            Err(SignatureError::Io { path: p, .. }) => assert!(p.ends_with(".yaml"), "{p}"),
+            other => panic!("expected an IO error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_engine_s_moves_past_a_symbol_with_no_entity_or_no_ranked_signatures() {
+        use dr_sources::cache::Cache;
+
+        let dir = std::env::temp_dir().join(format!("dr-l2-sig-down-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+        let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
+        let adss2 = known::adss2().unwrap();
+
+        // `ADSS` (the L1000 symbol) resolves to an entity with no ranked
+        // signatures; `ADSS2` resolves to nothing. Neither yields a hit, and
+        // neither is mistaken for one.
+        let uuid = "00000000-0000-0000-0000-000000000160";
+        cache
+            .put(
+                &CacheKey::today(DbSource::SigComLincs, lincs::urls::entity_by_symbol("ADSS")),
+                &format!(r#"[{{"id":"{uuid}","meta":{{"symbol":"ADSS"}}}}]"#),
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::SigComLincs,
+                    lincs::urls::enrich_rank_cache_key(uuid, 2, "l1000_cp"),
+                ),
+                r#"{"results":[]}"#,
+            )
+            .unwrap();
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::SigComLincs,
+                    lincs::urls::entity_by_symbol("ADSS2"),
+                ),
+                "[]",
+            )
+            .unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let rep = run_engine_s(
+            &fetcher,
+            &adss2,
+            Direction::Down,
+            &["Muscle_Skeletal".into()],
+            &idx,
+            &ScreenLibrary::default(),
+            2,
+        )
+        .await
+        .unwrap();
+        assert!(rep.hits.is_empty());
+        assert!(!rep.l1000_queried);
+        assert_eq!(rep.direction, Direction::Down);
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

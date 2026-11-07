@@ -305,4 +305,92 @@ mod tests {
     fn an_html_error_page_is_a_parse_failure() {
         assert!(parse_domains("X", "<!doctype html>404").is_err());
     }
+
+    // Captured from rest.uniprot.org for CDKL2 (Q92772) on 2026-11-07, at the
+    // two URLs this module builds.
+    use crate::test_support::{Seeded, fixture};
+
+    fn seeded(name: &str, domains: &str, keywords: &str) -> Seeded {
+        let s = Seeded::new(name);
+        s.put(&CacheKey::today(source(), url("Q92772")), domains);
+        s.put(&CacheKey::today(source(), keywords_url("Q92772")), keywords);
+        s
+    }
+
+    #[test]
+    fn the_two_requests_are_separate_urls_so_neither_orphans_the_other() {
+        assert_eq!(source(), DbSource::UniProt);
+        assert_eq!(
+            url(" q92772"),
+            "https://rest.uniprot.org/uniprotkb/Q92772.json?fields=ft_domain,length"
+        );
+        assert_eq!(
+            keywords_url("q92772 "),
+            "https://rest.uniprot.org/uniprotkb/Q92772.json?fields=keyword"
+        );
+    }
+
+    #[test]
+    fn a_domain_with_a_boundary_before_its_start_is_dropped() {
+        let d = Domain {
+            start: 10,
+            end: 9,
+            description: "Protein kinase".into(),
+        };
+        assert!(d.is_empty());
+        assert_eq!(d.fraction_of(0), None, "no length, no fraction");
+    }
+
+    #[tokio::test]
+    async fn the_kinase_domain_is_read_from_the_real_entry() {
+        let s = seeded(
+            "uniprot-domains",
+            &fixture("uniprot_domains_Q92772.json"),
+            &fixture("uniprot_keywords_Q92772.json"),
+        );
+        let (ann, resp) = fetch_domains(&s.fetcher, "q92772").await.unwrap();
+        assert_eq!(ann.accession, "Q92772");
+        assert_eq!(ann.sequence_length, 493);
+        let k = ann.kinase_domain().unwrap();
+        assert_eq!((k.start, k.end), (4, 287));
+        assert!(resp.from_cache);
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_kinase_is_classified_by_its_molecular_function_keyword() {
+        let s = seeded(
+            "uniprot-keywords",
+            &fixture("uniprot_domains_Q92772.json"),
+            &fixture("uniprot_keywords_Q92772.json"),
+        );
+        let kws = parse_keywords(&fixture("uniprot_keywords_Q92772.json")).unwrap();
+        // Function keywords first, whatever order UniProt listed them in.
+        assert_eq!(kws[0], "Kinase");
+        assert!(kws.iter().any(|k| k == "3D-structure"));
+
+        let (class, basis, _) = fetch_gene_class(&s.fetcher, "Q92772").await.unwrap();
+        assert_eq!(class, GeneClass::KinaseOrPhosphatase);
+        assert_eq!(basis.as_deref(), Some("Kinase"));
+    }
+
+    #[tokio::test]
+    async fn an_error_page_is_malformed_naming_the_url_asked() {
+        let page = "<!doctype html><title>404</title>";
+        let s = seeded("uniprot-html", page, page);
+        match fetch_domains(&s.fetcher, "Q92772").await.unwrap_err() {
+            FetchError::Malformed { url, reason } => {
+                assert!(url.ends_with("fields=ft_domain,length"), "{url}");
+                assert!(reason.contains("not a UniProt entry"), "{reason}");
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        match fetch_gene_class(&s.fetcher, "Q92772").await.unwrap_err() {
+            FetchError::Malformed { url, reason } => {
+                assert!(url.ends_with("fields=keyword"), "{url}");
+                assert!(reason.contains("not a UniProt entry"), "{reason}");
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+    }
 }

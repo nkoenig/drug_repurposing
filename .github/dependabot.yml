@@ -1,0 +1,29 @@
+# Dependency updates. Cargo and GitHub Actions only: txgnn/requirements.txt is
+# deliberately excluded, because that environment is pinned to Python 3.10 /
+# torch 1.13 / DGL 0.9.1 against a removed DGL API and must not be upgraded
+# (CLAUDE.md).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # Minor and patch releases in one PR a week; a major release gets its own.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

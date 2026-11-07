@@ -38,5 +38,8 @@ pub mod pubtator;
 pub mod uniprot;
 pub mod unpaywall;
 
+#[cfg(test)]
+mod test_support;
+
 pub use cache::{Cache, CacheKey, CachedResponse};
 pub use http::{FailedRequest, FailureKind, FailureLog, Fetcher, TrafficCounts};

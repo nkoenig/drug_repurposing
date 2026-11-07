@@ -1,0 +1,1203 @@
+{
+ "PubTator3": [
+  {
+   "id": "3197614",
+   "pmid": 22028826,
+   "pmcid": "PMC3197614",
+   "passages": [
+    {
+     "infons": {
+      "name_3": "surname:Napper;given-names:Andrew D.",
+      "name_2": "surname:Suri;given-names:Neha",
+      "name_1": "surname:Lozynska;given-names:Olga",
+      "name_0": "surname:Moorwood;given-names:Catherine",
+      "issue": "10",
+      "year": "2011",
+      "article-id_publisher-id": "PONE-D-11-04896",
+      "alt-title": "HTS for Utrophin Promoter Activation",
+      "article-id_doi": "10.1371/journal.pone.0026169",
+      "type": "front",
+      "elocation-id": "e26169",
+      "volume": "6",
+      "license": "This is an open-access article distributed under the terms of the Creative Commons Attribution License, which permits unrestricted use, distribution, and reproduction in any medium, provided the original author and source are properly credited.",
+      "section_type": "TITLE",
+      "name_6": "surname:Urtti;given-names:Arto",
+      "name_5": "surname:Khurana;given-names:Tejvir S.",
+      "name_4": "surname:Diamond;given-names:Scott L.",
+      "article-id_pmc": "3197614",
+      "article-id_pmid": "22028826"
+     },
+     "offset": 0,
+     "text": "Drug Discovery for Duchenne Muscular Dystrophy via Utrophin Promoter Activation Screening",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20144",
+       "infons": {
+        "identifier": "7402",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         7402
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 7402,
+        "biotype": "gene",
+        "name": "UTRN",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "Utrophin",
+       "locations": [
+        {
+         "offset": 51,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20145",
+       "infons": {
+        "identifier": "MESH:D020388",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D020388"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D020388",
+        "biotype": "disease",
+        "name": "Muscular Dystrophy Duchenne",
+        "accession": "@DISEASE_Muscular_Dystrophy_Duchenne"
+       },
+       "text": "Duchenne Muscular Dystrophy",
+       "locations": [
+        {
+         "offset": 19,
+         "length": 27
+        }
+       ]
+      }
+     ],
+     "relations": []
+    },
+    {
+     "infons": {
+      "section_type": "ABSTRACT",
+      "type": "abstract"
+     },
+     "offset": 101,
+     "text": "Duchenne muscular dystrophy (DMD) is a devastating muscle wasting disease caused by mutations in dystrophin, a muscle cytoskeletal protein. Utrophin is a homologue of dystrophin that can functionally compensate for its absence when expressed at increased levels in the myofibre, as shown by studies in dystrophin-deficient mice. Utrophin upregulation is therefore a promising therapeutic approach for DMD. The use of a small, drug-like molecule to achieve utrophin upregulation offers obvious advantages in terms of delivery and bioavailability. Furthermore, much of the time and expense involved in the development of a new drug can be eliminated by screening molecules that are already approved for clinical use.",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20146",
+       "infons": {
+        "identifier": "13405",
+        "type": "Gene",
+        "ncbi_homologene": "20856",
+        "valid": true,
+        "normalized": [
+         13405
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 13405,
+        "biotype": "gene",
+        "name": "Dmd",
+        "accession": "@GENE_DMD"
+       },
+       "text": "dystrophin",
+       "locations": [
+        {
+         "offset": 198,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20147",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "Utrophin",
+       "locations": [
+        {
+         "offset": 241,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20148",
+       "infons": {
+        "identifier": "13405",
+        "type": "Gene",
+        "ncbi_homologene": "20856",
+        "valid": true,
+        "normalized": [
+         13405
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 13405,
+        "biotype": "gene",
+        "name": "Dmd",
+        "accession": "@GENE_DMD"
+       },
+       "text": "dystrophin",
+       "locations": [
+        {
+         "offset": 268,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20149",
+       "infons": {
+        "identifier": "13405",
+        "type": "Gene",
+        "ncbi_homologene": "20856",
+        "valid": true,
+        "normalized": [
+         13405
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 13405,
+        "biotype": "gene",
+        "name": "Dmd",
+        "accession": "@GENE_DMD"
+       },
+       "text": "dystrophin",
+       "locations": [
+        {
+         "offset": 403,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20150",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "Utrophin",
+       "locations": [
+        {
+         "offset": 430,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20151",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 557,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20152",
+       "infons": {
+        "identifier": "10090",
+        "type": "Species",
+        "valid": true,
+        "normalized": [
+         10090
+        ],
+        "database": "ncbi_taxonomy",
+        "normalized_id": 10090,
+        "biotype": "species",
+        "name": "10090",
+        "accession": null
+       },
+       "text": "mice",
+       "locations": [
+        {
+         "offset": 424,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20153",
+       "infons": {
+        "identifier": "MESH:D020388",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D020388"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D020388",
+        "biotype": "disease",
+        "name": "Muscular Dystrophy Duchenne",
+        "accession": "@DISEASE_Muscular_Dystrophy_Duchenne"
+       },
+       "text": "DMD",
+       "locations": [
+        {
+         "offset": 502,
+         "length": 3
+        }
+       ]
+      },
+      {
+       "id": "20154",
+       "infons": {
+        "identifier": "MESH:D020388",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D020388"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D020388",
+        "biotype": "disease",
+        "name": "Muscular Dystrophy Duchenne",
+        "accession": "@DISEASE_Muscular_Dystrophy_Duchenne"
+       },
+       "text": "DMD",
+       "locations": [
+        {
+         "offset": 130,
+         "length": 3
+        }
+       ]
+      },
+      {
+       "id": "20155",
+       "infons": {
+        "identifier": "MESH:D020388",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D020388"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D020388",
+        "biotype": "disease",
+        "name": "Muscular Dystrophy Duchenne",
+        "accession": "@DISEASE_Muscular_Dystrophy_Duchenne"
+       },
+       "text": "Duchenne muscular dystrophy",
+       "locations": [
+        {
+         "offset": 101,
+         "length": 27
+        }
+       ]
+      },
+      {
+       "id": "20156",
+       "infons": {
+        "identifier": "MESH:D009133",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D009133"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D009133",
+        "biotype": "disease",
+        "name": "Muscular Atrophy",
+        "accession": "@DISEASE_Muscular_Atrophy"
+       },
+       "text": "muscle wasting disease",
+       "locations": [
+        {
+         "offset": 152,
+         "length": 22
+        }
+       ]
+      }
+     ],
+     "relations": []
+    },
+    {
+     "infons": {
+      "section_type": "ABSTRACT",
+      "type": "abstract"
+     },
+     "offset": 847,
+     "text": "We developed and validated a cell-based, high-throughput screening assay for utrophin promoter activation, and used it to screen the Prestwick Chemical Library of marketed drugs and natural compounds. Initial screening produced 20 hit molecules, 14 of which exhibited dose-dependent activation of the utrophin promoter and were confirmed as hits. Independent validation demonstrated that one of these compounds, nabumetone, is able to upregulate endogenous utrophin mRNA and protein, in C2C12 muscle cells.",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20157",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 924,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20158",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 1148,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20159",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 1304,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20160",
+       "infons": {
+        "identifier": "CVCL:0188",
+        "type": "CellLine",
+        "valid": true,
+        "normalized": [
+         "0188"
+        ],
+        "database": "cvcl",
+        "normalized_id": "0188",
+        "biotype": "cellline",
+        "name": "0188",
+        "accession": null
+       },
+       "text": "C2C12",
+       "locations": [
+        {
+         "offset": 1334,
+         "length": 5
+        }
+       ]
+      },
+      {
+       "id": "20161",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 1259,
+         "length": 10
+        }
+       ]
+      }
+     ],
+     "relations": []
+    },
+    {
+     "infons": {
+      "section_type": "FIG",
+      "file": "pone.0026169.g005.jpg",
+      "id": "pone-0026169-g005",
+      "type": "fig_caption"
+     },
+     "offset": 26520,
+     "text": " A. C2C12 cells were treated with nabumetone (25 microM) or DMSO only for 24 hours. Nabumetone produced a statistically significant, 1.8-fold increase in utrophin A mRNA. Bars represent means of four independent experiments +- standard error. * Different from DMSO only controls by Student's T test (p<0.05). B. Representative Western blot showing protein lysates from C2C12 cells treated with nabumetone or DMSO only for 4 days, probed for utrophin with the antibody mancho3. A single band was detected which migrated above the 250 kDa marker (markers not shown). C. Quantification of utrophin band densities from three independent Western blotting experiments, using ImageJ. Nabumetone treatment resulted in a 1.2-fold increase in utrophin protein. Bars represent means of 3 independent experiments, each consisting of 3 nabumetone-treated and 3 DMSO only control samples, +- standard error. * Different from DMSO only controls by Student's T test (p<0.05).",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20390",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 26961,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20391",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 27106,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20392",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 27253,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20393",
+       "infons": {
+        "identifier": "MESH:D004121",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D004121"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D004121",
+        "biotype": "chemical",
+        "name": "Dimethyl Sulfoxide",
+        "accession": "@CHEMICAL_Dimethyl_Sulfoxide"
+       },
+       "text": "DMSO",
+       "locations": [
+        {
+         "offset": 26780,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20394",
+       "infons": {
+        "identifier": "CVCL:0188",
+        "type": "CellLine",
+        "valid": true,
+        "normalized": [
+         "0188"
+        ],
+        "database": "cvcl",
+        "normalized_id": "0188",
+        "biotype": "cellline",
+        "name": "0188",
+        "accession": null
+       },
+       "text": "C2C12",
+       "locations": [
+        {
+         "offset": 26889,
+         "length": 5
+        }
+       ]
+      },
+      {
+       "id": "20395",
+       "infons": {
+        "identifier": "MESH:D004121",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D004121"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D004121",
+        "biotype": "chemical",
+        "name": "Dimethyl Sulfoxide",
+        "accession": "@CHEMICAL_Dimethyl_Sulfoxide"
+       },
+       "text": "DMSO",
+       "locations": [
+        {
+         "offset": 26928,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20396",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "Nabumetone",
+       "locations": [
+        {
+         "offset": 26604,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20397",
+       "infons": {
+        "identifier": "MESH:D004121",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D004121"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D004121",
+        "biotype": "chemical",
+        "name": "Dimethyl Sulfoxide",
+        "accession": "@CHEMICAL_Dimethyl_Sulfoxide"
+       },
+       "text": "DMSO",
+       "locations": [
+        {
+         "offset": 27431,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20398",
+       "infons": {
+        "identifier": "MESH:D004121",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D004121"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D004121",
+        "biotype": "chemical",
+        "name": "Dimethyl Sulfoxide",
+        "accession": "@CHEMICAL_Dimethyl_Sulfoxide"
+       },
+       "text": "DMSO",
+       "locations": [
+        {
+         "offset": 26580,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20399",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "Nabumetone",
+       "locations": [
+        {
+         "offset": 27197,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20400",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 27343,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20401",
+       "infons": {
+        "identifier": "CVCL:0188",
+        "type": "CellLine",
+        "valid": true,
+        "normalized": [
+         "0188"
+        ],
+        "database": "cvcl",
+        "normalized_id": "0188",
+        "biotype": "cellline",
+        "name": "0188",
+        "accession": null
+       },
+       "text": "C2C12",
+       "locations": [
+        {
+         "offset": 26524,
+         "length": 5
+        }
+       ]
+      },
+      {
+       "id": "20402",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 26554,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20403",
+       "infons": {
+        "identifier": "MESH:D004121",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D004121"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D004121",
+        "biotype": "chemical",
+        "name": "Dimethyl Sulfoxide",
+        "accession": "@CHEMICAL_Dimethyl_Sulfoxide"
+       },
+       "text": "DMSO",
+       "locations": [
+        {
+         "offset": 27368,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20404",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 26914,
+         "length": 10
+        }
+       ]
+      }
+     ],
+     "relations": []
+    },
+    {
+     "infons": {
+      "section_type": "RESULTS",
+      "type": "paragraph"
+     },
+     "offset": 27480,
+     "text": "As further validation, C2C12 cells were treated with nabumetone for 4 days, and utrophin protein levels were measured by Western blotting. As shown in Fig. 5B-C, nabumetone treatment resulted in a 1.2-fold increase in utrophin protein, confirming that the observed upregulation of utrophin mRNA led to an increase in protein levels.",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20405",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 27560,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20406",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 27698,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20407",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 27761,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20408",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 27642,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20409",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 27533,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20410",
+       "infons": {
+        "identifier": "CVCL:0188",
+        "type": "CellLine",
+        "valid": true,
+        "normalized": [
+         "0188"
+        ],
+        "database": "cvcl",
+        "normalized_id": "0188",
+        "biotype": "cellline",
+        "name": "0188",
+        "accession": null
+       },
+       "text": "C2C12",
+       "locations": [
+        {
+         "offset": 27503,
+         "length": 5
+        }
+       ]
+      }
+     ],
+     "relations": []
+    },
+    {
+     "infons": {
+      "section_type": "DISCUSS",
+      "type": "paragraph"
+     },
+     "offset": 29868,
+     "text": "Previous studies suggest that an increase of approximately 2-fold in utrophin protein in muscle is sufficient for correction of the dystrophic phenotype in mice. In our study, we identified several compounds that could upregulate the utrophin A promoter up to 3.5-fold. Independent validation of nabumetone showed that it could increase endogenous utrophin A mRNA levels approximately 2-fold, and increase utrophin protein by 1.2-fold. This is extremely promising given that even a very small upregulation of utrophin appears to have a beneficial effect in dystrophin deficient mice.",
+     "sentences": [],
+     "annotations": [
+      {
+       "id": "20420",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 29937,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20421",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 30274,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20422",
+       "infons": {
+        "identifier": "22288",
+        "type": "Gene",
+        "ncbi_homologene": "21398",
+        "valid": true,
+        "normalized": [
+         22288
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 22288,
+        "biotype": "gene",
+        "name": "Utrn",
+        "accession": "@GENE_UTRN"
+       },
+       "text": "utrophin",
+       "locations": [
+        {
+         "offset": 30377,
+         "length": 8
+        }
+       ]
+      },
+      {
+       "id": "20423",
+       "infons": {
+        "identifier": "13405",
+        "type": "Gene",
+        "ncbi_homologene": "20856",
+        "valid": true,
+        "normalized": [
+         13405
+        ],
+        "database": "ncbi_gene",
+        "normalized_id": 13405,
+        "biotype": "gene",
+        "name": "Dmd",
+        "accession": "@GENE_DMD"
+       },
+       "text": "dystrophin",
+       "locations": [
+        {
+         "offset": 30425,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20424",
+       "infons": {
+        "identifier": "10090",
+        "type": "Species",
+        "valid": true,
+        "normalized": [
+         10090
+        ],
+        "database": "ncbi_taxonomy",
+        "normalized_id": 10090,
+        "biotype": "species",
+        "name": "10090",
+        "accession": null
+       },
+       "text": "mice",
+       "locations": [
+        {
+         "offset": 30446,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20425",
+       "infons": {
+        "identifier": "10090",
+        "type": "Species",
+        "valid": true,
+        "normalized": [
+         10090
+        ],
+        "database": "ncbi_taxonomy",
+        "normalized_id": 10090,
+        "biotype": "species",
+        "name": "10090",
+        "accession": null
+       },
+       "text": "mice",
+       "locations": [
+        {
+         "offset": 30024,
+         "length": 4
+        }
+       ]
+      },
+      {
+       "id": "20426",
+       "infons": {
+        "identifier": "MESH:D000077430",
+        "type": "Chemical",
+        "valid": true,
+        "normalized": [
+         "D000077430"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D000077430",
+        "biotype": "chemical",
+        "name": "Nabumetone",
+        "accession": "@CHEMICAL_Nabumetone"
+       },
+       "text": "nabumetone",
+       "locations": [
+        {
+         "offset": 30164,
+         "length": 10
+        }
+       ]
+      },
+      {
+       "id": "20427",
+       "infons": {
+        "identifier": "MESH:D020388",
+        "type": "Disease",
+        "valid": true,
+        "normalized": [
+         "D020388"
+        ],
+        "database": "ncbi_mesh",
+        "normalized_id": "D020388",
+        "biotype": "disease",
+        "name": "Muscular Dystrophy Duchenne",
+        "accession": "@DISEASE_Muscular_Dystrophy_Duchenne"
+       },
+       "text": "dystrophic",
+       "locations": [
+        {
+         "offset": 30000,
+         "length": 10
+        }
+       ]
+      }
+     ],
+     "relations": []
+    }
+   ]
+  }
+ ]
+}

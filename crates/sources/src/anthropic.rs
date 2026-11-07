@@ -355,8 +355,13 @@ struct StopDetails {
 ///
 /// Never logged, never cached, never part of a cache key.
 pub fn api_key_from_env() -> Result<String, ModelError> {
-    match std::env::var("ANTHROPIC_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => Ok(k),
+    api_key_from(std::env::var("ANTHROPIC_API_KEY").ok())
+}
+
+/// A blank value is no credential.
+fn api_key_from(value: Option<String>) -> Result<String, ModelError> {
+    match value {
+        Some(k) if !k.trim().is_empty() => Ok(k),
         _ => Err(ModelError::NoApiKey),
     }
 }
@@ -412,6 +417,17 @@ pub async fn extract_as_of(
     request: &ExtractionRequest<'_>,
     as_of: Option<NaiveDate>,
 ) -> Result<(RawProposal, CachedResponse), ModelError> {
+    extract_at(fetcher, ENDPOINT, api_key, request, as_of).await
+}
+
+/// [`extract_as_of`], sending a miss to `endpoint`.
+async fn extract_at(
+    fetcher: &Fetcher,
+    endpoint: &str,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
     let body = request.body();
     // Two keys, and the difference is invariant 4. The read may be directed at
     // an earlier date, because a reading is immutable. The write never is: a
@@ -436,7 +452,7 @@ pub async fn extract_as_of(
         ("anthropic-beta", FALLBACK_BETA.to_string()),
     ];
     let response = fetcher
-        .post_json_with_headers(&write_key, ENDPOINT, &body.to_string(), &headers)
+        .post_json_with_headers(&write_key, endpoint, &body.to_string(), &headers)
         .await?;
     let proposal = parse_response(&response.body)?;
     Ok((proposal, response))
@@ -699,5 +715,190 @@ mod tests {
         }
         assert_eq!(required.len(), declared.len());
         assert_eq!(s["additionalProperties"], serde_json::Value::Bool(false));
+    }
+
+    use crate::test_support::{Seeded, fixture, serve};
+
+    #[test]
+    fn a_blank_credential_is_no_credential() {
+        assert!(matches!(api_key_from(None), Err(ModelError::NoApiKey)));
+        assert!(matches!(
+            api_key_from(Some("  \n".into())),
+            Err(ModelError::NoApiKey)
+        ));
+        assert_eq!(
+            api_key_from(Some("sk-test-not-a-key".into())).unwrap(),
+            "sk-test-not-a-key"
+        );
+        // Whatever this machine has set, the reader agrees with the rule.
+        let set = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+        assert_eq!(api_key_from_env().is_ok(), set);
+        assert!(
+            ModelError::NoApiKey
+                .to_string()
+                .contains("ANTHROPIC_API_KEY")
+        );
+    }
+
+    fn nabumetone_request() -> ExtractionRequest<'static> {
+        ExtractionRequest {
+            pmid: 22028826,
+            section: "RESULTS",
+            passage: PASSAGE_FOR_KEY,
+            chemical: "nabumetone",
+            gene: "UTRN",
+        }
+    }
+
+    #[tokio::test]
+    async fn a_named_date_with_no_reading_falls_back_to_todays() {
+        // A reading made today is the answer for a re-score that names an
+        // earlier date and finds nothing there.
+        let s = Seeded::new("anthropic-as-of-today");
+        let request = nabumetone_request();
+        s.put(
+            &cache_key(&request.body(), None),
+            &fixture("anthropic_message_nabumetone_utrn.json"),
+        );
+        let then = NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
+        let (p, hit) = extract_as_of(&s.fetcher, None, &request, Some(then))
+            .await
+            .unwrap();
+        assert!(hit.from_cache);
+        assert_eq!(p.system, "C2C12 cells");
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_miss_is_sent_with_the_credential_in_a_header_and_cached_without_it() {
+        // The response served is a real one, cached by `extract score` on
+        // 2026-11-06 for this pair.
+        let (root, seen) = serve(vec![(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            fixture("anthropic_message_nabumetone_utrn.json"),
+        )])
+        .await;
+        let s = Seeded::new("anthropic-live");
+        let request = nabumetone_request();
+        let endpoint = format!("{root}/v1/messages");
+        let (p, resp) = extract_at(
+            &s.fetcher,
+            &endpoint,
+            Some("sk-test-not-a-key"),
+            &request,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!resp.from_cache);
+        assert!(p.supports_effect_size);
+        assert_eq!(p.magnitude, Some(1.2));
+        assert_eq!(p.measurand, ProposedMeasurand::Protein);
+        assert_eq!(p.condition, "4 days");
+
+        let sent = seen.requests()[0].to_ascii_lowercase();
+        assert!(sent.starts_with("post /v1/messages"), "{sent}");
+        assert!(sent.contains("x-api-key: sk-test-not-a-key"), "{sent}");
+        assert!(
+            sent.contains(&format!("anthropic-version: {API_VERSION}")),
+            "{sent}"
+        );
+        assert!(
+            sent.contains(&format!("anthropic-beta: {FALLBACK_BETA}")),
+            "{sent}"
+        );
+        assert!(sent.contains(&format!("\"model\":\"{MODEL}\"")), "{sent}");
+
+        let cached = s
+            .cache
+            .get(&cache_key(&request.body(), None))
+            .unwrap()
+            .expect("cached under today's key");
+        assert!(!cached.body.contains("sk-test"));
+        assert!(
+            !cache_key(&request.body(), None).query.contains("sk-test"),
+            "the credential is never part of the key"
+        );
+
+        // Asked again, it is answered from the cache with no credential.
+        let (again, hit) = extract_at(&s.fetcher, &endpoint, None, &request, None)
+            .await
+            .unwrap();
+        assert!(hit.from_cache);
+        assert_eq!(again, p);
+        assert_eq!(seen.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_is_a_fetch_error_and_nothing_is_cached() {
+        let (root, _) = serve(vec![(
+            "529 Overloaded",
+            "",
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into(),
+        )])
+        .await;
+        let s = Seeded::new("anthropic-529");
+        let request = nabumetone_request();
+        let err = extract_at(
+            &s.fetcher,
+            &format!("{root}/v1/messages"),
+            Some("sk-test-not-a-key"),
+            &request,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ModelError::Fetch(FetchError::Status { status: 529, .. })
+            ),
+            "{err}"
+        );
+        assert!(
+            s.cache
+                .get(&cache_key(&request.body(), None))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_message_is_unparseable_at_the_envelope() {
+        match parse_response("<html>502 Bad Gateway</html>") {
+            Err(ModelError::Unparseable { reason }) => {
+                assert!(reason.starts_with("response envelope"), "{reason}")
+            }
+            other => panic!("expected Unparseable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_message_with_only_thinking_carries_no_reading() {
+        let body = json!({
+            "stop_reason": "end_turn",
+            "content": [{ "type": "thinking", "thinking": "..." }]
+        })
+        .to_string();
+        assert!(matches!(
+            parse_response(&body),
+            Err(ModelError::NoTextBlock)
+        ));
+    }
+
+    #[test]
+    fn a_refusal_without_details_says_so_rather_than_inventing_them() {
+        let body = json!({ "stop_reason": "refusal", "content": [] }).to_string();
+        match parse_response(&body) {
+            Err(ModelError::Refused {
+                category,
+                explanation,
+            }) => {
+                assert_eq!(category, "unstated");
+                assert_eq!(explanation, "none given");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 }

@@ -52,10 +52,17 @@ pub enum FoldseekError {
     Io(#[from] std::io::Error),
 }
 
+/// The binary, looked up on `PATH`.
+const BINARY: &str = "foldseek";
+
 /// Is the binary available? Checked before use so the error says "not
 /// installed" rather than a generic `NotFound` from the first spawn.
 pub fn is_available() -> bool {
-    Command::new("foldseek")
+    is_available_at(Path::new(BINARY))
+}
+
+fn is_available_at(binary: &Path) -> bool {
+    Command::new(binary)
         .arg("version")
         .output()
         .map(|o| o.status.success())
@@ -105,14 +112,24 @@ pub fn tm_score(
     target_path: &Path,
     work_dir: &Path,
 ) -> Result<f64, FoldseekError> {
-    if !is_available() {
+    tm_score_with(Path::new(BINARY), query_path, target_path, work_dir)
+}
+
+/// [`tm_score`] run with `binary` in place of `foldseek` on `PATH`.
+fn tm_score_with(
+    binary: &Path,
+    query_path: &Path,
+    target_path: &Path,
+    work_dir: &Path,
+) -> Result<f64, FoldseekError> {
+    if !is_available_at(binary) {
         return Err(FoldseekError::NotInstalled);
     }
     let result_path = work_dir.join("foldseek_result.tsv");
     // A stale table from a previous pair would be read as this pair's answer.
     let _ = std::fs::remove_file(&result_path);
 
-    let out = Command::new("foldseek")
+    let out = Command::new(binary)
         .arg("easy-search")
         .arg(query_path)
         .arg(target_path)
@@ -371,5 +388,143 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
             msg.contains("Unscored"),
             "must say what happens instead: {msg}"
         );
+    }
+
+    /// `tests/fixtures/bin/fake-foldseek`: answers `version`, refuses an
+    /// `easy-search` without the TM-align flags, and otherwise acts on the
+    /// query file's name. CI does not install foldseek, so this is what
+    /// exercises the process handling there.
+    fn fake() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/bin/fake-foldseek")
+    }
+
+    fn workdir(name: &str) -> std::path::PathBuf {
+        let d = crate::test_support::scratch(name);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_completed_alignment_is_read_from_the_result_file() {
+        let dir = workdir("foldseek-ok");
+        let tm = tm_score_with(
+            &fake(),
+            &dir.join("O76039.pdb"),
+            &dir.join("Q92772.pdb"),
+            &dir,
+        )
+        .unwrap();
+        assert!((tm - 0.632).abs() < 1e-9, "{tm}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stale_result_from_the_last_pair_is_never_read_as_this_ones() {
+        let dir = workdir("foldseek-stale");
+        std::fs::write(dir.join("foldseek_result.tsv"), "a\tb\t9.900E-01\n").unwrap();
+        let err = tm_score_with(
+            &fake(),
+            &dir.join("noalign.pdb"),
+            &dir.join("Q92772.pdb"),
+            &dir,
+        )
+        .unwrap_err();
+        match err {
+            FoldseekError::NoAlignment { query, target } => {
+                assert!(query.ends_with("noalign.pdb"), "{query}");
+                assert!(target.ends_with("Q92772.pdb"), "{target}");
+            }
+            other => panic!("expected NoAlignment, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_run_reports_its_status_and_stderr_not_a_score() {
+        let dir = workdir("foldseek-fails");
+        let err = tm_score_with(
+            &fake(),
+            &dir.join("fails.pdb"),
+            &dir.join("Q92772.pdb"),
+            &dir,
+        )
+        .unwrap_err();
+        match &err {
+            FoldseekError::Failed { status, stderr } => {
+                assert!(status.contains('1'), "{status}");
+                assert_eq!(stderr, "Error: could not read structure");
+            }
+            other => panic!("expected Failed, got {other}"),
+        }
+        assert!(err.to_string().starts_with("foldseek exited with status"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_binary_that_is_not_there_is_not_installed() {
+        let dir = workdir("foldseek-absent");
+        let absent = dir.join("no-such-foldseek");
+        assert!(!is_available_at(&absent));
+        assert!(is_available_at(&fake()));
+        assert!(matches!(
+            tm_score_with(&absent, &dir.join("a.pdb"), &dir.join("b.pdb"), &dir),
+            Err(FoldseekError::NotInstalled)
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_path_binary_never_scores_files_that_do_not_exist() {
+        // Whether or not foldseek is on this machine's PATH, two missing
+        // structures must not produce a number; without it, the error says so.
+        let dir = workdir("foldseek-path");
+        let got = tm_score(&dir.join("a.pdb"), &dir.join("b.pdb"), &dir);
+        assert!(got.is_err(), "{got:?}");
+        if !is_available() {
+            assert!(matches!(got, Err(FoldseekError::NotInstalled)));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn carving_a_real_model_keeps_chain_breaks_and_skips_unreadable_records() {
+        // The head of AlphaFold's CDKL2 v6 model, plus the three record shapes
+        // the carve must step over: a chain terminator, a truncated record and
+        // one with no residue number.
+        let dir = workdir("carve-real");
+        let src = dir.join("in.pdb");
+        let dst = dir.join("out.pdb");
+        let mut pdb = crate::test_support::fixture("alphafold_AF-Q92772-F1-model_v6_head.pdb");
+        pdb.push_str("ATOM      1  N\n");
+        pdb.push_str("ATOM     99  CA  GLY A ABCD      0.000   0.000   0.000  1.00  0.00\n");
+        pdb.push_str("TER      41      GLU A   5\n");
+        std::fs::write(&src, pdb).unwrap();
+
+        let kept = carve_domain(&src, &dst, 4, 5).unwrap();
+        assert_eq!(kept, 14, "12 atoms of residue 4 and 2 of residue 5");
+        let out = std::fs::read_to_string(&dst).unwrap();
+        assert!(out.lines().any(|l| l.starts_with("TER")), "{out}");
+        assert!(out.ends_with("END\n"));
+        assert!(!out.contains("MET A   1"));
+        assert!(!out.contains("HEADER"), "only coordinates are carried");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_source_model_is_an_io_error() {
+        let dir = workdir("carve-missing");
+        let err = carve_domain(&dir.join("absent.pdb"), &dir.join("out.pdb"), 1, 2).unwrap_err();
+        assert!(matches!(err, FoldseekError::Io(_)), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tm_score_is_a_database_derived_measurement_naming_both_models() {
+        let p = provenance("AF-O76039-F1", "AF-Q92772-F1", chrono::Utc::now());
+        assert_eq!(p.tier(), dr_core::EvidenceTier::Database);
+        let c = p.citation();
+        assert!(c.contains("AF-O76039-F1 vs AF-Q92772-F1"), "{c}");
+        assert!(c.contains("TM-align"), "{c}");
     }
 }

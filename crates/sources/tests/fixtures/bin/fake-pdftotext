@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands in for pdftotext in tests, called as
+# `pdftotext -enc UTF-8 -nopgbrk -q <in.pdf> <out.txt>` with an empty
+# environment, so it uses shell builtins only. It acts on the first line of
+# the PDF it is handed: `no-text` writes only whitespace, as a scanned PDF with
+# no text layer does; `fails` exits 1 with an error, as a damaged PDF does;
+# `slow` spins for several seconds before answering; anything else writes one
+# word.
+read -r first < "$5"
+case "$first" in
+  *no-text*) printf '  \n\n' > "$6" ;;
+  *fails*) echo "Syntax Error: Couldn't read xref table" >&2; exit 1 ;;
+  *slow*) i=0; while [ "$i" -lt 3000000 ]; do i=$((i + 1)); done; printf 'Results\n' > "$6" ;;
+  *) printf 'Results\n' > "$6" ;;
+esac

@@ -1,0 +1,3 @@
+#!/nonexistent/interpreter
+# An executable whose interpreter does not exist: spawning it fails with
+# NotFound although the file itself is present.

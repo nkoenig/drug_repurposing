@@ -621,4 +621,58 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             })
         ));
     }
+
+    #[test]
+    fn a_gene_table_that_cannot_be_read_is_an_io_error_naming_it() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        // Absent, and present but not gzip.
+        for name in ["no-such-gene-info.txt.gz", "hgnc_fetch_utrn.json"] {
+            let err = L1000Index::from_gzip_path(fixtures.join(name)).unwrap_err();
+            assert!(matches!(err, LincsError::Io { .. }), "{name}: {err}");
+            assert!(err.to_string().contains(name), "{err}");
+        }
+        assert!(L1000Index::default().is_empty());
+        assert!(!L1000Index::from_tsv_str(SAMPLE_TSV).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_enrichment_z_gives_a_sign_and_nothing_else() {
+        // The recurring value from `D-033`'s 348 cached hits.
+        let rank_json = r#"{"queryTimeSec":1.65,"results":[{"uuid":"4a6034dd-93cd-5899-902b-197d6da9888a","zscore":-1.7319103045625566,"p-value":0.083,"fdr":0.99,"direction":-1,"type":"down"}]}"#;
+        let hit = &parse_enrich_rank(rank_json).unwrap().results[0];
+        assert_eq!(hit.zscore.raw(), -1.7319103045625566);
+        assert!(!hit.zscore.is_up());
+        assert!(EnrichmentZ::new(1.607).is_up());
+        assert_eq!(hit.direction(), Some(dr_core::evidence::Direction::Down));
+    }
+
+    #[test]
+    fn direction_comes_from_the_api_fields_and_never_from_the_z() {
+        use dr_core::evidence::Direction;
+        let hit = |direction: i32, kind: &str, z: f64| SigComRankHit {
+            uuid: "u".into(),
+            zscore: EnrichmentZ::new(z),
+            p_value: None,
+            fdr: None,
+            direction,
+            hit_type: kind.into(),
+        };
+        assert_eq!(hit(1, "down", -1.7).direction(), Some(Direction::Up));
+        assert_eq!(hit(-1, "up", 1.7).direction(), Some(Direction::Down));
+        assert_eq!(hit(0, "up", -1.7).direction(), Some(Direction::Up));
+        assert_eq!(hit(0, "down", 1.7).direction(), Some(Direction::Down));
+        assert_eq!(
+            hit(0, "", 1.7).direction(),
+            None,
+            "a positive z with no stated direction is not a direction"
+        );
+    }
+
+    #[test]
+    fn fetch_rank_posts_to_the_data_api() {
+        assert_eq!(
+            urls::fetch_rank(),
+            "https://maayanlab.cloud/sigcom-lincs/data-api/api/v1/fetch/rank"
+        );
+    }
 }

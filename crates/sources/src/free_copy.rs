@@ -698,4 +698,414 @@ mod tests {
         let c = ChemicalNames::new("MESH:D1", ["Li".to_string(), "Nabumetone".to_string()]);
         assert_eq!(c.names(), ["nabumetone"]);
     }
+
+    // The reading route end to end, offline. Every index response is a
+    // captured one seeded into the cache under the key the route asks for;
+    // where a test needs a copy this machine can download, the captured
+    // Unpaywall record's PDF link is pointed at a local server, and the PDF
+    // is converted by `tests/fixtures/bin/fake-pdftotext`.
+    use crate::test_support::{Seeded, fixture, serve};
+    use crate::unpaywall::UnpaywallEmail;
+
+    const PLOS_DOI: &str = "10.1371/journal.pone.0026169";
+    const PLOS_PDF: &str = "https://journals.plos.org/plosone/article/file?id=10.1371/journal.pone.0026169&type=printable";
+
+    fn pmid(n: u32) -> Pmid {
+        Pmid::new(n).unwrap()
+    }
+
+    fn europepmc_key(url: String) -> CacheKey {
+        CacheKey::today(DbSource::Other("europepmc".into()), url)
+    }
+
+    fn reader(max_copies_tried: usize) -> FreeCopyReader {
+        FreeCopyReader {
+            unpaywall: UnpaywallAccess::Configured(UnpaywallEmail::parse("a@b.example").unwrap()),
+            pdf: PdfToText {
+                binary: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/bin/fake-pdftotext"),
+                ..PdfToText::default()
+            },
+            max_copies_tried,
+        }
+    }
+
+    /// The captured Europe PMC record with `inEPMC` set to N, so the first
+    /// copy is the PDF Unpaywall lists rather than Europe PMC's own XML.
+    fn record_without_xml() -> String {
+        fixture("europepmc_core_22028826.json").replace(r#""inEPMC":"Y""#, r#""inEPMC":"N""#)
+    }
+
+    /// A cache holding both index answers, with Unpaywall's PDF link at `pdf`.
+    fn seeded(name: &str, pdf: &str) -> Seeded {
+        let s = Seeded::new(name);
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(22028826)),
+            &record_without_xml(),
+        );
+        s.put(
+            &unpaywall::cache_key(PLOS_DOI),
+            &fixture("unpaywall_journal.pone.0026169.json").replace(PLOS_PDF, pdf),
+        );
+        s
+    }
+
+    #[test]
+    fn every_version_and_state_names_itself() {
+        assert_eq!(
+            CopyVersion::from_unpaywall(Some(" submittedVersion ")),
+            CopyVersion::Preprint
+        );
+        assert_eq!(
+            CopyVersion::from_unpaywall(Some("acceptedVersion")),
+            CopyVersion::AcceptedManuscript
+        );
+        assert_eq!(CopyVersion::from_unpaywall(None), CopyVersion::NotStated);
+        assert_eq!(CopyVersion::Preprint.label(), "preprint");
+        assert_eq!(CopyVersion::NotStated.label(), "version not stated");
+        assert_eq!(
+            CopyVersion::AcceptedManuscript.label(),
+            "accepted manuscript"
+        );
+
+        use FreeCopyVerdict as V;
+        let labels = [
+            (V::Read, "text extracted"),
+            (V::CopyUnreadable, "copy listed, no text extracted"),
+            (V::OpenCopyNotReadable, "open only as a web page"),
+            (V::NoOpenCopy, "no open copy listed"),
+            (V::NoDoi, "no DOI, Unpaywall not asked"),
+            (V::UnpaywallNotConfigured, "Unpaywall not configured"),
+            (V::IndexUnavailable, "an index was unreachable"),
+        ];
+        for (v, label) in labels {
+            assert_eq!(v.label(), label);
+        }
+
+        assert_eq!(
+            CopyFailure::Download {
+                reason: "403".into()
+            }
+            .to_string(),
+            "download failed: 403"
+        );
+        assert_eq!(
+            CopyFailure::Pdf(PdfError::NotAPdf).to_string(),
+            PdfError::NotAPdf.to_string()
+        );
+        assert_eq!(
+            CopyFailure::Cache {
+                reason: "disk".into()
+            }
+            .to_string(),
+            "cache: disk"
+        );
+    }
+
+    #[test]
+    fn the_route_is_off_unless_turned_on() {
+        let off = FreeCopyRoute::default();
+        assert!(!off.is_on());
+        assert!(off.reader().is_none());
+        let on = FreeCopyRoute::On(FreeCopyReader::from_env());
+        assert!(on.is_on());
+        let r = on.reader().unwrap();
+        assert_eq!(r.max_copies_tried, 3);
+        assert_eq!(r.pdf.binary, PdfToText::default().binary);
+    }
+
+    #[test]
+    fn only_a_chemical_entity_names_a_compound_and_a_mesh_prefix_is_not_doubled() {
+        let hits =
+            crate::pubtator::parse_entities(&fixture("pubtator_autocomplete_nabumetone.json"))
+                .unwrap();
+        let mut hit = hits[0].clone();
+        hit.db_id = format!("MESH:{}", hit.db_id.trim_start_matches("MESH:"));
+        let names = ChemicalNames::from_entity("nabumetone", &hit).unwrap();
+        assert_eq!(names.mesh(), "MESH:D000077430");
+        hit.biotype = "gene".into();
+        assert_eq!(ChemicalNames::from_entity("nabumetone", &hit), None);
+    }
+
+    #[test]
+    fn the_longer_of_two_overlapping_names_is_the_one_marked() {
+        let rec = unpaywall::parse_record(&fixture("unpaywall_journal.pone.0026169.json")).unwrap();
+        let loc = rec.pdf_locations().next().unwrap().clone();
+        let copy = FreeCopyCitation {
+            url: PLOS_PDF.into(),
+            host: host_of(PLOS_PDF),
+            host_type: loc.host_type,
+            version: loc.version,
+            license: loc.license,
+            found_by: CopyIndex::Unpaywall,
+            format: CopyFormat::Pdf,
+            retrieved: None,
+        };
+        let mut doc = to_document(
+            pmid(22028826),
+            None,
+            &fixture("pdftotext_22028826.txt"),
+            copy,
+        );
+        let vocab = GeneVocabulary::new(None, ["utrophin".into(), "utrophin a".into()]);
+        ground(
+            &mut doc,
+            &vocab,
+            &ChemicalNames::new("MESH:D000077430", ["nabumetone".into()]),
+        );
+        let genes: Vec<&BiocAnnotation> = doc
+            .passages
+            .iter()
+            .flat_map(|p| &p.annotations)
+            .filter(|a| a.kind == AnnotationKind::Gene)
+            .collect();
+        assert!(genes.iter().any(|a| a.text == "utrophin A"));
+        for p in &doc.passages {
+            for (i, a) in p.annotations.iter().enumerate() {
+                for b in &p.annotations[i + 1..] {
+                    assert!(
+                        a.end_in_passage() <= b.offset_in_passage,
+                        "overlapping marks {a:?} {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_author_manuscript_is_not_the_published_version() {
+        let body =
+            fixture("europepmc_core_22028826.json").replace(r#""authMan":"N""#, r#""authMan":"Y""#);
+        assert_ne!(body, fixture("europepmc_core_22028826.json"), "edited");
+        let r = europepmc::parse_core_record(&body, 22028826)
+            .unwrap()
+            .unwrap();
+        let c = candidates(
+            &EuropePmcLookup::Record(Box::new(r)),
+            &UnpaywallLookup::NotConfigured,
+        );
+        assert_eq!(c[0].format, CopyFormat::JatsXml);
+        assert_eq!(c[0].version, CopyVersion::AcceptedManuscript);
+        assert!(c.iter().all(|x| x.version != CopyVersion::Published));
+    }
+
+    #[test]
+    fn a_located_record_with_nothing_tried_is_unreadable_not_absent() {
+        let s = FreeCopySearch {
+            pmid: pmid(22028826),
+            doi: Some(PLOS_DOI.into()),
+            europepmc: EuropePmcLookup::NoRecord,
+            unpaywall: UnpaywallLookup::Located {
+                record: unpaywall::parse_record(&fixture("unpaywall_journal.pone.0026169.json"))
+                    .unwrap(),
+            },
+            tried: Vec::new(),
+            document: None,
+        };
+        assert_eq!(s.verdict(), FreeCopyVerdict::CopyUnreadable);
+        let s = FreeCopySearch {
+            unpaywall: UnpaywallLookup::Unavailable {
+                doi: PLOS_DOI.into(),
+                reason: "503".into(),
+            },
+            ..s
+        };
+        assert_eq!(s.verdict(), FreeCopyVerdict::IndexUnavailable);
+    }
+
+    #[tokio::test]
+    async fn europe_pmc_states_no_record_a_bad_body_and_a_failed_read_apart() {
+        let s = Seeded::new("epmc-lookup");
+        // The captured record for another PMID: Europe PMC answered, and the
+        // answer is not this paper.
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(36058289)),
+            &fixture("europepmc_core_22028826.json"),
+        );
+        assert_eq!(
+            europepmc_lookup(&s.fetcher, pmid(36058289)).await,
+            EuropePmcLookup::NoRecord
+        );
+
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(1)),
+            "<html>maintenance</html>",
+        );
+        assert!(matches!(
+            europepmc_lookup(&s.fetcher, pmid(1)).await,
+            EuropePmcLookup::Unavailable { .. }
+        ));
+
+        // A cache entry that cannot be read is a failed read, not no record.
+        std::fs::create_dir_all(
+            s.cache
+                .path_for(&europepmc_key(europepmc::urls::core_record(2))),
+        )
+        .unwrap();
+        match europepmc_lookup(&s.fetcher, pmid(2)).await {
+            EuropePmcLookup::Unavailable { reason } => {
+                assert!(reason.contains("cache io"), "{reason}")
+            }
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn a_full_text_response_that_is_not_an_article_is_not_read() {
+        let s = Seeded::new("jats-not-article");
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(22028826)),
+            &fixture("europepmc_core_22028826.json"),
+        );
+        s.put(
+            &europepmc_key(europepmc::urls::full_text_xml("PMC3197614")),
+            "<responseWrapper><error>not found</error></responseWrapper>",
+        );
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert_eq!(got.verdict(), FreeCopyVerdict::CopyUnreadable);
+        assert_eq!(got.tried.len(), 1);
+        assert_eq!(got.tried[0].0.format, CopyFormat::JatsXml);
+        assert!(
+            matches!(&got.tried[0].1, Err(CopyFailure::Download { reason })
+                if reason.contains("not a JATS article")),
+            "{:?}",
+            got.tried[0].1
+        );
+
+        // And one that cannot be fetched at all is a download failure.
+        let s = Seeded::new("jats-unreadable");
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(22028826)),
+            &fixture("europepmc_core_22028826.json"),
+        );
+        std::fs::create_dir_all(
+            s.cache
+                .path_for(&europepmc_key(europepmc::urls::full_text_xml("PMC3197614"))),
+        )
+        .unwrap();
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert!(matches!(&got.tried[0].1, Err(CopyFailure::Download { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_pdf_copy_is_downloaded_converted_and_its_text_cached() {
+        let (root, seen) = serve(vec![(
+            "200 OK",
+            "Content-Type: application/pdf\r\n",
+            "%PDF-1.4\n%fixture\n".into(),
+        )])
+        .await;
+        let url = format!("{root}/plosone/article/file");
+        let s = seeded("pdf-download", &url);
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert_eq!(got.verdict(), FreeCopyVerdict::Read, "{:?}", got.tried);
+        assert_eq!(got.tried[0].0.url, url);
+        assert_eq!(got.tried[0].1, Ok("Results\n".len()));
+        let doc = got.document.unwrap();
+        assert_eq!(
+            doc.origin.free_copy().unwrap().found_by,
+            CopyIndex::Unpaywall
+        );
+        assert!(
+            seen.requests()[0]
+                .to_ascii_lowercase()
+                .contains("accept: application/pdf")
+        );
+
+        // The text is what is cached, under the PDF's URL; a second read
+        // downloads nothing.
+        let text = s
+            .cache
+            .get(&CacheKey::today(text_source(), &url))
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.body, "Results\n");
+        let again = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert_eq!(again.verdict(), FreeCopyVerdict::Read);
+        assert_eq!(seen.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_download_and_a_paywall_page_are_each_their_own_failure() {
+        let (root, _) = serve(vec![("403 Forbidden", "", "<html>403</html>".into())]).await;
+        let s = seeded("pdf-403", &format!("{root}/pdf"));
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert_eq!(got.verdict(), FreeCopyVerdict::CopyUnreadable);
+        assert!(
+            matches!(&got.tried[0].1, Err(CopyFailure::Download { reason }) if reason.contains("403")),
+            "{:?}",
+            got.tried[0].1
+        );
+
+        let (root, _) = serve(vec![(
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            fixture("unpaywall_404.html"),
+        )])
+        .await;
+        let s = seeded("pdf-html", &format!("{root}/pdf"));
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert_eq!(got.tried[0].1, Err(CopyFailure::Pdf(PdfError::NotAPdf)));
+        assert!(
+            s.cache
+                .get(&CacheKey::today(text_source(), format!("{root}/pdf")))
+                .unwrap()
+                .is_none(),
+            "nothing is cached for a copy that yielded no text"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_that_cannot_be_cached_is_a_cache_failure_not_a_reading() {
+        let (root, _) = serve(vec![("200 OK", "", "%PDF-1.4\n".into())]).await;
+        let url = format!("{root}/pdf");
+        let s = seeded("pdf-cache-blocked", &url);
+        // A file where the text's cache directory would go.
+        let dir = s.cache.path_for(&CacheKey::today(text_source(), &url));
+        let date_dir = dir.parent().unwrap();
+        std::fs::create_dir_all(date_dir.parent().unwrap()).unwrap();
+        std::fs::write(date_dir, "not a directory").unwrap();
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
+        assert!(
+            matches!(&got.tried[0].1, Err(CopyFailure::Cache { .. })),
+            "{:?}",
+            got.tried[0].1
+        );
+        assert_eq!(got.verdict(), FreeCopyVerdict::CopyUnreadable);
+    }
+
+    #[tokio::test]
+    async fn with_no_europe_pmc_record_the_callers_doi_is_used() {
+        let (root, _) = serve(vec![("200 OK", "", "%PDF-1.4\n".into())]).await;
+        let s = Seeded::new("doi-hint");
+        s.put(
+            &europepmc_key(europepmc::urls::core_record(22028826)),
+            &fixture("europepmc_core_36058289.json"),
+        );
+        s.put(
+            &unpaywall::cache_key(PLOS_DOI),
+            &fixture("unpaywall_journal.pone.0026169.json")
+                .replace(PLOS_PDF, &format!("{root}/pdf")),
+        );
+        let got = read(
+            &s.fetcher,
+            &reader(1),
+            pmid(22028826),
+            Some(" https://doi.org/10.1371/journal.pone.0026169 "),
+        )
+        .await;
+        assert_eq!(got.europepmc, EuropePmcLookup::NoRecord);
+        assert_eq!(
+            got.doi.as_deref(),
+            Some("https://doi.org/10.1371/journal.pone.0026169")
+        );
+        assert_eq!(got.verdict(), FreeCopyVerdict::Read);
+        assert_eq!(got.document.unwrap().pmcid, None);
+
+        // A blank hint is no DOI.
+        let got = read(&s.fetcher, &reader(1), pmid(22028826), Some("  ")).await;
+        assert_eq!(got.doi, None);
+        assert_eq!(got.verdict(), FreeCopyVerdict::NoDoi);
+    }
 }

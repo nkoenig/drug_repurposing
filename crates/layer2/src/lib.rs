@@ -552,4 +552,62 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[tokio::test]
+    async fn a_case_layer_one_abstains_on_reaches_no_engine_and_reports_nothing_found() {
+        // The real CDKL5 HGNC record without its Ensembl id: Layer 1 has no
+        // paralogs to look up, Engine P has no seed, and the repository root
+        // holds no TxGNN predictions.
+        let mut hgnc_body: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/cdkl5/hgnc_symbol_CDKL5.json"
+        ))
+        .unwrap();
+        hgnc_body["response"]["docs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ensembl_gene_id");
+        let root = std::env::temp_dir().join(format!("dr-layer2-abstain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(root.join("cache"));
+        cache
+            .put(
+                &dr_sources::CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL5")),
+                &hgnc_body.to_string(),
+            )
+            .unwrap();
+        let fetcher = Fetcher::new(cache).unwrap();
+        let case = CaseInput {
+            case_id: "cdkl5_n1".into(),
+            disease_name: "CDKL5 deficiency disorder".into(),
+            disease_id: None,
+            gene_symbol: "CDKL5".into(),
+            variant_hgvs: None,
+            consequence: dr_layer1::MolecularConsequence::DeletionNoTranscript,
+            zygosity: dr_layer1::Zygosity::Heterozygous,
+            sex: Some(dr_layer1::BiologicalSex::Female),
+            target_tissues: vec!["Brain_Cortex".into()],
+            phenotypes_hpo: vec![],
+            current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
+        };
+
+        let (l1, l2) = run_live_case(
+            &fetcher,
+            &root,
+            &case,
+            &Layer2Config::default(),
+            Layer1Inputs::default(),
+            &ExtractionRoute::Off,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(l1.verdict, Layer1Verdict::Abstained { .. }));
+        assert_eq!(l2.disease_gene.symbol(), "CDKL5");
+        assert!(l2.target_reports.is_empty());
+        assert!(l2.pathway_report.is_none());
+        assert!(l2.kg_prior_report.is_none());
+        assert_eq!(fetcher.traffic().live_fetches, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

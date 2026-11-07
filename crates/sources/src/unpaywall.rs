@@ -76,8 +76,12 @@ pub enum UnpaywallAccess {
 
 impl UnpaywallAccess {
     pub fn from_env() -> Self {
-        std::env::var(EMAIL_VAR)
-            .ok()
+        Self::from_value(std::env::var(EMAIL_VAR).ok())
+    }
+
+    /// Configured only by a value that parses as an address.
+    fn from_value(value: Option<String>) -> Self {
+        value
             .and_then(|v| UnpaywallEmail::parse(&v))
             .map_or(Self::NotConfigured, Self::Configured)
     }
@@ -364,5 +368,117 @@ mod tests {
             u.starts_with("https://api.unpaywall.org/v2/10.1016/j.ejphar.2022.175234?email="),
             "{u}"
         );
+    }
+
+    #[test]
+    fn only_an_address_configures_unpaywall() {
+        assert!(UnpaywallAccess::from_value(Some("a@b.example".into())).is_configured());
+        for v in [None, Some(String::new()), Some("not an address".into())] {
+            assert_eq!(
+                UnpaywallAccess::from_value(v),
+                UnpaywallAccess::NotConfigured
+            );
+        }
+        // Whatever this machine has set, the reader agrees with the rule.
+        let set = std::env::var(EMAIL_VAR)
+            .ok()
+            .and_then(|v| UnpaywallEmail::parse(&v))
+            .is_some();
+        assert_eq!(UnpaywallAccess::from_env().is_configured(), set);
+    }
+
+    fn response(body: &str) -> Result<crate::CachedResponse, crate::http::FetchError> {
+        Ok(crate::CachedResponse {
+            body: body.to_string(),
+            provenance: crate::Cache::provenance_for(&cache_key("10.1/x")),
+            from_cache: true,
+        })
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_record_is_unavailable_not_no_copy() {
+        // The 404 page Unpaywall serves, arriving with a 200 instead: a
+        // failure to read, which says nothing about whether a copy exists.
+        let page = crate::test_support::fixture("unpaywall_404.html");
+        let got = classify("10.1/x".into(), response(&page));
+        assert!(
+            matches!(&got, UnpaywallLookup::Unavailable { doi, reason }
+                if doi == "10.1/x" && !reason.is_empty()),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_host_failure_is_unavailable_and_only_a_404_is_no_record() {
+        let status = |status| crate::http::FetchError::Status {
+            url: "unpaywall:10.1/x".into(),
+            status,
+            attempts: 1,
+        };
+        let got = classify("10.1/x".into(), Err(status(503)));
+        assert!(
+            matches!(&got, UnpaywallLookup::Unavailable { reason, .. } if reason.contains("503")),
+            "{got:?}"
+        );
+        assert_eq!(
+            classify("10.1/x".into(), Err(status(404))),
+            UnpaywallLookup::NoRecord {
+                doi: "10.1/x".into()
+            }
+        );
+    }
+
+    #[test]
+    fn each_captured_record_lands_in_its_own_state() {
+        use crate::test_support::fixture;
+        let got = classify(
+            "10.1371/journal.pone.0026169".into(),
+            response(&fixture("unpaywall_journal.pone.0026169.json")),
+        );
+        assert!(matches!(got, UnpaywallLookup::Located { .. }), "{got:?}");
+        assert_eq!(
+            classify(
+                "10.1016/j.ejphar.2022.175234".into(),
+                response(&fixture("unpaywall_j.ejphar.2022.175234.json")),
+            ),
+            UnpaywallLookup::NoPdfCopy {
+                doi: "10.1016/j.ejphar.2022.175234".into(),
+                oa_status: Some("closed".into()),
+            }
+        );
+        assert_eq!(
+            classify(
+                "10.1016/j.jphs.2024.11.006".into(),
+                response(&fixture("unpaywall_j.jphs.2024.11.006.json")),
+            ),
+            UnpaywallLookup::OpenWithoutPdf {
+                doi: "10.1016/j.jphs.2024.11.006".into(),
+                oa_status: Some("gold".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn unpaywall_is_asked_only_when_configured_and_given_a_doi() {
+        use crate::test_support::{Seeded, fixture};
+        let s = Seeded::new("unpaywall-lookup");
+        let doi = "10.1371/journal.pone.0026169";
+        s.put(
+            &cache_key(doi),
+            &fixture("unpaywall_journal.pone.0026169.json"),
+        );
+        let access = UnpaywallAccess::Configured(UnpaywallEmail::parse("a@b.example").unwrap());
+        assert_eq!(
+            lookup(&s.fetcher, &UnpaywallAccess::NotConfigured, Some(doi)).await,
+            UnpaywallLookup::NotConfigured
+        );
+        assert_eq!(
+            lookup(&s.fetcher, &access, Some("PMC3197614")).await,
+            UnpaywallLookup::NoDoi
+        );
+        let got = lookup(&s.fetcher, &access, Some(doi)).await;
+        assert!(matches!(got, UnpaywallLookup::Located { .. }), "{got:?}");
+        assert_eq!(s.fetcher.traffic().cache_hits, 1);
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
     }
 }

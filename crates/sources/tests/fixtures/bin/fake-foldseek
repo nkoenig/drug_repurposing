@@ -1,0 +1,24 @@
+#!/bin/sh
+# Stands in for foldseek in tests, so its process handling is exercised where
+# the real binary is not installed. Answers `version`; for `easy-search` it
+# refuses a call without the TM-align flags and otherwise behaves according to
+# the query file's name. The alignment line is foldseek 463739e's real output
+# for CDKL5 vs CDKL2 (2026-10-23).
+case "$1" in
+  version) echo "463739e"; exit 0 ;;
+  easy-search) ;;
+  *) echo "unknown command $1" >&2; exit 2 ;;
+esac
+case " $* " in
+  *" --alignment-type 1 "*) ;;
+  *) echo "alntmscore needs --alignment-type 1" >&2; exit 3 ;;
+esac
+case " $* " in
+  *" -e inf "*) ;;
+  *) echo "a pairwise comparison needs -e inf" >&2; exit 3 ;;
+esac
+case "$2" in
+  *fails*) echo "Error: could not read structure" >&2; exit 1 ;;
+  *noalign*) : > "$4"; exit 0 ;;
+  *) printf 'O76039\tQ92772\t6.320E-01\n' > "$4"; exit 0 ;;
+esac

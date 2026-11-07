@@ -679,6 +679,23 @@ pub async fn run_live_case(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     let (l1, l2) =
         dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs, route).await?;
+    let l3 = verify_live(fetcher, case, &l1, &l2, ema).await?;
+    Ok((l1, l2, l3))
+}
+
+/// The Layer 3 half of [`run_live_case`]: run the live direction check and
+/// identity resolution for every `(compound, target)` pair the Layer 1 and
+/// Layer 2 reports name, then [`verify_case`] over the results.
+///
+/// `case` is the case the Layer 1 report was run for; the hazard keywords
+/// passed to each direction check are derived from it.
+pub async fn verify_live(
+    fetcher: &Fetcher,
+    case: &CaseInput,
+    l1: &Layer1Report,
+    l2: &Layer2Report,
+    ema: &EmaLookup<'_>,
+) -> Result<Layer3Report, Layer3Error> {
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
 
@@ -739,8 +756,7 @@ pub async fn run_live_case(
         safety_map.insert(key, verdict);
     }
 
-    let l3 = verify_case(&l1, &l2, &safety_map, &compound_map);
-    Ok((l1, l2, l3))
+    Ok(verify_case(l1, l2, &safety_map, &compound_map))
 }
 
 #[cfg(test)]

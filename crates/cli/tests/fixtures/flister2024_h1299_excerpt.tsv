@@ -1,0 +1,15 @@
+# Excerpt from the AbbVie 36K paralog enCas12a screen.
+# Flister MJ, Verduzco D, Petiwala S, Ghekas C, Shi X, Lu C, Dezso Z.
+# "Mapping Genetic Interactions of All Paralogs in the Human Genome."
+# bioRxiv 10.1101/2024.07.16.603642 (2024-07-19), Supplemental Table S2,
+# via bench/extract/paralog_redundancy_flister2024.py. 3 of 35,108 rows.
+#
+# These three rows are the whole argument for the expression gate:
+#   ADSS1/ADSS2  both expressed (4.25, 5.13) -> a real measurement
+#   CDKL1/CDKL5  diff_z -1.53 looks like buffering, but CDKL5 is at 0.33
+#                -> would score 0.60 ungated, which would be a fabricated signal
+#   CDKL2/CDKL5  neither expressed -> no information, not a negative result
+pair	gene_a	gene_b	context	diff_z	expr_a	expr_b
+ADSS1_ADSS2	ADSS1	ADSS2	NCI-H1299	-1.13375	4.25096	5.12763
+CDKL1_CDKL5	CDKL1	CDKL5	NCI-H1299	-1.53134	2.15056	0.333424
+CDKL2_CDKL5	CDKL2	CDKL5	NCI-H1299	-0.711443	0.678072	0.333424

@@ -712,4 +712,272 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Real rows: the two committed excerpts, each a verbatim slice of its
+    /// published table.
+    const DEDE_EXCERPT: &str = include_str!("../tests/fixtures/dede2020_zdlfc_excerpt.tsv");
+    const FLISTER_EXCERPT: &str = include_str!("../tests/fixtures/flister2024_h1299_excerpt.tsv");
+
+    fn record(dataset: &str, tier: RedundancyTier, scores: &[(&str, f64)]) -> RedundancyRecord {
+        RedundancyRecord {
+            gene_a: "AAA1".into(),
+            gene_b: "AAA2".into(),
+            per_context: scores
+                .iter()
+                .map(|(c, s)| ContextScore {
+                    context: (*c).into(),
+                    score: *s,
+                    expr_a: Some(5.0),
+                    expr_b: Some(5.0),
+                })
+                .collect(),
+            tier,
+            provenance: Provenance::database(DbSource::Other("test".into()), "q", Utc::now()),
+            dataset: dataset.into(),
+        }
+    }
+
+    #[test]
+    fn a_missing_table_is_an_io_error_naming_the_path() {
+        let gone =
+            std::env::temp_dir().join(format!("dr-redundancy-absent-{}", std::process::id()));
+        for err in [
+            ParalogRedundancyLibrary::load_dede_2020_zdlfc(&gone, Utc::now()).unwrap_err(),
+            ParalogRedundancyLibrary::load_flister_2024_gi(&gone).unwrap_err(),
+        ] {
+            assert!(matches!(err, RedundancyError::Io { .. }), "{err}");
+            assert!(err.to_string().contains("dr-redundancy-absent"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_dede_table_with_no_rows_is_empty_not_an_empty_library() {
+        // Comments only: the attribution header of the committed excerpt with
+        // its rows removed. An empty library would read as "every pair
+        // unscreened".
+        let header_only: String = DEDE_EXCERPT
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let (dir, path) = write_fixture("dede-comments-only", &header_only);
+        let err = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap_err();
+        assert!(matches!(err, RedundancyError::Empty { .. }), "{err}");
+        assert!(err.to_string().contains("no usable records"), "{err}");
+
+        // A header and rows whose every cell is blank: nothing was measured.
+        let (dir2, path) = write_fixture("dede-blank-cells", "\tA549\tHT29\nABL1_ABL2\t\t \n\n");
+        let err = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap_err();
+        assert!(matches!(err, RedundancyError::Empty { .. }), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn a_dede_header_naming_no_cell_line_is_malformed() {
+        let (dir, path) = write_fixture("dede-no-contexts", "pair\t \t\nABL1_ABL2\t0.088\n");
+        let err = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap_err();
+        match err {
+            RedundancyError::Malformed { line, reason, .. } => {
+                assert_eq!(line, 1);
+                assert!(reason.contains("names no cell lines"), "{reason}");
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dede_score_that_is_not_a_number_is_malformed_not_skipped() {
+        // Skipping it would drop a context and change the "n/3" a summary
+        // reports, without saying so.
+        let body = DEDE_EXCERPT.replace("-5.194", "n/a");
+        let (dir, path) = write_fixture("dede-nan", &body);
+        let err = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap_err();
+        match err {
+            RedundancyError::Malformed { reason, .. } => {
+                assert!(reason.contains("\"n/a\" is not a number"), "{reason}")
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_blank_cell_drops_only_that_context() {
+        let (dir, path) = write_fixture(
+            "dede-one-blank",
+            "\tA549\tHT29\tOVCAR8\nCNOT7_CNOT8\t-5.194\t\t-7.569\n",
+        );
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+        let recs = lib.lookup("CNOT8", "CNOT7").unwrap();
+        let contexts: Vec<&str> = recs[0]
+            .per_context
+            .iter()
+            .map(|c| c.context.as_str())
+            .collect();
+        assert_eq!(contexts, ["A549", "OVCAR8"], "HT29 was not measured");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_flister_row_short_of_columns_is_malformed() {
+        // The ADSS anchor row cut to its first four cells: no diff_z.
+        let row = FLISTER_EXCERPT
+            .lines()
+            .find(|l| l.starts_with("ADSS1_ADSS2"))
+            .expect("the ADSS anchor row is in the excerpt");
+        let cut: Vec<&str> = row.split('\t').take(4).collect();
+        let body = FLISTER_EXCERPT.replace(row, &cut.join("\t"));
+        let (dir, path) = write_fixture("flister-short", &body);
+        let err = ParalogRedundancyLibrary::load_flister_2024_gi(&path).unwrap_err();
+        match err {
+            RedundancyError::Malformed { reason, .. } => {
+                assert!(reason.contains("expected at least 5 columns"), "{reason}")
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_flister_score_that_is_not_a_number_is_malformed() {
+        let row = FLISTER_EXCERPT
+            .lines()
+            .find(|l| l.starts_with("ADSS1_ADSS2"))
+            .expect("the ADSS anchor row is in the excerpt");
+        let mut cells: Vec<&str> = row.split('\t').collect();
+        cells[4] = "#N/A";
+        let body = FLISTER_EXCERPT.replace(row, &cells.join("\t"));
+        let (dir, path) = write_fixture("flister-nan", &body);
+        let err = ParalogRedundancyLibrary::load_flister_2024_gi(&path).unwrap_err();
+        match err {
+            RedundancyError::Malformed { reason, .. } => {
+                assert!(reason.contains("diff_z \"#N/A\""), "{reason}")
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_flister_table_with_only_a_header_is_empty() {
+        let header: String = FLISTER_EXCERPT
+            .lines()
+            .take_while(|l| !l.starts_with("pair\t"))
+            .chain(FLISTER_EXCERPT.lines().find(|l| l.starts_with("pair\t")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let (dir, path) = write_fixture("flister-header-only", &header);
+        let err = ParalogRedundancyLibrary::load_flister_2024_gi(&path).unwrap_err();
+        assert!(matches!(err, RedundancyError::Empty { .. }), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn merging_two_screens_keeps_both_and_names_both() {
+        let (d1, p1) = write_fixture("merge-dede", DEDE_EXCERPT);
+        let (d2, p2) = write_fixture("merge-flister", FLISTER_EXCERPT);
+        let mut lib = ParalogRedundancyLibrary::default();
+        assert!(lib.is_empty());
+        assert_eq!(lib.dataset_label(), "an empty redundancy library");
+
+        lib.merge(ParalogRedundancyLibrary::load_dede_2020_zdlfc(&p1, Utc::now()).unwrap());
+        let dede_pairs = lib.len();
+        lib.merge(ParalogRedundancyLibrary::load_flister_2024_gi(&p2).unwrap());
+        assert!(!lib.is_empty());
+        assert!(lib.len() > dede_pairs);
+        let label = lib.dataset_label();
+        assert!(
+            label.contains("Dede 2020") && label.contains("Flister 2024"),
+            "{label}"
+        );
+        assert!(label.contains(" + "), "{label}");
+
+        // A second copy of the same screen accumulates rather than overwrites.
+        lib.merge(ParalogRedundancyLibrary::load_flister_2024_gi(&p2).unwrap());
+        assert_eq!(lib.lookup("ADSS2", "ADSS1").unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(d1);
+        let _ = std::fs::remove_dir_all(d2);
+    }
+
+    #[test]
+    fn a_renamed_gene_is_found_under_its_old_symbol_and_a_miss_stays_a_miss() {
+        // `D-014`: a screen indexed before HGNC renamed a gene knows it only
+        // by the old symbol. The symbols come from UTRN's real HGNC record.
+        let utrn = crate::hgnc::parse_fetch(include_str!("../tests/fixtures/hgnc_fetch_utrn.json"))
+            .unwrap()
+            .remove(0);
+        let symbols = ParalogRedundancyLibrary::symbols_for(&utrn);
+        assert_eq!(symbols[0], "UTRN");
+        assert!(
+            symbols.len() > 1,
+            "previous and alias symbols follow: {symbols:?}"
+        );
+        let old = symbols[1];
+
+        let (dir, path) = write_fixture("aliases", &format!("\tA549\n{old}_DMD\t-4.0\n"));
+        let lib = ParalogRedundancyLibrary::load_dede_2020_zdlfc(&path, Utc::now()).unwrap();
+        assert!(
+            lib.lookup("UTRN", "DMD").is_none(),
+            "current symbol alone misses"
+        );
+        assert!(lib.lookup_with_aliases(&symbols, &["DMD"]).is_some());
+        assert!(lib.lookup_with_aliases(&symbols, &["CDKL5"]).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_records_is_no_reading() {
+        assert_eq!(score_from_records(&[]), None);
+    }
+
+    #[test]
+    fn sub_threshold_buffering_scores_between_weak_and_lethal() {
+        let r = record(
+            "screen",
+            RedundancyTier::MeasuredDoubleKnockout,
+            &[("A549", -2.0)],
+        );
+        let (score, summary) = measured(&[r]);
+        assert_eq!(score, 0.60);
+        assert!(
+            summary.contains("sub-threshold buffering in 1"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn the_strongest_of_several_informative_records_is_the_one_reported() {
+        let weak = record(
+            "weak screen",
+            RedundancyTier::MeasuredDoubleKnockout,
+            &[("A549", -0.8)],
+        );
+        let strong = record(
+            "strong screen",
+            RedundancyTier::MeasuredDoubleKnockout,
+            &[("HT29", -4.0)],
+        );
+        let (score, summary) = measured(&[weak, strong]);
+        assert_eq!(score, 0.95);
+        assert!(summary.starts_with("strong screen"), "{summary}");
+    }
+
+    #[test]
+    fn an_inferred_record_says_it_is_inferred() {
+        // Invariant 2: the tier travels into the sentence a reader sees.
+        let r = record(
+            "inference",
+            RedundancyTier::InferredFromSingleKnockouts,
+            &[("A549", -0.8)],
+        );
+        let (score, summary) = measured(&[r]);
+        assert_eq!(score, 0.35);
+        assert!(
+            summary.contains("inferred from single knockouts"),
+            "{summary}"
+        );
+        assert!(!summary.contains("measured double knockout"), "{summary}");
+    }
 }

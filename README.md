@@ -38,6 +38,8 @@ cargo test --workspace     # 552 pass, 7 ignored
 
 The 7 ignored tests read the EMA register (below) and run with `cargo test --workspace -- --ignored` once it is in place.
 
+**Hooks and CI.** Install the git hooks once per clone with `pre-commit install --install-hooks -t pre-commit -t pre-push`. A commit runs formatting and file checks, `cargo fmt --check` and `cargo clippy -D warnings`, and refuses anything under `data/` or `.dr-cache/` and anything that looks like an Anthropic API key; a push also runs `cargo test --workspace`. CI (`.github/workflows/ci.yml`) runs the same checks plus a coverage gate, `cargo llvm-cov --workspace --fail-under-lines 95`, on every pull request and on `main`. Dependabot proposes Cargo and GitHub Actions updates weekly; `txgnn/requirements.txt` is excluded because that environment is pinned.
+
 ### Data files
 
 A case runs with none of these. Each one fills in something that otherwise reports as unscored or unresolved. Everything under `data/` is gitignored.

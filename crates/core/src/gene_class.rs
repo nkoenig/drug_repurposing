@@ -313,4 +313,45 @@ mod tests {
         assert_eq!(GeneClass::Unclassified.functional_readout(), "none");
         assert_eq!(GeneClass::default(), GeneClass::Unclassified);
     }
+
+    #[test]
+    fn a_ceiling_is_reported_by_its_own_name_and_only_one_is_functional() {
+        let all = [
+            EvidenceCeiling::Functional,
+            EvidenceCeiling::ExpressionProxy,
+            EvidenceCeiling::Undetermined,
+        ];
+        assert_eq!(
+            all.map(|c| c.to_string()),
+            ["functional", "expression_proxy", "undetermined"]
+        );
+        assert_eq!(all.map(|c| c.is_functional()), [true, false, false]);
+    }
+
+    #[test]
+    fn every_class_has_a_distinct_label_and_unclassified_admits_it() {
+        let all = [
+            GeneClass::TranscriptionFactorOrChromatin,
+            GeneClass::KinaseOrPhosphatase,
+            GeneClass::MetabolicEnzyme,
+            GeneClass::StructuralOrScaffold,
+            GeneClass::TransporterOrChannel,
+            GeneClass::Receptor,
+            GeneClass::Unclassified,
+        ];
+        let labels: Vec<String> = all.iter().map(|c| c.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "transcription factor / chromatin regulator",
+                "kinase / phosphatase",
+                "metabolic enzyme",
+                "structural / scaffold",
+                "transporter / channel",
+                "receptor",
+                "unclassified"
+            ]
+        );
+        assert_eq!(GeneClass::Unclassified.working_means(), "not determined");
+    }
 }
