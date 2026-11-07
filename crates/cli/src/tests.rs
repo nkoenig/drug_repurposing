@@ -1,5 +1,6 @@
 mod execute;
 mod harness;
+mod render;
 
 use super::*;
 use dr_core::ids::{Accession, Pmid};
