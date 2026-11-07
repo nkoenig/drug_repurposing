@@ -37,6 +37,11 @@ pub enum LincsError {
     MalformedTsv { line: usize, reason: String },
     #[error("malformed JSON from SigCom LINCS: {0}")]
     Json(#[from] serde_json::Error),
+    /// `fetch/rank` returned fewer signatures than it was asked for. Measured
+    /// 2026-11-07: a request for 4,452 returned 4,000 with a 200, so a short
+    /// answer is a truncation and never a smaller dataset.
+    #[error("SigCom fetch/rank returned {returned} of {requested} signatures")]
+    FetchRankShort { requested: usize, returned: usize },
 }
 
 /// One row from `GSE92742_Broad_LINCS_gene_info.txt.gz`.
@@ -308,10 +313,54 @@ pub fn tissue_matched_cell_lines(tissue: Tissue) -> &'static [&'static str] {
 /// The largest list in use is NEU at 4,452 (2026-11-06).
 pub const SIGNATURE_LIST_LIMIT: usize = 20_000;
 
-/// One row of `GET /metadata-api/signatures?filter={..."fields":["id"]}`.
+/// One row of `GET /metadata-api/signatures?filter={..."fields":["id","meta.pert_name"]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SigComSignatureId {
     pub id: String,
+    #[serde(default)]
+    pub meta: SigComSignatureName,
+}
+
+/// The perturbagen a signature measured, as SigCom names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureName {
+    pub pert_name: Option<String>,
+}
+
+/// Signatures per `fetch/rank` request. The endpoint silently caps a reply
+/// at 4,000 (`LincsError::FetchRankShort`).
+pub const FETCH_RANK_BATCH: usize = 2_000;
+
+/// `POST /data-api/api/v1/fetch/rank`: each requested entity's rank within
+/// each requested signature.
+///
+/// **Rank 0 is the most decreased gene and `maxrank - 1` the most increased**,
+/// verified 2026-11-07 against `enrich/rank` hits whose direction the API
+/// states. It is the gene's position in one signature, which is the quantity
+/// `enrich/rank`'s single-gene z-score is a rescaling of.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComFetchRank {
+    pub maxrank: u32,
+    pub signatures: Vec<SigComSignatureRanks>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureRanks {
+    pub uid: String,
+    /// One rank per requested entity, in request order.
+    pub ranks: Vec<u32>,
+}
+
+/// Parse a `fetch/rank` reply and refuse a short one.
+pub fn parse_fetch_rank(body: &str, requested: usize) -> Result<SigComFetchRank, LincsError> {
+    let parsed: SigComFetchRank = serde_json::from_str(body)?;
+    if parsed.signatures.len() != requested {
+        return Err(LincsError::FetchRankShort {
+            requested,
+            returned: parsed.signatures.len(),
+        });
+    }
+    Ok(parsed)
 }
 
 pub fn parse_signature_ids(body: &str) -> Result<Vec<SigComSignatureId>, LincsError> {
@@ -321,12 +370,12 @@ pub fn parse_signature_ids(body: &str) -> Result<Vec<SigComSignatureId>, LincsEr
 pub mod urls {
     use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE, SIGNATURE_LIST_LIMIT};
 
-    /// `GET /metadata-api/signatures?filter=...`: the id of every chemical
-    /// perturbation signature in one cell line.
+    /// `GET /metadata-api/signatures?filter=...`: the id and perturbagen name
+    /// of every chemical perturbation signature in one cell line.
     pub fn chemical_signatures_in_cell_line(cell_line: &str) -> String {
         let filter = serde_json::json!({
             "where": { "meta.cell_line": cell_line, "meta.pert_type": "Chemical" },
-            "fields": ["id"],
+            "fields": ["id", "meta.pert_name"],
             "limit": SIGNATURE_LIST_LIMIT,
         })
         .to_string();
@@ -336,34 +385,34 @@ pub mod urls {
         )
     }
 
-    /// Body for single-gene rank enrichment restricted to `signatures`.
-    pub fn enrich_rank_within_body(
-        entity_uuid: &str,
-        signatures: &[String],
-        limit: usize,
-        database: &str,
-    ) -> String {
+    /// `POST /data-api/api/v1/fetch/rank`
+    pub fn fetch_rank() -> String {
+        format!("{SIGCOM_DATA_BASE}/fetch/rank")
+    }
+
+    /// Body asking for one entity's rank within each of `signatures`.
+    pub fn fetch_rank_body(entity_uuid: &str, signatures: &[String], database: &str) -> String {
         serde_json::json!({
             "entities": [entity_uuid],
             "signatures": signatures,
-            "limit": limit,
             "database": database,
         })
         .to_string()
     }
 
-    /// Cache key for a restricted rank enrichment. Names the cell lines and the
-    /// size of the signature list, which a same-day cached metadata response
-    /// fixes, rather than embedding thousands of ids in the key.
-    pub fn enrich_rank_within_cache_key(
+    /// Cache key for one batch of a tissue's `fetch/rank`. The batch's
+    /// contents are fixed by the same-day cached signature lists, so the key
+    /// names the cell lines, the list size and the batch rather than embedding
+    /// the ids.
+    pub fn fetch_rank_cache_key(
         entity_uuid: &str,
-        limit: usize,
         database: &str,
         cell_lines: &[&str],
         n_signatures: usize,
+        batch: usize,
     ) -> String {
         format!(
-            "{SIGCOM_DATA_BASE}/enrich/rank#entity={entity_uuid}&limit={limit}&db={database}&within={}:{n_signatures}",
+            "{SIGCOM_DATA_BASE}/fetch/rank#entity={entity_uuid}&db={database}&within={}:{n_signatures}&batch={batch}",
             cell_lines.join(",")
         )
     }
@@ -535,17 +584,41 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(decoded.contains(r#""meta.cell_line":"NEU""#));
         assert!(decoded.contains(r#""meta.pert_type":"Chemical""#));
         assert!(decoded.contains(&format!(r#""limit":{SIGNATURE_LIST_LIMIT}"#)));
+        assert!(decoded.contains(r#""fields":["id","meta.pert_name"]"#));
 
-        let body = urls::enrich_rank_within_body("u1", &["s1".into(), "s2".into()], 3, "l1000_cp");
+        let body = urls::fetch_rank_body("u1", &["s1".into(), "s2".into()], "l1000_cp");
         assert!(body.contains(r#""signatures":["s1","s2"]"#));
 
-        // The restricted key must differ from the unrestricted one, or a
-        // restricted response would be served for an unrestricted query.
-        let within = urls::enrich_rank_within_cache_key("u1", 3, "l1000_cp", &["SKB", "SKL"], 2);
-        assert_ne!(within, urls::enrich_rank_cache_key("u1", 3, "l1000_cp"));
-        assert!(within.ends_with("&within=SKB,SKL:2"));
+        // Each batch has its own key, or one batch's reply would be served
+        // for another's.
+        let k0 = urls::fetch_rank_cache_key("u1", "l1000_cp", &["SKB", "SKL"], 4100, 0);
+        let k1 = urls::fetch_rank_cache_key("u1", "l1000_cp", &["SKB", "SKL"], 4100, 1);
+        assert_ne!(k0, k1);
+        assert!(k1.ends_with("&within=SKB,SKL:4100&batch=1"));
 
-        let ids = parse_signature_ids(r#"[{"id":"a"},{"id":"b"}]"#).unwrap();
-        assert_eq!(ids.len(), 2);
+        // Shape of a real reply (2026-11-07), and a row without a name.
+        let ids = parse_signature_ids(
+            r#"[{"id":"00639703-d25b-5f7f-b7d7-a6fa70b004f6","meta":{"pert_name":"spermidine"}},{"id":"b"}]"#,
+        )
+        .unwrap();
+        assert_eq!(ids[0].meta.pert_name.as_deref(), Some("spermidine"));
+        assert_eq!(ids[1].meta.pert_name, None);
+    }
+
+    /// `fetch/rank` caps a reply at 4,000 signatures with a 200, so a short
+    /// reply is an error and not a smaller answer.
+    #[test]
+    fn a_short_fetch_rank_reply_is_an_error() {
+        let body = r#"{"entities":["90ce97a1-aed4-43db-a9f5-c585287371ed"],"maxrank":12327,"signatures":[{"uid":"13c4388a-4812-5bac-a6a7-99269b2d3162","ranks":[1763]},{"uid":"b23a644c-89d9-503c-9c03-32558c96c7b5","ranks":[12099]}]}"#;
+        let ok = parse_fetch_rank(body, 2).unwrap();
+        assert_eq!(ok.maxrank, 12327);
+        assert_eq!(ok.signatures[1].ranks, vec![12099]);
+        assert!(matches!(
+            parse_fetch_rank(body, 3),
+            Err(LincsError::FetchRankShort {
+                requested: 3,
+                returned: 2
+            })
+        ));
     }
 }

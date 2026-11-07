@@ -23,6 +23,7 @@ pub mod extract;
 pub mod kg_prior;
 pub mod literature;
 pub mod pathway;
+pub mod replication;
 pub mod signature;
 
 use crate::extract::ExtractionRoute;
@@ -365,6 +366,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             vec![],
+            signature::TissueRanking::none(),
         );
         let combined = combine_target_engines(
             cdkl2,
@@ -476,6 +478,20 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 r#"{"id":"sig-1","meta":{"pert_name":"resveratrol","pert_dose":"10 uM","pert_time":"24 h","cell_line":"MCF7","pert_type":"Chemical"}}"#,
             )
             .unwrap();
+
+        // A muscle case also lists the muscle cell lines' signatures
+        // (`D-062`); empty here so the test stays offline.
+        for cell in ["SKB", "SKL"] {
+            cache
+                .put(
+                    &dr_sources::CacheKey::today(
+                        DbSource::SigComLincs,
+                        dr_sources::lincs::urls::chemical_signatures_in_cell_line(cell),
+                    ),
+                    "[]",
+                )
+                .unwrap();
+        }
 
         let fetcher = Fetcher::new(cache).unwrap();
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();

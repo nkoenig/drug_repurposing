@@ -11,6 +11,7 @@
 //! 3. **Where no tissue-relevant measured source covers a target, emit a
 //!    [`ProposedScreen`]** rather than a fabricated or weakly-imputed score.
 
+use crate::replication::{GeneRankObservation, Nomination, ReplicationTable, TissueReplication};
 use chrono::{TimeZone, Utc};
 use dr_core::evidence::{
     ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
@@ -169,6 +170,46 @@ pub struct SignatureCompoundHit {
     /// measured in an unrelated cancer cell line (e.g. PC3 prostate cancer).
     pub tissue_matched: bool,
     pub effect: EffectEvidence,
+    /// Whether the drug's effect replicates across its own signatures in the
+    /// target tissue (`D-062`). A tissue-matched L1000 hit fills Slot 3 only
+    /// when it does.
+    #[serde(default)]
+    pub tissue_replication: TissueReplication,
+}
+
+/// What Engine S's tissue route found (`D-062`): a replication test for every
+/// drug profiled in each target tissue's cell lines, and the drugs it reports.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TissueRanking {
+    pub tables: Vec<ReplicationTable>,
+    pub hits: Vec<TissueRankHit>,
+}
+
+impl TissueRanking {
+    /// No tissue route ran: the case has no tissue with L1000 cell lines, or
+    /// the gene is outside L1000's usable tiers.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    fn replication_for(&self, compound: &str, cell_line: &str) -> TissueReplication {
+        self.tables
+            .iter()
+            .filter(|t| t.covers_cell_line(cell_line))
+            .find_map(|t| t.test_for(compound))
+            .map_or(TissueReplication::NotTested, |t| {
+                TissueReplication::Tested(t.clone())
+            })
+    }
+}
+
+/// A drug the tissue route reports, with its most extreme signature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TissueRankHit {
+    pub nomination: Nomination,
+    pub maxrank: u32,
+    pub signature: SigComSignature,
+    pub provenance: Provenance,
 }
 
 /// Recommended wet-lab screen when no tissue-matched direct measurement covers a target.
@@ -328,6 +369,7 @@ pub fn evaluate_signatures(
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
     sigcom_hits: Vec<(SigComRankHit, SigComSignature, Provenance)>,
+    tissue: TissueRanking,
 ) -> TargetSignatureReport {
     let (l1000_tier, l1000_rec) = l1000_index.lookup(target);
     let l1000_matched_symbol = l1000_rec.map(|r| r.pr_gene_symbol.clone());
@@ -394,11 +436,13 @@ pub fn evaluate_signatures(
             // genuinely quantified. The Rarebase NGN2 entry is why the CDKL5
             // anchor can fill Slot 2 at all.
             effect: EffectEvidence::Quantified(Box::new(eff)),
+            tissue_replication: TissueReplication::NotApplicable,
         });
     }
 
     // 2. Process SigCom LINCS L1000 signatures ONLY if `l1000_tier.is_usable()`.
-    let l1000_queried = l1000_tier.is_usable() && !sigcom_hits.is_empty();
+    let l1000_queried =
+        l1000_tier.is_usable() && (!sigcom_hits.is_empty() || !tissue.hits.is_empty());
     if l1000_tier.is_usable() {
         for (rank_hit, sig, prov) in sigcom_hits {
             let Some(pert_name) = sig.meta.pert_name.as_deref() else {
@@ -462,6 +506,14 @@ pub fn evaluate_signatures(
                 },
             };
             let tissue_matched = tissue_match.is_match();
+            // A single signature, however extreme, does not fill Slot 3. If
+            // this one is in the target tissue, its drug's replication test
+            // decides (`D-062`).
+            let tissue_replication = if tissue_matched {
+                tissue.replication_for(pert_name, &cell_line)
+            } else {
+                TissueReplication::NotApplicable
+            };
 
             hits.push(SignatureCompoundHit {
                 compound: pert_name.trim().to_string(),
@@ -471,6 +523,65 @@ pub fn evaluate_signatures(
                 timepoint: sig.meta.pert_time,
                 tissue_matched,
                 effect: eff,
+                tissue_replication,
+            });
+        }
+
+        // 2b. The tissue route (`D-062`): drugs tested for replication across
+        // their own signatures in the target tissue's cell lines.
+        let seen: std::collections::BTreeSet<(String, String)> = hits
+            .iter()
+            .map(|h| {
+                (
+                    h.compound.to_ascii_uppercase(),
+                    h.cell_line_or_model.clone(),
+                )
+            })
+            .collect();
+        for TissueRankHit {
+            nomination,
+            maxrank,
+            signature: sig,
+            provenance,
+        } in tissue.hits
+        {
+            let cell_line = sig
+                .meta
+                .cell_line
+                .clone()
+                .unwrap_or_else(|| "L1000 cell line".into());
+            if seen.contains(&(nomination.compound.to_ascii_uppercase(), cell_line.clone())) {
+                continue;
+            }
+            let statistic = format!(
+                "SigCom LINCS L1000 {} gene rank {} of {} in this signature (not a fold change); {}; L1000 tier {:?}, dose={}, time={}",
+                cell_line,
+                nomination.rank,
+                maxrank,
+                nomination.test.describe(),
+                l1000_tier,
+                sig.meta.pert_dose.as_deref().unwrap_or("n/a"),
+                sig.meta.pert_time.as_deref().unwrap_or("n/a")
+            );
+            let tissue_match = match &sig.meta.tissue {
+                Some(sig_tissue) => dr_core::tissue::match_evidence(target_tissues, sig_tissue),
+                None => dr_core::tissue::TissueMatch::UnknownEvidence {
+                    label: "(no tissue in signature metadata)".into(),
+                },
+            };
+            hits.push(SignatureCompoundHit {
+                compound: nomination.compound.clone(),
+                source_kind: SignatureSourceKind::SigComLincsL1000,
+                cell_line_or_model: cell_line,
+                dose: sig.meta.pert_dose,
+                timepoint: sig.meta.pert_time,
+                tissue_matched: tissue_match.is_match(),
+                effect: EffectEvidence::DirectionOnly {
+                    direction: desired_direction,
+                    statistic,
+                    provenance,
+                },
+                tissue_replication: TissueReplication::Tested(nomination.test),
             });
         }
     }
@@ -532,6 +643,7 @@ pub async fn run_engine_s(
 ) -> Result<TargetSignatureReport, SignatureError> {
     let (l1000_tier, l1000_matched_sym) = l1000_index.lookup(target);
     let mut sigcom_hits = Vec::new();
+    let mut tissue = TissueRanking::none();
 
     if l1000_tier.is_usable() && sigcom_limit > 0 {
         // Order candidate symbols with the L1000-matched symbol first (e.g. `ADSS`
@@ -597,20 +709,18 @@ pub async fn run_engine_s(
                 sigcom_hits.push((hit, sig, sig_resp.provenance));
             }
 
-            // `D-060`: the ranking above is over every cell type and its top
-            // few are nearly always cancer lines, so a brain or muscle case
-            // never saw the neuron and muscle signatures L1000 holds (`D-059`).
-            // Rank again within that tissue's own cell lines. This only widens
-            // where Engine S looks: `evaluate_signatures` still decides Slot 3
-            // from each signature's own tissue label.
-            let mut seen: std::collections::BTreeSet<String> =
-                sigcom_hits.iter().map(|(h, _, _)| h.uuid.clone()).collect();
-            for tissue in dr_core::tissue::resolve_all(target_tissues) {
-                let cells = lincs::tissue_matched_cell_lines(tissue);
+            // `D-060`/`D-062`: the ranking above is over every cell type and
+            // its top few are nearly always cancer lines. For each target
+            // tissue with L1000 cell lines, rank the gene in every signature
+            // there and test each drug for replication across its own
+            // signatures. Slot 3 is still decided by each hit's own tissue
+            // label; this decides which drugs are reported and with what test.
+            for tissue_cat in dr_core::tissue::resolve_all(target_tissues) {
+                let cells = lincs::tissue_matched_cell_lines(tissue_cat);
                 if cells.is_empty() {
                     continue;
                 }
-                let mut ids = Vec::new();
+                let mut listed = Vec::new();
                 for cell in cells {
                     let url = lincs::urls::chemical_signatures_in_cell_line(cell);
                     let resp = fetcher
@@ -623,44 +733,74 @@ pub async fn run_engine_s(
                             limit: lincs::SIGNATURE_LIST_LIMIT,
                         });
                     }
-                    ids.extend(parsed.into_iter().map(|s| s.id));
+                    listed.extend(parsed);
                 }
-                if ids.is_empty() {
+                // A signature with no perturbagen name cannot be attributed
+                // to a drug, so it cannot enter any drug's test.
+                let named: Vec<(String, String)> = listed
+                    .into_iter()
+                    .filter_map(|s| {
+                        let name = s.meta.pert_name?.trim().to_string();
+                        (!name.is_empty()).then_some((s.id, name))
+                    })
+                    .collect();
+                if named.is_empty() {
                     continue;
                 }
-                let body =
-                    lincs::urls::enrich_rank_within_body(&uuid, &ids, sigcom_limit, "l1000_cp");
-                let key = lincs::urls::enrich_rank_within_cache_key(
-                    &uuid,
-                    sigcom_limit,
-                    "l1000_cp",
-                    cells,
-                    ids.len(),
-                );
-                let resp = fetcher
-                    .post_json(
-                        &CacheKey::today(DbSource::SigComLincs, &key),
-                        &rank_url,
-                        &body,
-                    )
-                    .await?;
-                let parsed = lincs::parse_enrich_rank(&resp.body)?;
-                for hit in parsed
-                    .results
-                    .into_iter()
-                    .filter(|h| h.direction == want_dir)
-                    .take(sigcom_limit)
-                {
-                    if !seen.insert(hit.uuid.clone()) {
-                        continue;
+                let name_of: std::collections::BTreeMap<&str, &str> = named
+                    .iter()
+                    .map(|(id, n)| (id.as_str(), n.as_str()))
+                    .collect();
+                let ids: Vec<String> = named.iter().map(|(id, _)| id.clone()).collect();
+
+                let mut observations = Vec::with_capacity(ids.len());
+                let mut maxrank = 0;
+                for (batch, chunk) in ids.chunks(lincs::FETCH_RANK_BATCH).enumerate() {
+                    let key = lincs::urls::fetch_rank_cache_key(
+                        &uuid,
+                        "l1000_cp",
+                        cells,
+                        ids.len(),
+                        batch,
+                    );
+                    let resp = fetcher
+                        .post_json(
+                            &CacheKey::today(DbSource::SigComLincs, &key),
+                            &lincs::urls::fetch_rank(),
+                            &lincs::urls::fetch_rank_body(&uuid, chunk, "l1000_cp"),
+                        )
+                        .await?;
+                    let ranked = lincs::parse_fetch_rank(&resp.body, chunk.len())?;
+                    maxrank = ranked.maxrank;
+                    for row in ranked.signatures {
+                        let (Some(&rank), Some(compound)) =
+                            (row.ranks.first(), name_of.get(row.uid.as_str()))
+                        else {
+                            continue;
+                        };
+                        observations.push(GeneRankObservation {
+                            signature_id: row.uid,
+                            compound: (*compound).to_string(),
+                            rank,
+                        });
                     }
-                    let sig_url = lincs::urls::signature_by_id(&hit.uuid);
+                }
+                let table =
+                    ReplicationTable::build(desired_direction, cells, maxrank, &observations);
+                for nomination in table.nominate(sigcom_limit) {
+                    let sig_url = lincs::urls::signature_by_id(&nomination.signature_id);
                     let sig_resp = fetcher
                         .get(&CacheKey::today(DbSource::SigComLincs, &sig_url))
                         .await?;
-                    let sig = lincs::parse_signature(&sig_resp.body)?;
-                    sigcom_hits.push((hit, sig, sig_resp.provenance));
+                    let signature = lincs::parse_signature(&sig_resp.body)?;
+                    tissue.hits.push(TissueRankHit {
+                        nomination,
+                        maxrank,
+                        signature,
+                        provenance: sig_resp.provenance,
+                    });
                 }
+                tissue.tables.push(table);
             }
             break;
         }
@@ -673,6 +813,7 @@ pub async fn run_engine_s(
         l1000_index,
         screens,
         sigcom_hits,
+        tissue,
     ))
 }
 
@@ -720,6 +861,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             vec![],
+            TissueRanking::none(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::Bing);
@@ -777,6 +919,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             vec![(fake_hit, fake_sig, prov)],
+            TissueRanking::none(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::WeaklyImputed);
@@ -827,6 +970,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             vec![(hit, sig, prov)],
+            TissueRanking::none(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::Bing);
@@ -932,10 +1076,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `D-060`: a muscle case ranks again within the muscle cell lines, and the
-    /// tissue gate — not the retrieval table — decides which hit fills Slot 3.
+    /// `D-062`: a muscle case ranks the gene in every muscle signature and
+    /// tests each drug for replication. A drug consistently in the tail is
+    /// reported as replicated; one extreme signature is reported as a near
+    /// miss that did not; and the tissue gate, not this table, decides Slot 3.
     #[tokio::test]
-    async fn a_muscle_case_also_ranks_within_muscle_cell_lines() {
+    async fn a_muscle_case_tests_each_drug_for_replication_in_muscle_cell_lines() {
         use dr_sources::cache::Cache;
 
         let dir = std::env::temp_dir().join(format!("dr-l2-sig-muscle-{}", std::process::id()));
@@ -964,14 +1110,38 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 DbSource::SigComLincs,
                 lincs::urls::enrich_rank_cache_key(uuid, 1, "l1000_cp"),
             ),
-            r#"{"results":[{"uuid":"sig-pc3","zscore":2.1,"p-value":0.01,"fdr":0.1,"direction":1,"type":"up"}]}"#,
+            r#"{"results":[{"uuid":"sig-pc3","zscore":1.73,"p-value":0.08,"fdr":0.5,"direction":1,"type":"up"}]}"#,
         );
+
+        // SKB: metformin in six signatures, all in the top 5%; one lucky
+        // signature for a one-shot drug; 40 background drugs mid-ranked.
+        let maxrank = 12327u32;
+        let mut listing = Vec::new();
+        let mut ranks = Vec::new();
+        for i in 0..6 {
+            listing.push(format!(
+                r#"{{"id":"met-{i}","meta":{{"pert_name":"metformin"}}}}"#
+            ));
+            ranks.push(format!(
+                r#"{{"uid":"met-{i}","ranks":[{}]}}"#,
+                12326 - i * 10
+            ));
+        }
+        listing.push(r#"{"id":"lucky","meta":{"pert_name":"oneshot"}}"#.to_string());
+        ranks.push(r#"{"uid":"lucky","ranks":[12326]}"#.to_string());
+        for i in 0..40 {
+            listing.push(format!(
+                r#"{{"id":"bg-{i}","meta":{{"pert_name":"background{i}"}}}}"#
+            ));
+            ranks.push(format!(r#"{{"uid":"bg-{i}","ranks":[6000]}}"#));
+        }
+        let n = listing.len();
         put(
             CacheKey::today(
                 DbSource::SigComLincs,
                 lincs::urls::chemical_signatures_in_cell_line("SKB"),
             ),
-            r#"[{"id":"sig-skb"}]"#,
+            &format!("[{}]", listing.join(",")),
         );
         put(
             CacheKey::today(
@@ -983,9 +1153,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         put(
             CacheKey::today(
                 DbSource::SigComLincs,
-                lincs::urls::enrich_rank_within_cache_key(uuid, 1, "l1000_cp", &["SKB", "SKL"], 1),
+                lincs::urls::fetch_rank_cache_key(uuid, "l1000_cp", &["SKB", "SKL"], n, 0),
             ),
-            r#"{"results":[{"uuid":"sig-skb","zscore":1.4,"p-value":0.15,"fdr":1.0,"direction":1,"type":"up"}]}"#,
+            &format!(
+                r#"{{"entities":["{uuid}"],"maxrank":{maxrank},"signatures":[{}]}}"#,
+                ranks.join(",")
+            ),
         );
         put(
             CacheKey::today(
@@ -994,13 +1167,14 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             ),
             r#"{"id":"sig-pc3","meta":{"pert_name":"pinitol","pert_type":"Chemical","cell_line":"PC3","tissue":"prostate"}}"#,
         );
-        put(
-            CacheKey::today(
-                DbSource::SigComLincs,
-                lincs::urls::signature_by_id("sig-skb"),
-            ),
-            r#"{"id":"sig-skb","meta":{"pert_name":"metformin","pert_type":"Chemical","pert_dose":"10 uM","pert_time":"24 h","cell_line":"SKB","tissue":"skeletal muscle organ"}}"#,
-        );
+        for (id, name) in [("met-0", "metformin"), ("lucky", "oneshot")] {
+            put(
+                CacheKey::today(DbSource::SigComLincs, lincs::urls::signature_by_id(id)),
+                &format!(
+                    r#"{{"id":"{id}","meta":{{"pert_name":"{name}","pert_type":"Chemical","pert_dose":"10 uM","pert_time":"24 h","cell_line":"SKB","tissue":"skeletal muscle organ"}}}}"#
+                ),
+            );
+        }
 
         let fetcher = Fetcher::new(cache).unwrap();
         let rep = run_engine_s(
@@ -1015,12 +1189,40 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         .await
         .unwrap();
 
-        let by_cell: Vec<(&str, bool)> = rep
+        let seen: Vec<(&str, &str, bool, bool)> = rep
             .hits
             .iter()
-            .map(|h| (h.cell_line_or_model.as_str(), h.tissue_matched))
+            .map(|h| {
+                (
+                    h.compound.as_str(),
+                    h.cell_line_or_model.as_str(),
+                    h.tissue_matched,
+                    h.tissue_replication.replicated(),
+                )
+            })
             .collect();
-        assert_eq!(by_cell, vec![("PC3", false), ("SKB", true)]);
+        assert_eq!(
+            seen,
+            vec![
+                ("pinitol", "PC3", false, false),
+                ("metformin", "SKB", true, true),
+                ("oneshot", "SKB", true, false),
+            ]
+        );
+        let TissueReplication::Tested(t) = &rep.hits[1].tissue_replication else {
+            panic!("metformin was tested");
+        };
+        assert_eq!((t.signatures, t.in_tail, t.compounds_tested), (6, 6, 42));
+        assert!(
+            rep.hits[1]
+                .effect
+                .context()
+                .contains("gene rank 12326 of 12327")
+        );
+        assert_eq!(
+            rep.hits[0].tissue_replication,
+            TissueReplication::NotApplicable
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -175,6 +175,7 @@ mod tests {
             tissue_matched: true,
             // A direct NGN2 screen, so a real fold change.
             effect: dr_layer2::signature::EffectEvidence::Quantified(Box::new(eff)),
+            tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
         };
         let sig_res = verify_signature_isoform(&sig_hit, &adss2);
         assert!(sig_res.is_resolved());

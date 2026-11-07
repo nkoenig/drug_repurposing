@@ -4029,6 +4029,7 @@ mod tests {
                             .into(),
                         provenance: eff.provenance().clone(),
                     },
+                    tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
                 }],
                 proposed_screen: Some(ProposedScreen {
                     target: g_adss2.clone(),

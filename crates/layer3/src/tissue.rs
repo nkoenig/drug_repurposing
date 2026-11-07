@@ -18,6 +18,7 @@ use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::gene::GeneRef;
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::Provenance;
+use dr_layer2::replication::TissueReplication;
 use dr_layer2::signature::SignatureSourceKind;
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,7 @@ pub fn context_matches_target_tissues(
 /// Takes the measurement *context* rather than the effect, because that is all
 /// it ever read — and because a hit with a direction and no magnitude (`D-033`)
 /// still has a context and must still be assessed for tissue plausibility.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_tissue_context(
     compound: &str,
     target: &GeneRef,
@@ -105,6 +107,7 @@ pub fn evaluate_tissue_context(
     measurement_provenance: &Provenance,
     source_kind: Option<SignatureSourceKind>,
     tissue_matched_flag: bool,
+    replication: &TissueReplication,
     target_tissues: &[String],
 ) -> TissueEvaluation {
     // Rule 3a (OQ-1): Cancer-cell-line L1000 signatures never fill Slot 3.
@@ -116,6 +119,27 @@ pub fn evaluate_tissue_context(
                 compound,
                 target.symbol(),
                 measurement_context
+            ),
+            needs_tissue_matched_screen: true,
+        };
+    }
+
+    // Rule 3a' (`D-062`, deciding `OQ-27`): an L1000 signature in the target
+    // tissue fills Slot 3 only when the drug's effect replicates across its
+    // own signatures there. Among thousands of tissue signatures, one extreme
+    // rank is what chance produces.
+    if source_kind == Some(SignatureSourceKind::SigComLincsL1000)
+        && tissue_matched_flag
+        && !replication.replicated()
+    {
+        return TissueEvaluation {
+            slot3_evidence: None,
+            rationale: format!(
+                "Withheld on Slot 3 (TissueContext): {} -> {} has an L1000 signature in the target tissue ({}), and the effect does not replicate across the drug's own signatures there: {}.",
+                compound,
+                target.symbol(),
+                measurement_context,
+                replication.describe()
             ),
             needs_tissue_matched_screen: true,
         };
@@ -254,6 +278,7 @@ mod tests {
             pc3_eff.provenance(),
             Some(SignatureSourceKind::SigComLincsL1000),
             false,
+            &TissueReplication::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_pc3.slot3_evidence.is_none());
@@ -278,6 +303,7 @@ mod tests {
             islet_eff.provenance(),
             None,
             false,
+            &TissueReplication::NotApplicable,
             &["Muscle_Skeletal".into()],
         );
         assert!(eval_islet.slot3_evidence.is_none());
@@ -302,6 +328,7 @@ mod tests {
             ngn2_eff.provenance(),
             Some(SignatureSourceKind::DirectCellScreen),
             true,
+            &TissueReplication::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_ngn2.slot3_evidence.is_some());
@@ -326,6 +353,7 @@ mod tests {
             met_eff.provenance(),
             None,
             false,
+            &TissueReplication::NotApplicable,
             &["Muscle_Skeletal".into()],
         );
         assert!(eval_met.slot3_evidence.is_some());
@@ -350,9 +378,58 @@ mod tests {
             rib_eff.provenance(),
             None,
             true,
+            &TissueReplication::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_rib.slot3_evidence.is_none());
         assert!(eval_rib.rationale.contains("blood-brain barrier"));
+    }
+
+    /// `D-062`: a tissue-matched L1000 hit fills Slot 3 only when its drug's
+    /// effect replicates. Untested and failed are both withheld, and say which.
+    #[test]
+    fn a_tissue_matched_l1000_hit_fills_slot_three_only_when_it_replicates() {
+        use dr_layer2::replication::ReplicationTest;
+        let cdkl2 = known::cdkl2().unwrap();
+        let prov = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+        let test = |in_tail, q_value| {
+            TissueReplication::Tested(ReplicationTest {
+                cell_lines: vec!["NEU".into()],
+                signatures: 6,
+                in_tail,
+                tail_fraction: 0.05,
+                p_value: q_value,
+                q_value,
+                compounds_tested: 2417,
+                max_q: 0.05,
+            })
+        };
+        let eval = |replication: &TissueReplication| {
+            evaluate_tissue_context(
+                "Celecoxib",
+                &cdkl2,
+                "SigCom LINCS L1000 NEU gene rank 12326 of 12327",
+                &prov,
+                Some(SignatureSourceKind::SigComLincsL1000),
+                true,
+                replication,
+                &["Brain_Cortex".into()],
+            )
+        };
+
+        let untested = eval(&TissueReplication::NotTested);
+        assert!(untested.slot3_evidence.is_none());
+        assert!(untested.rationale.contains("replication not tested"));
+
+        let failed = eval(&test(1, 1.0));
+        assert!(failed.slot3_evidence.is_none());
+        assert!(
+            failed.rationale.contains("1 of 6 signature(s)"),
+            "{}",
+            failed.rationale
+        );
+
+        let passed = eval(&test(5, 0.001));
+        assert!(passed.slot3_evidence.is_some(), "{}", passed.rationale);
     }
 }

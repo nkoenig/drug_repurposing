@@ -56,6 +56,7 @@ use dr_layer1::{
 };
 use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::literature::CounterLiterature;
+use dr_layer2::replication::TissueReplication;
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -339,6 +340,7 @@ pub fn verify_case(
                 sh.effect.provenance(),
                 Some(sh.source_kind),
                 sh.tissue_matched,
+                &sh.tissue_replication,
                 &l1.case.target_tissues,
             );
 
@@ -448,6 +450,7 @@ pub fn verify_case(
                     eff.provenance(),
                     None,
                     false,
+                    &TissueReplication::NotApplicable,
                     &l1.case.target_tissues,
                 );
                 rationale = tissue_eval.rationale;
@@ -928,6 +931,7 @@ mod tests {
                             // Rarebase NGN2 screen: a real measured fold change,
                             // which is why this anchor can fill Slot 2 at all.
                             effect: EffectEvidence::Quantified(Box::new(allo_eff.clone())),
+                            tissue_replication: TissueReplication::NotApplicable,
                         },
                         SignatureCompoundHit {
                             compound: "pinitol".into(),
@@ -949,6 +953,7 @@ mod tests {
                                     .into(),
                                 provenance: pinitol_eff.provenance().clone(),
                             },
+                            tissue_replication: TissueReplication::NotApplicable,
                         },
                     ],
                     proposed_screen: None,
