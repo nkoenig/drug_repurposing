@@ -22,7 +22,7 @@ use dr_layer1::{
 use dr_sources::paralog_redundancy::ParalogRedundancyLibrary;
 use dr_sources::pubtator::{self, EntityId};
 use dr_sources::{Cache, CacheKey, Fetcher, ensembl, gtex, hgnc, opentargets};
-use std::path::PathBuf;
+use tempfile::TempDir;
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -45,11 +45,12 @@ CDKL5_CDKL1\tCDKL1\tCDKL5\tA549\t-3.40\t5.00\t4.10
 CDKL5_CDKL3\tCDKL5\tCDKL3\tNCI-H1299\t0.10\t0.33\t0.20
 ";
 
-fn scratch(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("dr-layer1-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
-    p
+/// An empty directory, removed with everything under it when dropped.
+fn scratch(name: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("dr-layer1-{name}-"))
+        .tempdir()
+        .unwrap()
 }
 
 fn put(cache: &Cache, source: DbSource, query: impl Into<String>, body: &str) {
@@ -112,8 +113,10 @@ fn pubtator_for(cache: &Cache, symbol: &str, relations: &str, co_citations: &str
     );
 }
 
-fn seeded(name: &str) -> Fetcher {
-    let cache = Cache::new(scratch(name).join("cache"));
+/// A fetcher over a seeded cache, and the guard that removes the cache.
+fn seeded(name: &str) -> (TempDir, Fetcher) {
+    let dir = scratch(name);
+    let cache = Cache::new(dir.path().join("cache"));
     put(
         &cache,
         DbSource::Hgnc,
@@ -201,7 +204,7 @@ fn seeded(name: &str) -> Fetcher {
         fixture!("pubtator_search_CDKL5_CDKL3.json"),
     );
 
-    Fetcher::new(cache).unwrap()
+    (dir, Fetcher::new(cache).unwrap())
 }
 
 fn cdkl5_case(tissues: &[&str]) -> CaseInput {
@@ -259,8 +262,8 @@ fn redundancy(c: &TargetCandidate) -> &DimensionStatus {
 #[tokio::test]
 async fn every_retrieved_paralog_is_scored_and_a_null_fitness_screen_never_counts_against_brain() {
     let dir = scratch("cdkl5-brain-lib");
-    let lib = library(&dir);
-    let fetcher = seeded("cdkl5-brain");
+    let lib = library(dir.path());
+    let (_cache_dir, fetcher) = seeded("cdkl5-brain");
     let report = run(
         &fetcher,
         &cdkl5_case(&["Brain_Cortex"]),
@@ -338,8 +341,8 @@ async fn every_retrieved_paralog_is_scored_and_a_null_fitness_screen_never_count
 #[tokio::test]
 async fn the_same_null_counts_where_the_target_tissue_is_proliferative() {
     let dir = scratch("cdkl5-lung-lib");
-    let lib = library(&dir);
-    let fetcher = seeded("cdkl5-lung");
+    let lib = library(dir.path());
+    let (_cache_dir, fetcher) = seeded("cdkl5-lung");
     let report = run(
         &fetcher,
         &cdkl5_case(&["Lung"]),
@@ -358,8 +361,8 @@ async fn the_same_null_counts_where_the_target_tissue_is_proliferative() {
 #[tokio::test]
 async fn measuring_dimension_seven_narrows_the_interval_and_never_moves_a_bound_outward() {
     let dir = scratch("cdkl5-narrow-lib");
-    let lib = library(&dir);
-    let fetcher = seeded("cdkl5-narrow");
+    let lib = library(dir.path());
+    let (_cache_dir, fetcher) = seeded("cdkl5-narrow");
     let case = cdkl5_case(&["Brain_Cortex"]);
 
     // `run_live` is the no-local-inputs path and must score like it.
@@ -395,7 +398,8 @@ async fn a_disease_gene_with_no_ensembl_id_has_no_paralogs_to_score() {
         .as_object_mut()
         .unwrap()
         .remove("ensembl_gene_id");
-    let cache = Cache::new(scratch("cdkl5-no-ensembl"));
+    let dir = scratch("cdkl5-no-ensembl");
+    let cache = Cache::new(dir.path());
     put(
         &cache,
         DbSource::Hgnc,

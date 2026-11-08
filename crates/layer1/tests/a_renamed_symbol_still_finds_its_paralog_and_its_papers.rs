@@ -16,10 +16,14 @@ fn put(cache: &Cache, source: DbSource, query: impl Into<String>, body: &str) {
     cache.put(&CacheKey::today(source, query), body).unwrap();
 }
 
-fn seeded(name: &str) -> (Fetcher, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("dr-layer1-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let cache = Cache::new(root.join("cache"));
+/// A fetcher over a seeded cache inside a directory that is removed when
+/// the returned guard drops.
+fn seeded(name: &str) -> (Fetcher, tempfile::TempDir) {
+    let root = tempfile::Builder::new()
+        .prefix(&format!("dr-layer1-{name}-"))
+        .tempdir()
+        .unwrap();
+    let cache = Cache::new(root.path().join("cache"));
     let empty_hgnc = r#"{"response":{"numFound":0,"docs":[]}}"#;
 
     put(
@@ -141,7 +145,7 @@ fn adss_case() -> CaseInput {
 #[tokio::test]
 async fn old_spellings_are_tried_for_the_gene_its_relations_and_its_co_citations() {
     let (fetcher, root) = seeded("renamed");
-    let structures = root.join("structures");
+    let structures = root.path().join("structures");
     std::fs::create_dir_all(&structures).unwrap();
 
     let report = run_live_full(
@@ -189,5 +193,4 @@ async fn old_spellings_are_tried_for_the_gene_its_relations_and_its_co_citations
         .top_rank(),
         TopRank::NoCandidates
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

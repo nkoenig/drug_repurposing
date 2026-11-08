@@ -353,6 +353,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
  "thiserror 1.0.69",
 ]
 
@@ -370,6 +371,7 @@ dependencies = [
  "dr-layer3",
  "dr-sources",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -394,6 +396,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -409,6 +412,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -426,6 +430,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -442,6 +447,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "urlencoding",

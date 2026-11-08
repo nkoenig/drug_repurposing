@@ -11,6 +11,7 @@ use crate::http::{Fetcher, RetryPolicy};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -22,34 +23,37 @@ pub fn fixture(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("fixture {name}: {e}"))
 }
 
-static SCRATCH: AtomicUsize = AtomicUsize::new(0);
-
-/// A fresh, empty directory path, unique per call.
-pub fn scratch(name: &str) -> PathBuf {
-    let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("dr-unit-{name}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+/// A path that does not exist yet, unique per call, inside a directory that
+/// is removed with everything under it when the returned guard drops -- on
+/// panic as well as on success. Keep the guard bound (`let (_tmp, p)`, never
+/// `let (_, p)`) for as long as the path is used.
+pub fn scratch(name: &str) -> (TempDir, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("dr-unit-{name}-"))
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join(name);
+    (dir, path)
 }
 
 /// A fetcher over a scratch cache, removed when dropped. No retries, so a
 /// failure is reported on the first attempt.
 #[derive(Debug)]
 pub struct Seeded {
-    pub dir: PathBuf,
     pub cache: Cache,
     pub fetcher: Fetcher,
+    _dir: TempDir,
 }
 
 impl Seeded {
     pub fn new(name: &str) -> Self {
-        let dir = scratch(name);
-        let cache = Cache::new(&dir);
+        let (dir, root) = scratch(name);
+        let cache = Cache::new(root);
         let fetcher = Fetcher::with_retry_policy(cache.clone(), RetryPolicy::none()).unwrap();
         Self {
-            dir,
             cache,
             fetcher,
+            _dir: dir,
         }
     }
 
@@ -57,12 +61,6 @@ impl Seeded {
     pub fn put(&self, key: &CacheKey, body: &str) -> &Self {
         self.cache.put(key, body).unwrap();
         self
-    }
-}
-
-impl Drop for Seeded {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

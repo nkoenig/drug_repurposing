@@ -199,9 +199,14 @@ pub fn evaluate_tissue_context(
         }
     }
 
-    let delivery_note = delivery
-        .map(|d| d.delivery_note)
-        .unwrap_or("Direct measurement in disease-relevant tissue model confirms target engagement in context.");
+    // A replicated L1000 hit is a gene's rank across signatures: it shows the
+    // direction repeats in this cell type, not how much the target moves.
+    let default_note = if source_kind == Some(SignatureSourceKind::SigComLincsL1000) {
+        "The direction replicates across the drug's signatures in this cell type; a rank is not a measured amount of target engagement."
+    } else {
+        "Direct measurement in disease-relevant tissue model confirms target engagement in context."
+    };
+    let delivery_note = delivery.map(|d| d.delivery_note).unwrap_or(default_note);
     let tissue_list = if target_tissues.is_empty() {
         "target tissue".to_string()
     } else {
@@ -397,11 +402,12 @@ mod tests {
                 cell_lines: vec!["NEU".into()],
                 signatures: 6,
                 in_tail,
-                tail_fraction: 0.05,
+                table_signatures: 4452,
+                tail_cutoff_rank: 11_950,
+                null_rate: 0.05,
                 p_value: q_value,
                 q_value,
                 compounds_tested: 2417,
-                max_q: 0.05,
             })
         };
         let eval = |replication: &TissueReplication| {
@@ -424,13 +430,27 @@ mod tests {
         let failed = eval(&test(1, 1.0));
         assert!(failed.slot3_evidence.is_none());
         assert!(
-            failed.rationale.contains("1 of 6 signature(s)"),
+            failed
+                .rationale
+                .contains("in 1 of this drug's 6 signature(s)"),
             "{}",
             failed.rationale
         );
 
         let passed = eval(&test(5, 0.001));
         assert!(passed.slot3_evidence.is_some(), "{}", passed.rationale);
+        assert!(
+            passed
+                .rationale
+                .contains("not a measured amount of target engagement")
+                && !passed.rationale.contains("confirms target engagement"),
+            "a rank is not reported as measured engagement: {}",
+            passed.rationale
+        );
+
+        // The bar is q <= 0.05, inclusive.
+        assert!(eval(&test(4, 0.05)).slot3_evidence.is_some());
+        assert!(eval(&test(4, 0.050_001)).slot3_evidence.is_none());
     }
 
     #[test]

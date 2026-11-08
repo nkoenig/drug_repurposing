@@ -91,6 +91,127 @@ pub enum FetchError {
     /// disk or the memory of a run.
     #[error("{url} sent more than {limit} bytes; reading stopped")]
     TooLarge { url: String, limit: usize },
+    /// A download was redirected somewhere [`Fetcher::get_bytes`] does not
+    /// follow: a plain-http URL, a loopback, private or link-local address,
+    /// or past [`MAX_DOWNLOAD_REDIRECTS`] hops.
+    #[error("{url} redirected to a URL this client does not follow: {reason}")]
+    RedirectRefused { url: String, reason: String },
+}
+
+/// Redirect hops a document download may take before it is refused.
+pub const MAX_DOWNLOAD_REDIRECTS: usize = 5;
+
+/// A body check run before anything is cached: `Err` names what is wrong with
+/// the body, and the response becomes [`FetchError::Malformed`].
+pub type BodyCheck<'a> = &'a (dyn Fn(&str) -> Result<(), String> + Send + Sync);
+
+/// Why a document download may not be sent to `url`, or `None` when it may.
+///
+/// A downloaded document's URL comes from a third-party index and every
+/// redirect after it from the host serving it, so neither is trusted to point
+/// somewhere this machine should send a request: only `https`, and never a
+/// loopback, private, link-local, unspecified or shared address, or a
+/// `localhost` name. A public name that resolves to a private address is not
+/// caught here.
+pub fn refusal_to_download(url: &reqwest::Url) -> Option<String> {
+    if url.scheme() != "https" {
+        return Some(format!("scheme {} is not https", url.scheme()));
+    }
+    refusal_of_host(url.host_str().unwrap_or(""))
+}
+
+/// Why a request may not be sent to `host`, or `None`. The address half of
+/// [`refusal_to_download`].
+pub fn refusal_of_host(host: &str) -> Option<String> {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return Some("no host".into());
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return Some(format!("{host} is this machine"));
+    }
+    let ip: std::net::IpAddr = host.parse().ok()?;
+    let local = match ip {
+        std::net::IpAddr::V4(v4) => ipv4_is_local(v4),
+        std::net::IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg[0] & 0xfe00) == 0xfc00 // unique local
+                || (seg[0] & 0xffc0) == 0xfe80 // link-local
+                || v6.to_ipv4_mapped().is_some_and(ipv4_is_local)
+        }
+    };
+    local.then(|| format!("{host} is a loopback, private or link-local address"))
+}
+
+fn ipv4_is_local(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || o[0] == 0
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // shared address space
+}
+
+/// The redirect policy for document downloads: [`refusal_to_download`] on
+/// every hop, at most [`MAX_DOWNLOAD_REDIRECTS`] of them.
+fn download_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_DOWNLOAD_REDIRECTS {
+            return attempt.error(format!("more than {MAX_DOWNLOAD_REDIRECTS} redirects"));
+        }
+        match refusal_to_download(attempt.url()) {
+            Some(why) => attempt.error(why),
+            None => attempt.follow(),
+        }
+    })
+}
+
+/// Replace every spelling of `secret` a response could carry: as sent, in
+/// any ASCII case, percent-encoded, JSON- or HTML-escaped.
+pub fn scrub(body: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return body.to_string();
+    }
+    let mut forms: Vec<String> = vec![
+        secret.to_string(),
+        urlencoding::encode(secret).into_owned(),
+        secret.replace('@', "%40"),
+        secret.replace('@', "\\u0040"),
+        secret.replace('@', "&#64;"),
+        secret.replace('@', "&#x40;"),
+    ];
+    if let Ok(json) = serde_json::to_string(secret) {
+        forms.push(json.trim_matches('"').to_string());
+    }
+    // Longest first, so a form that contains another is replaced whole.
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let mut out = body.to_string();
+    for f in &forms {
+        out = replace_ignoring_ascii_case(&out, f, "<redacted>");
+    }
+    out
+}
+
+fn replace_ignoring_ascii_case(haystack: &str, needle: &str, with: &str) -> String {
+    // ASCII lower-casing keeps every byte offset, so a match in the lowered
+    // copy is a match at the same offsets in the original.
+    let lower = haystack.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(haystack.len());
+    let mut last = 0;
+    for (i, _) in lower.match_indices(&needle) {
+        out.push_str(&haystack[last..i]);
+        out.push_str(with);
+        last = i + needle.len();
+    }
+    out.push_str(&haystack[last..]);
+    out
 }
 
 /// Statuses worth retrying: the host is saying "not now", not "no".
@@ -187,6 +308,12 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Fetcher {
     client: reqwest::Client,
+    /// For a request whose URL carries something private: follows no
+    /// redirect and sends no `Referer`, so the URL reaches its own host only.
+    private_client: reqwest::Client,
+    /// For downloading a document an index listed: redirects restricted by
+    /// [`refusal_to_download`], no `Referer`.
+    download_client: reqwest::Client,
     cache: Cache,
     retry: RetryPolicy,
     /// How much of a run came off disk and how much went to a host (`D-052`).
@@ -322,7 +449,9 @@ impl FailureKind {
                     Self::RequestRejected { status: *status }
                 }
             }
-            FetchError::Unavailable { .. } => Self::HostRefused,
+            FetchError::Unavailable { .. } | FetchError::RedirectRefused { .. } => {
+                Self::HostRefused
+            }
             FetchError::EmptyBody { .. }
             | FetchError::Malformed { .. }
             | FetchError::TooLarge { .. } => Self::BodyUnusable,
@@ -518,6 +647,10 @@ fn with_url_shown_as(error: FetchError, shown: &str) -> FetchError {
             attempts,
         },
         FetchError::TooLarge { limit, .. } => FetchError::TooLarge { url: shown, limit },
+        FetchError::RedirectRefused { .. } => FetchError::RedirectRefused {
+            url: shown,
+            reason: "detail withheld because the request URL carries a contact address".into(),
+        },
         FetchError::Cache(c) => FetchError::Cache(c),
     }
 }
@@ -551,14 +684,26 @@ impl Fetcher {
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("application/json"),
         );
-        let client = reqwest::Client::builder()
-            // NCBI and EBI ask for an identifying agent; be honest about who we are.
-            .user_agent(concat!("dr-sources/", env!("CARGO_PKG_VERSION")))
-            .default_headers(headers)
-            .timeout(timeout)
+        let builder = || {
+            reqwest::Client::builder()
+                // NCBI and EBI ask for an identifying agent; be honest about who we are.
+                .user_agent(concat!("dr-sources/", env!("CARGO_PKG_VERSION")))
+                .default_headers(headers.clone())
+                .timeout(timeout)
+        };
+        let client = builder().build()?;
+        let private_client = builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .build()?;
+        let download_client = builder()
+            .redirect(download_redirects())
+            .referer(false)
             .build()?;
         Ok(Self {
             client,
+            private_client,
+            download_client,
             cache,
             retry,
             traffic: Arc::new(Traffic::default()),
@@ -581,19 +726,20 @@ impl Fetcher {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        match self.send_retrying_as(url, BodyMode::Text, make).await? {
+        match self.send_retrying_as(url, BodyMode::Text, make).await?.0 {
             Body::Text(t) => Ok(t),
             Body::Bytes(_) => unreachable!("text mode returns text"),
         }
     }
 
-    /// [`Fetcher::send_retrying`] with the body read as `mode` asks.
+    /// [`Fetcher::send_retrying`] with the body read as `mode` asks, and the
+    /// URL the body came from after any redirects.
     async fn send_retrying_as<F>(
         &self,
         url: &str,
         mode: BodyMode,
         make: F,
-    ) -> Result<Body, FetchError>
+    ) -> Result<(Body, String), FetchError>
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
@@ -606,13 +752,14 @@ impl Fetcher {
                         // A body-read failure is not retried: the request was
                         // processed and re-sending it answers a different
                         // question than "did this work".
+                        let final_url = resp.url().to_string();
                         let body = read_body(resp, mode, url).await?;
                         // An empty `200` is retried (`OQ-17`). Restricted to
                         // 200 on purpose: a `204 No Content` is an answer and
                         // its empty body is the answer, so retrying it would
                         // be the mistake `status_is_retryable` avoids.
                         if status.as_u16() != 200 || !body.is_blank() {
-                            return Ok(body);
+                            return Ok((body, final_url));
                         }
                         if attempt >= self.retry.max_attempts {
                             return Err(FetchError::EmptyBody {
@@ -636,6 +783,14 @@ impl Fetcher {
                     }
                 }
                 Err(e) => {
+                    if e.is_redirect() {
+                        let reason = std::error::Error::source(&e)
+                            .map_or_else(|| "redirect refused".to_string(), |s| s.to_string());
+                        return Err(FetchError::RedirectRefused {
+                            url: url.to_string(),
+                            reason,
+                        });
+                    }
                     if !transport_is_retryable(&e) {
                         return Err(FetchError::Http(e));
                     }
@@ -695,35 +850,100 @@ impl Fetcher {
         Ok(self.cache.put(key, &body)?)
     }
 
+    /// As [`Fetcher::get`], refusing a body `check` rejects before it can be
+    /// cached, and asking for `accept` when given.
+    ///
+    /// For an endpoint that can answer `200` with something other than an
+    /// answer (an error object, an HTML page): caching that body would serve
+    /// the failure back as a hit for the rest of the cache date.
+    pub async fn get_checked(
+        &self,
+        key: &CacheKey,
+        accept: Option<&'static str>,
+        check: BodyCheck<'_>,
+    ) -> Result<CachedResponse, FetchError> {
+        if let Some(hit) = self.cache.get(key)? {
+            self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
+            check(&hit.body).map_err(|reason| FetchError::Malformed {
+                url: key.query.clone(),
+                reason,
+            })?;
+            return Ok(hit);
+        }
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+        let body = self
+            .send_retrying(&key.query, || {
+                let req = self.client.get(&key.query);
+                match accept {
+                    Some(a) => req.header(reqwest::header::ACCEPT, a),
+                    None => req,
+                }
+            })
+            .await
+            .and_then(|body| {
+                check(&body).map_err(|reason| FetchError::Malformed {
+                    url: key.query.clone(),
+                    reason,
+                })?;
+                Ok(body)
+            })
+            .inspect_err(|e| self.record_failure(key, &key.query, e))?;
+        Ok(self.cache.put(key, &body)?)
+    }
+
     /// As [`Fetcher::get`], for a request URL that carries something which
     /// must stay out of the cache, the failure log and every error message.
     ///
     /// `key.query` names the request on its own and is what is stored, logged
-    /// and reported; `url` is only sent. `secret` is scrubbed from the body
-    /// before it is cached, so a service that echoes it back cannot write it
-    /// to disk. Unpaywall is the reason: it requires a contact address on
-    /// every request, and that address goes to Unpaywall and nowhere else.
+    /// and reported; `url` is only sent. Every spelling of `secret` is
+    /// scrubbed from the body ([`scrub`]) before it is checked or cached, so a
+    /// service that echoes it back cannot write it to disk, and a body `check`
+    /// rejects is never cached. Unpaywall is the reason: it requires a contact
+    /// address on every request, and that address goes to Unpaywall and
+    /// nowhere else.
+    ///
+    /// Sent with no redirects followed and no `Referer`: a redirect would
+    /// carry the URL, secret included, to whichever host the response names,
+    /// and file that host's answer under this key. A `3xx` is
+    /// [`FetchError::Unavailable`].
     pub async fn get_keyed_privately(
         &self,
         key: &CacheKey,
         url: &str,
         secret: &str,
+        check: BodyCheck<'_>,
     ) -> Result<CachedResponse, FetchError> {
         if let Some(hit) = self.cache.get(key)? {
             self.traffic.cache_hits.fetch_add(1, Ordering::Relaxed);
+            check(&hit.body).map_err(|reason| FetchError::Malformed {
+                url: key.query.clone(),
+                reason,
+            })?;
             return Ok(hit);
         }
         self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
         let body = self
-            .send_retrying(url, || self.client.get(url))
+            .send_retrying(url, || self.private_client.get(url))
             .await
-            .map_err(|e| with_url_shown_as(e, &key.query))
+            .map_err(|e| match e {
+                FetchError::Status {
+                    status, attempts, ..
+                } if (300..400).contains(&status) => FetchError::Unavailable {
+                    url: key.query.clone(),
+                    attempts,
+                    reason: format!("answered {status} (a redirect, which is not followed)"),
+                },
+                e => with_url_shown_as(e, &key.query),
+            })
+            .map(|body| scrub(&body, secret))
+            .and_then(|body| {
+                check(&body).map_err(|reason| FetchError::Malformed {
+                    url: key.query.clone(),
+                    reason,
+                })?;
+                Ok(body)
+            })
             .inspect_err(|e| self.record_failure(key, &key.query, e))?;
-        let body = if secret.is_empty() {
-            body
-        } else {
-            body.replace(secret, "<redacted>")
-        };
         Ok(self.cache.put(key, &body)?)
     }
 
@@ -735,25 +955,34 @@ impl Fetcher {
     /// and [`Fetcher::store`]), so the bytes are needed once and never stored.
     /// Retried and counted as [`Fetcher::get`] is, and recorded under `source`
     /// when it fails.
+    ///
+    /// Returns the bytes and the URL they came from after redirects, which is
+    /// the provenance of anything read from them. Redirects are followed only
+    /// as [`refusal_to_download`] allows, and no `Referer` is sent.
     pub async fn get_bytes(
         &self,
         source: &DbSource,
         url: &str,
         accept: &'static str,
         limit: usize,
-    ) -> Result<Vec<u8>, FetchError> {
+    ) -> Result<(Vec<u8>, String), FetchError> {
         self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
         let key = CacheKey::today(source.clone(), url);
-        let body = self
+        let (body, final_url) = self
             .send_retrying_as(url, BodyMode::Bytes { limit }, || {
-                self.client.get(url).header(reqwest::header::ACCEPT, accept)
+                self.download_client
+                    .get(url)
+                    .header(reqwest::header::ACCEPT, accept)
             })
             .await
             .inspect_err(|e| self.record_failure(&key, url, e))?;
-        Ok(match body {
-            Body::Bytes(b) => b,
-            Body::Text(t) => t.into_bytes(),
-        })
+        Ok((
+            match body {
+                Body::Bytes(b) => b,
+                Body::Text(t) => t.into_bytes(),
+            },
+            final_url,
+        ))
     }
 
     /// The cached body for `key`, counted as a cache hit, or `None`.
@@ -876,6 +1105,7 @@ impl Fetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scratch;
     use chrono::NaiveDate;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -889,12 +1119,6 @@ mod tests {
         initial_backoff: Duration::ZERO,
         max_backoff: Duration::ZERO,
     };
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("dr-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        root
-    }
 
     /// Serves a scripted sequence of responses and counts requests. Once the
     /// script runs out the last entry repeats, so `[(503, ..)]` is "always
@@ -936,7 +1160,7 @@ mod tests {
         // provenance it reports is the ORIGINAL query date, not today. The URL
         // here is deliberately unreachable -- if the cache were bypassed this
         // test would fail rather than quietly hit the network.
-        let root = scratch("fetch-test");
+        let (_tmp, root) = scratch("fetch-test");
         let cache = Cache::new(&root);
         let key = CacheKey::new(
             DbSource::PubTator,
@@ -950,12 +1174,11 @@ mod tests {
         let got = f.get(&key).await.expect("cache hit, no network needed");
         assert!(got.from_cache, "must not have hit the network");
         assert!(got.provenance.citation().contains("2026-10-17"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_miss_against_an_unreachable_host_is_an_error_not_a_silent_empty() {
-        let root = scratch("fetch-miss");
+        let (_tmp, root) = scratch("fetch-miss");
         let f = Fetcher::with_retry_policy(Cache::new(&root), RetryPolicy::none()).unwrap();
         let key = CacheKey::new(
             DbSource::PubTator,
@@ -963,12 +1186,11 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 10, 17).unwrap(),
         );
         assert!(f.get(&key).await.is_err(), "absence must look like error");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn get_fetches_and_caches_on_miss() {
-        let root = scratch("fetch-live");
+        let (_tmp, root) = scratch("fetch-live");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
 
         let (url, hits) = serve_script(vec![("200 OK", "", r#"{"ok":true}"#)]).await;
@@ -983,7 +1205,6 @@ mod tests {
         assert!(cached.from_cache);
         assert_eq!(cached.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -991,7 +1212,7 @@ mod tests {
         // This is `OQ-11` in miniature. Before `D-029` the first 503 ended the
         // entry, and a benchmark run's coverage depended on which second it
         // started in.
-        let root = scratch("retry-503");
+        let (_tmp, root) = scratch("retry-503");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![
             ("503 Service Unavailable", "", "down"),
@@ -1003,12 +1224,11 @@ mod tests {
         let got = f.get(&key).await.expect("second attempt succeeds");
         assert_eq!(got.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_status_that_never_clears_is_reported_with_its_attempt_count() {
-        let root = scratch("retry-exhaust");
+        let (_tmp, root) = scratch("retry-exhaust");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
         let key = CacheKey::today(DbSource::Hgnc, &url);
@@ -1026,7 +1246,6 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 3, "tried exactly max_attempts");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1037,7 +1256,7 @@ mod tests {
         // dropped from that run's coverage, moving the generated-set
         // denominator for a reason that had nothing to do with the code under
         // test.
-        let root = scratch("retry-empty");
+        let (_tmp, root) = scratch("retry-empty");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) =
             serve_script(vec![("200 OK", "", ""), ("200 OK", "", r#"{"ok":true}"#)]).await;
@@ -1046,7 +1265,6 @@ mod tests {
         let got = f.get(&key).await.expect("second attempt answers");
         assert_eq!(got.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1057,7 +1275,7 @@ mod tests {
         // permanent for that cache date -- a transient outage frozen into the
         // provenance record. `get` reaches `put` only on success, so the error
         // is what keeps the cache clean; this asserts it stays that way.
-        let root = scratch("retry-empty-exhaust");
+        let (_tmp, root) = scratch("retry-empty-exhaust");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("200 OK", "", "")]).await;
         let key = CacheKey::today(DbSource::SigComLincs, &url);
@@ -1072,7 +1290,6 @@ mod tests {
             !f.cache().path_for(&key).exists(),
             "an empty body must not be cached: it would be served as a hit              for the rest of the day"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1081,7 +1298,7 @@ mod tests {
         // was expected is `Malformed` at the caller, and re-sending the same
         // request cannot change it -- that is `D-029`'s "a 400 is our own bug"
         // argument. Only *nothing* is treated as weather.
-        let root = scratch("retry-html");
+        let (_tmp, root) = scratch("retry-html");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("200 OK", "", "<html>error</html>")]).await;
         let key = CacheKey::today(DbSource::SigComLincs, &url);
@@ -1089,7 +1306,6 @@ mod tests {
         let got = f.get(&key).await.expect("a body is a body");
         assert_eq!(got.body, "<html>error</html>");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1097,7 +1313,7 @@ mod tests {
         // `openfda` reads 404 as "this drug has no SPL label" and falls back.
         // Retrying it would turn a result into three times the latency and
         // still produce the same answer.
-        let root = scratch("retry-404");
+        let (_tmp, root) = scratch("retry-404");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("404 Not Found", "", "no such record")]).await;
         let key = CacheKey::today(DbSource::OpenFda, &url);
@@ -1115,12 +1331,11 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1, "404 must not be retried");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_malformed_request_is_not_retried_either() {
-        let root = scratch("retry-400");
+        let (_tmp, root) = scratch("retry-400");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("400 Bad Request", "", "bad graphql")]).await;
         let body = r#"{"query":"{ target { id } }"}"#;
@@ -1132,12 +1347,11 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1, "our bug, not theirs");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_refused_connection_is_retried_then_reported_unavailable() {
-        let root = scratch("retry-refused");
+        let (_tmp, root) = scratch("retry-refused");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let key = CacheKey::today(DbSource::Hgnc, "http://127.0.0.1:1/unreachable");
 
@@ -1146,7 +1360,6 @@ mod tests {
             FetchError::Unavailable { attempts, .. } => assert_eq!(attempts, 3),
             other => panic!("expected Unavailable, got {other}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1154,7 +1367,7 @@ mod tests {
         // Invariant 4 says a response is filed under `(source, query, date)`.
         // An error page filed there would be served to every later run as
         // though it were the answer.
-        let root = scratch("retry-nocache");
+        let (_tmp, root) = scratch("retry-nocache");
         let cache = Cache::new(&root);
         let f = Fetcher::with_retry_policy(cache.clone(), FAST).unwrap();
         let (url, _) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
@@ -1165,12 +1378,11 @@ mod tests {
             cache.get(&key).unwrap().is_none(),
             "a failure must leave no cache entry"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn post_json_fetches_and_caches() {
-        let root = scratch("post-live");
+        let (_tmp, root) = scratch("post-live");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
 
         let (url, _) = serve_script(vec![("200 OK", "", r#"{"data":{"target":null}}"#)]).await;
@@ -1182,7 +1394,6 @@ mod tests {
 
         let cached = f.post_json(&key, &url, body).await.unwrap();
         assert!(cached.from_cache);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1230,7 +1441,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_asking_us_to_wait_is_obeyed_within_the_cap() {
-        let root = scratch("retry-after");
+        let (_tmp, root) = scratch("retry-after");
         let f = Fetcher::with_retry_policy(
             Cache::new(&root),
             RetryPolicy {
@@ -1261,7 +1472,6 @@ mod tests {
             "Retry-After must be capped by max_backoff, waited {:?}",
             started.elapsed()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1403,6 +1613,7 @@ mod tests {
                 &key,
                 "http://127.0.0.1:1/v2/x?email=someone@example.org",
                 "someone@example.org",
+                &|_| Ok(()),
             )
             .await
             .unwrap_err();
@@ -1418,6 +1629,7 @@ mod tests {
                 &key,
                 "someone@example.org is not a url",
                 "someone@example.org",
+                &|_| Ok(()),
             )
             .await
             .unwrap_err();
@@ -1432,13 +1644,13 @@ mod tests {
         let (s, f) = fast("private-no-secret");
         let key = CacheKey::today(DbSource::Hgnc, "hgnc:x");
         let got = f
-            .get_keyed_privately(&key, &format!("{root}/x"), "")
+            .get_keyed_privately(&key, &format!("{root}/x"), "", &|_| Ok(()))
             .await
             .unwrap();
         assert_eq!(got.body, r#"{"ok":true}"#);
         assert_eq!(s.cache.get(&key).unwrap().unwrap().body, r#"{"ok":true}"#);
         assert!(
-            f.get_keyed_privately(&key, "unused", "")
+            f.get_keyed_privately(&key, "unused", "", &|_| Ok(()))
                 .await
                 .unwrap()
                 .from_cache
@@ -1454,7 +1666,11 @@ mod tests {
             .get_bytes(&DbSource::Hgnc, &url, "application/pdf", 1024)
             .await
             .unwrap();
-        assert_eq!(got, b"%PDF-1.4 bytes");
+        assert_eq!(got.0, b"%PDF-1.4 bytes");
+        assert_eq!(
+            got.1, url,
+            "no redirect, so the bytes came from the URL asked"
+        );
         assert!(
             seen.requests()[0]
                 .to_ascii_lowercase()
@@ -1516,7 +1732,7 @@ mod tests {
             .get_bytes(&DbSource::Hgnc, &format!("{root}/x"), "*/*", 64)
             .await
             .unwrap();
-        assert_eq!(got.len(), 30);
+        assert_eq!(got.0.len(), 30);
     }
 
     #[tokio::test]

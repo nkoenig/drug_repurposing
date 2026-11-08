@@ -434,8 +434,10 @@ pub enum CounterLiterature {
     /// directions are kept, because whether opposing literature contradicts a
     /// route depends on how much literature supports it (`D-062`).
     Searched {
-        /// Chemical relations whose direction is the route's.
-        #[serde(default)]
+        /// Chemical relations whose direction is the route's. Required: a
+        /// report that did not record them cannot say whether the opposing
+        /// literature outnumbers them, and reading the gap as zero would
+        /// make any one opposing relation a contradiction.
         supporting: Vec<SourcedRelation>,
         /// Chemical relations whose direction opposes the route.
         opposing: Vec<SourcedRelation>,
@@ -800,6 +802,70 @@ mod tests {
     use super::*;
     use dr_core::gene::known;
 
+    /// `D-062`: Engine L hands Layer 3 the relations in the route's direction
+    /// as well as the opposing ones, because a contradiction is decided by
+    /// weighing the two.
+    #[tokio::test]
+    async fn engine_l_keeps_supporting_and_opposing_relations_for_layer_three() {
+        use dr_sources::cache::Cache;
+        let (_tmp, dir) = crate::test_support::scratch("l2-lit-sides");
+        let cache = Cache::new(&dir);
+        let cdkl2 = known::cdkl2().unwrap();
+        let rel = |kind, chem: &str, n| Relation {
+            relation: kind,
+            source: format!("@CHEMICAL_{chem}"),
+            target: "@GENE_CDKL2".into(),
+            publications: n,
+        };
+        let supporting = rel(RelationType::PositiveCorrelate, "ChemA", 2);
+        let relations = vec![
+            supporting.clone(),
+            rel(RelationType::NegativeCorrelate, "ChemA", 5),
+            rel(RelationType::NegativeCorrelate, "ChemB", 1),
+        ];
+        for sym in cdkl2.query_symbols() {
+            let url = pubtator::urls::relations(&EntityId::gene(sym), None, None);
+            let body = if sym == "CDKL2" {
+                serde_json::to_string(&relations).unwrap()
+            } else {
+                "[]".to_string()
+            };
+            cache
+                .put(&CacheKey::today(DbSource::PubTator, &url), &body)
+                .unwrap();
+        }
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search_relation(&supporting, None),
+                ),
+                r#"{"results":[]}"#,
+            )
+            .unwrap();
+        let fetcher = Fetcher::new(cache).unwrap();
+
+        let out = run_engine_l(
+            &fetcher,
+            &cdkl2,
+            Direction::Up,
+            CuratedEvidence::Admitted,
+            &ExtractionRoute::Off,
+        )
+        .await
+        .unwrap();
+        let CounterLiterature::Searched {
+            supporting,
+            opposing,
+        } = out.counter_literature
+        else {
+            panic!("Engine L searched");
+        };
+        assert_eq!(supporting.len(), 1);
+        assert_eq!(supporting[0].relation.publications, 2);
+        assert_eq!(opposing.len(), 2);
+    }
+
     #[test]
     fn engine_l_recovers_metformin_and_imeglimin_for_adss2_with_slot2_effects() {
         let adss2 = known::adss2().unwrap();
@@ -1095,10 +1161,10 @@ mod tests {
         );
     }
 
-    fn scratch_fetcher(name: &str) -> Fetcher {
-        let p = std::env::temp_dir().join(format!("dr-layer2-lit-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        Fetcher::new(dr_sources::Cache::new(p)).unwrap()
+    /// A fetcher over an empty cache, and the guard that removes it.
+    fn scratch_fetcher(name: &str) -> (tempfile::TempDir, Fetcher) {
+        let (tmp, p) = crate::test_support::scratch(&format!("layer2-lit-{name}"));
+        (tmp, Fetcher::new(dr_sources::Cache::new(p)).unwrap())
     }
 
     /// Make a cache entry unreadable by putting a directory where its file
@@ -1109,7 +1175,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_hgnc_record_supplies_the_ncbi_id_a_non_ncbi_target_lacks() {
-        let fetcher = scratch_fetcher("vocab-ensembl");
+        let (_tmp, fetcher) = scratch_fetcher("vocab-ensembl");
         fetcher
             .cache()
             .put(
@@ -1129,7 +1195,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_hgnc_lookup_that_fails_or_answers_nothing_falls_back_to_symbols() {
-        let fetcher = scratch_fetcher("vocab-fallback");
+        let (_tmp, fetcher) = scratch_fetcher("vocab-fallback");
         // The current symbol's entry cannot be read; the prior symbol's body
         // is not HGNC JSON. Neither is a record, so neither is used.
         let target =
@@ -1153,7 +1219,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compound_resolves_only_to_a_chemical_mesh_id() {
-        let fetcher = scratch_fetcher("resolve-mesh");
+        let (_tmp, fetcher) = scratch_fetcher("resolve-mesh");
         let key =
             |q: &str| CacheKey::today(DbSource::PubTator, pubtator::urls::autocomplete(q, 10));
         fetcher
@@ -1212,7 +1278,7 @@ mod tests {
         // Only the relation that survives both filters may be searched: the
         // other two have no seeded search, so reaching for one would be a
         // live fetch, which the traffic counter catches.
-        let fetcher = scratch_fetcher("engine-l-filters");
+        let (_tmp, fetcher) = scratch_fetcher("engine-l-filters");
         let adss1 = known::adss1().unwrap();
         for sym in adss1.query_symbols() {
             fetcher

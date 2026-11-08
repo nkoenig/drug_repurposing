@@ -410,9 +410,11 @@ Metformin,7,MONDO:0014877
 
     #[test]
     fn a_txgnn_file_that_is_absent_or_malformed_is_an_error_naming_it() {
-        let dir = std::env::temp_dir().join(format!("dr-bench-txgnn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("dr-bench-txgnn-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
 
         let absent = dir.join("absent.csv");
         let err = TxgnnArm::load(&absent, "txgnn:indication").unwrap_err();
@@ -429,7 +431,5 @@ Metformin,7,MONDO:0014877
         let err = TxgnnArm::load(&malformed, "txgnn:indication").unwrap_err();
         assert!(matches!(err, BaselineError::Txgnn { .. }), "{err:?}");
         assert!(err.to_string().contains("malformed.csv"), "{err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -16,5 +16,6 @@ serde_yml.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 insta.workspace = true
 tokio.workspace = true

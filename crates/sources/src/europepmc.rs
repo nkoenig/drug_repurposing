@@ -38,6 +38,9 @@ pub mod urls {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EuropePmcError {
+    /// Not JSON, or JSON without `resultList.result`: an error object or `{}`
+    /// sent with a `200` is not an answer, and reading it as "no record"
+    /// would turn a failed request into a claim about the paper.
     #[error("malformed Europe PMC JSON: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -93,6 +96,8 @@ impl FullTextLink {
 pub struct EuropePmcRecord {
     pub pmid: u32,
     pub doi: Option<String>,
+    /// The article's title, which a downloaded copy is checked against.
+    pub title: Option<String>,
     pub pmcid: Option<String>,
     pub is_open_access: bool,
     pub in_pmc: bool,
@@ -146,13 +151,12 @@ impl EuropePmcRecord {
 
 #[derive(Deserialize)]
 struct RawEnvelope {
-    #[serde(rename = "resultList", default)]
+    #[serde(rename = "resultList")]
     result_list: RawResultList,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct RawResultList {
-    #[serde(default)]
     result: Vec<RawRecord>,
 }
 
@@ -165,6 +169,8 @@ struct RawRecord {
     source: Option<String>,
     #[serde(default)]
     doi: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
     #[serde(default)]
     pmcid: Option<String>,
     #[serde(default)]
@@ -248,6 +254,7 @@ pub fn parse_core_record(body: &str, pmid: u32) -> Result<Option<EuropePmcRecord
         in_pmc: yes(&r.in_pmc),
         in_epmc: yes(&r.in_epmc),
         doi: non_empty(r.doi),
+        title: non_empty(r.title),
         pmcid: non_empty(r.pmcid),
         license: non_empty(r.license),
         links,
@@ -269,6 +276,17 @@ mod tests {
     fn an_empty_result_list_is_no_record_not_an_error() {
         let body = r#"{"version":"6.9","hitCount":0,"resultList":{"result":[]}}"#;
         assert_eq!(parse_core_record(body, 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_body_without_a_result_list_is_malformed_not_no_record() {
+        for body in [
+            "{}",
+            r#"{"errCode":500,"errMsg":"internal error"}"#,
+            r#"{"resultList":{}}"#,
+        ] {
+            assert!(parse_core_record(body, 1).is_err(), "{body}");
+        }
     }
 
     #[test]

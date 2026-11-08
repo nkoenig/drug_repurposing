@@ -26,6 +26,9 @@ pub mod pathway;
 pub mod replication;
 pub mod signature;
 
+#[cfg(test)]
+mod test_support;
+
 use crate::extract::ExtractionRoute;
 use crate::literature::{CounterLiterature, ExtractionFunnel};
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
@@ -386,8 +389,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
     #[tokio::test]
     async fn run_for_target_executes_against_cached_pubtator_and_sigcom_responses() {
-        let root = std::env::temp_dir().join(format!("dr-layer2-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let (_tmp, root) = crate::test_support::scratch("layer2-test");
         let cache = Cache::new(&root);
 
         let adss2 = known::adss2().unwrap();
@@ -549,8 +551,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             text_hl: String::new(),
         };
         let _ = Provenance::primary(Pmid::new(36058289).unwrap(), None);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -566,8 +566,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             .as_object_mut()
             .unwrap()
             .remove("ensembl_gene_id");
-        let root = std::env::temp_dir().join(format!("dr-layer2-abstain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let (_tmp, root) = crate::test_support::scratch("layer2-abstain");
         let cache = Cache::new(root.join("cache"));
         cache
             .put(
@@ -608,6 +607,5 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(l2.pathway_report.is_none());
         assert!(l2.kg_prior_report.is_none());
         assert_eq!(fetcher.traffic().live_fetches, 0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

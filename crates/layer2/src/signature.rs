@@ -554,7 +554,7 @@ pub fn evaluate_signatures(
                 continue;
             }
             let statistic = format!(
-                "SigCom LINCS L1000 {} gene rank {} of {} in this signature (not a fold change); {}; L1000 tier {:?}, dose={}, time={}",
+                "SigCom LINCS L1000 {} gene rank {} of {} in the drug's most extreme signature there (not a fold change); {}; L1000 tier {:?}, that signature's dose={}, time={}",
                 cell_line,
                 nomination.rank,
                 maxrank,
@@ -755,14 +755,8 @@ pub async fn run_engine_s(
 
                 let mut observations = Vec::with_capacity(ids.len());
                 let mut maxrank = 0;
-                for (batch, chunk) in ids.chunks(lincs::FETCH_RANK_BATCH).enumerate() {
-                    let key = lincs::urls::fetch_rank_cache_key(
-                        &uuid,
-                        "l1000_cp",
-                        cells,
-                        ids.len(),
-                        batch,
-                    );
+                for chunk in ids.chunks(lincs::FETCH_RANK_BATCH) {
+                    let key = lincs::urls::fetch_rank_cache_key(&uuid, "l1000_cp", cells, chunk);
                     let resp = fetcher
                         .post_json(
                             &CacheKey::today(DbSource::SigComLincs, &key),
@@ -770,7 +764,7 @@ pub async fn run_engine_s(
                             &lincs::urls::fetch_rank_body(&uuid, chunk, "l1000_cp"),
                         )
                         .await?;
-                    let ranked = lincs::parse_fetch_rank(&resp.body, chunk.len())?;
+                    let ranked = lincs::parse_fetch_rank(&resp.body, chunk)?;
                     maxrank = ranked.maxrank;
                     for row in ranked.signatures {
                         let (Some(&rank), Some(compound)) =
@@ -1006,8 +1000,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn run_engine_s_queries_cached_sigcom_and_yaml_screen_loader_works() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig");
         let cache = Cache::new(&dir);
 
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
@@ -1072,8 +1065,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 .recommended_cell_model
                 .contains("Patient-derived iPSC")
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `D-062`: a muscle case ranks the gene in every muscle signature and
@@ -1084,8 +1075,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn a_muscle_case_tests_each_drug_for_replication_in_muscle_cell_lines() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-muscle-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig-muscle");
         let cache = Cache::new(&dir);
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
         let adss2 = known::adss2().unwrap();
@@ -1114,7 +1104,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         );
 
         // SKB: metformin in six signatures, all in the top 5%; one lucky
-        // signature for a one-shot drug; 40 background drugs mid-ranked.
+        // signature for a one-shot drug; 400 background drugs mid-ranked.
         let maxrank = 12327u32;
         let mut listing = Vec::new();
         let mut ranks = Vec::new();
@@ -1129,13 +1119,21 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         }
         listing.push(r#"{"id":"lucky","meta":{"pert_name":"oneshot"}}"#.to_string());
         ranks.push(r#"{"uid":"lucky","ranks":[12326]}"#.to_string());
-        for i in 0..40 {
+        for i in 0..400 {
             listing.push(format!(
                 r#"{{"id":"bg-{i}","meta":{{"pert_name":"background{i}"}}}}"#
             ));
-            ranks.push(format!(r#"{{"uid":"bg-{i}","ranks":[6000]}}"#));
+            ranks.push(format!(r#"{{"uid":"bg-{i}","ranks":[{}]}}"#, 5000 + i));
         }
-        let n = listing.len();
+        let ids: Vec<String> = listing
+            .iter()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
         put(
             CacheKey::today(
                 DbSource::SigComLincs,
@@ -1153,7 +1151,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         put(
             CacheKey::today(
                 DbSource::SigComLincs,
-                lincs::urls::fetch_rank_cache_key(uuid, "l1000_cp", &["SKB", "SKL"], n, 0),
+                lincs::urls::fetch_rank_cache_key(uuid, "l1000_cp", &["SKB", "SKL"], &ids),
             ),
             &format!(
                 r#"{{"entities":["{uuid}"],"maxrank":{maxrank},"signatures":[{}]}}"#,
@@ -1212,7 +1210,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let TissueReplication::Tested(t) = &rep.hits[1].tissue_replication else {
             panic!("metformin was tested");
         };
-        assert_eq!((t.signatures, t.in_tail, t.compounds_tested), (6, 6, 42));
+        assert_eq!((t.signatures, t.in_tail, t.compounds_tested), (6, 6, 402));
         assert!(
             rep.hits[1]
                 .effect
@@ -1223,8 +1221,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             rep.hits[0].tissue_replication,
             TissueReplication::NotApplicable
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn rank_hit(direction: i32, hit_type: &str, fdr: Option<f64>) -> SigComRankHit {
@@ -1384,8 +1380,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn run_engine_s_moves_past_a_symbol_with_no_entity_or_no_ranked_signatures() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-down-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig-down");
         let cache = Cache::new(&dir);
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
         let adss2 = known::adss2().unwrap();
@@ -1435,6 +1430,5 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(!rep.l1000_queried);
         assert_eq!(rep.direction, Direction::Down);
         assert_eq!(fetcher.traffic().live_fetches, 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

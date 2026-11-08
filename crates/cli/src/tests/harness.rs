@@ -11,18 +11,27 @@ use std::io;
 /// [`Offline::run`] checks after every command that nothing was fetched live:
 /// a test that silently reaches the network is slow, flaky in CI, and measures
 /// whatever the host said that day rather than the code under test.
+///
+/// The directory is removed with everything under it when this drops.
 pub struct Offline {
     pub root: PathBuf,
     pub fetcher: Fetcher,
+    _dir: tempfile::TempDir,
 }
 
 impl Offline {
     pub fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("dr-cli-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("dr-cli-{tag}-"))
+            .tempdir()
+            .unwrap();
+        let root = dir.path().to_path_buf();
         let fetcher = Fetcher::with_retry_policy(Cache::new(&root), RetryPolicy::none()).unwrap();
-        Self { root, fetcher }
+        Self {
+            root,
+            fetcher,
+            _dir: dir,
+        }
     }
 
     pub fn cache(&self) -> &Cache {
@@ -98,12 +107,6 @@ impl Offline {
             t.live_fetches, 0,
             "the test reached for the network; seed these: {urls:#?}"
         );
-    }
-}
-
-impl Drop for Offline {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

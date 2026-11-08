@@ -6,6 +6,35 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-08 (session 9v) — the two rules the human chose, reviewed and corrected; the tissue weight; free copies (`D-062`, `D-063`, `D-064`)
+
+**Reviewed before any PR.** Four independent reviews, one per piece, and every finding below is fixed and tested:
+- **Replication** used a fixed 5% chance rate. Genes are not equally variable, so AGT (19.6% of neuron signatures in that tail) "replicated" by chance and CDKL2 (0%) never could. The tail is now each gene's own most extreme 5% and the chance rate its actual share. A `fetch/rank` reply must carry one rank per requested signature, the cache key carries a digest of the batch's ids, and `passes()` compares against `MAX_Q` and not a threshold in the data.
+- **Contradiction** counted a relation twice when PubTator returned it under two of a gene's symbols (`ADSS2` and `ADSS`). The build error now names a contradiction even when other slots are unfilled. A report without the supporting relations does not deserialize.
+- **Free copies** had 15 findings, the worst two being that an Unpaywall redirect could carry the contact address to another host, and that common heading and legend layouts let a Discussion or legend number through as Results. All are fixed (`D-064` lists what the route now does).
+- **The records** overstated several things; `D-062`, `D-063` and `D-064` are rewritten against the evidence.
+
+**Verified by controlled A/B, 2026-11-08, one cache date, only the binary differing, 16 of 16 entries in every arm:** every METRICS line and the anchor report identical; 143 of 479 eligible candidates contradicted with and without the one-relation-once fix; eligible Slot 3 fills 8 → 0 under the reviewed replication rule (`D-062`).
+
+**Also verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
+
+**Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the items under `D-062`'s "Open for review", which are the human's to decide.
+
+**Resume here.** Five PRs, stacked, opened 2026-11-08 at the human's request:
+
+| PR | Branch | Base | Holds |
+|---|---|---|---|
+| #19 | `opposing-literature-blocks-only-when-it-outnumbers` | `readme-install-and-architecture-diagram` | majority rule and its review fixes |
+| #20 | `tissue-hit-fills-slot3-only-when-it-replicates` | #19 | replication and its review fixes |
+| #21 | `measure-cancer-line-transfer-to-neurons-and-muscle` | #20 | the `D-063` calibration probe |
+| #22 | `read-free-copies-of-papers` | #21 | free copies and their review fixes |
+| #23 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, #19–#22 merged with the CI tests updated, the temp-dir fix, these docs |
+
+1. **Review and merge is the human's.** A fix to a lower PR goes on its branch and is merged up the stack, as the review fixes were.
+2. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
+
+---
+
 ## 2026-11-06 (session 9u, fourteenth pass) — counter-evidence reads the literature it was always handed empty (`D-061`)
 
 **Verified:** all three production calls of `evaluate_counter_evidence` passed `&[]`, and `run_engine_l` dropped the opposing relations at its direction filter. Fixed by carrying them as `CounterLiterature` on the Layer 2 report, with the response's provenance replacing `Utc::now()`. One new test, plus the existing ones migrated to the state. 500 pass, 0 fail, 7 ignored. clippy and fmt clean.
