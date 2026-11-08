@@ -3,17 +3,26 @@
 //!
 //! A single tissue-matched signature is not evidence. `enrich/rank`'s
 //! single-gene z-score is the gene's rank within one signature rescaled to
-//! `±√3`, so its FDR cannot fall below about 0.5 and says nothing; and among
-//! 4,452 neuron signatures about 220 put any gene in its top 5% by chance. The
+//! `±√3`, so its p-value cannot fall below about 0.083 and its FDR, which is
+//! never below the p-value, cannot reach 0.05; and among thousands of neuron
+//! signatures, hundreds put a given gene at an extreme by chance. The
 //! question that can be answered is whether **this drug** puts the gene in the
 //! tail of its own repeat signatures (doses, time points, cell lines) more
 //! often than chance, with the correction a screen over every drug profiled in
 //! that tissue requires.
 //!
-//! - A signature is *in the tail* when the gene ranks in the top
-//!   [`TAIL_FRACTION`] in the route's direction.
+//! - The tail is defined by **the gene's own ranks** across every signature
+//!   in those cell lines: a signature is *in the tail* when it ranks the gene
+//!   among that gene's most extreme [`TAIL_FRACTION`] in the route's
+//!   direction. A cutoff at the top 5% of each signature's genes would be
+//!   the same for every gene, and genes are not equally variable: on the
+//!   2026-11-07 neuron data AGT sits in that fixed tail in 19.6% of
+//!   signatures, so seven drugs "replicated" on it by chance, while CDKL2
+//!   never reaches it, so no drug could.
 //! - A drug with `k` signatures, `m` of them in the tail, gets the exact
-//!   binomial tail `P(X ≥ m)`, `X ~ Binomial(k, TAIL_FRACTION)`.
+//!   binomial tail `P(X ≥ m)`, `X ~ Binomial(k, f)`, where `f` is the share
+//!   of all signatures in the table that are in the tail (`TAIL_FRACTION`
+//!   up to ties).
 //! - Benjamini–Hochberg over every drug profiled in those cell lines gives
 //!   `q`; the drug replicates when `q ≤` [`MAX_Q`].
 //!
@@ -25,8 +34,9 @@ use dr_core::evidence::Direction;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The share of a signature's genes, at the route's end, that counts as the
-/// tail. A policy choice (`D-062`), not a measurement.
+/// The share of a gene's own ranks across a tissue's signatures, at the
+/// route's end, that counts as the tail. A policy choice (`D-062`), not a
+/// measurement.
 pub const TAIL_FRACTION: f64 = 0.05;
 
 /// The Benjamini–Hochberg level a drug must clear. A policy choice (`D-062`).
@@ -41,7 +51,14 @@ pub struct ReplicationTest {
     pub signatures: usize,
     /// Of `signatures`, those placing the gene in the tail.
     pub in_tail: usize,
-    pub tail_fraction: f64,
+    /// Every signature in these cell lines, over which the tail is defined.
+    pub table_signatures: usize,
+    /// The rank at the tail's edge: the tail is at or above it for an
+    /// upregulation route, at or below it for a downregulation route.
+    pub tail_cutoff_rank: u32,
+    /// The share of `table_signatures` in the tail: the chance rate the
+    /// binomial uses.
+    pub null_rate: f64,
     /// Exact binomial tail probability of `in_tail` or more.
     pub p_value: f64,
     /// Benjamini–Hochberg adjusted over `compounds_tested`.
@@ -49,25 +66,29 @@ pub struct ReplicationTest {
     /// Every drug profiled in these cell lines: the screen this test is one
     /// row of.
     pub compounds_tested: usize,
-    pub max_q: f64,
 }
 
 impl ReplicationTest {
+    /// Against [`MAX_Q`], never a threshold carried in the data: a test read
+    /// back from a report cannot bring its own bar.
     pub fn passes(&self) -> bool {
-        self.q_value <= self.max_q
+        self.q_value <= MAX_Q
     }
 
     pub fn describe(&self) -> String {
         format!(
-            "gene in the top {:.0}% of {} of {} signature(s) in {} (binomial p={:.3}, BH q={:.3} over {} compounds, threshold {}; repeat signatures treated as independent)",
-            self.tail_fraction * 100.0,
+            "gene in its own most extreme {:.0}% (rank cutoff {}, {:.1}% of {} signatures in {}) in {} of this drug's {} signature(s) (binomial p={:.3}, BH q={:.3} over {} compounds, threshold {}; repeat signatures treated as independent)",
+            TAIL_FRACTION * 100.0,
+            self.tail_cutoff_rank,
+            self.null_rate * 100.0,
+            self.table_signatures,
+            self.cell_lines.join("+"),
             self.in_tail,
             self.signatures,
-            self.cell_lines.join("+"),
             self.p_value,
             self.q_value,
             self.compounds_tested,
-            self.max_q,
+            MAX_Q,
         )
     }
 }
@@ -119,6 +140,7 @@ pub struct GeneRankObservation {
 pub struct ReplicationTable {
     pub cell_lines: Vec<String>,
     pub maxrank: u32,
+    pub direction: Direction,
     /// Keyed by upper-cased compound name.
     tests: BTreeMap<String, ReplicationTest>,
     /// Each drug's most extreme signature in the route's direction.
@@ -127,13 +149,31 @@ pub struct ReplicationTable {
     names: BTreeMap<String, String>,
 }
 
-/// Whether `rank` of `maxrank` lies in the tail at the route's end.
-pub fn in_tail(rank: u32, maxrank: u32, direction: Direction) -> bool {
-    let top = maxrank.saturating_sub(1).max(1) as f64;
-    let position = rank as f64 / top;
+/// The rank at the edge of a gene's own tail in the route's direction, from
+/// every rank the gene has across a tissue's signatures. Ties at the edge are
+/// included, so the tail can hold slightly more than [`TAIL_FRACTION`]; the
+/// caller uses the share actually in it. `None` when there are no ranks.
+pub fn tail_cutoff(ranks: &[u32], direction: Direction) -> Option<u32> {
+    if ranks.is_empty() {
+        return None;
+    }
+    let mut sorted = ranks.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let index = match direction {
+        // The top ceil(f·n) ranks.
+        Direction::Up => n - ((TAIL_FRACTION * n as f64).ceil() as usize).clamp(1, n),
+        // The bottom ceil(f·n) ranks.
+        Direction::Down => ((TAIL_FRACTION * n as f64).ceil() as usize).clamp(1, n) - 1,
+    };
+    Some(sorted[index])
+}
+
+/// Whether `rank` lies in the tail that `cutoff` bounds.
+pub fn in_tail(rank: u32, cutoff: u32, direction: Direction) -> bool {
     match direction {
-        Direction::Up => position >= 1.0 - TAIL_FRACTION,
-        Direction::Down => position <= TAIL_FRACTION,
+        Direction::Up => rank >= cutoff,
+        Direction::Down => rank <= cutoff,
     }
 }
 
@@ -143,6 +183,12 @@ pub fn binomial_tail(k: usize, m: usize, f: f64) -> f64 {
         return 1.0;
     }
     if m > k {
+        return 0.0;
+    }
+    if f >= 1.0 {
+        return 1.0;
+    }
+    if f <= 0.0 {
         return 0.0;
     }
     // pmf(i+1) = pmf(i) * (k-i)/(i+1) * f/(1-f), from pmf(0) = (1-f)^k.
@@ -193,20 +239,34 @@ impl ReplicationTable {
                 .or_default()
                 .push((o.signature_id.as_str(), o.rank));
         }
+        let all: Vec<u32> = observations.iter().map(|o| o.rank).collect();
+        let cutoff = tail_cutoff(&all, direction).unwrap_or(match direction {
+            Direction::Up => maxrank,
+            Direction::Down => 0,
+        });
+        let in_table_tail = all
+            .iter()
+            .filter(|r| in_tail(**r, cutoff, direction))
+            .count();
+        let null_rate = if all.is_empty() {
+            0.0
+        } else {
+            in_table_tail as f64 / all.len() as f64
+        };
         let keys: Vec<&String> = ranks.keys().collect();
         let counts: Vec<(usize, usize)> = ranks
             .values()
             .map(|rs| {
                 let m = rs
                     .iter()
-                    .filter(|(_, r)| in_tail(*r, maxrank, direction))
+                    .filter(|(_, r)| in_tail(*r, cutoff, direction))
                     .count();
                 (rs.len(), m)
             })
             .collect();
         let p: Vec<f64> = counts
             .iter()
-            .map(|&(k, m)| binomial_tail(k, m, TAIL_FRACTION))
+            .map(|&(k, m)| binomial_tail(k, m, null_rate))
             .collect();
         let q = benjamini_hochberg(&p);
         let cells: Vec<String> = cell_lines.iter().map(|c| c.to_string()).collect();
@@ -222,11 +282,12 @@ impl ReplicationTable {
                     cell_lines: cells.clone(),
                     signatures: k,
                     in_tail: m,
-                    tail_fraction: TAIL_FRACTION,
+                    table_signatures: all.len(),
+                    tail_cutoff_rank: cutoff,
+                    null_rate,
                     p_value: p[i],
                     q_value: q[i],
                     compounds_tested: n,
-                    max_q: MAX_Q,
                 },
             );
             let extreme = ranks[key]
@@ -245,6 +306,7 @@ impl ReplicationTable {
         Self {
             cell_lines: cells,
             maxrank,
+            direction,
             tests,
             best,
             names,
@@ -265,15 +327,25 @@ impl ReplicationTable {
 
     /// Drugs worth reporting: every one that replicates, plus the `near`
     /// strongest that do not, so a reader sees what nearly cleared the bar.
-    /// A drug with no signature in the tail is never nominated. Each comes
-    /// with its most extreme signature and that signature's rank.
+    /// "Strongest" is the lowest p, then the most signatures in the tail,
+    /// then the most extreme single signature. A drug with no signature in
+    /// the tail is never nominated. Each comes with its most extreme
+    /// signature and that signature's rank.
     pub fn nominate(&self, near: usize) -> Vec<Nomination> {
+        let toward = |key: &String| {
+            let rank = self.best[key].1;
+            match self.direction {
+                Direction::Up => rank,
+                Direction::Down => self.maxrank.saturating_sub(rank),
+            }
+        };
         let mut ranked: Vec<(&String, &ReplicationTest)> =
             self.tests.iter().filter(|(_, t)| t.in_tail > 0).collect();
         ranked.sort_by(|a, b| {
             a.1.p_value
                 .total_cmp(&b.1.p_value)
                 .then(b.1.in_tail.cmp(&a.1.in_tail))
+                .then(toward(b.0).cmp(&toward(a.0)))
                 .then(a.0.cmp(b.0))
         });
         let mut out = Vec::new();
@@ -341,12 +413,103 @@ mod tests {
     }
 
     #[test]
-    fn the_tail_is_at_the_routes_end() {
-        // Rank 0 is the most decreased gene, 12326 the most increased.
-        assert!(in_tail(12326, 12327, Direction::Up));
-        assert!(!in_tail(12326, 12327, Direction::Down));
-        assert!(in_tail(5, 12327, Direction::Down));
-        assert!(!in_tail(6000, 12327, Direction::Up));
+    fn the_tail_is_the_genes_own_most_extreme_five_percent() {
+        // 100 signatures ranking the gene 0..=99: the top five are 95..=99,
+        // the bottom five 0..=4. Rank 0 is the most decreased gene.
+        let ranks: Vec<u32> = (0..100).collect();
+        assert_eq!(tail_cutoff(&ranks, Direction::Up), Some(95));
+        assert_eq!(tail_cutoff(&ranks, Direction::Down), Some(4));
+        assert!(in_tail(95, 95, Direction::Up));
+        assert!(!in_tail(94, 95, Direction::Up));
+        assert!(in_tail(4, 4, Direction::Down));
+        assert!(!in_tail(5, 4, Direction::Down));
+        // 101 signatures: ceil(5.05) = 6 in each tail.
+        let ranks: Vec<u32> = (0..101).collect();
+        assert_eq!(tail_cutoff(&ranks, Direction::Up), Some(95));
+        assert_eq!(tail_cutoff(&ranks, Direction::Down), Some(5));
+        assert_eq!(tail_cutoff(&[], Direction::Up), None);
+        assert_eq!(tail_cutoff(&[7], Direction::Down), Some(7));
+    }
+
+    #[test]
+    fn the_binomial_is_defined_at_the_ends_of_the_rate() {
+        assert_eq!(binomial_tail(4, 2, 1.0), 1.0);
+        assert_eq!(binomial_tail(4, 2, 0.0), 0.0);
+        assert_eq!(binomial_tail(4, 0, 0.0), 1.0);
+    }
+
+    /// A gene that sits at its signatures' extremes for every drug must not
+    /// make every drug look like it replicates; a fixed tail would.
+    #[test]
+    fn a_gene_that_is_always_extreme_does_not_replicate_by_chance() {
+        let mut o = Vec::new();
+        for i in 0..400 {
+            // Every drug's signature puts the gene in the top 5% of genes.
+            o.push(obs(
+                &format!("bg{i}"),
+                &format!("Background{i}"),
+                11_800 + (i % 500),
+            ));
+        }
+        for (j, r) in [12_000, 12_100, 11_900].into_iter().enumerate() {
+            o.push(obs(&format!("v{j}"), "Variable", r));
+        }
+        let t = ReplicationTable::build(Direction::Up, &["NEU"], 12327, &o);
+        let v = t.test_for("Variable").unwrap();
+        assert!(!v.passes(), "{}", v.describe());
+        assert!(t.nominate(0).is_empty());
+    }
+
+    /// The tail and the test follow the route's direction.
+    #[test]
+    fn a_downregulation_route_counts_the_bottom_of_the_genes_ranks() {
+        let mut o = vec![
+            obs("d1", "Lowers", 10),
+            obs("d2", "Lowers", 20),
+            obs("d3", "Lowers", 30),
+            obs("d4", "Lowers", 40),
+            obs("d5", "Lowers", 50),
+            obs("u1", "Raises", 12_300),
+            obs("u2", "Raises", 12_310),
+            obs("u3", "Raises", 12_320),
+            obs("u4", "Raises", 12_326),
+            obs("u5", "Raises", 12_290),
+        ];
+        for i in 0..400 {
+            o.push(obs(&format!("bg{i}"), &format!("Background{i}"), 5000 + i));
+        }
+        let t = ReplicationTable::build(Direction::Down, &["NEU"], 12327, &o);
+        let lowers = t.test_for("lowers").unwrap();
+        assert_eq!(lowers.in_tail, 5);
+        assert!(lowers.passes(), "{}", lowers.describe());
+        assert_eq!(t.test_for("raises").unwrap().in_tail, 0);
+        let nominated = t.nominate(0);
+        assert_eq!(nominated.len(), 1);
+        assert_eq!(
+            (nominated[0].signature_id.as_str(), nominated[0].rank),
+            ("d1", 10)
+        );
+    }
+
+    #[test]
+    fn a_test_passes_against_the_constant_and_not_its_own_data() {
+        let t = ReplicationTest {
+            cell_lines: vec!["NEU".into()],
+            signatures: 3,
+            in_tail: 1,
+            table_signatures: 100,
+            tail_cutoff_rank: 95,
+            null_rate: 0.05,
+            p_value: 0.14,
+            q_value: MAX_Q,
+            compounds_tested: 50,
+        };
+        assert!(t.passes(), "q equal to the bar passes");
+        let above = ReplicationTest {
+            q_value: MAX_Q + 1e-9,
+            ..t
+        };
+        assert!(!above.passes());
     }
 
     /// One extreme signature cannot replicate: among hundreds of drugs it is
@@ -363,7 +526,7 @@ mod tests {
             obs("r6", "Steady", 12270),
         ];
         for i in 0..400 {
-            o.push(obs(&format!("bg{i}"), &format!("Background{i}"), 6000));
+            o.push(obs(&format!("bg{i}"), &format!("Background{i}"), 5000 + i));
         }
         let t = ReplicationTable::build(Direction::Up, &["NEU"], 12327, &o);
         let one = t.test_for("oneshot").unwrap();
