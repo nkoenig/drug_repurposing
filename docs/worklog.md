@@ -6,6 +6,26 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-08 (session 9v, third pass) — L1000's only fold change, measured (`D-066`)
+
+**Measured** with `bench/calibration/l1000_level3_fold_change.py`. It made 2.31 GB of range reads of the LINCS 2020 level-3 files for NEU, NPC, SKB and SKL, and streamed `instinfo_beta.txt`, keeping those tissues' rows.
+- In NEU, NPC and SKB, two halves of one experiment on an approved drug disagree on a 2-fold move by a median 2.4-fold, and agree on its sign 63–65% of the time against 52–56% for a different compound.
+- SKL replicates well only because its multi-plate conditions are potent anticancer drugs.
+- Neither anchor drug is profiled in usable wells.
+- The recommendation is not to build a Slot 2 route on level 3. `OQ-16` stays open, and building is the human's decision.
+
+**Verified:** the consolidated script reproduces every figure from the three exploratory scripts it replaced, over the same plate files.
+
+**Not verified:**
+- other baselines than the plates' vehicle median;
+- more than one seed;
+- whether replicate plates share a batch;
+- whether neurons express enough glucocorticoid receptor for the dexamethasone control to be fair.
+
+The 2.31 GB of plate files sit in `target/l1000-probe/`, outside the repository and `.dr-cache`.
+
+---
+
 ## 2026-11-08 (session 9v, second pass) — the human's three answers to `D-062`'s open items (`D-065`)
 
 **Decided by the human:** a failed replication test leaves Slot 3 unfilled; a direct-screen measurement counts as support under the majority rule; the replication correction is one family across the whole case.
