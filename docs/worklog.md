@@ -20,17 +20,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank, and the other items under `D-062`'s "Open for review".
 
-**Resume here.** Five branches, stacked, each pushed:
+**Resume here.** Five PRs, stacked, opened 2026-11-08 at the human's request:
 
-| # | Branch | PR base | Holds |
+| PR | Branch | Base | Holds |
 |---|---|---|---|
-| 1 | `opposing-literature-blocks-only-when-it-outnumbers` | `readme-install-and-architecture-diagram` | majority rule and its review fixes |
-| 2 | `tissue-hit-fills-slot3-only-when-it-replicates` | 1 | replication and its review fixes |
-| 3 | `measure-cancer-line-transfer-to-neurons-and-muscle` | 2 | the `D-063` calibration probe |
-| 4 | `read-free-copies-of-papers` | 3 | free copies and their review fixes |
-| 5 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, branches 1–4 merged with the CI tests updated, the temp-dir fix, these docs |
+| #19 | `opposing-literature-blocks-only-when-it-outnumbers` | `readme-install-and-architecture-diagram` | majority rule and its review fixes |
+| #20 | `tissue-hit-fills-slot3-only-when-it-replicates` | #19 | replication and its review fixes |
+| #21 | `measure-cancer-line-transfer-to-neurons-and-muscle` | #20 | the `D-063` calibration probe |
+| #22 | `read-free-copies-of-papers` | #21 | free copies and their review fixes |
+| #23 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, #19–#22 merged with the CI tests updated, the temp-dir fix, these docs |
 
-1. **Open the five PRs**, stacked as in the table. The human asked on 2026-11-08 for them to be opened after the reviews; confirm with the human before opening if this is picked up in a later session.
+1. **Review and merge is the human's.** A fix to a lower PR goes on its branch and is merged up the stack, as the review fixes were.
 2. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
 
 ---
