@@ -22,7 +22,7 @@ jobs:
     name: fmt and clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -35,7 +35,7 @@ jobs:
     name: tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # pdftotext converts free-copy PDFs; its tests run the real binary.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - uses: dtolnay/rust-toolchain@master
@@ -49,7 +49,7 @@ jobs:
     name: coverage (>= 95% of lines)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -62,7 +62,7 @@ jobs:
       - run: cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 95
       - run: cargo llvm-cov report --summary-only
         if: always()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: lcov
@@ -72,8 +72,8 @@ jobs:
     name: pre-commit hooks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pre-commit
