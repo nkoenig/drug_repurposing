@@ -18,7 +18,7 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Also verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
 
-**Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank, and the other items under `D-062`'s "Open for review".
+**Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the items under `D-062`'s "Open for review", which are the human's to decide.
 
 **Resume here.** Five PRs, stacked, opened 2026-11-08 at the human's request:
 
