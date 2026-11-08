@@ -6,15 +6,31 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-07 (session 9v) — the two rules the human chose, the tissue weight, and free copies (`D-062`, `D-063`, `D-064`)
+## 2026-11-08 (session 9v) — the two rules the human chose, reviewed and corrected; the tissue weight; free copies (`D-062`, `D-063`, `D-064`)
 
-**Verified by controlled A/B, one UTC date, only the binary differing:** every METRICS line identical across three arms and the anchor report byte-identical. The majority rule contradicts 143 of 479 eligible candidates (253 under the any-opposing rule). The replication rule cuts eligible Slot 3 fills from 8 to 2; none of `D-060`'s 8 replicates, and pazopanib and tetrabenazine → AGT on BM-M020 do. 845 pass, 0 fail, 7 ignored, line coverage 98.3%. clippy and fmt clean.
+**Reviewed before any PR.** Four independent reviews, one per piece, and every finding below is fixed and tested:
+- **Replication** used a fixed 5% chance rate. Genes are not equally variable, so AGT (19.6% of neuron signatures in that tail) "replicated" by chance and CDKL2 (0%) never could. The tail is now each gene's own most extreme 5% and the chance rate its actual share. A `fetch/rank` reply must carry one rank per requested signature, the cache key carries a digest of the batch's ids, and `passes()` compares against `MAX_Q` and not a threshold in the data.
+- **Contradiction** counted a relation twice when PubTator returned it under two of a gene's symbols (`ADSS2` and `ADSS`). The build error now names a contradiction even when other slots are unfilled. A report without the supporting relations does not deserialize.
+- **Free copies** had 15 findings, the worst two being that an Unpaywall redirect could carry the contact address to another host, and that common heading and legend layouts let a Discussion or legend number through as Results. All are fixed (`D-064` lists what the route now does).
+- **The records** overstated several things; `D-062`, `D-063` and `D-064` are rewritten against the evidence.
 
-**Verified before building:** `enrich/rank`'s single-gene z is the rank rescaled, so its FDR cannot fall below about 0.5; `fetch/rank` returns at most 4,000 signatures with a `200`, so the client batches at 2,000 and refuses a short reply.
+**Verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
 
-**Measured, not built into a gate:** the tissue transfer weight (`D-063`), same-side w 0.020–0.039 over four tissues. How it enters Slot 3 is the team's to set (`D-058` step 5).
+**Not verified:** the reviewed rules' effect on the benchmark (below); that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank, and the other items under `D-062`'s "Open for review".
 
-**Not verified:** that repeat signatures are independent (the binomial assumes so and says so); the PDF splitter beyond three PDFs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank (`D-062`, open for review).
+**Resume here.** Five branches, stacked, each pushed:
+
+| # | Branch | PR base | Holds |
+|---|---|---|---|
+| 1 | `opposing-literature-blocks-only-when-it-outnumbers` | `readme-install-and-architecture-diagram` | majority rule and its review fixes |
+| 2 | `tissue-hit-fills-slot3-only-when-it-replicates` | 1 | replication and its review fixes |
+| 3 | `measure-cancer-line-transfer-to-neurons-and-muscle` | 2 | the `D-063` calibration probe |
+| 4 | `read-free-copies-of-papers` | 3 | free copies and their review fixes |
+| 5 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, branches 1–4 merged with the CI tests updated, the temp-dir fix, these docs |
+
+1. **Re-measure the reviewed rules** by controlled A/B (`D-032`): one UTC date, the same flags as the generated-set and anchor runs, binaries built from 254718d (rule before review), branch 1 and branch 2. Read the eligible tally's contradicted count and the Slot 3 fills, then replace `D-062`'s "Measured so far, and what is pending" paragraph and the two "re-measurement is pending" phrases in `OQ-27` and `OQ-28`. A run was in progress when this entry was written; its outputs were in session scratch, which does not survive a reboot. Ensembl returned 500 for BM-M007 and BM-M032 on the cold pass, so check every arm ran all 16 entries before comparing.
+2. **Open the five PRs**, stacked as in the table. The human asked on 2026-11-08 for them to be opened after the reviews; confirm with the human before opening if this is picked up in a later session.
+3. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
 
 ---
 
