@@ -42,11 +42,14 @@ use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
 use dr_sources::anthropic::{self, ExtractionRequest};
 use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
-use dr_sources::bioc::{BiocDocument, QuoteLocation, Section};
+use dr_sources::bioc::{BiocDocument, Grounding, QuoteLocation, Section, TextOrigin};
 use dr_sources::bioc::{GeneVocabulary, parse_biocjson};
 use dr_sources::cache::CacheKey;
+use dr_sources::free_copy::{self, ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::http::Fetcher;
 use dr_sources::pubtator;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Why a proposal was not accepted.
 ///
@@ -157,6 +160,10 @@ pub struct VerifiedReading {
     pub system: String,
     /// Which experiment inside `system` produced the number (`D-048`).
     pub condition: ExperimentalCondition,
+    /// The text the quote was verified against. A free copy names itself
+    /// here -- URL, host, version, licence -- so a reading from a preprint is
+    /// never cited as the published paper (`D-058`).
+    pub text: TextOrigin,
 }
 
 impl VerifiedReading {
@@ -229,13 +236,19 @@ impl VerifiedReading {
         .map_err(|error| Slot2Refusal::NotAnEffect { error })
     }
 
-    /// Where in the article the quote sits, as a provenance locus.
+    /// Where in the article the quote sits, as a provenance locus. For a free
+    /// copy the locus names the copy: the PMID identifies the paper, and only
+    /// this says which text of it was read.
     pub fn locus(&self) -> String {
-        format!(
+        let at = format!(
             "{} at offset {}",
             self.location.section.as_str(),
             self.location.offset_in_passage
-        )
+        );
+        match self.text.free_copy() {
+            Some(copy) => format!("{at} in {copy}"),
+            None => at,
+        }
     }
 }
 
@@ -258,6 +271,9 @@ pub enum ExtractionRoute<'a> {
         /// Cap per paper, because one paper can carry dozens of candidate
         /// sentences and each one is a request.
         max_statements_per_paper: usize,
+        /// Whether a paper with no PubTator full text is read from a free
+        /// copy instead (`D-058`). `Off` by default.
+        free_copies: &'a FreeCopyRoute,
     },
 }
 
@@ -287,6 +303,66 @@ pub struct PairReadings {
     /// Sentences that could not be attempted at all: no credential, or the
     /// request failed. **Not** evidence that the literature says nothing.
     pub unread: usize,
+    /// What the free-copy route did for papers PubTator had no full text for.
+    pub free_copies: FreeCopyTally,
+    /// Every sentence counted in `statements_about_pair`, with where it sat
+    /// and how its mentions were grounded, so a caller can see which text a
+    /// count came from rather than only how large it was.
+    pub selected: Vec<SelectedStatement>,
+}
+
+/// One magnitude-bearing sentence selected as about the pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedStatement {
+    pub pmid: u32,
+    pub section: Section,
+    /// Read from a free copy rather than from PubTator's export.
+    pub from_free_copy: bool,
+    pub sentence: String,
+    /// The grounding of every gene and compound mention in the sentence.
+    pub groundings: Vec<Grounding>,
+}
+
+/// What the free-copy route did across a set of papers (`D-058`).
+///
+/// Counted by verdict, because "no open copy exists" and "Unpaywall was not
+/// configured" are different claims and only the first is about the paper.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeCopyTally {
+    /// Whether the route was on. A zero below means nothing when it was off.
+    pub route_on: bool,
+    /// Papers with no PubTator full text, which are the route's denominator.
+    pub papers_without_full_text: usize,
+    /// Papers whose PubTator export could not be fetched or parsed. Counted
+    /// whether or not the route is on, kept out of `papers_without_full_text`
+    /// and never sent to the free-copy route: whether PubTator has their full
+    /// text is unknown, which is a fact about this run.
+    #[serde(default)]
+    pub pubtator_unavailable: usize,
+    /// What came of each of those papers.
+    pub by_verdict: BTreeMap<FreeCopyVerdict, usize>,
+    /// Magnitude-bearing sentences about the pair found in free copies.
+    pub statements_about_pair: usize,
+}
+
+impl FreeCopyTally {
+    /// Papers whose free copy was read.
+    pub fn read(&self) -> usize {
+        self.by_verdict
+            .get(&FreeCopyVerdict::Read)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.route_on |= other.route_on;
+        self.papers_without_full_text += other.papers_without_full_text;
+        self.pubtator_unavailable += other.pubtator_unavailable;
+        self.statements_about_pair += other.statements_about_pair;
+        for (v, n) in &other.by_verdict {
+            *self.by_verdict.entry(*v).or_insert(0) += n;
+        }
+    }
 }
 
 /// Why a verified reading still cannot fill Slot 2.
@@ -514,6 +590,7 @@ pub fn verify(
         measurand: to_measurand(&proposal.measurand, &proposal.measured_entity),
         system: system.to_string(),
         condition: ExperimentalCondition::stated(&proposal.condition),
+        text: document.origin.clone(),
     }))
 }
 
@@ -523,18 +600,23 @@ pub fn verify(
 /// Engine L can call. It performs no scoring and makes no judgement: each
 /// sentence goes to the model and each answer goes through [`verify`].
 ///
-/// `chemical_mesh` selects sentences by what the tagger *resolved* a mention to
-/// rather than by its spelling, which is invariant 7's argument applied to
-/// sentence selection and one of the two defects `D-046`'s control found.
+/// `chemical_names.mesh()` selects sentences by what the tagger *resolved* a
+/// mention to rather than by its spelling, which is invariant 7's argument
+/// applied to sentence selection and one of the two defects `D-046`'s control
+/// found.
 /// `vocab` does the same on the gene side, where the trap is the opposite:
 /// selecting by the human accession alone finds nothing on a paper whose body
 /// tags the mouse ortholog.
+///
+/// A paper whose PubTator export has no body text is read from a free copy
+/// when `free_copies` is on (`D-058`); `chemical_names` are what its
+/// sentences are matched by, since no tagger has read that text.
 pub async fn read_pair(
     fetcher: &Fetcher,
     route: &ExtractionRoute<'_>,
-    pmids: &[Pmid],
+    papers: &[(Pmid, Option<String>)],
     chemical: &str,
-    chemical_mesh: &str,
+    chemical_names: &ChemicalNames,
     gene_mention: &str,
     vocab: &GeneVocabulary,
 ) -> PairReadings {
@@ -543,23 +625,42 @@ pub async fn read_pair(
         model,
         api_key,
         max_statements_per_paper,
+        free_copies,
     } = route
     else {
         return out;
     };
+    out.free_copies.route_on = free_copies.is_on();
 
-    for pmid in pmids {
-        let url = pubtator::urls::export_biocjson(&[*pmid], true);
-        let Ok(resp) = fetcher
-            .get(&CacheKey::today(DbSource::PubTator, &url))
-            .await
-        else {
-            continue;
+    for (pmid, doi) in papers {
+        let doc = match pubtator_full_text(fetcher, *pmid).await {
+            PubTatorText::Unavailable => {
+                out.free_copies.pubtator_unavailable += 1;
+                continue;
+            }
+            PubTatorText::NotInExport => None,
+            PubTatorText::Document(d) => Some(d),
         };
-        let Ok(docs) = parse_biocjson(&resp.body) else {
-            continue;
+        let doc = match (doc, free_copies.reader()) {
+            (Some(d), _) if d.has_body_text() => Some(d),
+            (pubtator, Some(reader)) => {
+                out.free_copies.papers_without_full_text += 1;
+                let search = free_copy::read(fetcher, reader, *pmid, doi.as_deref()).await;
+                *out.free_copies
+                    .by_verdict
+                    .entry(search.verdict())
+                    .or_insert(0) += 1;
+                match search.document {
+                    Some(mut d) => {
+                        free_copy::ground(&mut d, vocab, chemical_names);
+                        Some(d)
+                    }
+                    None => pubtator,
+                }
+            }
+            (pubtator, None) => pubtator,
         };
-        let Some(doc) = docs.into_iter().find(|d| d.pmid == *pmid) else {
+        let Some(doc) = doc else {
             continue;
         };
         out.full_text_read += 1;
@@ -567,9 +668,27 @@ pub async fn read_pair(
         let about: Vec<_> = doc
             .candidate_statements(false)
             .into_iter()
-            .filter(|c| c.is_about(chemical_mesh, vocab).is_some())
+            .filter(|c| c.is_about(chemical_names.mesh(), vocab).is_some())
             .collect();
         out.statements_about_pair += about.len();
+        let from_free_copy = doc.origin.free_copy().is_some();
+        if from_free_copy {
+            out.free_copies.statements_about_pair += about.len();
+        }
+        out.selected.extend(about.iter().map(|c| {
+            SelectedStatement {
+                pmid: pmid.get(),
+                section: c.section.clone(),
+                from_free_copy,
+                sentence: c.sentence.text.clone(),
+                groundings: c
+                    .genes
+                    .iter()
+                    .chain(&c.chemicals)
+                    .map(|m| m.grounding)
+                    .collect(),
+            }
+        }));
 
         for c in about.into_iter().take(*max_statements_per_paper) {
             let passage = &doc.passages[c.passage_index];
@@ -601,6 +720,35 @@ pub async fn read_pair(
     }
 
     out
+}
+
+/// What PubTator's export said about one paper.
+enum PubTatorText {
+    /// The paper's document, which may hold only the title and abstract.
+    Document(BiocDocument),
+    /// The export answered and does not carry this paper.
+    NotInExport,
+    /// The request or the parse failed: whether PubTator has the paper's
+    /// full text is unknown.
+    Unavailable,
+}
+
+/// PubTator's annotated export of one paper.
+async fn pubtator_full_text(fetcher: &Fetcher, pmid: Pmid) -> PubTatorText {
+    let url = pubtator::urls::export_biocjson(&[pmid], true);
+    let Ok(resp) = fetcher
+        .get(&CacheKey::today(DbSource::PubTator, &url))
+        .await
+    else {
+        return PubTatorText::Unavailable;
+    };
+    match parse_biocjson(&resp.body) {
+        Ok(docs) => docs
+            .into_iter()
+            .find(|d| d.pmid == pmid)
+            .map_or(PubTatorText::NotInExport, PubTatorText::Document),
+        Err(_) => PubTatorText::Unavailable,
+    }
 }
 
 /// One magnitude type reaches the rest of the pipeline.

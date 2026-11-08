@@ -261,6 +261,7 @@ fn resolution_never_leaves_the_passage_and_never_matches_inside_a_word() {
             text: "Dystrophin".to_string(),
             offset_in_passage: 0,
             document_offset: 0,
+            source: bioc::MentionSource::Tagger,
         }],
     };
     let s = p.sentences().remove(0);
@@ -303,6 +304,7 @@ fn dmso_is_a_comparator_and_is_recognised_by_its_mesh_id() {
         text: "dimethyl fumarate".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(!named_like_a_vehicle.is_vehicle());
 }
@@ -404,6 +406,7 @@ fn an_unnormalised_mention_has_no_accession_and_no_fallback() {
         text: "utrophin".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(
         unresolved.to_gene_ref().is_err(),
@@ -415,6 +418,7 @@ fn an_unnormalised_mention_has_no_accession_and_no_fallback() {
         text: "nabumetone".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(not_a_gene.to_gene_ref().is_err());
 }

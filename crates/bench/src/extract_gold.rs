@@ -691,6 +691,7 @@ mod tests {
             measurand,
             system: "mdx mouse muscle".into(),
             condition: ExperimentalCondition::Unstated,
+            text: dr_sources::bioc::TextOrigin::PubTator,
         }))
     }
 

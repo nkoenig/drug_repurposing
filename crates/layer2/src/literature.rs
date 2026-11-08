@@ -9,7 +9,7 @@
 //!    [`dr_core::Pmid`] articles (`Provenance::Primary`), clean supporting
 //!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
 
-use crate::extract::{ExtractionRoute, VerifiedReading};
+use crate::extract::{ExtractionRoute, FreeCopyTally, VerifiedReading};
 use dr_core::evidence::{
     CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
     MeasuredEffect,
@@ -18,6 +18,7 @@ use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
 use dr_sources::bioc::GeneVocabulary;
+use dr_sources::free_copy::ChemicalNames;
 use dr_sources::hgnc;
 use dr_sources::pubtator::{self, EntityId, PubTatorError, Relation, RelationType, SearchHit};
 use dr_sources::{CacheKey, Fetcher};
@@ -468,7 +469,7 @@ async fn read_retrieved_papers(
     };
 
     let mut out: Vec<(String, VerifiedReading)> = Vec::new();
-    let mut resolved: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, Option<ChemicalNames>> = BTreeMap::new();
 
     for (matched_symbol, rel, hits) in relations_with_hits {
         // The symbol the relation was *retrieved* under, not the canonical one.
@@ -502,11 +503,12 @@ async fn read_retrieved_papers(
             continue;
         };
 
-        let pmids: Vec<Pmid> = hits.iter().map(|h| h.pmid).collect();
+        let papers: Vec<(Pmid, Option<String>)> =
+            hits.iter().map(|h| (h.pmid, h.doi.clone())).collect();
         let readings = crate::extract::read_pair(
             fetcher,
             route,
-            &pmids,
+            &papers,
             &compound,
             &mesh,
             target.symbol(),
@@ -521,6 +523,7 @@ async fn read_retrieved_papers(
             *funnel.refused_by_rule.entry(r.label()).or_insert(0) += 1;
         }
         funnel.readings_verified += readings.readings.len();
+        funnel.free_copies.add(&readings.free_copies);
         for r in readings.readings {
             out.push((compound.clone(), r));
         }
@@ -615,6 +618,10 @@ pub struct ExtractionFunnel {
     /// Sentences that could not be attempted at all — no credential, or the
     /// request failed. **Never** evidence that the literature says nothing.
     pub sentences_unread: usize,
+    /// Papers PubTator had no full text for, and what the free-copy route
+    /// made of them (`D-058`). Empty with `route_on: false` by default.
+    #[serde(default)]
+    pub free_copies: FreeCopyTally,
 }
 
 impl ExtractionFunnel {
@@ -630,6 +637,7 @@ impl ExtractionFunnel {
             readings_verified: 0,
             refused_by_rule: BTreeMap::new(),
             sentences_unread: 0,
+            free_copies: FreeCopyTally::default(),
         }
     }
 
@@ -753,20 +761,18 @@ pub async fn gene_vocabulary(
     (vocab, basis)
 }
 
-/// One compound name to PubTator's MeSH id, or `None` when it does not resolve.
-async fn resolve_chemical_mesh(fetcher: &Fetcher, compound: &str) -> Option<String> {
+/// One compound name to PubTator's MeSH id and the names a free copy is
+/// matched by, or `None` when it does not resolve. The same builder
+/// `dr extract probe` uses (`D-049`'s rule, for chemicals).
+async fn resolve_chemical_mesh(fetcher: &Fetcher, compound: &str) -> Option<ChemicalNames> {
     let url = pubtator::urls::autocomplete(compound, 10);
     let resp = fetcher
         .get(&CacheKey::today(DbSource::PubTator, &url))
         .await
         .ok()?;
     let hits = pubtator::parse_entities(&resp.body).ok()?;
-    let hit = hits.iter().find(|h| h.biotype == "chemical")?;
-    if hit.db_id.starts_with("MESH:") {
-        Some(hit.db_id.clone())
-    } else {
-        Some(format!("MESH:{}", hit.db_id))
-    }
+    hits.iter()
+        .find_map(|h| ChemicalNames::from_entity(compound, h))
 }
 
 /// How close a measurand gets to the gene product doing its job (`D-044`).

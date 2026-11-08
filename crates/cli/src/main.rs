@@ -22,6 +22,7 @@ use dr_sources::cache::{Cache, CacheKey};
 use dr_sources::hgnc;
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
 use dr_sources::pubtator::{self, EntityId};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +84,18 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 3)]
     extract_max_statements: usize,
 
+    /// Read a paper PubTator has no full text for from a free copy instead:
+    /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
+    /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
+    /// so every existing figure stays valid. Takes effect under `--extract`
+    /// and in `dr extract probe`.
+    ///
+    /// Unpaywall is asked only when `DR_UNPAYWALL_EMAIL` is set; the address
+    /// is sent to Unpaywall and nowhere else. Without it only Europe PMC is
+    /// asked, and the run says so rather than reporting that no copy exists.
+    #[arg(long, global = true)]
+    free_copies: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -101,6 +114,32 @@ fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
         );
     }
     Ok(Some(dir.to_path_buf()))
+}
+
+/// The free-copy route, with a line on stderr saying what it will ask.
+fn free_copy_route(on: bool) -> dr_sources::free_copy::FreeCopyRoute {
+    use dr_sources::free_copy::{FreeCopyReader, FreeCopyRoute};
+    if !on {
+        return FreeCopyRoute::Off;
+    }
+    let reader = FreeCopyReader::from_env();
+    eprintln!(
+        "free copies: Europe PMC{}; pdftotext {}",
+        if reader.unpaywall.is_configured() {
+            " and Unpaywall"
+        } else {
+            " only -- Unpaywall NOT asked (DR_UNPAYWALL_EMAIL unset or not an address)"
+        },
+        if reader.pdf.is_available() {
+            format!("at {}", reader.pdf.binary.display())
+        } else {
+            format!(
+                "MISSING at {} -- every PDF copy will report as unreadable",
+                reader.pdf.binary.display()
+            )
+        }
+    );
+    FreeCopyRoute::On(reader)
 }
 
 /// Load EMA's centralised medicines report if a path was given.
@@ -605,11 +644,19 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     } else {
         None
     };
+    // Resolved once and threaded down for `D-028`'s reason. The provenance
+    // line says which indexes will be asked, because a run without Unpaywall
+    // finds fewer copies and must not read as a literature with fewer.
+    let free_copies = free_copy_route(cli.free_copies);
+    if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
+        eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
+    }
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
+            free_copies: &free_copies,
         }
     } else {
         dr_layer2::extract::ExtractionRoute::Off
@@ -1118,12 +1165,13 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     .entity_id()
                     .context("the resolved chemical has a malformed handle")?;
                 // The MeSH id, not the name: a sentence is selected by what its
-                // mentions resolved to (invariants 3 and 7).
-                let mesh = if chem_hit.db_id.starts_with("MESH:") {
-                    chem_hit.db_id.clone()
-                } else {
-                    format!("MESH:{}", chem_hit.db_id)
-                };
+                // mentions resolved to (invariants 3 and 7). The names are for
+                // free copies, which no tagger has read, and come from the
+                // builder Engine L uses.
+                let chem_names =
+                    dr_sources::free_copy::ChemicalNames::from_entity(&chemical, chem_hit)
+                        .context("the resolved entity is not a chemical")?;
+                let mesh = chem_names.mesh().to_string();
 
                 // The gene, through HGNC rather than PubTator autocomplete.
                 // Autocomplete is not species-aware: asked for `XDH` it returns
@@ -1252,30 +1300,46 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     records: hits.len(),
                     from_relations,
                     with_pmcid: 0,
+                    full_text_unavailable: 0,
                     full_text_read: 0,
                     statements_any_pair: 0,
                     statements_this_pair: 0,
                     by_accession: 0,
                     outcomes: Vec::new(),
+                    free: None,
                 };
 
+                // Route 2: PubTator's full text, for papers in PMC. A paper
+                // this route cannot give a body for is the third route's.
+                let mut lacking: Vec<&pubtator::SearchHit> = Vec::new();
+                let mut seen_about: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
                 for hit in &hits {
                     if hit.pmcid.is_none() {
+                        lacking.push(hit);
                         continue;
                     }
                     funnel.with_pmcid += 1;
                     let url = pubtator::urls::export_biocjson(&[hit.pmid], true);
                     let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
-                    let Ok(resp) = fetcher.get(&key).await else {
-                        continue;
+                    // A failed fetch or parse says nothing about whether
+                    // PubTator has the paper's full text, so the paper is
+                    // counted apart and not handed to the free-copy route.
+                    let parsed = match fetcher.get(&key).await {
+                        Ok(resp) => dr_sources::bioc::parse_biocjson(&resp.body).ok(),
+                        Err(_) => None,
                     };
-                    let Ok(docs) = dr_sources::bioc::parse_biocjson(&resp.body) else {
+                    let Some(docs) = parsed else {
+                        funnel.full_text_unavailable += 1;
                         continue;
                     };
                     let Some(doc) = docs.into_iter().find(|d| d.pmid == hit.pmid) else {
+                        lacking.push(hit);
                         continue;
                     };
                     funnel.full_text_read += 1;
+                    if !doc.has_body_text() {
+                        lacking.push(hit);
+                    }
 
                     let all = doc.candidate_statements(all_sections);
                     funnel.statements_any_pair += all.len();
@@ -1288,42 +1352,98 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         .iter()
                         .filter(|(_, m)| *m == dr_sources::bioc::GeneMatch::Accession)
                         .count();
+                    seen_about.entry(hit.pmid.get()).or_default().extend(
+                        about
+                            .iter()
+                            .map(|(c, _)| normalised_sentence(&c.sentence.text)),
+                    );
 
                     for (c, _basis) in about {
                         if funnel.outcomes.len() >= max_statements {
                             break;
                         }
-                        let sentence = c.sentence.text.trim().to_string();
-                        if dry_run {
-                            funnel.outcomes.push((
-                                hit.pmid.get(),
-                                sentence,
-                                Err("dry run: not read".into()),
-                            ));
-                            continue;
-                        }
-                        let passage = &doc.passages[c.passage_index];
-                        let request = dr_sources::anthropic::ExtractionRequest {
-                            pmid: hit.pmid.get(),
-                            section: passage.section.as_str(),
-                            passage: &passage.text,
-                            chemical: &chemical,
-                            gene: &gene,
-                        };
-                        let outcome = match dr_sources::anthropic::extract(
+                        let outcome = probe_read(
                             &model_fetcher,
                             api_key.as_deref(),
-                            &request,
+                            dry_run,
+                            &doc,
+                            &c,
+                            &chemical,
+                            &gene,
                         )
-                        .await
-                        {
-                            Ok((proposal, _)) => Ok(dr_layer2::extract::verify(
-                                &proposal, &doc, &chemical, &gene,
-                            )),
-                            Err(e) => Err(e.to_string()),
-                        };
-                        funnel.outcomes.push((hit.pmid.get(), sentence, outcome));
+                        .await;
+                        funnel.outcomes.push((
+                            hit.pmid.get(),
+                            c.sentence.text.trim().to_string(),
+                            outcome,
+                        ));
                     }
+                }
+
+                // Route 3: free copies, for every paper route 2 could not
+                // give a body for (`D-058`). Off unless `--free-copies`.
+                if let Some(reader) = free_copies.reader() {
+                    let mut fc = FreeCopyProbe {
+                        unpaywall_configured: reader.unpaywall.is_configured(),
+                        ..FreeCopyProbe::default()
+                    };
+                    for hit in lacking {
+                        fc.without_full_text += 1;
+                        let search = dr_sources::free_copy::read(
+                            &fetcher,
+                            reader,
+                            hit.pmid,
+                            hit.doi.as_deref(),
+                        )
+                        .await;
+                        let verdict = search.verdict();
+                        *fc.by_verdict.entry(verdict).or_insert(0) += 1;
+                        fc.papers
+                            .push((hit.pmid.get(), verdict, free_copy_detail(&search)));
+                        let Some(mut doc) = search.document else {
+                            continue;
+                        };
+                        dr_sources::free_copy::ground(&mut doc, &vocab, &chem_names);
+
+                        let all = doc.candidate_statements(all_sections);
+                        fc.statements_any_pair += all.len();
+                        let about: Vec<_> = all
+                            .into_iter()
+                            .filter(|c| c.is_about(&mesh, &vocab).is_some())
+                            .collect();
+                        fc.statements_this_pair += about.len();
+                        let already = seen_about.get(&hit.pmid.get());
+                        fc.new_this_pair += about
+                            .iter()
+                            .filter(|c| {
+                                already.is_none_or(|s| {
+                                    !s.contains(&normalised_sentence(&c.sentence.text))
+                                })
+                            })
+                            .count();
+
+                        for c in about {
+                            if funnel.outcomes.len() >= max_statements {
+                                break;
+                            }
+                            let outcome = probe_read(
+                                &model_fetcher,
+                                api_key.as_deref(),
+                                dry_run,
+                                &doc,
+                                &c,
+                                &chemical,
+                                &gene,
+                            )
+                            .await;
+                            funnel.outcomes.push((
+                                hit.pmid.get(),
+                                c.sentence.text.trim().to_string(),
+                                outcome,
+                            ));
+                        }
+                    }
+                    funnel.free = Some(fc);
                 }
 
                 render_extraction_probe(&funnel, cli.format, out)?;
@@ -1419,6 +1539,9 @@ struct ProbeFunnel {
     /// text on the gene's name.
     from_relations: usize,
     with_pmcid: usize,
+    /// Of those, papers whose PubTator export could not be fetched or parsed.
+    /// Not "no full text", and not read from a free copy.
+    full_text_unavailable: usize,
     full_text_read: usize,
     statements_any_pair: usize,
     statements_this_pair: usize,
@@ -1430,6 +1553,121 @@ struct ProbeFunnel {
         String,
         Result<dr_layer2::extract::ExtractionOutcome, String>,
     )>,
+    /// The third route, when `--free-copies` is on.
+    free: Option<FreeCopyProbe>,
+}
+
+/// What the free-copy route found for the papers PubTator had no body for.
+#[derive(Default)]
+struct FreeCopyProbe {
+    unpaywall_configured: bool,
+    /// No PMCID, or PubTator's export had no body text: the route's
+    /// denominator.
+    without_full_text: usize,
+    by_verdict: BTreeMap<dr_sources::free_copy::FreeCopyVerdict, usize>,
+    statements_any_pair: usize,
+    statements_this_pair: usize,
+    /// Of those, not already selected from PubTator's text of the same paper.
+    new_this_pair: usize,
+    papers: Vec<(u32, dr_sources::free_copy::FreeCopyVerdict, String)>,
+}
+
+impl FreeCopyProbe {
+    fn count(&self, v: dr_sources::free_copy::FreeCopyVerdict) -> usize {
+        self.by_verdict.get(&v).copied().unwrap_or(0)
+    }
+
+    /// Papers for which some index listed a copy.
+    fn found(&self) -> usize {
+        use dr_sources::free_copy::FreeCopyVerdict as V;
+        self.count(V::Read) + self.count(V::CopyUnreadable) + self.count(V::CopyNotThePaper)
+    }
+}
+
+/// One line on what the free-copy route did for a paper.
+fn free_copy_detail(s: &dr_sources::free_copy::FreeCopySearch) -> String {
+    use dr_sources::free_copy::{EuropePmcLookup, FreeCopyVerdict as V};
+    use dr_sources::unpaywall::UnpaywallLookup as U;
+    let epmc = match &s.europepmc {
+        EuropePmcLookup::Record(r) => {
+            format!("Europe PMC {} free PDF(s)", r.free_pdf_links().count())
+        }
+        EuropePmcLookup::NoRecord => "Europe PMC no record".into(),
+        EuropePmcLookup::Unavailable { reason } => format!("Europe PMC unavailable ({reason})"),
+    };
+    let upw = match &s.unpaywall {
+        U::NotConfigured => "Unpaywall not configured".into(),
+        U::NoDoi => "no DOI".into(),
+        U::NoRecord { .. } => "Unpaywall no record".into(),
+        U::NoPdfCopy { oa_status, .. } => format!(
+            "Unpaywall no PDF copy (oa_status {})",
+            oa_status.as_deref().unwrap_or("not stated")
+        ),
+        U::OpenWithoutPdf { oa_status, .. } => format!(
+            "Unpaywall open as a web page only (oa_status {})",
+            oa_status.as_deref().unwrap_or("not stated")
+        ),
+        U::Located { record } => {
+            format!("Unpaywall {} PDF copy(ies)", record.pdf_locations().count())
+        }
+        U::Unavailable { reason, .. } => format!("Unpaywall unavailable ({reason})"),
+    };
+    let doi = s.doi.as_deref().unwrap_or("no DOI");
+    match s.verdict() {
+        V::Read => format!(
+            "{doi}: read {}",
+            s.document
+                .as_ref()
+                .and_then(|d| d.origin.free_copy())
+                .map_or_else(String::new, |c| c.to_string())
+        ),
+        V::CopyUnreadable | V::CopyNotThePaper => format!(
+            "{doi}: {}",
+            s.tried
+                .iter()
+                .map(|(c, r)| match r {
+                    Ok(_) => format!("{} ok", c.host),
+                    Err(e) => format!("{}: {e}", c.host),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        _ => format!("{doi}: {epmc}; {upw}"),
+    }
+}
+
+/// A sentence as compared across the two texts of one paper: whitespace
+/// collapsed, nothing else.
+fn normalised_sentence(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Put one candidate sentence's passage to the model and verify the answer,
+/// or report that the dry run stopped before it.
+async fn probe_read(
+    model_fetcher: &Fetcher,
+    api_key: Option<&str>,
+    dry_run: bool,
+    doc: &dr_sources::bioc::BiocDocument,
+    c: &dr_sources::bioc::CandidateStatement<'_>,
+    chemical: &str,
+    gene: &str,
+) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
+    if dry_run {
+        return Err("dry run: not read".into());
+    }
+    let passage = &doc.passages[c.passage_index];
+    let request = dr_sources::anthropic::ExtractionRequest {
+        pmid: doc.pmid.get(),
+        section: passage.section.as_str(),
+        passage: &passage.text,
+        chemical,
+        gene,
+    };
+    match dr_sources::anthropic::extract(model_fetcher, api_key, &request).await {
+        Ok((proposal, _)) => Ok(dr_layer2::extract::verify(&proposal, doc, chemical, gene)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write) -> Result<()> {
@@ -1453,6 +1691,7 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "records": f.records,
                 "from_relation_index": f.from_relations,
                 "with_pmcid": f.with_pmcid,
+                "full_text_unavailable": f.full_text_unavailable,
                 "full_text_read": f.full_text_read,
                 "statements_any_pair": f.statements_any_pair,
                 "statements_this_pair": f.statements_this_pair,
@@ -1460,6 +1699,19 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "read": f.outcomes.len(),
                 "verified": verified.len(),
             },
+            "free_copies": f.free.as_ref().map(|fc| serde_json::json!({
+                "unpaywall_configured": fc.unpaywall_configured,
+                "without_pubtator_full_text": fc.without_full_text,
+                "copy_found": fc.found(),
+                "text_extracted": fc.count(dr_sources::free_copy::FreeCopyVerdict::Read),
+                "by_verdict": fc.by_verdict.iter().map(|(v, n)| (format!("{v:?}"), *n)).collect::<BTreeMap<_, _>>(),
+                "statements_any_pair": fc.statements_any_pair,
+                "statements_this_pair": fc.statements_this_pair,
+                "new_statements_this_pair": fc.new_this_pair,
+                "papers": fc.papers.iter().map(|(pmid, v, d)| serde_json::json!({
+                    "pmid": pmid, "verdict": format!("{v:?}"), "detail": d,
+                })).collect::<Vec<_>>(),
+            })),
             "readings": verified.iter().map(|(pmid, r)| serde_json::json!({
                 "pmid": pmid,
                 "fold_change": r.fold_change,
@@ -1470,6 +1722,7 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "agent": r.agent,
                 "measured_entity": r.measured_entity,
                 "quote": r.quote,
+                "text": r.text.free_copy().map_or_else(|| "pubtator".to_string(), |c| c.to_string()),
             })).collect::<Vec<_>>(),
             "not_verified": f.outcomes.iter().filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
                 .map(|(pmid, sentence, o)| serde_json::json!({
@@ -1498,8 +1751,17 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
     )?;
     writeln!(
         out,
-        "  full text reachable  {} with a PMCID, {} read",
-        f.with_pmcid, f.full_text_read
+        "  full text reachable  {} with a PMCID, {} read{}",
+        f.with_pmcid,
+        f.full_text_read,
+        if f.full_text_unavailable > 0 {
+            format!(
+                ", {} could not be fetched or parsed (not \"no full text\")",
+                f.full_text_unavailable
+            )
+        } else {
+            String::new()
+        }
     )?;
     writeln!(
         out,
@@ -1509,6 +1771,45 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         f.by_accession,
         f.statements_this_pair - f.by_accession
     )?;
+    if let Some(fc) = &f.free {
+        use dr_sources::free_copy::FreeCopyVerdict as V;
+        writeln!(
+            out,
+            "  free copies          {} without PubTator full text -> {} with a PDF or XML copy listed, \
+             {} text extracted{}",
+            fc.without_full_text,
+            fc.found(),
+            fc.count(V::Read),
+            if fc.unpaywall_configured {
+                ""
+            } else {
+                " (Unpaywall NOT asked)"
+            }
+        )?;
+        writeln!(
+            out,
+            "    no text            {} no open copy listed, {} open only as a web page, {} no \
+             DOI, {} Unpaywall not configured, {} not in Unpaywall, {} index unreachable, {} \
+             listed but unreadable, {} listed but another paper",
+            fc.count(V::NoOpenCopy),
+            fc.count(V::OpenCopyNotReadable),
+            fc.count(V::NoDoi),
+            fc.count(V::UnpaywallNotConfigured),
+            fc.count(V::UnpaywallNoRecord),
+            fc.count(V::IndexUnavailable),
+            fc.count(V::CopyUnreadable),
+            fc.count(V::CopyNotThePaper),
+        )?;
+        writeln!(
+            out,
+            "    magnitude sentences {} for any pair, {} about this pair ({} not already \
+             in PubTator's text; mentions matched by name, not tagged)",
+            fc.statements_any_pair, fc.statements_this_pair, fc.new_this_pair
+        )?;
+        for (pmid, v, d) in &fc.papers {
+            writeln!(out, "    PMID {pmid:<9} {:<32} {d}", v.label())?;
+        }
+    }
     writeln!(
         out,
         "  read by the model    {} -> {} verified",
@@ -1564,6 +1865,9 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         writeln!(out, "    agent    {}", r.agent)?;
         writeln!(out, "    measured {}", r.measured_entity)?;
         writeln!(out, "    quote    {}", r.quote)?;
+        if let Some(copy) = r.text.free_copy() {
+            writeln!(out, "    text     {copy}")?;
+        }
     }
 
     let unread: Vec<_> = f
@@ -2585,6 +2889,31 @@ fn write_target_compound_table(
             f.readings_verified,
             f.sentences_unread,
         )?;
+        if f.free_copies.route_on {
+            let fc = &f.free_copies;
+            let verdicts: Vec<String> = fc
+                .by_verdict
+                .iter()
+                .map(|(v, n)| format!("{n} {}", v.label()))
+                .collect();
+            writeln!(
+                out,
+                "               free copies: {} paper(s) without PubTator full text \
+                 -> {} read, {} statement(s) about a pair [{}]",
+                fc.papers_without_full_text,
+                fc.read(),
+                fc.statements_about_pair,
+                verdicts.join(", ")
+            )?;
+        }
+        if f.free_copies.pubtator_unavailable > 0 {
+            writeln!(
+                out,
+                "               {} paper(s) whose PubTator export could not be fetched or \
+                 parsed: not counted as lacking full text",
+                f.free_copies.pubtator_unavailable
+            )?;
+        }
         for (rule, n) in &f.refused_by_rule {
             writeln!(out, "               refused x{n}: {rule}")?;
         }

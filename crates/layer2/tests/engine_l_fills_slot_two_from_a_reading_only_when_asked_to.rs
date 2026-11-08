@@ -59,6 +59,7 @@ fn reading(pmid: u32, fold: f64, measurand: Measurand) -> VerifiedReading {
         measurand,
         system: "C2C12 myotubes".into(),
         condition: ExperimentalCondition::stated("2 mM metformin, 24 h"),
+        text: dr_sources::bioc::TextOrigin::PubTator,
     }
 }
 

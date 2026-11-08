@@ -22,16 +22,18 @@ Everything runs from one Rust binary, `dr`. Prerequisites:
 | What | Needed for | Notes |
 |---|---|---|
 | Rust 1.85 or newer | everything | the workspace uses edition 2024 (`Cargo.toml`) |
-| Network access | any run not already in the cache | live sources: HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, AlphaFold, SigCom LINCS, OpenFDA |
-| `foldseek` on `PATH` | structural similarity, one of the seven paralog-scoring dimensions, under `--structures` | the only external program the code runs. Without it that dimension reports unscored rather than guessing. Install from <https://github.com/steineggerlab/foldseek> |
+| Network access | any run not already in the cache | live sources: HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, AlphaFold, SigCom LINCS, OpenFDA; under `--free-copies` also Europe PMC, Unpaywall and the hosts their PDF links point to |
+| `foldseek` on `PATH` | structural similarity, one of the seven paralog-scoring dimensions, under `--structures` | Without it that dimension reports unscored rather than guessing. Install from <https://github.com/steineggerlab/foldseek> |
+| `pdftotext` at `/usr/bin/pdftotext` | `--free-copies` | Poppler's converter (`poppler-utils` on Debian and Ubuntu). Without it every free copy reports as unreadable |
 | `ANTHROPIC_API_KEY` in the environment | `--extract`, and `dr extract score` without `--dry-run` | the only credential, read from the environment and nowhere else. Without it these paths serve cached readings only |
+| `DR_UNPAYWALL_EMAIL` in the environment | `--free-copies` | the contact address Unpaywall requires. Sent to Unpaywall only, and kept out of the cache, logs and errors. Without it only Europe PMC is asked, and the run says so |
 | Python 3 with `duckdb` or `openpyxl` | regenerating files under `data/benchmark/` | data preparation only; no Python runs inside the pipeline |
 
 Build and test from the repo root:
 
 ```
 cargo build -p dr-cli      # binary at target/debug/dr
-cargo test --workspace     # 500 pass, 7 ignored
+cargo test --workspace     # 595 pass, 7 ignored
 ```
 
 The 7 ignored tests read the EMA register (below) and run with `cargo test --workspace -- --ignored` once it is in place.
@@ -53,7 +55,7 @@ Committed and read automatically: the case files in `cases/`, the labeled sets i
 
 ## Run
 
-`--structures`, `--redundancy`, `--ema`, `--no-curated`, `--cache` and `--format` are global flags and reach every subcommand. **Pass `--structures` and `--redundancy` to any run whose result you intend to quote.** Without them dimensions 2 and 7 are unscored, so every composite score is a wider interval than it needs to be (`D-028`).
+`--structures`, `--redundancy`, `--ema`, `--no-curated`, `--extract`, `--free-copies`, `--cache` and `--format` are global flags and reach every subcommand. `--free-copies` reads a paper PubTator has no full text for from an open copy that Europe PMC or Unpaywall lists (`D-058`); it is off by default, and takes effect under `--extract` and in `dr extract probe`. **Pass `--structures` and `--redundancy` to any run whose result you intend to quote.** Without them dimensions 2 and 7 are unscored, so every composite score is a wider interval than it needs to be (`D-028`).
 
 One case, end to end (Layer 1 target selection, Layer 2 compound selection, Layer 3 verification):
 
@@ -95,6 +97,7 @@ Effect-size extraction without a credential or cost (`--dry-run` stops before th
 ```
 cargo run -p dr-cli -- extract score --dry-run
 cargo run -p dr-cli -- extract probe --chemical nabumetone --gene UTRN --dry-run
+DR_UNPAYWALL_EMAIL=you@example.org cargo run -p dr-cli -- --free-copies extract probe --chemical metformin --gene ADSS2 --dry-run
 ```
 
 `bench/README.md` explains how to read the benchmark report. `CLAUDE.md` holds the full list of reproduce commands. The pipeline's steps and data sources are drawn in `ARCHITECTURE.md`, "How data flows through the system".
