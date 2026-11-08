@@ -199,9 +199,14 @@ pub fn evaluate_tissue_context(
         }
     }
 
-    let delivery_note = delivery
-        .map(|d| d.delivery_note)
-        .unwrap_or("Direct measurement in disease-relevant tissue model confirms target engagement in context.");
+    // A replicated L1000 hit is a gene's rank across signatures: it shows the
+    // direction repeats in this cell type, not how much the target moves.
+    let default_note = if source_kind == Some(SignatureSourceKind::SigComLincsL1000) {
+        "The direction replicates across the drug's signatures in this cell type; a rank is not a measured amount of target engagement."
+    } else {
+        "Direct measurement in disease-relevant tissue model confirms target engagement in context."
+    };
+    let delivery_note = delivery.map(|d| d.delivery_note).unwrap_or(default_note);
     let tissue_list = if target_tissues.is_empty() {
         "target tissue".to_string()
     } else {
@@ -434,6 +439,14 @@ mod tests {
 
         let passed = eval(&test(5, 0.001));
         assert!(passed.slot3_evidence.is_some(), "{}", passed.rationale);
+        assert!(
+            passed
+                .rationale
+                .contains("not a measured amount of target engagement")
+                && !passed.rationale.contains("confirms target engagement"),
+            "a rank is not reported as measured engagement: {}",
+            passed.rationale
+        );
 
         // The bar is q <= 0.05, inclusive.
         assert!(eval(&test(4, 0.05)).slot3_evidence.is_some());
