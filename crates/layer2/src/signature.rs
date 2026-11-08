@@ -554,7 +554,7 @@ pub fn evaluate_signatures(
                 continue;
             }
             let statistic = format!(
-                "SigCom LINCS L1000 {} gene rank {} of {} in this signature (not a fold change); {}; L1000 tier {:?}, dose={}, time={}",
+                "SigCom LINCS L1000 {} gene rank {} of {} in the drug's most extreme signature there (not a fold change); {}; L1000 tier {:?}, that signature's dose={}, time={}",
                 cell_line,
                 nomination.rank,
                 maxrank,
