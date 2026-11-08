@@ -397,11 +397,12 @@ mod tests {
                 cell_lines: vec!["NEU".into()],
                 signatures: 6,
                 in_tail,
-                tail_fraction: 0.05,
+                table_signatures: 4452,
+                tail_cutoff_rank: 11_950,
+                null_rate: 0.05,
                 p_value: q_value,
                 q_value,
                 compounds_tested: 2417,
-                max_q: 0.05,
             })
         };
         let eval = |replication: &TissueReplication| {
@@ -424,13 +425,19 @@ mod tests {
         let failed = eval(&test(1, 1.0));
         assert!(failed.slot3_evidence.is_none());
         assert!(
-            failed.rationale.contains("1 of 6 signature(s)"),
+            failed
+                .rationale
+                .contains("in 1 of this drug's 6 signature(s)"),
             "{}",
             failed.rationale
         );
 
         let passed = eval(&test(5, 0.001));
         assert!(passed.slot3_evidence.is_some(), "{}", passed.rationale);
+
+        // The bar is q <= 0.05, inclusive.
+        assert!(eval(&test(4, 0.05)).slot3_evidence.is_some());
+        assert!(eval(&test(4, 0.050_001)).slot3_evidence.is_none());
     }
 
     #[test]

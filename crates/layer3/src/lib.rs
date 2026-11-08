@@ -975,7 +975,23 @@ mod tests {
                     proposed_screen: None,
                 },
                 slot2_effects: vec![allo_eff, pinitol_eff],
-                counter_literature: CounterLiterature::NotSearched,
+                // `D-062`, end to end: PubTator indexes Cytarabine moving
+                // CDKL2 against the route in 4 publications and with it in 1.
+                counter_literature: {
+                    let rel = |kind, n| dr_layer2::literature::SourcedRelation {
+                        relation: dr_sources::pubtator::Relation {
+                            relation: kind,
+                            source: "@CHEMICAL_Cytarabine".into(),
+                            target: "@GENE_CDKL2".into(),
+                            publications: n,
+                        },
+                        provenance: p_silvestre.clone(),
+                    };
+                    CounterLiterature::Searched {
+                        supporting: vec![rel(RelationType::PositiveCorrelate, 1)],
+                        opposing: vec![rel(RelationType::NegativeCorrelate, 4)],
+                    }
+                },
             }],
             pathway_report: Some(PathwayReport {
                 seed_symbol: "CDKL5".into(),
@@ -1083,6 +1099,24 @@ mod tests {
         // - OXYPURINOL (missing Slot 2 + Sekine 2023 counter-evidence)
         // - Clozapine (missing Slot 2 + DirectionCheckFailed on seizure boxed warning)
         assert_eq!(l3.withheld_candidates.len(), 4);
+        let cyt = l3
+            .withheld_candidates
+            .iter()
+            .find(|w| w.compound == "Cytarabine")
+            .unwrap();
+        assert_eq!(
+            cyt.slots.compound_to_target,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::ContradictedByLiterature
+            },
+            "the contradiction reaches the slot report (D-062)"
+        );
+        assert!(
+            cyt.build_error.starts_with("Slot 2 is contradicted")
+                && cyt.build_error.contains("also unfilled"),
+            "{}",
+            cyt.build_error
+        );
         let cloz = l3
             .withheld_candidates
             .iter()

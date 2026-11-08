@@ -1312,6 +1312,7 @@ async fn execute_with(
                     records: hits.len(),
                     from_relations,
                     with_pmcid: 0,
+                    full_text_unavailable: 0,
                     full_text_read: 0,
                     statements_any_pair: 0,
                     statements_this_pair: 0,
@@ -1332,13 +1333,18 @@ async fn execute_with(
                     funnel.with_pmcid += 1;
                     let url = pubtator::urls::export_biocjson(&[hit.pmid], true);
                     let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
-                    let doc = match fetcher.get(&key).await {
-                        Ok(resp) => dr_sources::bioc::parse_biocjson(&resp.body)
-                            .ok()
-                            .and_then(|docs| docs.into_iter().find(|d| d.pmid == hit.pmid)),
+                    // A failed fetch or parse says nothing about whether
+                    // PubTator has the paper's full text, so the paper is
+                    // counted apart and not handed to the free-copy route.
+                    let parsed = match fetcher.get(&key).await {
+                        Ok(resp) => dr_sources::bioc::parse_biocjson(&resp.body).ok(),
                         Err(_) => None,
                     };
-                    let Some(doc) = doc else {
+                    let Some(docs) = parsed else {
+                        funnel.full_text_unavailable += 1;
+                        continue;
+                    };
+                    let Some(doc) = docs.into_iter().find(|d| d.pmid == hit.pmid) else {
                         lacking.push(hit);
                         continue;
                     };
@@ -1545,6 +1551,9 @@ struct ProbeFunnel {
     /// text on the gene's name.
     from_relations: usize,
     with_pmcid: usize,
+    /// Of those, papers whose PubTator export could not be fetched or parsed.
+    /// Not "no full text", and not read from a free copy.
+    full_text_unavailable: usize,
     full_text_read: usize,
     statements_any_pair: usize,
     statements_this_pair: usize,
@@ -1583,7 +1592,7 @@ impl FreeCopyProbe {
     /// Papers for which some index listed a copy.
     fn found(&self) -> usize {
         use dr_sources::free_copy::FreeCopyVerdict as V;
-        self.count(V::Read) + self.count(V::CopyUnreadable)
+        self.count(V::Read) + self.count(V::CopyUnreadable) + self.count(V::CopyNotThePaper)
     }
 }
 
@@ -1624,7 +1633,7 @@ fn free_copy_detail(s: &dr_sources::free_copy::FreeCopySearch) -> String {
                 .and_then(|d| d.origin.free_copy())
                 .map_or_else(String::new, |c| c.to_string())
         ),
-        V::CopyUnreadable => format!(
+        V::CopyUnreadable | V::CopyNotThePaper => format!(
             "{doi}: {}",
             s.tried
                 .iter()
@@ -1694,6 +1703,7 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "records": f.records,
                 "from_relation_index": f.from_relations,
                 "with_pmcid": f.with_pmcid,
+                "full_text_unavailable": f.full_text_unavailable,
                 "full_text_read": f.full_text_read,
                 "statements_any_pair": f.statements_any_pair,
                 "statements_this_pair": f.statements_this_pair,
@@ -1753,8 +1763,17 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
     )?;
     writeln!(
         out,
-        "  full text reachable  {} with a PMCID, {} read",
-        f.with_pmcid, f.full_text_read
+        "  full text reachable  {} with a PMCID, {} read{}",
+        f.with_pmcid,
+        f.full_text_read,
+        if f.full_text_unavailable > 0 {
+            format!(
+                ", {} could not be fetched or parsed (not \"no full text\")",
+                f.full_text_unavailable
+            )
+        } else {
+            String::new()
+        }
     )?;
     writeln!(
         out,
@@ -1782,13 +1801,16 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         writeln!(
             out,
             "    no text            {} no open copy listed, {} open only as a web page, {} no \
-             DOI, {} Unpaywall not configured, {} index unreachable, {} listed but unreadable",
+             DOI, {} Unpaywall not configured, {} not in Unpaywall, {} index unreachable, {} \
+             listed but unreadable, {} listed but another paper",
             fc.count(V::NoOpenCopy),
             fc.count(V::OpenCopyNotReadable),
             fc.count(V::NoDoi),
             fc.count(V::UnpaywallNotConfigured),
+            fc.count(V::UnpaywallNoRecord),
             fc.count(V::IndexUnavailable),
             fc.count(V::CopyUnreadable),
+            fc.count(V::CopyNotThePaper),
         )?;
         writeln!(
             out,
@@ -2894,6 +2916,14 @@ fn write_target_compound_table(
                 fc.read(),
                 fc.statements_about_pair,
                 verdicts.join(", ")
+            )?;
+        }
+        if f.free_copies.pubtator_unavailable > 0 {
+            writeln!(
+                out,
+                "               {} paper(s) whose PubTator export could not be fetched or \
+                 parsed: not counted as lacking full text",
+                f.free_copies.pubtator_unavailable
             )?;
         }
         for (rule, n) in &f.refused_by_rule {

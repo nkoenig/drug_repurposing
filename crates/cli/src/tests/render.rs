@@ -58,6 +58,7 @@ fn probe_funnel(outcomes: Vec<(u32, String, Result<ExtractionOutcome, String>)>)
         from_relations: 1,
         with_pmcid: 1,
         full_text_read: 1,
+        full_text_unavailable: 0,
         statements_any_pair: 6,
         statements_this_pair: 4,
         by_accession: 1,

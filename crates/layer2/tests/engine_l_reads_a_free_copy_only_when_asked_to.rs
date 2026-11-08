@@ -13,7 +13,7 @@
 use dr_core::Pmid;
 use dr_core::provenance::DbSource;
 use dr_layer2::extract::{ExtractionRoute, read_pair};
-use dr_sources::bioc::GeneVocabulary;
+use dr_sources::bioc::{GeneVocabulary, Grounding, Section};
 use dr_sources::free_copy::{self, ChemicalNames, FreeCopyReader, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::pdftotext::PdfToText;
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail};
@@ -78,7 +78,7 @@ fn seeded(name: &str) -> (PathBuf, Fetcher) {
     );
     put(
         CacheKey::today(free_copy::text_source(), PDF),
-        sources_fixture("pdftotext_22028826.txt"),
+        free_copy::cached_text_body(PDF, &sources_fixture("pdftotext_22028826.txt")),
     );
     (dir.clone(), Fetcher::new(cache).unwrap())
 }
@@ -142,6 +142,23 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
         "the Results sentence is selected"
     );
     assert_eq!(r.statements_about_pair, fc.statements_about_pair);
+    assert_eq!(r.selected.len(), r.statements_about_pair);
+    assert!(
+        r.selected
+            .iter()
+            .any(|s| s.sentence.contains("1.2-fold increase in utrophin protein")),
+        "{:#?}",
+        r.selected
+    );
+    for s in &r.selected {
+        assert!(s.from_free_copy, "{s:?}");
+        assert_eq!(s.section, Section::Results, "{s:?}");
+        assert!(!s.groundings.is_empty());
+        assert!(
+            s.groundings.iter().all(|g| *g == Grounding::NameMatchOnly),
+            "a free copy's mention is a name match and never the tagger: {s:?}"
+        );
+    }
     // No credential and no cached reading: every selected sentence is unread,
     // which is not a claim that the paper has no effect size.
     assert_eq!(r.attempted, 0);
@@ -218,5 +235,50 @@ async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_doe
             .by_verdict
             .contains_key(&FreeCopyVerdict::UnpaywallNotConfigured)
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_text() {
+    let (dir, fetcher) = seeded("unparsed");
+    let pmid = Pmid::new(PMID).unwrap();
+    Cache::new(&dir)
+        .put(
+            &CacheKey::today(
+                DbSource::PubTator,
+                pubtator::urls::export_biocjson(&[pmid], true),
+            ),
+            "<html>Service temporarily unavailable</html>",
+        )
+        .unwrap();
+    let model = Fetcher::new(Cache::new(dir.join("model"))).unwrap();
+    let free = reader();
+    let route = ExtractionRoute::On {
+        model: &model,
+        api_key: None,
+        max_statements_per_paper: 2,
+        free_copies: &free,
+    };
+    let papers = [(pmid, Some(DOI.to_string()))];
+    let r = read_pair(
+        &fetcher,
+        &route,
+        &papers,
+        "nabumetone",
+        &nabumetone(),
+        "UTRN",
+        &utrn(),
+    )
+    .await;
+    assert_eq!(r.free_copies.pubtator_unavailable, 1);
+    assert_eq!(
+        r.free_copies.papers_without_full_text, 0,
+        "whether PubTator has its full text is unknown"
+    );
+    assert!(
+        r.free_copies.by_verdict.is_empty(),
+        "not sent to the free-copy route"
+    );
+    assert_eq!(r.full_text_read, 0);
     let _ = std::fs::remove_dir_all(dir);
 }

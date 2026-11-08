@@ -87,6 +87,7 @@ fn plos_copy() -> FreeCopyCitation {
         found_by: CopyIndex::Unpaywall,
         format: free_copy::CopyFormat::Pdf,
         retrieved: None,
+        fetched_from: None,
     }
 }
 
@@ -265,7 +266,9 @@ async fn a_404_is_no_record_and_the_address_reaches_no_log_or_error() {
     let doi = "10.9999/does-not-exist";
     let key = unpaywall::cache_key(doi);
     let url = format!("{root}/v2/{doi}?email={}", urlencoding::encode(secret));
-    let resp = fetcher.get_keyed_privately(&key, &url, secret).await;
+    let resp = fetcher
+        .get_keyed_privately(&key, &url, secret, &|_| Ok(()))
+        .await;
 
     let shown = format!("{resp:?}");
     assert!(
@@ -295,8 +298,13 @@ async fn an_address_echoed_in_a_response_is_not_written_to_the_cache() {
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
     let key = unpaywall::cache_key("10.1371/journal.pone.0026169");
     let url = format!("{root}/v2/x?email={secret}");
+    let check = |b: &str| {
+        unpaywall::parse_record_for(b, "10.1371/journal.pone.0026169")
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
     let resp = fetcher
-        .get_keyed_privately(&key, &url, secret)
+        .get_keyed_privately(&key, &url, secret, &check)
         .await
         .unwrap();
     assert!(!resp.body.contains(secret));
@@ -383,8 +391,10 @@ fn every_way_of_having_no_text_is_its_own_state() {
     assert_eq!(s.verdict(), FreeCopyVerdict::IndexUnavailable);
     assert!(!s.verdict().is_about_the_paper());
 
+    // A 404 is about Unpaywall's coverage of the DOI, not about the paper.
     let mut s = search(closed(), UnpaywallLookup::NoRecord { doi });
-    assert_eq!(s.verdict(), FreeCopyVerdict::NoOpenCopy);
+    assert_eq!(s.verdict(), FreeCopyVerdict::UnpaywallNoRecord);
+    assert!(!s.verdict().is_about_the_paper());
     s.tried
         .push((plos_copy(), Err(CopyFailure::Pdf(PdfError::NotAPdf))));
     assert_eq!(s.verdict(), FreeCopyVerdict::CopyUnreadable);
@@ -396,17 +406,25 @@ fn every_way_of_having_no_text_is_its_own_state() {
 
 // --- PDF to text --------------------------------------------------------------
 
+/// The real converter. A machine without it fails these tests rather than
+/// passing them unexercised; set `DR_SKIP_PDFTOTEXT=1` to skip them, which
+/// then says so.
 fn converter() -> Option<PdfToText> {
     let p = PdfToText::default();
     if p.is_available() {
-        Some(p)
-    } else {
-        eprintln!(
-            "pdftotext is not at {}; conversion not exercised",
-            p.binary.display()
-        );
-        None
+        return Some(p);
     }
+    assert!(
+        std::env::var_os("DR_SKIP_PDFTOTEXT").is_some(),
+        "pdftotext is not at {}: install poppler-utils, or set DR_SKIP_PDFTOTEXT=1 to skip \
+         the tests that run it",
+        p.binary.display()
+    );
+    eprintln!(
+        "SKIPPED: pdftotext is not at {} and DR_SKIP_PDFTOTEXT is set",
+        p.binary.display()
+    );
+    None
 }
 
 #[tokio::test]
@@ -434,17 +452,17 @@ async fn a_pdf_with_a_text_layer_converts() {
 }
 
 #[tokio::test]
-async fn a_conversion_that_outlives_its_limit_is_killed() {
+async fn the_page_limit_reaches_the_real_converter() {
     let Some(p) = converter() else { return };
-    // A zero limit expires before the process can answer the first poll.
-    let p = PdfToText {
-        timeout: std::time::Duration::ZERO,
-        ..p
-    };
-    let got = p
-        .convert(&fixture_bytes("pdf_truncated_22028826.pdf"))
-        .await;
-    assert!(matches!(got, Err(PdfError::TimedOut { .. })), "{got:?}");
+    // Two pages, each drawing one word; a one-page limit reads the first.
+    let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>endobj\n4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n5 0 obj<</Length 41>>stream\nBT /F1 12 Tf 72 720 Td (First) Tj ET\nendstream\nendobj\n6 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 7 0 R>>endobj\n7 0 obj<</Length 42>>stream\nBT /F1 12 Tf 72 720 Td (Second) Tj ET\nendstream\nendobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+    let both = p.convert(pdf).await.unwrap();
+    assert!(both.contains("First") && both.contains("Second"), "{both}");
+    let first = PdfToText { max_pages: 1, ..p }.convert(pdf).await.unwrap();
+    assert!(
+        first.contains("First") && !first.contains("Second"),
+        "{first}"
+    );
 }
 
 // --- Sections -------------------------------------------------------------------
@@ -634,7 +652,7 @@ fn seeded_cache(name: &str, europepmc_record: &str) -> (PathBuf, Fetcher) {
     };
     put(
         CacheKey::today(free_copy::text_source(), &plos_copy().url),
-        &fixture("pdftotext_22028826.txt"),
+        &free_copy::cached_text_body(&plos_copy().url, &fixture("pdftotext_22028826.txt")),
     );
     put(
         CacheKey::today(

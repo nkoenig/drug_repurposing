@@ -11,10 +11,14 @@
 //!
 //! Placement follows the PDF splitter's rules where they apply: a top-level
 //! body section is named by its `sec-type` or by [`super::sections::heading`]
-//! on its title, and anything else is [`Section::Unknown`]. Figure and table
-//! content is [`Section::FreeCopyLegend`] — placed, not admitted — for the
-//! same reason as in a PDF (`D-058`). Front matter other than the abstract is
-//! dropped.
+//! on its title, and anything else is [`Section::Unknown`]. A nested section
+//! inherits its parent's placement unless its type or title names a section
+//! that reports no result, so a `Discussion` nested inside Results is
+//! Discussion, and a body-level `Summary` is not the abstract. Figure and
+//! table content, a table outside its wrapper, and any caption are
+//! [`Section::FreeCopyLegend`] — placed, not admitted — for the same reason as
+//! in a PDF (`D-058`); a boxed sidebar is [`Section::Unknown`]. Front matter
+//! other than the abstract is dropped.
 //!
 //! This is a tag scanner, not an XML parser: it reads element names,
 //! `sec-type` and text, decodes the five named entities and numeric character
@@ -24,14 +28,19 @@ use super::sections::heading;
 use crate::bioc::Section;
 
 const UNTITLED: &str = "untitled section (free copy)";
+const BOXED: &str = "boxed text (free copy)";
 
 #[derive(Debug)]
 struct Frame {
     name: String,
     /// The section this element places its text in, when it decides one.
     section: Option<Section>,
-    /// A top-level body section waiting for its title to be named.
+    /// A body section waiting for its title to be named.
     awaiting_title: bool,
+    /// A section directly under `body` or `back`, which its title places
+    /// whatever it says. A nested one is placed by its title only when the
+    /// title names a section that reports no result.
+    top_level: bool,
 }
 
 /// Elements whose text is never prose: maths markup and processing detail.
@@ -54,6 +63,9 @@ fn ends_a_block(name: &str) -> bool {
             | "def-item"
             | "disp-quote"
             | "fn"
+            | "table"
+            | "boxed-text"
+            | "table-wrap-foot"
     )
 }
 
@@ -172,26 +184,38 @@ impl Splitter {
         let mut frame = Frame {
             section: None,
             awaiting_title: false,
+            top_level: false,
             name: name.clone(),
         };
         match name.as_str() {
             "abstract" => frame.section = Some(Section::Abstract),
-            "fig" | "table-wrap" | "fig-group" | "table-wrap-group" | "supplementary-material" => {
-                frame.section = Some(Section::FreeCopyLegend)
-            }
+            "fig"
+            | "table-wrap"
+            | "fig-group"
+            | "table-wrap-group"
+            | "supplementary-material"
+            | "table"
+            | "caption"
+            | "table-wrap-foot"
+            | "chem-struct-wrap"
+            | "media"
+            | "array" => frame.section = Some(Section::FreeCopyLegend),
+            "boxed-text" => frame.section = Some(Section::Unknown(BOXED.to_string())),
             "ref-list" => frame.section = Some(Section::Reference),
             "ack" | "fn-group" => frame.section = Some(Section::FrontOrBackMatter),
             "sec" => {
                 let typed = attr(tag, "sec-type").and_then(from_sec_type);
-                let top_level = (self.inside("body") || self.inside("back"))
-                    && !self.stack.iter().any(|f| f.name == "sec");
+                let in_body =
+                    (self.inside("body") || self.inside("back")) && !self.inside("abstract");
+                let top_level = in_body && !self.stack.iter().any(|f| f.name == "sec");
                 if let Some(s) = typed.clone() {
                     if top_level || !s.reports_a_measured_result() {
                         frame.section = Some(s);
                     }
                 }
-                if top_level && typed.is_none() {
+                if in_body && typed.is_none() {
                     frame.awaiting_title = true;
+                    frame.top_level = top_level;
                 }
             }
             _ => {}
@@ -205,15 +229,24 @@ impl Splitter {
         };
         if name == "title" && pos > 0 && self.stack[pos - 1].awaiting_title {
             let title = self.buf.split_whitespace().collect::<Vec<_>>().join(" ");
-            let placed = heading(&title).unwrap_or_else(|| Section::Unknown(UNTITLED.to_string()));
+            let named = heading(&title);
             let parent = &mut self.stack[pos - 1];
             parent.awaiting_title = false;
-            parent.section = Some(placed);
+            parent.section = if parent.top_level {
+                Some(named.unwrap_or_else(|| Section::Unknown(UNTITLED.to_string())))
+            } else {
+                named.filter(|s| !s.reports_a_measured_result())
+            };
             self.buf.clear();
             self.stack.truncate(pos);
             return;
         }
-        if ends_a_block(name) || matches!(name, "sec" | "abstract" | "fig" | "table-wrap") {
+        if ends_a_block(name)
+            || matches!(
+                name,
+                "sec" | "abstract" | "fig" | "table-wrap" | "caption" | "boxed-text"
+            )
+        {
             self.flush();
         }
         self.stack.truncate(pos);
