@@ -675,23 +675,43 @@ pub enum GeneMatch {
 pub struct GeneVocabulary {
     ncbi_gene: Option<u32>,
     names: Vec<String>,
+    /// The same names as HGNC writes them, for matching text no tagger read.
+    written: Vec<String>,
 }
 
 impl GeneVocabulary {
     /// `names` are compared case-insensitively against the whole mention.
     pub fn new(ncbi_gene: Option<u32>, names: impl IntoIterator<Item = String>) -> Self {
-        let mut names: Vec<String> = names
+        let mut written: Vec<String> = names
             .into_iter()
-            .map(|n| n.trim().to_ascii_lowercase())
+            .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .collect();
+        written.sort();
+        written.dedup();
+        let mut names: Vec<String> = written.iter().map(|n| n.to_ascii_lowercase()).collect();
         names.sort();
         names.dedup();
-        Self { ncbi_gene, names }
+        Self {
+            ncbi_gene,
+            names,
+            written,
+        }
     }
 
     pub fn names(&self) -> &[String] {
         &self.names
+    }
+
+    /// The names as given, with their case.
+    ///
+    /// A symbol is a name with no space and a capital or a digit in it
+    /// (`UTRN`, `REST`, `DRP1`); [`crate::free_copy::ground`] matches those
+    /// exactly as written, because `REST`, `CLOCK`, `MAX` and `SET` are also
+    /// English words. Anything else (`utrophin`, `adenylosuccinate synthase
+    /// 2`) is a name and is matched in any case.
+    pub fn names_as_written(&self) -> &[String] {
+        &self.written
     }
 
     pub const fn ncbi_gene(&self) -> Option<u32> {

@@ -87,6 +87,7 @@ fn plos_copy() -> FreeCopyCitation {
         found_by: CopyIndex::Unpaywall,
         format: free_copy::CopyFormat::Pdf,
         retrieved: None,
+        fetched_from: None,
     }
 }
 
@@ -265,7 +266,9 @@ async fn a_404_is_no_record_and_the_address_reaches_no_log_or_error() {
     let doi = "10.9999/does-not-exist";
     let key = unpaywall::cache_key(doi);
     let url = format!("{root}/v2/{doi}?email={}", urlencoding::encode(secret));
-    let resp = fetcher.get_keyed_privately(&key, &url, secret).await;
+    let resp = fetcher
+        .get_keyed_privately(&key, &url, secret, &|_| Ok(()))
+        .await;
 
     let shown = format!("{resp:?}");
     assert!(
@@ -295,8 +298,13 @@ async fn an_address_echoed_in_a_response_is_not_written_to_the_cache() {
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
     let key = unpaywall::cache_key("10.1371/journal.pone.0026169");
     let url = format!("{root}/v2/x?email={secret}");
+    let check = |b: &str| {
+        unpaywall::parse_record_for(b, "10.1371/journal.pone.0026169")
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
     let resp = fetcher
-        .get_keyed_privately(&key, &url, secret)
+        .get_keyed_privately(&key, &url, secret, &check)
         .await
         .unwrap();
     assert!(!resp.body.contains(secret));
@@ -383,8 +391,10 @@ fn every_way_of_having_no_text_is_its_own_state() {
     assert_eq!(s.verdict(), FreeCopyVerdict::IndexUnavailable);
     assert!(!s.verdict().is_about_the_paper());
 
+    // A 404 is about Unpaywall's coverage of the DOI, not about the paper.
     let mut s = search(closed(), UnpaywallLookup::NoRecord { doi });
-    assert_eq!(s.verdict(), FreeCopyVerdict::NoOpenCopy);
+    assert_eq!(s.verdict(), FreeCopyVerdict::UnpaywallNoRecord);
+    assert!(!s.verdict().is_about_the_paper());
     s.tried
         .push((plos_copy(), Err(CopyFailure::Pdf(PdfError::NotAPdf))));
     assert_eq!(s.verdict(), FreeCopyVerdict::CopyUnreadable);
@@ -642,7 +652,7 @@ fn seeded_cache(name: &str, europepmc_record: &str) -> (PathBuf, Fetcher) {
     };
     put(
         CacheKey::today(free_copy::text_source(), &plos_copy().url),
-        &fixture("pdftotext_22028826.txt"),
+        &free_copy::cached_text_body(&plos_copy().url, &fixture("pdftotext_22028826.txt")),
     );
     put(
         CacheKey::today(

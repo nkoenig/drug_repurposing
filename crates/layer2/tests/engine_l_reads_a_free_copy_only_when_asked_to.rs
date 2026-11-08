@@ -78,7 +78,7 @@ fn seeded(name: &str) -> (PathBuf, Fetcher) {
     );
     put(
         CacheKey::today(free_copy::text_source(), PDF),
-        sources_fixture("pdftotext_22028826.txt"),
+        free_copy::cached_text_body(PDF, &sources_fixture("pdftotext_22028826.txt")),
     );
     (dir.clone(), Fetcher::new(cache).unwrap())
 }

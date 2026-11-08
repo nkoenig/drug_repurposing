@@ -1571,7 +1571,7 @@ impl FreeCopyProbe {
     /// Papers for which some index listed a copy.
     fn found(&self) -> usize {
         use dr_sources::free_copy::FreeCopyVerdict as V;
-        self.count(V::Read) + self.count(V::CopyUnreadable)
+        self.count(V::Read) + self.count(V::CopyUnreadable) + self.count(V::CopyNotThePaper)
     }
 }
 
@@ -1612,7 +1612,7 @@ fn free_copy_detail(s: &dr_sources::free_copy::FreeCopySearch) -> String {
                 .and_then(|d| d.origin.free_copy())
                 .map_or_else(String::new, |c| c.to_string())
         ),
-        V::CopyUnreadable => format!(
+        V::CopyUnreadable | V::CopyNotThePaper => format!(
             "{doi}: {}",
             s.tried
                 .iter()
@@ -1770,13 +1770,16 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         writeln!(
             out,
             "    no text            {} no open copy listed, {} open only as a web page, {} no \
-             DOI, {} Unpaywall not configured, {} index unreachable, {} listed but unreadable",
+             DOI, {} Unpaywall not configured, {} not in Unpaywall, {} index unreachable, {} \
+             listed but unreadable, {} listed but another paper",
             fc.count(V::NoOpenCopy),
             fc.count(V::OpenCopyNotReadable),
             fc.count(V::NoDoi),
             fc.count(V::UnpaywallNotConfigured),
+            fc.count(V::UnpaywallNoRecord),
             fc.count(V::IndexUnavailable),
             fc.count(V::CopyUnreadable),
+            fc.count(V::CopyNotThePaper),
         )?;
         writeln!(
             out,

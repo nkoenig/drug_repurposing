@@ -12,13 +12,19 @@
 //! the rest of the funnel — magnitude sentences,
 //! [`BiocDocument::locate_verbatim`], `verify` — runs unchanged.
 //!
-//! Three things keep a free copy from passing for PubTator's text:
+//! Four things keep a free copy from passing for PubTator's text:
 //!
-//! - **The document names the copy** ([`TextOrigin::FreeCopy`]): URL, host,
-//!   version and licence, so a preprint is never read as the published paper.
+//! - **The document names the copy** ([`TextOrigin::FreeCopy`]): URL, the URL
+//!   the bytes finally came from, host, version and licence, so a preprint is
+//!   never read as the published paper.
+//! - **The copy must be the paper.** Its text has to carry the paper's DOI or
+//!   title (or, for JATS, its PMID) before the reference list; a copy that
+//!   does not is [`CopyFailure::NotThePaper`], which says nothing about
+//!   whether the paper has an open copy.
 //! - **Mentions are name matches, not tagger annotations.** [`ground`] adds
 //!   [`MentionSource::NameMatch`] annotations, which resolve as
-//!   [`Grounding::NameMatchOnly`], never as either tagger tier.
+//!   [`Grounding::NameMatchOnly`], never as either tagger tier. A gene symbol
+//!   is matched in its own case, so `REST` is not the word "rest".
 //! - **Sections are placed conservatively**, from markup where there is some
 //!   and by a heading splitter where there is not, and figure and table
 //!   legends are labelled but not admitted.
@@ -36,7 +42,7 @@ use crate::bioc::{
 };
 use crate::cache::CacheKey;
 use crate::europepmc::{self, EuropePmcRecord};
-use crate::http::Fetcher;
+use crate::http::{Fetcher, refusal_of_host};
 use crate::pdftotext::{PdfError, PdfToText};
 use crate::unpaywall::{self, UnpaywallAccess, UnpaywallLookup};
 use chrono::NaiveDate;
@@ -127,6 +133,10 @@ pub struct FreeCopyCitation {
     pub format: CopyFormat,
     /// The date the text was extracted, which is the date in its cache key.
     pub retrieved: Option<NaiveDate>,
+    /// The URL the text came from after redirects, when it was read. `url` is
+    /// what the index listed; this is the provenance of the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_from: Option<String>,
 }
 
 impl std::fmt::Display for FreeCopyCitation {
@@ -143,6 +153,9 @@ impl std::fmt::Display for FreeCopyCitation {
             },
             self.license.as_deref().unwrap_or("not stated")
         )?;
+        if let Some(from) = self.fetched_from.as_deref().filter(|u| *u != self.url) {
+            write!(f, ", fetched from {from}")?;
+        }
         if let Some(d) = self.retrieved {
             write!(f, ", retrieved {d}")?;
         }
@@ -246,8 +259,19 @@ pub fn to_document(
     }
 }
 
+/// Whether a gene name is a symbol, matched in its own case: no space, and a
+/// capital or a digit in it (`UTRN`, `REST`, `DRP1`, `c-Myc`).
+fn is_symbol(name: &str) -> bool {
+    !name.contains(char::is_whitespace)
+        && name.chars().any(|c| c.is_uppercase() || c.is_ascii_digit())
+}
+
 /// Mark every whole-word occurrence of the gene's and the compound's names in
 /// a free copy, as [`MentionSource::NameMatch`] annotations.
+///
+/// A gene symbol is matched case-sensitively and every other name, gene or
+/// compound, in any case: `REST`, `CLOCK`, `MAX` and `SET` are symbols and
+/// also words a sentence uses without naming a gene.
 ///
 /// A gene mention carries **no identifier**: the name matched, and nothing
 /// resolved this occurrence to an accession, so [`GeneVocabulary::match_of`]
@@ -260,41 +284,55 @@ pub fn ground(doc: &mut BiocDocument, gene: &GeneVocabulary, chemical: &Chemical
     if !matches!(doc.origin, TextOrigin::FreeCopy(_)) {
         return;
     }
-    let gene_names: Vec<&String> = gene
-        .names()
+    // (name to find, whether to find it in its own case)
+    let gene_names: Vec<(String, bool)> = gene
+        .names_as_written()
         .iter()
         .filter(|n| n.chars().count() >= 3)
+        .map(|n| {
+            if is_symbol(n) {
+                (n.clone(), true)
+            } else {
+                (n.to_ascii_lowercase(), false)
+            }
+        })
+        .collect();
+    let chem: Vec<(String, bool)> = chemical
+        .names()
+        .iter()
+        .map(|n| (n.clone(), false))
         .collect();
     for p in &mut doc.passages {
         let lower = p.text.to_ascii_lowercase();
         let mut found: Vec<BiocAnnotation> = Vec::new();
-        let mut add = |kind: AnnotationKind, identifier: Option<String>, names: &[&String]| {
-            let mut names: Vec<&&String> = names.iter().collect();
-            names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-            for name in names {
-                for pos in whole_word_occurrences(&lower, name) {
-                    let end = pos + name.len();
-                    let overlaps = found.iter().any(|a| {
-                        pos < a.offset_in_passage + a.text.len() && a.offset_in_passage < end
-                    });
-                    let Some(text) = p.text.get(pos..end) else {
-                        continue;
-                    };
-                    if overlaps {
-                        continue;
+        let mut add =
+            |kind: AnnotationKind, identifier: Option<String>, names: &[(String, bool)]| {
+                let mut names: Vec<&(String, bool)> = names.iter().collect();
+                names.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+                for (name, exact) in names {
+                    let haystack = if *exact { &p.text } else { &lower };
+                    for pos in whole_word_occurrences(haystack, name) {
+                        let end = pos + name.len();
+                        let overlaps = found.iter().any(|a| {
+                            pos < a.offset_in_passage + a.text.len() && a.offset_in_passage < end
+                        });
+                        let Some(text) = p.text.get(pos..end) else {
+                            continue;
+                        };
+                        if overlaps {
+                            continue;
+                        }
+                        found.push(BiocAnnotation {
+                            kind: kind.clone(),
+                            identifier: identifier.clone(),
+                            text: text.to_string(),
+                            offset_in_passage: pos,
+                            document_offset: p.document_offset + pos,
+                            source: MentionSource::NameMatch,
+                        });
                     }
-                    found.push(BiocAnnotation {
-                        kind: kind.clone(),
-                        identifier: identifier.clone(),
-                        text: text.to_string(),
-                        offset_in_passage: pos,
-                        document_offset: p.document_offset + pos,
-                        source: MentionSource::NameMatch,
-                    });
                 }
-            }
-        };
-        let chem: Vec<&String> = chemical.names().iter().collect();
+            };
         add(
             AnnotationKind::Chemical,
             Some(chemical.mesh().to_string()),
@@ -367,8 +405,13 @@ pub enum EuropePmcLookup {
 /// Why one listed copy yielded no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyFailure {
-    /// The download failed: a refused host, a 403, a body over the limit.
+    /// The download failed: a refused host, a 403, a body over the limit, a
+    /// redirect this route does not follow.
     Download { reason: String },
+    /// Text was extracted and it carries neither the paper's DOI nor its
+    /// title: another paper, a landing page, a cover sheet. Says nothing about
+    /// whether this paper has an open copy.
+    NotThePaper { reason: String },
     /// The download arrived and could not be converted.
     Pdf(PdfError),
     /// The text was extracted and could not be cached.
@@ -379,6 +422,7 @@ impl std::fmt::Display for CopyFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Download { reason } => write!(f, "download failed: {reason}"),
+            Self::NotThePaper { reason } => write!(f, "not this paper: {reason}"),
             Self::Pdf(e) => write!(f, "{e}"),
             Self::Cache { reason } => write!(f, "cache: {reason}"),
         }
@@ -420,6 +464,11 @@ pub enum FreeCopyVerdict {
     UnpaywallNotConfigured,
     /// An index could not be reached and the other lists none.
     IndexUnavailable,
+    /// Europe PMC lists none, and Unpaywall answered 404 for the DOI. A
+    /// statement about Unpaywall's coverage, not about the paper.
+    UnpaywallNoRecord,
+    /// Every copy tried was text that is not this paper.
+    CopyNotThePaper,
 }
 
 impl FreeCopyVerdict {
@@ -438,6 +487,8 @@ impl FreeCopyVerdict {
             Self::NoDoi => "no DOI, Unpaywall not asked",
             Self::UnpaywallNotConfigured => "Unpaywall not configured",
             Self::IndexUnavailable => "an index was unreachable",
+            Self::UnpaywallNoRecord => "Unpaywall has no record of the DOI",
+            Self::CopyNotThePaper => "copy listed, text is another paper",
         }
     }
 }
@@ -448,7 +499,15 @@ impl FreeCopySearch {
             return FreeCopyVerdict::Read;
         }
         if !self.tried.is_empty() {
-            return FreeCopyVerdict::CopyUnreadable;
+            let all_other_papers = self
+                .tried
+                .iter()
+                .all(|(_, r)| matches!(r, Err(CopyFailure::NotThePaper { .. })));
+            return if all_other_papers {
+                FreeCopyVerdict::CopyNotThePaper
+            } else {
+                FreeCopyVerdict::CopyUnreadable
+            };
         }
         let europepmc_lists_a_free_page = matches!(
             &self.europepmc,
@@ -467,9 +526,8 @@ impl FreeCopySearch {
         match self.unpaywall {
             UnpaywallLookup::NotConfigured => FreeCopyVerdict::UnpaywallNotConfigured,
             UnpaywallLookup::NoDoi => FreeCopyVerdict::NoDoi,
-            UnpaywallLookup::NoRecord { .. } | UnpaywallLookup::NoPdfCopy { .. } => {
-                FreeCopyVerdict::NoOpenCopy
-            }
+            UnpaywallLookup::NoRecord { .. } => FreeCopyVerdict::UnpaywallNoRecord,
+            UnpaywallLookup::NoPdfCopy { .. } => FreeCopyVerdict::NoOpenCopy,
             UnpaywallLookup::OpenWithoutPdf { .. } => FreeCopyVerdict::OpenCopyNotReadable,
             // Located with nothing tried cannot happen: a located record has
             // a PDF link and every listed link is tried up to the cap.
@@ -501,6 +559,7 @@ pub fn candidates(
                 format: CopyFormat::JatsXml,
                 host_type: Some("repository".into()),
                 retrieved: None,
+                fetched_from: None,
                 url,
             });
         }
@@ -519,6 +578,7 @@ pub fn candidates(
                 found_by: CopyIndex::Unpaywall,
                 format: CopyFormat::Pdf,
                 retrieved: None,
+                fetched_from: None,
             });
         }
     }
@@ -533,6 +593,7 @@ pub fn candidates(
                 found_by: CopyIndex::EuropePmc,
                 format: CopyFormat::Pdf,
                 retrieved: None,
+                fetched_from: None,
             });
         }
     }
@@ -545,10 +606,19 @@ pub fn candidates(
 }
 
 /// Ask Europe PMC about one paper.
+///
+/// A body that is not a `core` search result is refused before it is cached
+/// and reported as [`EuropePmcLookup::Unavailable`], never as
+/// [`EuropePmcLookup::NoRecord`].
 pub async fn europepmc_lookup(fetcher: &Fetcher, pmid: Pmid) -> EuropePmcLookup {
     let url = europepmc::urls::core_record(pmid.get());
     let key = CacheKey::today(DbSource::Other("europepmc".into()), &url);
-    match fetcher.get(&key).await {
+    let check = |body: &str| {
+        europepmc::parse_core_record(body, pmid.get())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    match fetcher.get_checked(&key, None, &check).await {
         Ok(resp) => match europepmc::parse_core_record(&resp.body, pmid.get()) {
             Ok(Some(r)) => EuropePmcLookup::Record(Box::new(r)),
             Ok(None) => EuropePmcLookup::NoRecord,
@@ -562,34 +632,216 @@ pub async fn europepmc_lookup(fetcher: &Fetcher, pmid: Pmid) -> EuropePmcLookup 
     }
 }
 
-/// The text of one copy, from the cache or by downloading and converting it.
+/// Whether a full-text response is a JATS article: an `<article>` root
+/// element with `<article-meta>` in it. An HTML page has `<article>` elements
+/// too, and no `<article-meta>`.
+pub fn is_jats_article(body: &str) -> Result<(), String> {
+    let head = body.trim_start_matches('\u{feff}').trim_start();
+    let root_ok = head.starts_with("<?xml")
+        || head.starts_with("<!DOCTYPE article")
+        || head.starts_with("<article");
+    if root_ok && body.contains("<article") && body.contains("<article-meta") {
+        Ok(())
+    } else {
+        Err("the full-text response is not a JATS article".into())
+    }
+}
+
+/// What a copy is checked against before its text is read: the identifiers
+/// this route already holds for the paper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperIdentity {
+    pub pmid: Pmid,
+    pub doi: Option<String>,
+    pub title: Option<String>,
+}
+
+/// How far into a copy's text the DOI or title must appear. Both are printed
+/// on the first page; a reference list, where another paper's DOI and title
+/// also appear, starts later.
+const IDENTITY_SPAN: usize = 20_000;
+
+/// Fewest title words a title match may rest on.
+const MIN_TITLE_WORDS: usize = 4;
+
+impl PaperIdentity {
+    /// Whether extracted text is this paper: its DOI or its title appears in
+    /// the first [`IDENTITY_SPAN`] bytes and before a references heading.
+    pub fn check_text(&self, text: &str) -> Result<(), String> {
+        let mut end = text.len().min(IDENTITY_SPAN);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut head = &text[..end];
+        let mut at = 0;
+        for line in head.split_inclusive('\n') {
+            if sections::heading(line.trim()) == Some(crate::bioc::Section::Reference) {
+                head = &head[..at];
+                break;
+            }
+            at += line.len();
+        }
+        self.check_head(head)
+    }
+
+    /// Whether a JATS article is this paper: its PMID or DOI in an
+    /// `<article-id>`, or its title, in the front matter.
+    pub fn check_jats(&self, xml: &str) -> Result<(), String> {
+        let front = xml.split("<body").next().unwrap_or(xml);
+        let pmid = format!(">{}</article-id>", self.pmid.get());
+        if front.contains("pub-id-type=\"pmid\"") && front.contains(&pmid) {
+            return Ok(());
+        }
+        let mut text = String::with_capacity(front.len());
+        let mut in_tag = false;
+        for c in front.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => {
+                    in_tag = false;
+                    text.push(' ');
+                }
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        self.check_head(&text)
+    }
+
+    fn check_head(&self, head: &str) -> Result<(), String> {
+        let doi = self.doi.as_deref().and_then(unpaywall::normalise_doi);
+        let title = self
+            .title
+            .as_deref()
+            .map(words)
+            .filter(|w| w.len() >= MIN_TITLE_WORDS);
+        if doi.is_none() && title.is_none() {
+            return Err("no DOI or title to check the copy against".into());
+        }
+        if let Some(doi) = &doi {
+            if contains_doi(head, doi) {
+                return Ok(());
+            }
+        }
+        if let Some(title) = &title {
+            // A word broken across lines by a hyphen is one word.
+            let joined = head.replace("-\n", "");
+            let body = words(&joined);
+            if body.windows(title.len()).any(|w| w == title.as_slice()) {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "neither the DOI ({}) nor the title is on the copy's first pages",
+            doi.as_deref().unwrap_or("none held")
+        ))
+    }
+}
+
+/// Lower-case alphanumeric words.
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether `text` carries `doi` (lower-case) as a whole DOI: not followed by
+/// more DOI characters, so `10.1/abc` does not match `10.1/abc.12` or
+/// `10.1/abc.g001`.
+fn contains_doi(text: &str, doi: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut from = 0;
+    while let Some(rel) = lower.get(from..).and_then(|h| h.find(doi)) {
+        let pos = from + rel;
+        from = pos + doi.len();
+        let before = lower[..pos].chars().next_back();
+        let mut after = lower[pos + doi.len()..].chars();
+        let next = after.next();
+        let then = after.next();
+        let before_ok = before.is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = match next {
+            None => true,
+            Some(c) if c.is_alphanumeric() => false,
+            Some('.' | '-' | '_' | '/') => then.is_none_or(|c| !c.is_alphanumeric()),
+            Some(_) => true,
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// The cached form of a free copy's extracted text: the text and the URL its
+/// bytes came from.
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedText {
+    fetched_from: String,
+    text: String,
+}
+
+/// One copy's text, the date in its cache key, and where its bytes came from.
+struct CopyText {
+    text: String,
+    date: NaiveDate,
+    fetched_from: String,
+}
+
+/// Why `url` will not be downloaded, or `None`. An index's listing is not
+/// trusted to name a host this machine should send a request to.
+fn refusal_to_list(url: &str) -> Option<String> {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return Some("not a URL".into());
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return Some(format!("scheme {} is not http or https", u.scheme()));
+    }
+    refusal_of_host(u.host_str().unwrap_or(""))
+}
+
+/// The text of one copy, from the cache or by downloading and converting it,
+/// once it is shown to be this paper. Nothing that fails a check is cached.
 async fn copy_text(
     fetcher: &Fetcher,
     pdf: &PdfToText,
     copy: &FreeCopyCitation,
-) -> Result<(String, NaiveDate), CopyFailure> {
+    identity: &PaperIdentity,
+) -> Result<CopyText, CopyFailure> {
     let url = copy.url.as_str();
+    let not_this = |reason| CopyFailure::NotThePaper { reason };
     if copy.format == CopyFormat::JatsXml {
         let key = CacheKey::today(DbSource::Other("europepmc".into()), url);
+        let check = |body: &str| is_jats_article(body);
         let body = fetcher
-            .get_accepting(&key, "application/xml")
+            .get_checked(&key, Some("application/xml"), &check)
             .await
             .map_err(|e| CopyFailure::Download {
                 reason: e.to_string(),
             })?
             .body;
-        if !body.contains("<article") {
-            return Err(CopyFailure::Download {
-                reason: "the full-text response is not a JATS article".into(),
-            });
-        }
-        return Ok((body, key.date));
+        identity.check_jats(&body).map_err(not_this)?;
+        return Ok(CopyText {
+            text: body,
+            date: key.date,
+            fetched_from: url.to_string(),
+        });
     }
     let key = CacheKey::today(text_source(), url);
     if let Ok(Some(hit)) = fetcher.cached(&key) {
-        return Ok((hit.body, key.date));
+        if let Ok(c) = serde_json::from_str::<CachedText>(&hit.body) {
+            identity.check_text(&c.text).map_err(not_this)?;
+            return Ok(CopyText {
+                text: c.text,
+                date: key.date,
+                fetched_from: c.fetched_from,
+            });
+        }
     }
-    let bytes = fetcher
+    if let Some(reason) = refusal_to_list(url) {
+        return Err(CopyFailure::Download { reason });
+    }
+    let (bytes, fetched_from) = fetcher
         .get_bytes(
             &text_source(),
             url,
@@ -601,10 +853,32 @@ async fn copy_text(
             reason: e.to_string(),
         })?;
     let text = pdf.convert(&bytes).await.map_err(CopyFailure::Pdf)?;
-    fetcher.store(&key, &text).map_err(|e| CopyFailure::Cache {
+    identity.check_text(&text).map_err(not_this)?;
+    let cached = CachedText {
+        fetched_from: fetched_from.clone(),
+        text,
+    };
+    let body = serde_json::to_string(&cached).map_err(|e| CopyFailure::Cache {
         reason: e.to_string(),
     })?;
-    Ok((text, key.date))
+    fetcher.store(&key, &body).map_err(|e| CopyFailure::Cache {
+        reason: e.to_string(),
+    })?;
+    Ok(CopyText {
+        text: cached.text,
+        date: key.date,
+        fetched_from,
+    })
+}
+
+/// The cached body of a PDF copy's text, for seeding a cache in tests and
+/// tools: `text` as extracted from bytes that came from `fetched_from`.
+pub fn cached_text_body(fetched_from: &str, text: &str) -> String {
+    serde_json::to_string(&CachedText {
+        fetched_from: fetched_from.to_string(),
+        text: text.to_string(),
+    })
+    .unwrap_or_default()
 }
 
 /// Find and read a free copy of one paper.
@@ -619,9 +893,9 @@ pub async fn read(
     doi_hint: Option<&str>,
 ) -> FreeCopySearch {
     let europepmc = europepmc_lookup(fetcher, pmid).await;
-    let (doi, pmcid) = match &europepmc {
-        EuropePmcLookup::Record(r) => (r.doi.clone(), r.pmcid.clone()),
-        _ => (None, None),
+    let (doi, pmcid, title) = match &europepmc {
+        EuropePmcLookup::Record(r) => (r.doi.clone(), r.pmcid.clone(), r.title.clone()),
+        _ => (None, None, None),
     };
     let doi = doi.or_else(|| {
         doi_hint
@@ -630,6 +904,11 @@ pub async fn read(
             .map(str::to_string)
     });
     let unpaywall = unpaywall::lookup(fetcher, &reader.unpaywall, doi.as_deref()).await;
+    let identity = PaperIdentity {
+        pmid,
+        doi: doi.clone(),
+        title,
+    };
 
     let mut search = FreeCopySearch {
         pmid,
@@ -643,11 +922,12 @@ pub async fn read(
         .into_iter()
         .take(reader.max_copies_tried)
     {
-        match copy_text(fetcher, &reader.pdf, &copy).await {
-            Ok((text, date)) => {
-                copy.retrieved = Some(date);
-                search.tried.push((copy.clone(), Ok(text.len())));
-                search.document = Some(to_document(pmid, pmcid.clone(), &text, copy));
+        match copy_text(fetcher, &reader.pdf, &copy, &identity).await {
+            Ok(got) => {
+                copy.retrieved = Some(got.date);
+                copy.fetched_from = Some(got.fetched_from);
+                search.tried.push((copy.clone(), Ok(got.text.len())));
+                search.document = Some(to_document(pmid, pmcid.clone(), &got.text, copy));
                 break;
             }
             Err(e) => search.tried.push((copy, Err(e))),
@@ -681,6 +961,7 @@ mod tests {
             found_by: CopyIndex::Unpaywall,
             format: CopyFormat::Pdf,
             retrieved: None,
+            fetched_from: None,
         };
         let mut v = [
             mk(CopyVersion::Preprint),
