@@ -14,9 +14,11 @@ Entries record outcomes and their evidence status, not effort. If something was 
 - **Free copies** had 15 findings, the worst two being that an Unpaywall redirect could carry the contact address to another host, and that common heading and legend layouts let a Discussion or legend number through as Results. All are fixed (`D-064` lists what the route now does).
 - **The records** overstated several things; `D-062`, `D-063` and `D-064` are rewritten against the evidence.
 
-**Verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
+**Verified by controlled A/B, 2026-11-08, one cache date, only the binary differing, 16 of 16 entries in every arm:** every METRICS line and the anchor report identical; 143 of 479 eligible candidates contradicted with and without the one-relation-once fix; eligible Slot 3 fills 8 → 0 under the reviewed replication rule (`D-062`).
 
-**Not verified:** the reviewed rules' effect on the benchmark (below); that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank, and the other items under `D-062`'s "Open for review".
+**Also verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
+
+**Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the Slot 3 statement's "confirms target engagement" wording for a replicated L1000 rank, and the other items under `D-062`'s "Open for review".
 
 **Resume here.** Five branches, stacked, each pushed:
 
@@ -28,9 +30,8 @@ Entries record outcomes and their evidence status, not effort. If something was 
 | 4 | `read-free-copies-of-papers` | 3 | free copies and their review fixes |
 | 5 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, branches 1–4 merged with the CI tests updated, the temp-dir fix, these docs |
 
-1. **Re-measure the reviewed rules** by controlled A/B (`D-032`): one UTC date, the same flags as the generated-set and anchor runs, binaries built from 254718d (rule before review), branch 1 and branch 2. Read the eligible tally's contradicted count and the Slot 3 fills, then replace `D-062`'s "Measured so far, and what is pending" paragraph and the two "re-measurement is pending" phrases in `OQ-27` and `OQ-28`. A run was in progress when this entry was written; its outputs were in session scratch, which does not survive a reboot. Ensembl returned 500 for BM-M007 and BM-M032 on the cold pass, so check every arm ran all 16 entries before comparing.
-2. **Open the five PRs**, stacked as in the table. The human asked on 2026-11-08 for them to be opened after the reviews; confirm with the human before opening if this is picked up in a later session.
-3. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
+1. **Open the five PRs**, stacked as in the table. The human asked on 2026-11-08 for them to be opened after the reviews; confirm with the human before opening if this is picked up in a later session.
+2. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
 
 ---
 
