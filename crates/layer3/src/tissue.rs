@@ -408,6 +408,7 @@ mod tests {
                 p_value: q_value,
                 q_value,
                 compounds_tested: 2417,
+                tests_corrected: 2417,
             })
         };
         let eval = |replication: &TissueReplication| {

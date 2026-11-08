@@ -196,7 +196,9 @@ pub fn combine_target_engines(
     }
 }
 
-/// Run Engine L and Engine S live for a single target gene.
+/// Run Engine L and Engine S live for a single target gene, correcting the
+/// replication tests over this target alone. [`run_live_case`] corrects over
+/// every target in the case instead (`D-065`).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_for_target(
     fetcher: &Fetcher,
@@ -269,24 +271,56 @@ pub async fn run_live_case(
 
     let l1_report = dr_layer1::run_live_full(fetcher, case, l1_inputs).await?;
 
+    // Every target is retrieved before any tissue drug is chosen, because the
+    // replication correction is one family over the whole case (`D-065`): a
+    // drug is corrected for every drug, tissue and target the case looked at.
     let mut target_reports = Vec::new();
     if let Layer1Verdict::Targets { candidates, .. } = &l1_report.verdict {
+        let mut retrieved = Vec::new();
         for cand in candidates.iter().take(config.max_targets) {
-            let tr = run_for_target(
+            let engine_l = literature::run_engine_l(
+                fetcher,
+                &cand.target,
+                cand.direction,
+                config.curated,
+                route,
+            )
+            .await?;
+            let engine_s = signature::gather_engine_s(
                 fetcher,
                 &cand.target,
                 cand.direction,
                 &case.target_tissues,
-                Some(cand.slot1_evidence.clone()),
+                &l1000_index,
+                config.sigcom_limit,
+            )
+            .await?;
+            retrieved.push((cand, engine_l, engine_s));
+        }
+        let mut tables: Vec<&mut replication::ReplicationTable> = retrieved
+            .iter_mut()
+            .flat_map(|(_, _, s)| s.tables.iter_mut())
+            .collect();
+        replication::correct_across(&mut tables);
+        for (cand, engine_l, engine_s) in retrieved {
+            let sig_report = signature::finish_engine_s(
+                fetcher,
+                engine_s,
                 &l1000_index,
                 &screens,
                 config.sigcom_limit,
-                config.curated,
-                (cand.class, cand.class_source.clone()),
-                route,
             )
             .await?;
-            target_reports.push(tr);
+            target_reports.push(combine_target_engines(
+                cand.target.clone(),
+                (cand.class, cand.class_source.clone()),
+                cand.direction,
+                Some(cand.slot1_evidence.clone()),
+                engine_l.hits,
+                engine_l.funnel,
+                sig_report,
+                engine_l.counter_literature,
+            ));
         }
     }
 

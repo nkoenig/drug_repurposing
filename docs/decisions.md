@@ -1022,6 +1022,28 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-065 — A failed replication stays unfilled, a direct screen counts as support, and the replication correction covers the whole case
+
+**2026-11-08 · Status: active · Human decision on three questions `D-062` left open for review**
+
+| Question | Decision |
+|---|---|
+| Does a tissue-matched L1000 hit that fails the replication test fail Slot 3, or leave it unfilled? | **Unfilled.** |
+| Does a direct-screen measurement count as support under the majority rule? | **Yes.** |
+| Does the replication correction cover all of a case's targets together? | **Yes.** |
+
+**Unfilled.** Nothing changes in the code. Slots 2 and 4 remain the only slots with a failed state (`D-043`). The withheld record names the replication test and its numbers, so the reason is visible on the candidate. The per-slot tally cannot tell a tested-and-failed hit from an untested one or from a hit outside the target tissue, and that is accepted.
+
+**A direct screen counts as support, as built.** A Slot 2-quality measurement from a direct screen (`SignatureSourceKind::DirectCellScreen` with a quantified effect in the route's direction) counts as one supporting unit beside the supporting PubTator publications. It counts for every engine's candidate of that compound and target, because the majority rule weighs the evidence about the pair and not the engine that found it. The counter-evidence summary names each measurement. **One measurement weighs the same as one publication.** That is the plain reading of "counts as support", made in the build; changing the weight is a decision. Today the built-in screen library holds one such row, the Rarebase allopurinol → CDKL2 measurement, and `--no-curated` withholds it.
+
+**The case-wide correction, as built.** `run_live_case` retrieves every target before choosing any tissue drug: Engine S is split into `gather_engine_s` (retrieval and one replication table per target tissue) and `finish_engine_s` (choosing and fetching the reported drugs), and `replication::correct_across` runs Benjamini–Hochberg once over every drug, in every target tissue, for every target the case tests (up to `--max-targets`). Each test reports the size of its family. A single-target command (`dr layer2 target`) still corrects over that target alone, which is the whole case it was asked about. A bigger family can only raise a q-value, so this can only remove Slot 3 fills.
+
+**Measured** (controlled A/B, 2026-11-08: one cache date and the same flags, only the binary differing, `main` at 1c219fe against this change; both arms 16 of 16 entries, 7,605 of 7,615 requests replayed, the other 10 AlphaFold 404s that are never cached). **Nothing moves: the generated-set report is byte-identical and the anchor report identical.** Both effects are real and neither reaches a candidate here. No tissue drug replicated under the per-target correction (`D-062`), and a bigger family can only raise q, so there was nothing to remove. The one direct screen, allopurinol → CDKL2, has no opposing PubTator relation, so its support decides no contradiction. On the CDKL5 anchor the family is 5,202 tests (two targets × 2,601 neuron drugs) instead of 2,601.
+
+**Reverses if:** the human sets a different weight for a screen measurement; or a case's targets turn out to share so many drugs that one family over-corrects relative to per-target families, which would argue for a hierarchical correction.
+
+---
+
 ## D-064 — Free copies are read under `--free-copies`, and on eight pairs they added one sentence PubTator already indexes
 
 **2026-11-08 · Status: active, off by default · Builds `D-058` step 3; leaves `OQ-24` a human task; opens `OQ-29`**
@@ -1110,9 +1132,9 @@ The rule: for each target tissue with L1000 cell lines, rank the gene in **every
 - **Replication.** Slot 3 fills fall from 8 to **0** over eligible candidates and from 55 to 0 over everything considered. No drug replicates on any target in this set against its gene's own rate. On 2026-11-07 the rule as first built, with a fixed 5% chance rate, left 2 eligible fills (pazopanib and tetrabenazine on AGT), and point 4 above is why those were artifacts. So L1000 tissue lines fill Slot 3 for nothing in the generated set today, and Slot 3 is again unfilled on every eligible candidate.
 
 **Open for review.**
-- **A replication test that ran and failed is tallied as Slot 3 unfilled.** Slot 3 has no `FilledButFailed` state, so an untested hit, a tested hit that failed and a hit outside the target tissue look the same in the per-slot tally; only the rationale tells them apart (`D-035`'s pattern).
-- **Engine S evidence never counts as support.** The majority rule weighs PubTator relations only, so a direct-screen Engine S hit with no PubTator relation in its direction is still contradicted by a single opposing record. That matches the decision's wording ("publications") and is the case the decision set out to avoid; it is the human's to settle.
-- **The correction is per target and per tissue,** not across a case's up to three targets.
+- **A replication test that ran and failed is tallied as Slot 3 unfilled.** Slot 3 has no `FilledButFailed` state, so an untested hit, a tested hit that failed and a hit outside the target tissue look the same in the per-slot tally; only the rationale tells them apart (`D-035`'s pattern). **Decided 2026-11-08: it stays unfilled (`D-065`).**
+- **Engine S evidence never counts as support.** The majority rule weighs PubTator relations only, so a direct-screen Engine S hit with no PubTator relation in its direction is still contradicted by a single opposing record. That matches the decision's wording ("publications") and is the case the decision set out to avoid. **Decided 2026-11-08: a direct-screen measurement counts as one supporting unit (`D-065`).**
+- **The correction is per target and per tissue,** not across a case's up to three targets. **Decided 2026-11-08: one family across the case (`D-065`).**
 - **A contradiction outranks Slot 2's other failures** in the tally, so a contradicted candidate whose number also measures the wrong thing is counted only as contradicted; and on the Engine L path a failed Slot 4 check replaces the contradiction in the one-line reason while the build error keeps it.
 
 **Also found: a compiled-in audit cites a figure for an unsourced number.** The metformin → ADSS2 informational audit in `crates/layer3/src/counter_evidence.rs` reads "1.80-fold mRNA/protein ... in healthy rat gastrocnemius" with provenance "Cheng et al. 2022 Fig 3". `D-057` found that number in no document this repository holds, so the figure attribution is equally unsourced. Added to `OQ-24`'s list for the human pass rather than changed here, because the human chose to confirm before anything changes.

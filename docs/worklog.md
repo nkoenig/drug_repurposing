@@ -6,6 +6,18 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-08 (session 9v, second pass) — the human's three answers to `D-062`'s open items (`D-065`)
+
+**Decided by the human:** a failed replication test leaves Slot 3 unfilled; a direct-screen measurement counts as support under the majority rule; the replication correction is one family across the whole case.
+
+**Built:** `evaluate_counter_evidence` takes the direct measurements of the pair, each counting as one supporting unit and named in the summary; Engine S splits into `gather_engine_s` and `finish_engine_s`, and `run_live_case` runs `replication::correct_across` over every target's tables before any tissue drug is chosen. Two new tests. 887 pass, 0 fail, 7 ignored; clippy and fmt clean on Rust 1.99.1.
+
+**Verified by controlled A/B, 2026-11-08, only the binary differing:** generated-set report byte-identical and anchor report identical, because no tissue drug replicated before and the one direct screen has no opposing relation (`D-065`).
+
+**Not verified:** that one screen measurement should weigh the same as one publication, which is the plain reading of the decision and not something measured.
+
+---
+
 ## 2026-11-08 (session 9v) — the two rules the human chose, reviewed and corrected; the tissue weight; free copies (`D-062`, `D-063`, `D-064`)
 
 **Reviewed before any PR.** Four independent reviews, one per piece, and every finding below is fixed and tested:
