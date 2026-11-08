@@ -237,6 +237,15 @@ impl fmt::Display for SlotReport {
     }
 }
 
+fn also_unfilled_suffix(slots: &[Slot]) -> String {
+    if slots.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+        format!("; also unfilled: {}", names.join(", "))
+    }
+}
+
 /// A candidate could not be emitted because slots were empty.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub struct MissingSlots(pub Vec<Slot>);
@@ -497,10 +506,13 @@ pub enum BuildError {
     )]
     MeasurandCannotAnswerSlot2 { measurand: String },
     /// `D-062`: the opposing literature outnumbers the supporting literature.
+    /// Reported whatever else is missing, so a contradiction is never hidden
+    /// behind an unfilled slot, and the unfilled slots are named with it.
     #[error(
-        "Slot 2 is contradicted: more publications report the opposite direction than the route's"
+        "Slot 2 is contradicted: more publications report the opposite direction than the route's{}",
+        also_unfilled_suffix(.also_unfilled)
     )]
-    ContradictedByLiterature,
+    ContradictedByLiterature { also_unfilled: Vec<Slot> },
     /// `OQ-15`: a candidate must resolve to a drug with regulatory approval.
     /// Anything else is a `proposed_screens` output. This is **not** a missing
     /// slot — the evidence may be complete and the thing still not be a drug.
@@ -609,10 +621,8 @@ impl CandidateBuilder {
         // A contradicted Slot 2 is failed, not unfilled, so `unfilled()` does
         // not list it and it must be checked before the unwraps below.
         if self.contradicted_by_literature {
-            return Err(if missing.is_empty() {
-                BuildError::ContradictedByLiterature
-            } else {
-                BuildError::Missing(MissingSlots(missing))
+            return Err(BuildError::ContradictedByLiterature {
+                also_unfilled: missing,
             });
         }
         if !missing.is_empty() {
@@ -780,7 +790,9 @@ mod tests {
         );
         assert_eq!(
             with_effect.build().unwrap_err(),
-            BuildError::ContradictedByLiterature
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![]
+            }
         );
 
         let without_effect = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
@@ -796,8 +808,26 @@ mod tests {
         assert!(report.unfilled().is_empty());
         assert_eq!(
             without_effect.build().unwrap_err(),
-            BuildError::ContradictedByLiterature
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![]
+            }
         );
+
+        // With another slot unfilled the error still names Slot 2.
+        let also_missing = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .safety(safe())
+            .contradicted_by_literature();
+        let err = also_missing.build().unwrap_err();
+        assert_eq!(
+            err,
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![Slot::TissueContext]
+            }
+        );
+        let text = err.to_string();
+        assert!(text.starts_with("Slot 2 is contradicted"), "{text}");
+        assert!(text.contains("also unfilled: tissue"), "{text}");
     }
 
     #[test]

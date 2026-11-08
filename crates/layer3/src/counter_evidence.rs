@@ -259,10 +259,12 @@ pub fn evaluate_counter_evidence(
 
 /// Publications PubTator indexes for one compound and one direction.
 ///
-/// `publications` sums the relation-level counts PubTator reports. A paper
-/// indexed under two relation types (`positive_correlate` and `stimulate`,
-/// say) counts twice, the same way on both sides, so the comparison is
-/// between like quantities and not between distinct papers.
+/// `publications` sums PubTator's relation-level counts over relation types.
+/// It is not a count of distinct papers: a paper indexed under two relation
+/// types (`positive_correlate` and `stimulate`, say) counts twice, on
+/// whichever side it falls, and PubTator need not type papers equally often
+/// on both sides. The relations endpoint returns counts and no PMIDs, so
+/// distinct papers cannot be counted from it.
 struct PublicationTally {
     publications: u32,
     relations: Vec<String>,
@@ -271,19 +273,17 @@ struct PublicationTally {
 
 impl PublicationTally {
     /// Relations naming `compound_upper` as the chemical partner, with a
-    /// direction `keep` accepts. A relation returned under two query symbols
-    /// is counted once.
+    /// direction `keep` accepts. PubTator names the gene endpoint after the
+    /// symbol queried, so one chemical and relation type returned under two
+    /// of a gene's symbols (`ADSS2` and its former `ADSS`) is one relation
+    /// and counts once, at the larger of its counts.
     fn of(
         relations: &[SourcedRelation],
         compound_upper: &str,
         keep: impl Fn(Direction) -> bool,
     ) -> Self {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut t = Self {
-            publications: 0,
-            relations: Vec::new(),
-            provenance: None,
-        };
+        let mut by_type: std::collections::BTreeMap<String, u32> = Default::default();
+        let mut provenance_seen = None;
         for SourcedRelation {
             relation: rel,
             provenance,
@@ -295,15 +295,18 @@ impl PublicationTally {
             if !keep(dir) || chemical_partner(rel).as_deref() != Some(compound_upper) {
                 continue;
             }
-            if !seen.insert((format!("{:?}", rel.relation), &rel.source, &rel.target)) {
-                continue;
-            }
-            t.publications += rel.publications;
-            t.relations
-                .push(format!("{:?} x{}", rel.relation, rel.publications));
-            t.provenance.get_or_insert_with(|| provenance.clone());
+            let count = by_type.entry(format!("{:?}", rel.relation)).or_default();
+            *count = (*count).max(rel.publications);
+            provenance_seen.get_or_insert_with(|| provenance.clone());
         }
-        t
+        Self {
+            publications: by_type.values().sum(),
+            relations: by_type
+                .iter()
+                .map(|(kind, n)| format!("{kind} x{n}"))
+                .collect(),
+            provenance: provenance_seen,
+        }
     }
 
     fn describe(&self) -> String {
@@ -442,18 +445,51 @@ mod tests {
                 .has_contradiction()
         );
 
-        // One relation returned under two query symbols counts once.
-        let doubled = CounterLiterature::Searched {
-            supporting: sourced(vec![rel(RelationType::PositiveCorrelate, "TestChem", 3)]),
+        // PubTator names the gene endpoint after the symbol queried, so the
+        // same relation comes back as `@GENE_ADSS2` and `@GENE_ADSS` (the
+        // shape cached on 2026-11-06 for hadacidin). It counts once, at the
+        // larger count: 2 against 3 is mixed, not 4 against 3.
+        let under = |kind, gene: &str, n| Relation {
+            relation: kind,
+            source: "@CHEMICAL_TestChem".into(),
+            target: format!("@GENE_{gene}"),
+            publications: n,
+        };
+        let two_symbols = CounterLiterature::Searched {
+            supporting: sourced(vec![under(RelationType::PositiveCorrelate, "ADSS2", 3)]),
             opposing: sourced(vec![
-                rel(RelationType::NegativeCorrelate, "TestChem", 2),
-                rel(RelationType::NegativeCorrelate, "TestChem", 2),
+                under(RelationType::NegativeCorrelate, "ADSS2", 2),
+                under(RelationType::NegativeCorrelate, "ADSS", 2),
+            ]),
+        };
+        let r = evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_symbols);
+        assert!(!r.has_contradiction(), "{:?}", r.items);
+        assert!(
+            r.items[0].summary.contains("2 publication(s)"),
+            "{}",
+            r.items[0].summary
+        );
+
+        // Two relation types are two relations and both count.
+        let two_types = CounterLiterature::Searched {
+            supporting: sourced(vec![under(RelationType::PositiveCorrelate, "ADSS2", 3)]),
+            opposing: sourced(vec![
+                under(RelationType::NegativeCorrelate, "ADSS2", 2),
+                under(RelationType::Inhibit, "ADSS", 2),
             ]),
         };
         assert!(
-            !evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &doubled)
+            evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_types)
                 .has_contradiction()
         );
+    }
+
+    /// A report written before supporting relations were recorded must not
+    /// read as "none supporting": any one opposing relation would then block.
+    #[test]
+    fn a_report_without_supporting_relations_does_not_deserialize() {
+        let old = r#"{"state":"searched","opposing":[]}"#;
+        assert!(serde_json::from_str::<CounterLiterature>(old).is_err());
     }
 
     use chrono::TimeZone;
