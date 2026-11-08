@@ -19,7 +19,7 @@ Everything runs from one Rust binary, `dr`. It is developed and tested on Linux.
 
 **1. Prerequisites.**
 
-- **Rust 1.88 or newer**, installed with [rustup](https://rustup.rs). The workspace uses edition 2024 and let chains. Run `rustup update stable` if your toolchain is older.
+- **Rust 1.99**, through [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, so rustup installs it the first time you run `cargo` in the repository; you only need rustup itself.
 - **A C compiler**: `build-essential` on Debian or Ubuntu, the Xcode command-line tools on macOS. One dependency (`ring`, for TLS) compiles C. OpenSSL is not needed.
 - **git**, and **network access** for any query not already in the cache (below).
 

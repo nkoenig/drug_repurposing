@@ -4,7 +4,7 @@ members = ["crates/core", "crates/sources", "crates/layer1", "crates/layer2", "c
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.99"
 license = "UNLICENSED"
 
 [workspace.dependencies]
