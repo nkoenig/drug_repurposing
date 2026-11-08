@@ -42,7 +42,8 @@ pub mod isoform;
 pub mod tissue;
 
 use counter_evidence::{
-    CounterEvidenceReport, TaggedSource, evaluate_counter_evidence, tag_candidate_sources,
+    CounterEvidenceReport, SupportingMeasurement, TaggedSource, evaluate_counter_evidence,
+    tag_candidate_sources,
 };
 use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
@@ -57,7 +58,7 @@ use dr_layer1::{
 use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::literature::CounterLiterature;
 use dr_layer2::replication::TissueReplication;
-use dr_layer2::signature::ProposedScreen;
+use dr_layer2::signature::{EffectEvidence, ProposedScreen, SignatureSourceKind};
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
 use dr_sources::ema::EmaLookup;
@@ -300,6 +301,32 @@ fn resolve_compound(map: &BTreeMap<String, CompoundRef>, name: &str) -> Compound
 /// the target, and it is a *required* argument rather than an `Option` for the
 /// reason `D-028` records: an input that can be defaulted away gets defaulted
 /// away silently.
+/// Direct-screen measurements of `compound` moving this target in the route's
+/// direction. They count as support in the majority rule (`D-065`) for every
+/// engine's candidate of that compound, since the rule weighs the evidence
+/// about the pair and not the engine that found it.
+fn direct_measurements(
+    tr: &dr_layer2::TargetCompoundReport,
+    compound: &str,
+) -> Vec<SupportingMeasurement> {
+    tr.signature_report
+        .hits
+        .iter()
+        .filter(|h| {
+            h.source_kind == SignatureSourceKind::DirectCellScreen
+                && h.compound.eq_ignore_ascii_case(compound)
+        })
+        .filter_map(|h| match &h.effect {
+            EffectEvidence::Quantified(e) if e.direction() == tr.direction => {
+                Some(SupportingMeasurement {
+                    label: format!("{:.2}x in {}", e.fold_change(), h.cell_line_or_model),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn verify_case(
     l1: &Layer1Report,
     l2: &Layer2Report,
@@ -326,6 +353,7 @@ pub fn verify_case(
                 tr.target.symbol(),
                 tr.direction,
                 &tr.counter_literature,
+                &direct_measurements(tr, &sh.compound),
             );
             let safety = safety_map
                 .get(&(
@@ -421,6 +449,7 @@ pub fn verify_case(
                 tr.target.symbol(),
                 tr.direction,
                 &tr.counter_literature,
+                &direct_measurements(tr, &lh.compound),
             );
             let safety = safety_map
                 .get(&(
@@ -549,6 +578,7 @@ pub fn verify_case(
                     // this pair has no literature search; the report says so
                     // rather than reading as a clean one (`D-061`).
                     &CounterLiterature::NotSearched,
+                    &[],
                 );
                 let safety = safety_map
                     .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))

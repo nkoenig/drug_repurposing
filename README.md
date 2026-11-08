@@ -37,7 +37,7 @@ dr --help
 **3. Check the build.**
 
 ```
-cargo test --workspace     # 885 pass, 7 ignored
+cargo test --workspace     # 887 pass, 7 ignored
 ```
 
 The tests run offline. The 7 ignored tests read the EMA register (see the data files below) and run with `cargo test --workspace -- --ignored` once it is in place.

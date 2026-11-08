@@ -135,11 +135,22 @@ impl CounterEvidenceReport {
 /// `literature` is a required argument and a state rather than a slice: an
 /// empty slice was the only thing any caller ever passed, and it read exactly
 /// like a search that found nothing (`D-061`).
+/// A direct measurement of the compound moving the target in the route's
+/// direction, such as a screen row. It counts as one supporting unit against
+/// opposing publications (`D-065`), so a screen-backed candidate is not
+/// contradicted by a single opposing record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportingMeasurement {
+    /// What was measured, where, as the report should name it.
+    pub label: String,
+}
+
 pub fn evaluate_counter_evidence(
     compound: &str,
     target_symbol: &str,
     desired_direction: Direction,
     literature: &CounterLiterature,
+    measured_support: &[SupportingMeasurement],
 ) -> CounterEvidenceReport {
     let mut items = Vec::new();
     let comp_upper = compound.to_ascii_uppercase();
@@ -171,7 +182,20 @@ pub fn evaluate_counter_evidence(
         .clone()
         .filter(|_| against_route.publications > 0)
     {
-        let contradicts = against_route.publications > for_route.publications;
+        // `D-065`: a direct measurement in the route's direction counts as one
+        // supporting unit, on the same side as the supporting publications.
+        let support = for_route.publications + measured_support.len() as u32;
+        let contradicts = against_route.publications > support;
+        let measured = if measured_support.is_empty() {
+            String::new()
+        } else {
+            let labels: Vec<&str> = measured_support.iter().map(|m| m.label.as_str()).collect();
+            format!(
+                ", plus {} direct measurement(s) for it ({})",
+                measured_support.len(),
+                labels.join("; ")
+            )
+        };
         items.push(CounterEvidenceItem {
             compound: compound.to_string(),
             target_symbol: target_symbol.to_string(),
@@ -181,15 +205,15 @@ pub fn evaluate_counter_evidence(
                 CounterEvidenceSeverity::WeakensMechanisticClaim
             },
             summary: format!(
-                "PubTator 3 indexes {} publication(s) for {compound} moving {target_symbol} against the route ({}) and {} for it ({}); {}",
+                "PubTator 3 indexes {} publication(s) for {compound} moving {target_symbol} against the route ({}) and {} for it ({}){measured}; {}",
                 against_route.publications,
                 against_route.describe(),
                 for_route.publications,
                 for_route.describe(),
                 if contradicts {
-                    "the opposing literature outnumbers the supporting literature"
+                    "the opposing literature outnumbers the support"
                 } else {
-                    "mixed literature, reported and not blocking"
+                    "mixed evidence, reported and not blocking"
                 },
             ),
             source_type: SourceType::CuratedDatabase,
@@ -417,7 +441,7 @@ mod tests {
             )]),
         };
 
-        let mixed = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(5, 3));
+        let mixed = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(5, 3), &[]);
         assert!(!mixed.has_contradiction());
         assert!(
             mixed.has_mechanistic_weakness(),
@@ -428,10 +452,11 @@ mod tests {
             CounterEvidenceSeverity::WeakensMechanisticClaim
         );
 
-        let tie = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(3, 3));
+        let tie = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(3, 3), &[]);
         assert!(!tie.has_contradiction(), "a tie does not outnumber");
 
-        let outnumbered = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(1, 4));
+        let outnumbered =
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit(1, 4), &[]);
         assert!(outnumbered.has_contradiction());
         assert!(outnumbered.items[0].summary.contains("4 publication(s)"));
 
@@ -441,7 +466,7 @@ mod tests {
             opposing: sourced(vec![rel(RelationType::NegativeCorrelate, "TestChem", 1)]),
         };
         assert!(
-            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &other)
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &other, &[])
                 .has_contradiction()
         );
 
@@ -462,7 +487,7 @@ mod tests {
                 under(RelationType::NegativeCorrelate, "ADSS", 2),
             ]),
         };
-        let r = evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_symbols);
+        let r = evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_symbols, &[]);
         assert!(!r.has_contradiction(), "{:?}", r.items);
         assert!(
             r.items[0].summary.contains("2 publication(s)"),
@@ -479,8 +504,39 @@ mod tests {
             ]),
         };
         assert!(
-            evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_types)
+            evaluate_counter_evidence("TestChem", "ADSS2", Direction::Up, &two_types, &[])
                 .has_contradiction()
+        );
+    }
+
+    /// `D-065`: a direct measurement in the route's direction counts as one
+    /// supporting unit, so one opposing record no longer contradicts a
+    /// screen-backed candidate that PubTator has nothing in favour of.
+    #[test]
+    fn a_direct_measurement_counts_as_support_against_one_opposing_record() {
+        let one_against = searched(vec![rel(RelationType::NegativeCorrelate, "TestChem", 1)]);
+        let screen = [SupportingMeasurement {
+            label: "2.53x in NGN2 neurons (Rarebase)".into(),
+        }];
+        assert!(
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &one_against, &[])
+                .has_contradiction()
+        );
+        let with_screen =
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &one_against, &screen);
+        assert!(!with_screen.has_contradiction(), "1 against 1 is a tie");
+        assert!(
+            with_screen.items[0]
+                .summary
+                .contains("plus 1 direct measurement(s) for it (2.53x in NGN2 neurons (Rarebase))"),
+            "{}",
+            with_screen.items[0].summary
+        );
+        let two_against = searched(vec![rel(RelationType::NegativeCorrelate, "TestChem", 2)]);
+        assert!(
+            evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &two_against, &screen)
+                .has_contradiction(),
+            "it counts once, not as a veto"
         );
     }
 
@@ -507,7 +563,7 @@ mod tests {
         };
         let lit = searched(vec![rel]);
 
-        let hit = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit);
+        let hit = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &lit, &[]);
         assert!(hit.has_contradiction());
         assert_eq!(
             hit.literature,
@@ -525,7 +581,7 @@ mod tests {
         );
 
         // A different compound on the same target is not contradicted.
-        let other = evaluate_counter_evidence("OtherChem", "CDKL2", Direction::Up, &lit);
+        let other = evaluate_counter_evidence("OtherChem", "CDKL2", Direction::Up, &lit, &[]);
         assert!(!other.has_contradiction());
 
         let never = evaluate_counter_evidence(
@@ -533,6 +589,7 @@ mod tests {
             "CDKL2",
             Direction::Up,
             &CounterLiterature::NotSearched,
+            &[],
         );
         assert!(!never.has_contradiction());
         assert_eq!(never.literature, LiteratureSearch::NotSearched);
@@ -544,7 +601,7 @@ mod tests {
             supporting: vec![],
             opposing: vec![],
         };
-        let oxy = evaluate_counter_evidence("Oxypurinol", "XDH", Direction::Down, &none);
+        let oxy = evaluate_counter_evidence("Oxypurinol", "XDH", Direction::Down, &none, &[]);
         assert!(oxy.has_mechanistic_weakness());
         assert!(!oxy.has_contradiction());
         assert!(oxy.items[0].summary.contains("Sekine et al. 2023"));
@@ -567,17 +624,18 @@ mod tests {
             "CDKL2",
             Direction::Up,
             &searched(vec![opposing_rel]),
+            &[],
         );
         assert!(opp.has_contradiction());
 
-        let allo = evaluate_counter_evidence("Allopurinol", "CDKL2", Direction::Up, &none);
+        let allo = evaluate_counter_evidence("Allopurinol", "CDKL2", Direction::Up, &none, &[]);
         assert_eq!(allo.items.len(), 1);
         assert_eq!(
             allo.items[0].severity,
             CounterEvidenceSeverity::Informational
         );
 
-        let met = evaluate_counter_evidence("Metformin", "ADSS2", Direction::Up, &none);
+        let met = evaluate_counter_evidence("Metformin", "ADSS2", Direction::Up, &none, &[]);
         assert_eq!(met.items.len(), 1);
         assert_eq!(met.items[0].source_type, SourceType::PeerReviewed);
     }
@@ -647,7 +705,7 @@ mod tests {
             // Opposing, about a different chemical.
             rel(RelationType::Inhibit, "@CHEMICAL_OtherChem", "@GENE_CDKL2"),
         ]);
-        let r = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &ignored);
+        let r = evaluate_counter_evidence("TestChem", "CDKL2", Direction::Up, &ignored, &[]);
         assert!(r.items.is_empty(), "{:?}", r.items);
         // The search still ran, and says how many opposing relations it read.
         assert_eq!(
@@ -664,7 +722,7 @@ mod tests {
             "@GENE_CDKL2",
             "@CHEMICAL_Test_Chem",
         )]);
-        let r = evaluate_counter_evidence("Test Chem", "CDKL2", Direction::Up, &reversed);
+        let r = evaluate_counter_evidence("Test Chem", "CDKL2", Direction::Up, &reversed, &[]);
         assert!(r.has_contradiction());
         assert!(
             r.items[0]

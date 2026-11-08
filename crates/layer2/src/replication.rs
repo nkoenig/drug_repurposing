@@ -23,8 +23,10 @@
 //!   binomial tail `P(X ≥ m)`, `X ~ Binomial(k, f)`, where `f` is the share
 //!   of all signatures in the table that are in the tail (`TAIL_FRACTION`
 //!   up to ties).
-//! - Benjamini–Hochberg over every drug profiled in those cell lines gives
-//!   `q`; the drug replicates when `q ≤` [`MAX_Q`].
+//! - Benjamini–Hochberg gives `q`, and the drug replicates when `q ≤`
+//!   [`MAX_Q`]. A case's correction is one family over every drug, in every
+//!   target tissue, for every target the case tests ([`correct_across`],
+//!   `D-065`); a table built alone corrects over its own drugs.
 //!
 //! Treating repeat signatures as independent is an approximation: they share
 //! a drug and often a plate. It is the standard one, and it is named on every
@@ -61,11 +63,13 @@ pub struct ReplicationTest {
     pub null_rate: f64,
     /// Exact binomial tail probability of `in_tail` or more.
     pub p_value: f64,
-    /// Benjamini–Hochberg adjusted over `compounds_tested`.
+    /// Benjamini–Hochberg adjusted over `tests_corrected`.
     pub q_value: f64,
-    /// Every drug profiled in these cell lines: the screen this test is one
-    /// row of.
+    /// Every drug profiled in these cell lines.
     pub compounds_tested: usize,
+    /// The tests in this one's correction family: every drug in every target
+    /// tissue, for every target the case tests (`D-065`).
+    pub tests_corrected: usize,
 }
 
 impl ReplicationTest {
@@ -77,7 +81,7 @@ impl ReplicationTest {
 
     pub fn describe(&self) -> String {
         format!(
-            "gene in its own most extreme {:.0}% (rank cutoff {}, {:.1}% of {} signatures in {}) in {} of this drug's {} signature(s) (binomial p={:.3}, BH q={:.3} over {} compounds, threshold {}; repeat signatures treated as independent)",
+            "gene in its own most extreme {:.0}% (rank cutoff {}, {:.1}% of {} signatures in {}) in {} of this drug's {} signature(s) (binomial p={:.3}, BH q={:.3} over {} tests across the case's targets and tissues, threshold {}; repeat signatures treated as independent)",
             TAIL_FRACTION * 100.0,
             self.tail_cutoff_rank,
             self.null_rate * 100.0,
@@ -87,7 +91,7 @@ impl ReplicationTest {
             self.signatures,
             self.p_value,
             self.q_value,
-            self.compounds_tested,
+            self.tests_corrected,
             MAX_Q,
         )
     }
@@ -288,6 +292,7 @@ impl ReplicationTable {
                     p_value: p[i],
                     q_value: q[i],
                     compounds_tested: n,
+                    tests_corrected: n,
                 },
             );
             let extreme = ranks[key]
@@ -366,6 +371,31 @@ impl ReplicationTable {
             });
         }
         out
+    }
+}
+
+/// Benjamini–Hochberg over every test in `tables` as one family, replacing
+/// each table's own correction (`D-065`). A case passes every target's tables
+/// for every target tissue, so a drug is corrected for all the drugs, tissues
+/// and targets the case looked at, not only those in its own table.
+pub fn correct_across(tables: &mut [&mut ReplicationTable]) {
+    let mut index = Vec::new();
+    let mut p = Vec::new();
+    for (i, table) in tables.iter().enumerate() {
+        for (key, test) in &table.tests {
+            index.push((i, key.clone()));
+            p.push(test.p_value);
+        }
+    }
+    let q = benjamini_hochberg(&p);
+    let family = p.len();
+    for ((i, key), q) in index.into_iter().zip(q) {
+        let test = tables[i]
+            .tests
+            .get_mut(&key)
+            .expect("the key was read from this table");
+        test.q_value = q;
+        test.tests_corrected = family;
     }
 }
 
@@ -503,6 +533,7 @@ mod tests {
             p_value: 0.14,
             q_value: MAX_Q,
             compounds_tested: 50,
+            tests_corrected: 50,
         };
         assert!(t.passes(), "q equal to the bar passes");
         let above = ReplicationTest {
@@ -588,6 +619,46 @@ mod tests {
         assert_eq!(
             TissueReplication::NotTested.describe(),
             "replication not tested"
+        );
+    }
+
+    /// `D-065`: a case corrects over every target's tables together, so a
+    /// drug that clears the bar in its own table can fail once the case's
+    /// other targets are counted, and every test names the family it was in.
+    #[test]
+    fn a_case_corrects_over_every_targets_tables_together() {
+        let table = |drugs: usize, steady_name: &str| {
+            let mut o: Vec<GeneRankObservation> = (0..4)
+                .map(|j| obs(&format!("{steady_name}{j}"), steady_name, 12_300 + j))
+                .collect();
+            for i in 0..drugs {
+                o.push(obs(
+                    &format!("bg{i}"),
+                    &format!("Background{i}"),
+                    5000 + i as u32,
+                ));
+            }
+            ReplicationTable::build(Direction::Up, &["NEU"], 12327, &o)
+        };
+        let mut a = table(40, "Steady");
+        let mut b = table(4000, "Other");
+        let alone = a.test_for("Steady").unwrap().clone();
+        assert!(alone.passes(), "{}", alone.describe());
+        assert_eq!(alone.tests_corrected, 41);
+
+        correct_across(&mut [&mut a, &mut b]);
+        let together = a.test_for("Steady").unwrap();
+        assert_eq!(together.tests_corrected, 41 + 4001);
+        assert!(together.q_value >= alone.q_value);
+        assert_eq!(together.p_value, alone.p_value, "p is the drug's own");
+        assert_eq!(
+            b.test_for("Other").unwrap().tests_corrected,
+            together.tests_corrected
+        );
+        assert!(
+            together
+                .describe()
+                .contains("over 4042 tests across the case")
         );
     }
 

@@ -629,7 +629,12 @@ pub fn evaluate_signatures(
     }
 }
 
-/// Run Engine S live for `target` and `desired_direction`.
+/// Run Engine S live for `target` and `desired_direction`, with the
+/// replication correction over this target's own tissue tables.
+///
+/// A case with several targets corrects over all of them instead (`D-065`):
+/// it calls [`gather_engine_s`] for every target, then
+/// [`crate::replication::correct_across`], then [`finish_engine_s`].
 ///
 /// Only queries SigCom LINCS when `l1000_tier.is_usable()` and `sigcom_limit > 0`.
 pub async fn run_engine_s(
@@ -641,9 +646,45 @@ pub async fn run_engine_s(
     screens: &ScreenLibrary,
     sigcom_limit: usize,
 ) -> Result<TargetSignatureReport, SignatureError> {
+    let mut gathered = gather_engine_s(
+        fetcher,
+        target,
+        desired_direction,
+        target_tissues,
+        l1000_index,
+        sigcom_limit,
+    )
+    .await?;
+    let mut tables: Vec<&mut ReplicationTable> = gathered.tables.iter_mut().collect();
+    crate::replication::correct_across(&mut tables);
+    finish_engine_s(fetcher, gathered, l1000_index, screens, sigcom_limit).await
+}
+
+/// What Engine S retrieved for one target before any tissue drug is chosen:
+/// the cross-cell-type hits and one replication table per target tissue.
+/// The tables' q-values are not final until the case's correction has run.
+#[derive(Debug, Clone)]
+pub struct EngineSGathered {
+    pub target: GeneRef,
+    pub desired_direction: Direction,
+    pub target_tissues: Vec<String>,
+    sigcom_hits: Vec<(SigComRankHit, SigComSignature, Provenance)>,
+    pub tables: Vec<ReplicationTable>,
+}
+
+/// Engine S's retrieval for one target: everything except choosing which
+/// tissue drugs to report, which waits for the case-wide correction.
+pub async fn gather_engine_s(
+    fetcher: &Fetcher,
+    target: &GeneRef,
+    desired_direction: Direction,
+    target_tissues: &[String],
+    l1000_index: &L1000Index,
+    sigcom_limit: usize,
+) -> Result<EngineSGathered, SignatureError> {
     let (l1000_tier, l1000_matched_sym) = l1000_index.lookup(target);
     let mut sigcom_hits = Vec::new();
-    let mut tissue = TissueRanking::none();
+    let mut tables = Vec::new();
 
     if l1000_tier.is_usable() && sigcom_limit > 0 {
         // Order candidate symbols with the L1000-matched symbol first (e.g. `ADSS`
@@ -779,34 +820,59 @@ pub async fn run_engine_s(
                         });
                     }
                 }
-                let table =
-                    ReplicationTable::build(desired_direction, cells, maxrank, &observations);
-                for nomination in table.nominate(sigcom_limit) {
-                    let sig_url = lincs::urls::signature_by_id(&nomination.signature_id);
-                    let sig_resp = fetcher
-                        .get(&CacheKey::today(DbSource::SigComLincs, &sig_url))
-                        .await?;
-                    let signature = lincs::parse_signature(&sig_resp.body)?;
-                    tissue.hits.push(TissueRankHit {
-                        nomination,
-                        maxrank,
-                        signature,
-                        provenance: sig_resp.provenance,
-                    });
-                }
-                tissue.tables.push(table);
+                tables.push(ReplicationTable::build(
+                    desired_direction,
+                    cells,
+                    maxrank,
+                    &observations,
+                ));
             }
             break;
         }
     }
 
-    Ok(evaluate_signatures(
-        target,
+    Ok(EngineSGathered {
+        target: target.clone(),
         desired_direction,
-        target_tissues,
+        target_tissues: target_tissues.to_vec(),
+        sigcom_hits,
+        tables,
+    })
+}
+
+/// Choose the tissue drugs to report from corrected tables, fetch each one's
+/// most extreme signature, and evaluate every hit.
+pub async fn finish_engine_s(
+    fetcher: &Fetcher,
+    gathered: EngineSGathered,
+    l1000_index: &L1000Index,
+    screens: &ScreenLibrary,
+    sigcom_limit: usize,
+) -> Result<TargetSignatureReport, SignatureError> {
+    let mut tissue = TissueRanking::none();
+    for table in &gathered.tables {
+        for nomination in table.nominate(sigcom_limit) {
+            let sig_url = lincs::urls::signature_by_id(&nomination.signature_id);
+            let sig_resp = fetcher
+                .get(&CacheKey::today(DbSource::SigComLincs, &sig_url))
+                .await?;
+            let signature = lincs::parse_signature(&sig_resp.body)?;
+            tissue.hits.push(TissueRankHit {
+                nomination,
+                maxrank: table.maxrank,
+                signature,
+                provenance: sig_resp.provenance,
+            });
+        }
+    }
+    tissue.tables = gathered.tables;
+    Ok(evaluate_signatures(
+        &gathered.target,
+        gathered.desired_direction,
+        &gathered.target_tissues,
         l1000_index,
         screens,
-        sigcom_hits,
+        gathered.sigcom_hits,
         tissue,
     ))
 }
