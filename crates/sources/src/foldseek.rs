@@ -339,8 +339,7 @@ mod tests {
 
     #[test]
     fn carving_keeps_only_residues_in_range() {
-        let dir = std::env::temp_dir().join(format!("dr-carve-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let (_tmp, dir) = workdir("carve");
         let src = dir.join("in.pdb");
         let dst = dir.join("out.pdb");
         // Columns matter: residue number is 23-26 (1-based).
@@ -358,15 +357,13 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
         assert!(out.contains("A  10"));
         assert!(!out.contains("A   1"));
         assert!(!out.contains("A  99"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn an_empty_carve_is_an_error_not_an_empty_structure() {
         // Wrong residue numbering would otherwise hand Foldseek an empty file
         // and produce "no shared fold" for two identical proteins.
-        let dir = std::env::temp_dir().join(format!("dr-carve-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let (_tmp, dir) = workdir("carve-empty");
         let src = dir.join("in.pdb");
         std::fs::write(
             &src,
@@ -374,7 +371,6 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
         )
         .unwrap();
         assert!(carve_domain(&src, &dir.join("out.pdb"), 500, 600).is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -399,15 +395,15 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
             .join("tests/fixtures/bin/fake-foldseek")
     }
 
-    fn workdir(name: &str) -> std::path::PathBuf {
-        let d = crate::test_support::scratch(name);
+    fn workdir(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let (tmp, d) = crate::test_support::scratch(name);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        (tmp, d)
     }
 
     #[test]
     fn a_completed_alignment_is_read_from_the_result_file() {
-        let dir = workdir("foldseek-ok");
+        let (_tmp, dir) = workdir("foldseek-ok");
         let tm = tm_score_with(
             &fake(),
             &dir.join("O76039.pdb"),
@@ -416,12 +412,11 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
         )
         .unwrap();
         assert!((tm - 0.632).abs() < 1e-9, "{tm}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_stale_result_from_the_last_pair_is_never_read_as_this_ones() {
-        let dir = workdir("foldseek-stale");
+        let (_tmp, dir) = workdir("foldseek-stale");
         std::fs::write(dir.join("foldseek_result.tsv"), "a\tb\t9.900E-01\n").unwrap();
         let err = tm_score_with(
             &fake(),
@@ -437,12 +432,11 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
             }
             other => panic!("expected NoAlignment, got {other}"),
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_failed_run_reports_its_status_and_stderr_not_a_score() {
-        let dir = workdir("foldseek-fails");
+        let (_tmp, dir) = workdir("foldseek-fails");
         let err = tm_score_with(
             &fake(),
             &dir.join("fails.pdb"),
@@ -458,12 +452,11 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
             other => panic!("expected Failed, got {other}"),
         }
         assert!(err.to_string().starts_with("foldseek exited with status"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_binary_that_is_not_there_is_not_installed() {
-        let dir = workdir("foldseek-absent");
+        let (_tmp, dir) = workdir("foldseek-absent");
         let absent = dir.join("no-such-foldseek");
         assert!(!is_available_at(&absent));
         assert!(is_available_at(&fake()));
@@ -471,20 +464,18 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
             tm_score_with(&absent, &dir.join("a.pdb"), &dir.join("b.pdb"), &dir),
             Err(FoldseekError::NotInstalled)
         ));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn the_path_binary_never_scores_files_that_do_not_exist() {
         // Whether or not foldseek is on this machine's PATH, two missing
         // structures must not produce a number; without it, the error says so.
-        let dir = workdir("foldseek-path");
+        let (_tmp, dir) = workdir("foldseek-path");
         let got = tm_score(&dir.join("a.pdb"), &dir.join("b.pdb"), &dir);
         assert!(got.is_err(), "{got:?}");
         if !is_available() {
             assert!(matches!(got, Err(FoldseekError::NotInstalled)));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -492,7 +483,7 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
         // The head of AlphaFold's CDKL2 v6 model, plus the three record shapes
         // the carve must step over: a chain terminator, a truncated record and
         // one with no residue number.
-        let dir = workdir("carve-real");
+        let (_tmp, dir) = workdir("carve-real");
         let src = dir.join("in.pdb");
         let dst = dir.join("out.pdb");
         let mut pdb = crate::test_support::fixture("alphafold_AF-Q92772-F1-model_v6_head.pdb");
@@ -508,15 +499,13 @@ ATOM      4  CA  GLY A  99      0.000   0.000   0.000  1.00  0.00           C
         assert!(out.ends_with("END\n"));
         assert!(!out.contains("MET A   1"));
         assert!(!out.contains("HEADER"), "only coordinates are carried");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_missing_source_model_is_an_io_error() {
-        let dir = workdir("carve-missing");
+        let (_tmp, dir) = workdir("carve-missing");
         let err = carve_domain(&dir.join("absent.pdb"), &dir.join("out.pdb"), 1, 2).unwrap_err();
         assert!(matches!(err, FoldseekError::Io(_)), "{err}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

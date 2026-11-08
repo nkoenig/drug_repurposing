@@ -28,6 +28,7 @@ use dr_sources::pdftotext::{PdfError, PdfToText};
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail, UnpaywallLookup};
 use dr_sources::{Cache, CacheKey, Fetcher, hgnc, pubtator};
 use std::path::PathBuf;
+use tempfile::TempDir;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(
@@ -47,10 +48,15 @@ fn fixture_bytes(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dr-free-copy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A path that does not exist yet, inside a directory removed with
+/// everything under it when the returned guard drops.
+fn scratch(name: &str) -> (TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("dr-free-copy-{name}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().join(name);
+    (tmp, dir)
 }
 
 fn pmid(n: u32) -> Pmid {
@@ -185,7 +191,8 @@ fn a_closed_doi_is_no_pdf_copy() {
 
 #[tokio::test]
 async fn without_an_address_unpaywall_is_not_asked_and_says_so() {
-    let fetcher = Fetcher::new(Cache::new(scratch("noconf"))).unwrap();
+    let (_tmp, dir) = scratch("noconf");
+    let fetcher = Fetcher::new(Cache::new(dir)).unwrap();
     let got = unpaywall::lookup(
         &fetcher,
         &UnpaywallAccess::NotConfigured,
@@ -198,7 +205,8 @@ async fn without_an_address_unpaywall_is_not_asked_and_says_so() {
 
 #[tokio::test]
 async fn without_a_doi_unpaywall_is_not_asked_and_says_so() {
-    let fetcher = Fetcher::new(Cache::new(scratch("nodoi"))).unwrap();
+    let (_tmp, dir) = scratch("nodoi");
+    let fetcher = Fetcher::new(Cache::new(dir)).unwrap();
     let access = UnpaywallAccess::Configured(UnpaywallEmail::parse("a@b.example").unwrap());
     assert_eq!(
         unpaywall::lookup(&fetcher, &access, None).await,
@@ -213,7 +221,7 @@ async fn without_a_doi_unpaywall_is_not_asked_and_says_so() {
 
 #[tokio::test]
 async fn a_cached_unpaywall_record_is_found_by_its_doi() {
-    let dir = scratch("located");
+    let (_tmp, dir) = scratch("located");
     let cache = Cache::new(&dir);
     let doi = "10.1371/journal.pone.0026169";
     cache
@@ -232,7 +240,6 @@ async fn a_cached_unpaywall_record_is_found_by_its_doi() {
     .await;
     assert!(matches!(got, UnpaywallLookup::Located { .. }), "{got:?}");
     assert_eq!(fetcher.traffic().cache_hits, 1);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// One canned HTTP response, served once.
@@ -258,11 +265,9 @@ async fn serve_once(status: &'static str, body: String) -> String {
 async fn a_404_is_no_record_and_the_address_reaches_no_log_or_error() {
     let secret = "someone@example.org";
     let root = serve_once("404 Not Found", fixture("unpaywall_404.html")).await;
-    let fetcher = Fetcher::with_retry_policy(
-        Cache::new(scratch("404")),
-        dr_sources::http::RetryPolicy::none(),
-    )
-    .unwrap();
+    let (_tmp, dir) = scratch("404");
+    let fetcher =
+        Fetcher::with_retry_policy(Cache::new(dir), dr_sources::http::RetryPolicy::none()).unwrap();
     let doi = "10.9999/does-not-exist";
     let key = unpaywall::cache_key(doi);
     let url = format!("{root}/v2/{doi}?email={}", urlencoding::encode(secret));
@@ -294,7 +299,7 @@ async fn an_address_echoed_in_a_response_is_not_written_to_the_cache() {
         1,
     );
     let root = serve_once("200 OK", echoed).await;
-    let dir = scratch("echo");
+    let (_tmp, dir) = scratch("echo");
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
     let key = unpaywall::cache_key("10.1371/journal.pone.0026169");
     let url = format!("{root}/v2/x?email={secret}");
@@ -311,7 +316,6 @@ async fn an_address_echoed_in_a_response_is_not_written_to_the_cache() {
     let on_disk = std::fs::read_to_string(Cache::new(&dir).path_for(&key)).unwrap();
     assert!(!on_disk.contains(secret));
     assert!(unpaywall::parse_record(&on_disk).is_ok());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 // --- Which copy, and which state --------------------------------------------
@@ -644,8 +648,8 @@ fn the_document_names_its_copy() {
 
 /// A cache holding what one paper's lookups returned. `europepmc_record` is
 /// the captured record, edited where a test says so.
-fn seeded_cache(name: &str, europepmc_record: &str) -> (PathBuf, Fetcher) {
-    let dir = scratch(name);
+fn seeded_cache(name: &str, europepmc_record: &str) -> (TempDir, Fetcher) {
+    let (tmp, dir) = scratch(name);
     let cache = Cache::new(&dir);
     let put = |k: CacheKey, body: &str| {
         cache.put(&k, body).unwrap();
@@ -672,7 +676,7 @@ fn seeded_cache(name: &str, europepmc_record: &str) -> (PathBuf, Fetcher) {
         unpaywall::cache_key("10.1371/journal.pone.0026169"),
         &fixture("unpaywall_journal.pone.0026169.json"),
     );
-    (dir.clone(), Fetcher::new(cache).unwrap())
+    (tmp, Fetcher::new(cache).unwrap())
 }
 
 fn configured() -> free_copy::FreeCopyReader {
@@ -685,7 +689,7 @@ fn configured() -> free_copy::FreeCopyReader {
 
 #[tokio::test]
 async fn europe_pmcs_own_text_is_read_first_and_says_it_is_xml() {
-    let (dir, fetcher) = seeded_cache("jats", &fixture("europepmc_core_22028826.json"));
+    let (_tmp, fetcher) = seeded_cache("jats", &fixture("europepmc_core_22028826.json"));
     let s = free_copy::read(&fetcher, &configured(), pmid(22028826), None).await;
     assert_eq!(s.verdict(), FreeCopyVerdict::Read);
     assert_eq!(fetcher.traffic().live_fetches, 0, "{}", fetcher.traffic());
@@ -721,7 +725,6 @@ async fn europe_pmcs_own_text_is_read_first_and_says_it_is_xml() {
         section_of(&doc, "In conclusion, we have taken a novel approach"),
         Section::Discussion
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -731,7 +734,7 @@ async fn a_pdf_copy_is_read_from_cached_text_without_a_download() {
     let record =
         fixture("europepmc_core_22028826.json").replace(r#""inEPMC":"Y""#, r#""inEPMC":"N""#);
     assert!(record.contains(r#""inEPMC":"N""#), "the edit applied");
-    let (dir, fetcher) = seeded_cache("pdf", &record);
+    let (_tmp, fetcher) = seeded_cache("pdf", &record);
     let s = free_copy::read(&fetcher, &configured(), pmid(22028826), None).await;
     assert_eq!(s.verdict(), FreeCopyVerdict::Read);
     assert_eq!(fetcher.traffic().live_fetches, 0, "{}", fetcher.traffic());
@@ -740,7 +743,6 @@ async fn a_pdf_copy_is_read_from_cached_text_without_a_download() {
     assert_eq!(copy.format, CopyFormat::Pdf);
     assert_eq!(copy.host, "journals.plos.org");
     assert!(copy.retrieved.is_some());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Europe PMC's full-text endpoint answers a JSON-only `Accept` with 406,
@@ -768,11 +770,9 @@ async fn the_full_text_request_asks_for_xml() {
             let _ = s.write_all(resp.as_bytes()).await;
         }
     });
-    let fetcher = Fetcher::with_retry_policy(
-        Cache::new(scratch("accept")),
-        dr_sources::http::RetryPolicy::none(),
-    )
-    .unwrap();
+    let (_tmp, dir) = scratch("accept");
+    let fetcher =
+        Fetcher::with_retry_policy(Cache::new(dir), dr_sources::http::RetryPolicy::none()).unwrap();
     let key = CacheKey::today(
         dr_core::provenance::DbSource::Other("europepmc".into()),
         format!("http://{addr}/PMC1/fullTextXML"),

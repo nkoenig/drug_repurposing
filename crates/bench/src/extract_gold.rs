@@ -1134,9 +1134,11 @@ mod tests {
 
     #[test]
     fn a_gold_file_that_cannot_be_read_or_parsed_names_the_path() {
-        let dir = std::env::temp_dir().join(format!("dr-bench-gold-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("dr-bench-gold-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
         let missing = dir.join("absent.yaml");
         let err = GoldSet::from_yaml_file(&missing).unwrap_err();
         assert!(
@@ -1151,6 +1153,5 @@ mod tests {
             err.starts_with("parsing ") && err.contains("malformed.yaml"),
             "{err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

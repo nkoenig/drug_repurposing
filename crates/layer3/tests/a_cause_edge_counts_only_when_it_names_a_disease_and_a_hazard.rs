@@ -180,9 +180,11 @@ fn a_case_with_only_a_disease_name_still_derives_its_family() {
 
 #[test]
 fn an_onsides_file_that_cannot_be_read_or_parsed_says_which_and_where() {
-    let dir = std::env::temp_dir().join(format!("dr-l3-onsides-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("dr-l3-onsides-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
 
     let missing = dir.join("absent.yaml");
     let err = OnSidesLibrary::from_yaml_file(&missing).unwrap_err();
@@ -194,6 +196,4 @@ fn an_onsides_file_that_cannot_be_read_or_parsed_says_which_and_where() {
     let err = OnSidesLibrary::from_yaml_file(&malformed).unwrap_err();
     assert!(matches!(err, DirectionError::Yaml { .. }), "{err:?}");
     assert!(err.to_string().contains("malformed.yaml"), "{err}");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -23,6 +23,7 @@ use dr_sources::{Cache, CacheKey, Fetcher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tempfile::TempDir;
 
 const SECRET: &str = "someone@example.org";
 const PLOS_DOI: &str = "10.1371/journal.pone.0026169";
@@ -38,10 +39,15 @@ fn fixture(name: &str) -> String {
     .unwrap_or_else(|e| panic!("fixture {name}: {e}"))
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dr-fc-fail-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A path that does not exist yet, inside a directory removed with
+/// everything under it when the returned guard drops.
+fn scratch(name: &str) -> (TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("dr-fc-fail-{name}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().join(name);
+    (tmp, dir)
 }
 
 fn pmid(n: u32) -> Pmid {
@@ -289,7 +295,7 @@ async fn an_unpaywall_redirect_is_not_followed_and_nothing_is_cached() {
         String::new(),
     )
     .await;
-    let dir = scratch("redirect");
+    let (_tmp, dir) = scratch("redirect");
     let f = fetcher(&dir);
     let got = unpaywall::lookup_at(&f, &root, &configured(), Some(PLOS_DOI)).await;
     assert!(
@@ -314,7 +320,6 @@ async fn an_unpaywall_redirect_is_not_followed_and_nothing_is_cached() {
             .iter()
             .all(|e| !e.url.contains("someone"))
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -325,7 +330,7 @@ async fn a_redirect_on_a_private_request_is_unavailable() {
         String::new(),
     )
     .await;
-    let dir = scratch("private-3xx");
+    let (_tmp, dir) = scratch("private-3xx");
     let f = fetcher(&dir);
     let key = unpaywall::cache_key("10.1/x");
     let url = format!("{root}/v2/10.1/x?email={}", urlencoding::encode(SECRET));
@@ -335,12 +340,11 @@ async fn a_redirect_on_a_private_request_is_unavailable() {
         .unwrap_err();
     assert!(matches!(err, FetchError::Unavailable { .. }), "{err}");
     assert!(!err.to_string().contains("someone"), "{err}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn a_failed_private_request_names_no_address_in_any_branch() {
-    let dir = scratch("private-fail");
+    let (_tmp, dir) = scratch("private-fail");
     let f = fetcher(&dir);
     let key = unpaywall::cache_key("10.1/x");
     let refused = format!("http://127.0.0.1:1/v2/10.1/x?email={SECRET}");
@@ -366,7 +370,6 @@ async fn a_failed_private_request_names_no_address_in_any_branch() {
             .iter()
             .all(|e| !e.url.contains("someone"))
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -388,7 +391,7 @@ async fn a_200_that_is_not_unpaywalls_record_for_the_doi_is_unavailable_and_not_
         other,
     ] {
         let (root, _) = serve("200 OK", String::new(), body.clone()).await;
-        let dir = scratch("upw-malformed");
+        let (_tmp, dir) = scratch("upw-malformed");
         let f = fetcher(&dir);
         let got = unpaywall::lookup_at(&f, &root, &configured(), Some(PLOS_DOI)).await;
         assert!(
@@ -401,7 +404,6 @@ async fn a_200_that_is_not_unpaywalls_record_for_the_doi_is_unavailable_and_not_
                 .exists(),
             "{body} was cached"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -410,7 +412,7 @@ async fn a_200_that_is_not_unpaywalls_record_for_the_doi_is_unavailable_and_not_
 #[tokio::test]
 async fn a_europe_pmc_body_that_is_not_a_result_list_is_unavailable_not_no_record() {
     // From the cache: a body stored before this check existed.
-    let dir = scratch("epmc-empty");
+    let (_tmp, dir) = scratch("epmc-empty");
     let key = CacheKey::today(europepmc_source(), europepmc::urls::core_record(22028826));
     Cache::new(&dir).put(&key, "{}").unwrap();
     let got = free_copy::europepmc_lookup(&fetcher(&dir), pmid(22028826)).await;
@@ -418,11 +420,10 @@ async fn a_europe_pmc_body_that_is_not_a_result_list_is_unavailable_not_no_recor
         matches!(got, EuropePmcLookup::Unavailable { .. }),
         "{got:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // From the host: refused before it is cached.
     let (root, _) = serve("200 OK", String::new(), r#"{"errCode":500}"#.into()).await;
-    let dir = scratch("epmc-live");
+    let (_tmp, dir) = scratch("epmc-live");
     let f = fetcher(&dir);
     let key = CacheKey::today(europepmc_source(), format!("{root}/search"));
     let check = |b: &str| {
@@ -433,7 +434,6 @@ async fn a_europe_pmc_body_that_is_not_a_result_list_is_unavailable_not_no_recor
     let err = f.get_checked(&key, None, &check).await.unwrap_err();
     assert!(matches!(err, FetchError::Malformed { .. }), "{err}");
     assert!(!Cache::new(&dir).path_for(&key).exists());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -443,7 +443,7 @@ async fn an_html_page_with_an_article_element_is_not_jats_and_is_not_cached() {
     assert!(free_copy::is_jats_article(&fixture("europepmc_fulltext_PMC3197614.xml")).is_ok());
 
     let (root, _) = serve("200 OK", String::new(), page.into()).await;
-    let dir = scratch("jats-html");
+    let (_tmp, dir) = scratch("jats-html");
     let f = fetcher(&dir);
     let key = CacheKey::today(europepmc_source(), format!("{root}/PMC1/fullTextXML"));
     let err = f
@@ -454,13 +454,12 @@ async fn an_html_page_with_an_article_element_is_not_jats_and_is_not_cached() {
         .unwrap_err();
     assert!(matches!(err, FetchError::Malformed { .. }), "{err}");
     assert!(!Cache::new(&dir).path_for(&key).exists());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A cache holding PMID 22028826's lookups, with `full_text` under the
 /// Europe PMC full-text key and `pdf_text` under the PLOS PDF's text key.
-fn seeded(name: &str, record: &str, full_text: &str, pdf_text: &str) -> (PathBuf, Fetcher) {
-    let dir = scratch(name);
+fn seeded(name: &str, record: &str, full_text: &str, pdf_text: &str) -> (TempDir, Fetcher) {
+    let (tmp, dir) = scratch(name);
     let cache = Cache::new(&dir);
     let put = |k: CacheKey, body: &str| cache.put(&k, body).unwrap();
     put(
@@ -482,7 +481,7 @@ fn seeded(name: &str, record: &str, full_text: &str, pdf_text: &str) -> (PathBuf
         unpaywall::cache_key(PLOS_DOI),
         &fixture("unpaywall_journal.pone.0026169.json"),
     );
-    (dir.clone(), Fetcher::new(cache).unwrap())
+    (tmp, Fetcher::new(cache).unwrap())
 }
 
 fn reader(max_copies_tried: usize) -> FreeCopyReader {
@@ -503,7 +502,7 @@ fn record_without_epmc_text() -> String {
 
 #[tokio::test]
 async fn a_cached_html_page_under_the_full_text_key_is_not_read_as_the_article() {
-    let (dir, f) = seeded(
+    let (_tmp, f) = seeded(
         "jats-html-cached",
         &fixture("europepmc_core_22028826.json"),
         "<!DOCTYPE html><html><body><article>Subscribe</article></body></html>",
@@ -519,7 +518,6 @@ async fn a_cached_html_page_under_the_full_text_key_is_not_read_as_the_article()
     let copy = s.document.unwrap().origin.free_copy().unwrap().clone();
     assert_eq!(copy.format, CopyFormat::Pdf);
     assert_eq!(f.traffic().live_fetches, 0);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 // --- The copy must be the paper -------------------------------------------------
@@ -532,7 +530,7 @@ async fn a_copy_that_is_another_paper_is_not_read_and_says_nothing_about_this_on
                  References\n1. Moorwood C, et al. Drug Discovery for Duchenne Muscular Dystrophy \
                  via Utrophin Promoter Activation Screening. PLoS ONE. 2011. \
                  doi:10.1371/journal.pone.0026169\n";
-    let (dir, f) = seeded("not-the-paper", &record_without_epmc_text(), "", other);
+    let (_tmp, f) = seeded("not-the-paper", &record_without_epmc_text(), "", other);
     // One copy: the next would be a live download.
     let s = free_copy::read(&f, &reader(1), pmid(22028826), None).await;
     assert!(s.document.is_none());
@@ -543,7 +541,6 @@ async fn a_copy_that_is_another_paper_is_not_read_and_says_nothing_about_this_on
     );
     assert_eq!(s.verdict(), FreeCopyVerdict::CopyNotThePaper);
     assert!(!s.verdict().is_about_the_paper());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -687,7 +684,7 @@ async fn a_download_redirected_to_a_plain_http_or_loopback_host_is_refused() {
         String::new(),
     )
     .await;
-    let dir = scratch("dl-redirect");
+    let (_tmp, dir) = scratch("dl-redirect");
     let err = fetcher(&dir)
         .get_bytes(
             &free_copy::text_source(),
@@ -703,13 +700,12 @@ async fn a_download_redirected_to_a_plain_http_or_loopback_host_is_refused() {
         0,
         "the redirect was followed"
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn a_download_records_the_url_its_bytes_came_from() {
     let (root, _) = serve("200 OK", String::new(), "%PDF-1.4".into()).await;
-    let dir = scratch("dl-final");
+    let (_tmp, dir) = scratch("dl-final");
     let url = format!("{root}/x.pdf");
     let (bytes, from) = fetcher(&dir)
         .get_bytes(&free_copy::text_source(), &url, "application/pdf", 1 << 20)
@@ -717,7 +713,6 @@ async fn a_download_records_the_url_its_bytes_came_from() {
         .unwrap();
     assert_eq!(bytes, b"%PDF-1.4");
     assert_eq!(from, url);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -737,7 +732,7 @@ async fn a_listed_copy_on_a_loopback_host_is_never_requested() {
         "license": null,
         "is_best": true,
     }]);
-    let dir = scratch("loopback-listing");
+    let (_tmp, dir) = scratch("loopback-listing");
     let cache = Cache::new(&dir);
     cache
         .put(
@@ -761,12 +756,11 @@ async fn a_listed_copy_on_a_loopback_host_is_never_requested() {
         s.tried
     );
     assert_eq!(s.verdict(), FreeCopyVerdict::CopyUnreadable);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn a_read_copy_names_the_url_its_text_came_from() {
-    let (dir, f) = seeded(
+    let (_tmp, f) = seeded(
         "fetched-from",
         &record_without_epmc_text(),
         "",
@@ -775,5 +769,4 @@ async fn a_read_copy_names_the_url_its_text_came_from() {
     let s = free_copy::read(&f, &reader(1), pmid(22028826), None).await;
     let copy = s.document.unwrap().origin.free_copy().unwrap().clone();
     assert_eq!(copy.fetched_from.as_deref(), Some(PLOS_PDF));
-    let _ = std::fs::remove_dir_all(dir);
 }

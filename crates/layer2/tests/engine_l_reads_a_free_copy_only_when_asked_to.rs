@@ -19,6 +19,7 @@ use dr_sources::pdftotext::PdfToText;
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail};
 use dr_sources::{Cache, CacheKey, Fetcher, europepmc, hgnc, pubtator};
 use std::path::PathBuf;
+use tempfile::TempDir;
 
 const PMID: u32 = 22028826;
 const DOI: &str = "10.1371/journal.pone.0026169";
@@ -43,10 +44,14 @@ fn own_fixture(name: &str) -> String {
     .unwrap()
 }
 
-fn seeded(name: &str) -> (PathBuf, Fetcher) {
-    let dir = std::env::temp_dir().join(format!("dr-l2-free-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let cache = Cache::new(&dir);
+/// A fetcher over a seeded cache, and the guard that removes the cache's
+/// directory when it drops.
+fn seeded(name: &str) -> (TempDir, Fetcher) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("dr-l2-free-{name}-"))
+        .tempdir()
+        .unwrap();
+    let cache = Cache::new(dir.path());
     let pmid = Pmid::new(PMID).unwrap();
     let put = |k: CacheKey, body: String| {
         cache.put(&k, &body).unwrap();
@@ -80,7 +85,7 @@ fn seeded(name: &str) -> (PathBuf, Fetcher) {
         CacheKey::today(free_copy::text_source(), PDF),
         free_copy::cached_text_body(PDF, &sources_fixture("pdftotext_22028826.txt")),
     );
-    (dir.clone(), Fetcher::new(cache).unwrap())
+    (dir, Fetcher::new(cache).unwrap())
 }
 
 fn utrn() -> GeneVocabulary {
@@ -113,7 +118,7 @@ fn reader() -> FreeCopyRoute {
 #[tokio::test]
 async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_on() {
     let (dir, fetcher) = seeded("on");
-    let model = Fetcher::new(Cache::new(dir.join("model"))).unwrap();
+    let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let free = reader();
     let route = ExtractionRoute::On {
         model: &model,
@@ -164,13 +169,12 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
     assert_eq!(r.attempted, 0);
     assert!(r.unread > 0);
     assert_eq!(fetcher.traffic().live_fetches, 0, "{}", fetcher.traffic());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn with_the_route_off_the_abstract_is_all_that_is_read() {
     let (dir, fetcher) = seeded("off");
-    let model = Fetcher::new(Cache::new(dir.join("model"))).unwrap();
+    let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let off = FreeCopyRoute::Off;
     let route = ExtractionRoute::On {
         model: &model,
@@ -198,13 +202,12 @@ async fn with_the_route_off_the_abstract_is_all_that_is_read() {
         r.statements_about_pair, 0,
         "the abstract states a direction and no magnitude"
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_does_not_says_why() {
     let (dir, fetcher) = seeded("noconf");
-    let model = Fetcher::new(Cache::new(dir.join("model"))).unwrap();
+    let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     // Europe PMC holds this paper's full text itself, so the copy is found
     // without asking Unpaywall.
     let free = FreeCopyRoute::On(FreeCopyReader {
@@ -235,14 +238,13 @@ async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_doe
             .by_verdict
             .contains_key(&FreeCopyVerdict::UnpaywallNotConfigured)
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
 async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_text() {
     let (dir, fetcher) = seeded("unparsed");
     let pmid = Pmid::new(PMID).unwrap();
-    Cache::new(&dir)
+    Cache::new(dir.path())
         .put(
             &CacheKey::today(
                 DbSource::PubTator,
@@ -251,7 +253,7 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
             "<html>Service temporarily unavailable</html>",
         )
         .unwrap();
-    let model = Fetcher::new(Cache::new(dir.join("model"))).unwrap();
+    let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let free = reader();
     let route = ExtractionRoute::On {
         model: &model,
@@ -280,5 +282,4 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
         "not sent to the free-copy route"
     );
     assert_eq!(r.full_text_read, 0);
-    let _ = std::fs::remove_dir_all(dir);
 }

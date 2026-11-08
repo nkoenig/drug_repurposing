@@ -572,8 +572,7 @@ mod tests {
     /// the run.
     #[tokio::test]
     async fn a_dated_run_can_be_rescored_and_a_fresh_answer_is_never_backdated() {
-        let dir = std::env::temp_dir().join(format!("dr-anthropic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("anthropic");
         let cache = Cache::new(&dir);
 
         let request = ExtractionRequest {
@@ -608,8 +607,6 @@ mod tests {
         // And the date travels with the claim: invariant 4 is why the write
         // key is always today, so `--as-of` cannot back-date a new answer.
         assert_ne!(cache_key(&body, Some(then)), cache_key(&body, None));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Both new fields are required by the schema, so a response that omits

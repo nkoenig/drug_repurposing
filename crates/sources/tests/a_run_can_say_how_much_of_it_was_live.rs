@@ -19,15 +19,20 @@
 use dr_core::provenance::DbSource;
 use dr_sources::{Cache, CacheKey, Fetcher, TrafficCounts};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("dr-traffic-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A path that does not exist yet, inside a directory removed with
+/// everything under it when the returned guard drops.
+fn tmp(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let guard = tempfile::Builder::new()
+        .prefix(&format!("dr-traffic-{name}-"))
+        .tempdir()
+        .unwrap();
+    let dir = guard.path().join(name);
+    (guard, dir)
 }
 
 #[tokio::test]
 async fn a_cache_hit_is_counted_as_a_hit_and_not_as_a_fetch() {
-    let dir = tmp("hit");
+    let (_tmp, dir) = tmp("hit");
     let cache = Cache::new(&dir);
     let key = CacheKey::today(DbSource::Hgnc, "https://example.invalid/one");
     cache.put(&key, r#"{"ok":true}"#).unwrap();
@@ -45,8 +50,6 @@ async fn a_cache_hit_is_counted_as_a_hit_and_not_as_a_fetch() {
     assert_eq!(t.failures, 0);
     assert_eq!(t.total(), 1);
     assert_eq!(t.cache_hit_rate(), Some(1.0));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A host that cannot be reached is a live attempt **and** a failure.
@@ -59,7 +62,7 @@ async fn a_cache_hit_is_counted_as_a_hit_and_not_as_a_fetch() {
 async fn an_unreachable_host_counts_as_a_live_attempt_and_a_failure() {
     use dr_sources::http::RetryPolicy;
 
-    let dir = tmp("miss");
+    let (_tmp, dir) = tmp("miss");
     // No backoff: this test proves a counter moves, not that backoff works.
     let fetcher = Fetcher::with_retry_policy(Cache::new(&dir), RetryPolicy::none()).unwrap();
     let key = CacheKey::today(DbSource::Hgnc, "http://127.0.0.1:1/nothing-listens-here");
@@ -72,8 +75,6 @@ async fn an_unreachable_host_counts_as_a_live_attempt_and_a_failure() {
     assert_eq!(t.cache_hits, 0);
     assert_eq!(t.failures, 1);
     assert_eq!(t.cache_hit_rate(), Some(0.0));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A run that made no request is not a run whose cache missed everything.

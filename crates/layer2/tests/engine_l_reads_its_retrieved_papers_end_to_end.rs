@@ -25,6 +25,7 @@ use dr_sources::pubtator::{self, EntityId, Relation, RelationType};
 use dr_sources::{Cache, CacheKey, Fetcher, anthropic, hgnc};
 use serde_json::json;
 use std::path::PathBuf;
+use tempfile::TempDir;
 
 const RELATIONS: &str = include_str!("fixtures/utrn/relations_utrn.json");
 const SEARCH_NABUMETONE: &str = include_str!("fixtures/utrn/search_nabumetone_utrn.json");
@@ -40,10 +41,15 @@ fn utrn() -> GeneRef {
     GeneRef::new(Accession::ncbi_gene(7402).unwrap(), "UTRN")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("dr-layer2-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+/// A path that does not exist yet, inside a directory removed with
+/// everything under it when the returned guard drops.
+fn scratch(name: &str) -> (TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("dr-layer2-{name}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().join(name);
+    (tmp, dir)
 }
 
 fn relation(source: &str) -> Relation {
@@ -137,8 +143,9 @@ fn reading_key(chemical: &str, gene: &str) -> CacheKey {
 
 /// Every retrieval Engine L makes for UTRN, seeded. The model reading is left
 /// to each test.
-fn seeded_cache(name: &str) -> Cache {
-    let cache = Cache::new(scratch(name));
+fn seeded_cache(name: &str) -> (TempDir, Cache) {
+    let (tmp, dir) = scratch(name);
+    let cache = Cache::new(dir);
     put(
         &cache,
         DbSource::PubTator,
@@ -182,7 +189,7 @@ fn seeded_cache(name: &str) -> Cache {
         pubtator::urls::export_biocjson(&[Pmid::new(PMID).unwrap()], true),
         ARTICLE,
     );
-    cache
+    (tmp, cache)
 }
 
 async fn run(fetcher: &Fetcher, route: &ExtractionRoute<'_>) -> EngineLOutput {
@@ -205,7 +212,7 @@ async fn run(fetcher: &Fetcher, route: &ExtractionRoute<'_>) -> EngineLOutput {
 
 #[tokio::test]
 async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_says_how() {
-    let cache = seeded_cache("engine-l-reading");
+    let (_tmp, cache) = seeded_cache("engine-l-reading");
     cache
         .put(&reading_key("Nabumetone", "UTRN"), READING)
         .unwrap();
@@ -273,7 +280,8 @@ async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_say
 
 #[tokio::test]
 async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
-    let fetcher = Fetcher::new(seeded_cache("engine-l-unread")).unwrap();
+    let (_tmp, cache) = seeded_cache("engine-l-unread");
+    let fetcher = Fetcher::new(cache).unwrap();
     let route = ExtractionRoute::On {
         model: &fetcher,
         api_key: None,
@@ -299,7 +307,7 @@ async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
 
 #[tokio::test]
 async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
-    let cache = seeded_cache("engine-l-refused");
+    let (_tmp, cache) = seeded_cache("engine-l-refused");
     // The real reading with its quote paraphrased: the model's word against
     // the article's, which is the one check verification makes against text.
     let paraphrased = READING.replace(
@@ -337,7 +345,7 @@ async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
 
 #[tokio::test]
 async fn a_model_that_finds_no_effect_size_is_neither_a_reading_nor_a_rule_refusal() {
-    let cache = seeded_cache("engine-l-no-effect");
+    let (_tmp, cache) = seeded_cache("engine-l-no-effect");
     // The real reading with the model's verdict turned to a refusal.
     let declined = READING.replace(
         r#"supports_effect_size\":true"#,
@@ -367,7 +375,8 @@ async fn a_model_that_finds_no_effect_size_is_neither_a_reading_nor_a_rule_refus
 
 #[tokio::test]
 async fn the_route_off_reads_nothing_and_says_so() {
-    let fetcher = Fetcher::new(seeded_cache("engine-l-off")).unwrap();
+    let (_tmp, cache) = seeded_cache("engine-l-off");
+    let fetcher = Fetcher::new(cache).unwrap();
     let out = run(&fetcher, &ExtractionRoute::Off).await;
     assert!(!out.funnel.was_run());
     assert_eq!(
@@ -380,7 +389,7 @@ async fn the_route_off_reads_nothing_and_says_so() {
 
 #[tokio::test]
 async fn the_per_paper_cap_bounds_what_is_put_to_the_model() {
-    let cache = seeded_cache("engine-l-cap");
+    let (_tmp, cache) = seeded_cache("engine-l-cap");
     cache
         .put(&reading_key("Nabumetone", "UTRN"), READING)
         .unwrap();
@@ -400,7 +409,8 @@ async fn the_per_paper_cap_bounds_what_is_put_to_the_model() {
 
 #[tokio::test]
 async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
-    let cache = Cache::new(scratch("read-pair-misses"));
+    let (_tmp, dir) = scratch("read-pair-misses");
+    let cache = Cache::new(dir);
     let unreadable = Pmid::new(11111111).unwrap();
     let unparseable = Pmid::new(22222222).unwrap();
     let elsewhere = Pmid::new(33333333).unwrap();

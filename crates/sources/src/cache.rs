@@ -163,17 +163,8 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scratch;
     use dr_core::EvidenceTier;
-
-    fn tmp() -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "dr-cache-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&p);
-        p
-    }
 
     fn key() -> CacheKey {
         CacheKey::new(
@@ -207,7 +198,8 @@ mod tests {
 
     #[test]
     fn a_payload_cannot_be_held_without_its_query_date() {
-        let c = Cache::new(tmp());
+        let (_tmp, root) = scratch("roundtrip");
+        let c = Cache::new(&root);
         let stored = c.put(&key(), r#"[{"type":"associate"}]"#).unwrap();
         assert!(!stored.from_cache);
         assert_eq!(stored.provenance.tier(), EvidenceTier::Database);
@@ -217,12 +209,12 @@ mod tests {
         assert!(read.from_cache);
         assert_eq!(read.body, stored.body);
         assert_eq!(read.provenance, stored.provenance);
-        let _ = fs::remove_dir_all(c.root());
     }
 
     #[test]
     fn a_miss_is_none_not_an_error() {
-        let c = Cache::new(tmp());
+        let (_tmp, root) = scratch("miss");
+        let c = Cache::new(&root);
         assert!(c.get(&key()).unwrap().is_none());
     }
 
@@ -231,13 +223,6 @@ mod tests {
         // A retrieval is a database read. Promotion to a cited claim is a
         // separate step with a separate type. See invariant 2.
         assert_eq!(Cache::provenance_for(&key()).tier(), EvidenceTier::Database);
-    }
-
-    fn scratch(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("dr-cache-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        let _ = fs::remove_file(&p);
-        p
     }
 
     #[test]
@@ -260,19 +245,18 @@ mod tests {
         // A miss would send the run back to the network and file a second
         // answer for the same day; an entry that exists and cannot be read
         // has to stop the run instead.
-        let root = scratch("unreadable");
+        let (_tmp, root) = scratch("unreadable");
         let c = Cache::new(&root);
         fs::create_dir_all(c.path_for(&key())).unwrap();
         let err = c.get(&key()).unwrap_err();
         let CacheError::Io { path, .. } = &err;
         assert_eq!(path, &c.path_for(&key()));
         assert!(err.to_string().starts_with("cache io at"), "{err}");
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_cache_root_that_is_a_file_cannot_be_written_and_says_where() {
-        let root = scratch("root-is-a-file");
+        let (_tmp, root) = scratch("root-is-a-file");
         fs::write(&root, "not a directory").unwrap();
         let err = Cache::new(&root).put(&key(), "[]").unwrap_err();
         let CacheError::Io { path, .. } = &err;
@@ -282,17 +266,15 @@ mod tests {
             &Cache::new(&root).path_for(&key()),
             "the parent failed"
         );
-        let _ = fs::remove_file(root);
     }
 
     #[test]
     fn an_entry_path_taken_by_a_directory_cannot_be_written() {
-        let root = scratch("entry-is-a-dir");
+        let (_tmp, root) = scratch("entry-is-a-dir");
         let c = Cache::new(&root);
         fs::create_dir_all(c.path_for(&key())).unwrap();
         let err = c.put(&key(), "[]").unwrap_err();
         let CacheError::Io { path, .. } = &err;
         assert_eq!(path, &c.path_for(&key()));
-        let _ = fs::remove_dir_all(root);
     }
 }

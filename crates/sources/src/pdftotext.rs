@@ -372,22 +372,21 @@ mod tests {
     }
 
     /// A stand-in converter: a shell script in its own directory, run in
-    /// place of `pdftotext` so a test can make it misbehave on purpose.
+    /// place of `pdftotext` so a test can make it misbehave on purpose. The
+    /// directory is removed when the stand-in drops.
     struct StandIn {
-        dir: PathBuf,
+        dir: tempfile::TempDir,
         binary: PathBuf,
     }
 
     impl StandIn {
         fn new(name: &str, script: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
-            let dir = std::env::temp_dir().join(format!(
-                "dr-pdftotext-standin-{name}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let binary = dir.join("pdftotext");
+            let dir = tempfile::Builder::new()
+                .prefix(&format!("dr-pdftotext-standin-{name}-"))
+                .tempdir()
+                .unwrap();
+            let binary = dir.path().join("pdftotext");
             std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
             Self { dir, binary }
@@ -399,12 +398,6 @@ mod tests {
                 timeout: Duration::from_secs(20),
                 ..PdfToText::default()
             }
-        }
-    }
-
-    impl Drop for StandIn {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -478,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn a_converter_that_outlives_its_limit_is_killed_and_reaped() {
         let s = StandIn::new("sleep", "");
-        let pidfile = s.dir.join("pid");
+        let pidfile = s.dir.path().join("pid");
         std::fs::write(
             &s.binary,
             format!(

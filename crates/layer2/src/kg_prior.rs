@@ -463,12 +463,6 @@ rank,drug_id,drug,score,percentile
         assert!(!hub.can_fill_compound_to_target_slot());
     }
 
-    fn scratch_root(name: &str) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("dr-kg-prior-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        p
-    }
-
     fn write(root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -477,7 +471,7 @@ rank,drug_id,drug,score,percentile
 
     #[test]
     fn a_missing_indication_file_means_no_report_and_missing_companions_mean_empty_lists() {
-        let root = scratch_root("partial");
+        let (_tmp, root) = crate::test_support::scratch("kg-prior-partial");
         assert!(load_txgnn_for_gene(&root, "STK9", 5).unwrap().is_none());
 
         // Indication only: contraindications and the comparator are empty
@@ -492,12 +486,11 @@ rank,drug_id,drug,score,percentile
         write(&root, ADSS1_INDICATION_CSV, SAMPLE_COMPARATOR_B);
         let r = load_txgnn_for_gene(&root, "ADSSL1", 5).unwrap().unwrap();
         assert_eq!(r.total_drugs_scored, 2);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn an_unreadable_indication_file_is_an_io_error_naming_the_path() {
-        let root = scratch_root("unreadable");
+        let (_tmp, root) = crate::test_support::scratch("kg-prior-unreadable");
         // A directory where the CSV should be exists but cannot be read.
         std::fs::create_dir_all(root.join(ADSS1_INDICATION_CSV)).unwrap();
         match load_txgnn_for_gene(&root, "ADSS1", 5) {
@@ -506,6 +499,5 @@ rank,drug_id,drug,score,percentile
             }
             other => panic!("expected an IO error, got {other:?}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1000,8 +1000,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn run_engine_s_queries_cached_sigcom_and_yaml_screen_loader_works() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig");
         let cache = Cache::new(&dir);
 
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
@@ -1066,8 +1065,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 .recommended_cell_model
                 .contains("Patient-derived iPSC")
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `D-062`: a muscle case ranks the gene in every muscle signature and
@@ -1078,8 +1075,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn a_muscle_case_tests_each_drug_for_replication_in_muscle_cell_lines() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-muscle-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig-muscle");
         let cache = Cache::new(&dir);
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
         let adss2 = known::adss2().unwrap();
@@ -1225,8 +1221,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             rep.hits[0].tissue_replication,
             TissueReplication::NotApplicable
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn rank_hit(direction: i32, hit_type: &str, fdr: Option<f64>) -> SigComRankHit {
@@ -1386,8 +1380,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     async fn run_engine_s_moves_past_a_symbol_with_no_entity_or_no_ranked_signatures() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-sig-down-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig-down");
         let cache = Cache::new(&dir);
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
         let adss2 = known::adss2().unwrap();
@@ -1437,6 +1430,5 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(!rep.l1000_queried);
         assert_eq!(rep.direction, Direction::Down);
         assert_eq!(fetcher.traffic().live_fetches, 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

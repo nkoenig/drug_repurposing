@@ -43,7 +43,7 @@ use dr_sources::ema::{EmaLookup, EmaRegister};
 use dr_sources::pubtator::{self, EntityId, RelationType};
 use dr_sources::{CacheKey, Fetcher, openfda};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use tempfile::TempDir;
 
 const ALLOPURINOL_LABEL: &str = include_str!("fixtures/openfda/allopurinol.json");
 const CLOZAPINE_LABEL: &str = include_str!("fixtures/openfda/clozapine.json");
@@ -283,14 +283,15 @@ fn seed(cache: &Cache, compound: &str, label: &str) {
         .unwrap();
 }
 
-/// One directory per call: the tests run concurrently and each removes its own.
-fn scratch_dir(tag: &str) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("dr-l3-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A new empty directory per call, removed with everything under it when the
+/// returned guard drops.
+fn scratch_dir(tag: &str) -> (TempDir, PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("dr-l3-{tag}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
+    (tmp, dir)
 }
 
 fn ema_fixture() -> EmaRegister {
@@ -300,7 +301,7 @@ fn ema_fixture() -> EmaRegister {
 }
 
 async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
-    let dir = scratch_dir("verify-live");
+    let (_tmp, dir) = scratch_dir("verify-live");
     let cache = Cache::new(&dir);
     seed(&cache, "Allopurinol", ALLOPURINOL_LABEL);
     seed(&cache, "Clozapine", CLOZAPINE_LABEL);
@@ -321,7 +322,6 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
     .await
     .expect("every URL is seeded");
     let traffic = fetcher.traffic();
-    let _ = std::fs::remove_dir_all(&dir);
     (l3, traffic)
 }
 
@@ -461,7 +461,7 @@ async fn clozapine_is_withheld_for_the_boxed_warning_and_not_for_the_indication(
 
 #[tokio::test]
 async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
-    let dir = scratch_dir("verify-live-abstained");
+    let (_tmp, dir) = scratch_dir("verify-live-abstained");
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
     let case = case();
     let l1 = Layer1Report {
@@ -484,5 +484,4 @@ async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
     assert_eq!(fetcher.traffic().total(), 0);
     assert_eq!(l3.layer1_targets, 0);
     assert!(l3.emitted_candidates.is_empty() && l3.withheld_candidates.is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -808,8 +808,7 @@ mod tests {
     #[tokio::test]
     async fn engine_l_keeps_supporting_and_opposing_relations_for_layer_three() {
         use dr_sources::cache::Cache;
-        let dir = std::env::temp_dir().join(format!("dr-l2-lit-sides-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-lit-sides");
         let cache = Cache::new(&dir);
         let cdkl2 = known::cdkl2().unwrap();
         let rel = |kind, chem: &str, n| Relation {
@@ -865,7 +864,6 @@ mod tests {
         assert_eq!(supporting.len(), 1);
         assert_eq!(supporting[0].relation.publications, 2);
         assert_eq!(opposing.len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1163,10 +1161,10 @@ mod tests {
         );
     }
 
-    fn scratch_fetcher(name: &str) -> Fetcher {
-        let p = std::env::temp_dir().join(format!("dr-layer2-lit-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        Fetcher::new(dr_sources::Cache::new(p)).unwrap()
+    /// A fetcher over an empty cache, and the guard that removes it.
+    fn scratch_fetcher(name: &str) -> (tempfile::TempDir, Fetcher) {
+        let (tmp, p) = crate::test_support::scratch(&format!("layer2-lit-{name}"));
+        (tmp, Fetcher::new(dr_sources::Cache::new(p)).unwrap())
     }
 
     /// Make a cache entry unreadable by putting a directory where its file
@@ -1177,7 +1175,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_hgnc_record_supplies_the_ncbi_id_a_non_ncbi_target_lacks() {
-        let fetcher = scratch_fetcher("vocab-ensembl");
+        let (_tmp, fetcher) = scratch_fetcher("vocab-ensembl");
         fetcher
             .cache()
             .put(
@@ -1197,7 +1195,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_hgnc_lookup_that_fails_or_answers_nothing_falls_back_to_symbols() {
-        let fetcher = scratch_fetcher("vocab-fallback");
+        let (_tmp, fetcher) = scratch_fetcher("vocab-fallback");
         // The current symbol's entry cannot be read; the prior symbol's body
         // is not HGNC JSON. Neither is a record, so neither is used.
         let target =
@@ -1221,7 +1219,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compound_resolves_only_to_a_chemical_mesh_id() {
-        let fetcher = scratch_fetcher("resolve-mesh");
+        let (_tmp, fetcher) = scratch_fetcher("resolve-mesh");
         let key =
             |q: &str| CacheKey::today(DbSource::PubTator, pubtator::urls::autocomplete(q, 10));
         fetcher
@@ -1280,7 +1278,7 @@ mod tests {
         // Only the relation that survives both filters may be searched: the
         // other two have no seeded search, so reaching for one would be a
         // live fetch, which the traffic counter catches.
-        let fetcher = scratch_fetcher("engine-l-filters");
+        let (_tmp, fetcher) = scratch_fetcher("engine-l-filters");
         let adss1 = known::adss1().unwrap();
         for sym in adss1.query_symbols() {
             fetcher

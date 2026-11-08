@@ -1105,6 +1105,7 @@ impl Fetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scratch;
     use chrono::NaiveDate;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1118,12 +1119,6 @@ mod tests {
         initial_backoff: Duration::ZERO,
         max_backoff: Duration::ZERO,
     };
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("dr-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        root
-    }
 
     /// Serves a scripted sequence of responses and counts requests. Once the
     /// script runs out the last entry repeats, so `[(503, ..)]` is "always
@@ -1165,7 +1160,7 @@ mod tests {
         // provenance it reports is the ORIGINAL query date, not today. The URL
         // here is deliberately unreachable -- if the cache were bypassed this
         // test would fail rather than quietly hit the network.
-        let root = scratch("fetch-test");
+        let (_tmp, root) = scratch("fetch-test");
         let cache = Cache::new(&root);
         let key = CacheKey::new(
             DbSource::PubTator,
@@ -1179,12 +1174,11 @@ mod tests {
         let got = f.get(&key).await.expect("cache hit, no network needed");
         assert!(got.from_cache, "must not have hit the network");
         assert!(got.provenance.citation().contains("2026-10-17"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_miss_against_an_unreachable_host_is_an_error_not_a_silent_empty() {
-        let root = scratch("fetch-miss");
+        let (_tmp, root) = scratch("fetch-miss");
         let f = Fetcher::with_retry_policy(Cache::new(&root), RetryPolicy::none()).unwrap();
         let key = CacheKey::new(
             DbSource::PubTator,
@@ -1192,12 +1186,11 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 10, 17).unwrap(),
         );
         assert!(f.get(&key).await.is_err(), "absence must look like error");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn get_fetches_and_caches_on_miss() {
-        let root = scratch("fetch-live");
+        let (_tmp, root) = scratch("fetch-live");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
 
         let (url, hits) = serve_script(vec![("200 OK", "", r#"{"ok":true}"#)]).await;
@@ -1212,7 +1205,6 @@ mod tests {
         assert!(cached.from_cache);
         assert_eq!(cached.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1220,7 +1212,7 @@ mod tests {
         // This is `OQ-11` in miniature. Before `D-029` the first 503 ended the
         // entry, and a benchmark run's coverage depended on which second it
         // started in.
-        let root = scratch("retry-503");
+        let (_tmp, root) = scratch("retry-503");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![
             ("503 Service Unavailable", "", "down"),
@@ -1232,12 +1224,11 @@ mod tests {
         let got = f.get(&key).await.expect("second attempt succeeds");
         assert_eq!(got.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_status_that_never_clears_is_reported_with_its_attempt_count() {
-        let root = scratch("retry-exhaust");
+        let (_tmp, root) = scratch("retry-exhaust");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
         let key = CacheKey::today(DbSource::Hgnc, &url);
@@ -1255,7 +1246,6 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 3, "tried exactly max_attempts");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1266,7 +1256,7 @@ mod tests {
         // dropped from that run's coverage, moving the generated-set
         // denominator for a reason that had nothing to do with the code under
         // test.
-        let root = scratch("retry-empty");
+        let (_tmp, root) = scratch("retry-empty");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) =
             serve_script(vec![("200 OK", "", ""), ("200 OK", "", r#"{"ok":true}"#)]).await;
@@ -1275,7 +1265,6 @@ mod tests {
         let got = f.get(&key).await.expect("second attempt answers");
         assert_eq!(got.body, r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1286,7 +1275,7 @@ mod tests {
         // permanent for that cache date -- a transient outage frozen into the
         // provenance record. `get` reaches `put` only on success, so the error
         // is what keeps the cache clean; this asserts it stays that way.
-        let root = scratch("retry-empty-exhaust");
+        let (_tmp, root) = scratch("retry-empty-exhaust");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("200 OK", "", "")]).await;
         let key = CacheKey::today(DbSource::SigComLincs, &url);
@@ -1301,7 +1290,6 @@ mod tests {
             !f.cache().path_for(&key).exists(),
             "an empty body must not be cached: it would be served as a hit              for the rest of the day"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1310,7 +1298,7 @@ mod tests {
         // was expected is `Malformed` at the caller, and re-sending the same
         // request cannot change it -- that is `D-029`'s "a 400 is our own bug"
         // argument. Only *nothing* is treated as weather.
-        let root = scratch("retry-html");
+        let (_tmp, root) = scratch("retry-html");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("200 OK", "", "<html>error</html>")]).await;
         let key = CacheKey::today(DbSource::SigComLincs, &url);
@@ -1318,7 +1306,6 @@ mod tests {
         let got = f.get(&key).await.expect("a body is a body");
         assert_eq!(got.body, "<html>error</html>");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1326,7 +1313,7 @@ mod tests {
         // `openfda` reads 404 as "this drug has no SPL label" and falls back.
         // Retrying it would turn a result into three times the latency and
         // still produce the same answer.
-        let root = scratch("retry-404");
+        let (_tmp, root) = scratch("retry-404");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("404 Not Found", "", "no such record")]).await;
         let key = CacheKey::today(DbSource::OpenFda, &url);
@@ -1344,12 +1331,11 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1, "404 must not be retried");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_malformed_request_is_not_retried_either() {
-        let root = scratch("retry-400");
+        let (_tmp, root) = scratch("retry-400");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let (url, hits) = serve_script(vec![("400 Bad Request", "", "bad graphql")]).await;
         let body = r#"{"query":"{ target { id } }"}"#;
@@ -1361,12 +1347,11 @@ mod tests {
             "{err}"
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1, "our bug, not theirs");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_refused_connection_is_retried_then_reported_unavailable() {
-        let root = scratch("retry-refused");
+        let (_tmp, root) = scratch("retry-refused");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
         let key = CacheKey::today(DbSource::Hgnc, "http://127.0.0.1:1/unreachable");
 
@@ -1375,7 +1360,6 @@ mod tests {
             FetchError::Unavailable { attempts, .. } => assert_eq!(attempts, 3),
             other => panic!("expected Unavailable, got {other}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1383,7 +1367,7 @@ mod tests {
         // Invariant 4 says a response is filed under `(source, query, date)`.
         // An error page filed there would be served to every later run as
         // though it were the answer.
-        let root = scratch("retry-nocache");
+        let (_tmp, root) = scratch("retry-nocache");
         let cache = Cache::new(&root);
         let f = Fetcher::with_retry_policy(cache.clone(), FAST).unwrap();
         let (url, _) = serve_script(vec![("503 Service Unavailable", "", "down")]).await;
@@ -1394,12 +1378,11 @@ mod tests {
             cache.get(&key).unwrap().is_none(),
             "a failure must leave no cache entry"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn post_json_fetches_and_caches() {
-        let root = scratch("post-live");
+        let (_tmp, root) = scratch("post-live");
         let f = Fetcher::with_retry_policy(Cache::new(&root), FAST).unwrap();
 
         let (url, _) = serve_script(vec![("200 OK", "", r#"{"data":{"target":null}}"#)]).await;
@@ -1411,7 +1394,6 @@ mod tests {
 
         let cached = f.post_json(&key, &url, body).await.unwrap();
         assert!(cached.from_cache);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1459,7 +1441,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_asking_us_to_wait_is_obeyed_within_the_cap() {
-        let root = scratch("retry-after");
+        let (_tmp, root) = scratch("retry-after");
         let f = Fetcher::with_retry_policy(
             Cache::new(&root),
             RetryPolicy {
@@ -1490,7 +1472,6 @@ mod tests {
             "Retry-After must be capped by max_backoff, waited {:?}",
             started.elapsed()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

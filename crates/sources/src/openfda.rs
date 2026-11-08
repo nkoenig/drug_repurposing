@@ -554,8 +554,7 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_drug_label_reads_from_cache() {
-        let dir = std::env::temp_dir().join(format!("dr-openfda-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("openfda");
         let cache = Cache::new(&dir);
         let url = urls::label_by_generic_name("Clozapine", 3);
         cache
@@ -569,8 +568,6 @@ mod tests {
             .unwrap();
         assert_eq!(lbl.primary_name(), "CLOZAPINE");
         assert!(prov.citation().contains("openfda"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // `openfda_regulatory_states.json` bundles eight responses from the live

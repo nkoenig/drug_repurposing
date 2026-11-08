@@ -1224,9 +1224,11 @@ mod tests {
 
     #[tokio::test]
     async fn run_live_executes_against_cached_responses_including_prev_symbol_fallback() {
-        let root = std::env::temp_dir().join(format!("dr-layer1-live-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let cache = Cache::new(&root);
+        let root = tempfile::Builder::new()
+            .prefix("dr-layer1-live-")
+            .tempdir()
+            .unwrap();
+        let cache = Cache::new(root.path());
 
         // Pre-populate the cache for a case using pre-2021 symbol `ADSS` -> resolves via prev_symbol to `ADSS2`.
         let sym_url = hgnc::urls::fetch_symbol("ADSS");
@@ -1376,7 +1378,7 @@ mod tests {
         // A structure directory with no UniProt accession on either gene
         // cannot compute dimension 2, whether or not Foldseek is installed,
         // and nothing is fetched trying.
-        let structures = root.join("structures");
+        let structures = root.path().join("structures");
         std::fs::create_dir_all(&structures).unwrap();
         let with_dir = run_live_full(
             &fetcher,
@@ -1402,7 +1404,6 @@ mod tests {
             run_live(&fetcher, &case).await,
             Err(Layer1Error::UnresolvedDiseaseGene { .. })
         ));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn cache_empty_symbol(fetcher: &Fetcher, sym: &str) {
@@ -1527,13 +1528,17 @@ mod tests {
     const DOMAINS_CDKL2: &str =
         include_str!("../tests/fixtures/structure/uniprot_domains_Q92772.json");
 
-    fn structure_scratch(name: &str) -> (Fetcher, std::path::PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("dr-layer1-dim2-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let work = root.join("work");
+    /// A fetcher over an empty cache and a staging directory beside it, both
+    /// under a directory that is removed when the returned guard drops.
+    fn structure_scratch(name: &str) -> (tempfile::TempDir, Fetcher, std::path::PathBuf) {
+        let root = tempfile::Builder::new()
+            .prefix(&format!("dr-layer1-dim2-{name}-"))
+            .tempdir()
+            .unwrap();
+        let work = root.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        (Fetcher::new(Cache::new(root.join("cache"))).unwrap(), work)
+        let fetcher = Fetcher::new(Cache::new(root.path().join("cache"))).unwrap();
+        (root, fetcher, work)
     }
 
     fn seed_model(fetcher: &Fetcher, acc: &str, prediction: &str, pdb: &str, domains: &str) {
@@ -1599,7 +1604,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_kinase_domains_are_compared_over_the_domain_and_the_basis_says_so() {
-        let (fetcher, work) = structure_scratch("domain");
+        let (_tmp, fetcher, work) = structure_scratch("domain");
         seed_both(&fetcher);
         let seen = std::sync::Mutex::new(Vec::new());
         let ev = compare_structures(
@@ -1643,7 +1648,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_carve_that_keeps_nothing_falls_back_to_the_whole_protein_and_says_so() {
-        let (fetcher, work) = structure_scratch("whole");
+        let (_tmp, fetcher, work) = structure_scratch("whole");
         // CDKL5 residues 1-3 only: none of them is in its 13-297 kinase domain.
         let n_terminal: String = AF_PDB_CDKL5
             .lines()
@@ -1683,7 +1688,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_domain_lookup_that_fails_compares_whole_proteins() {
-        let (fetcher, work) = structure_scratch("no-domains");
+        let (_tmp, fetcher, work) = structure_scratch("no-domains");
         seed_both(&fetcher);
         fetcher
             .cache()
@@ -1714,7 +1719,7 @@ mod tests {
     #[tokio::test]
     async fn every_foldseek_outcome_is_its_own_state() {
         use dr_sources::foldseek::FoldseekError;
-        let (fetcher, work) = structure_scratch("outcomes");
+        let (_tmp, fetcher, work) = structure_scratch("outcomes");
         seed_both(&fetcher);
         let run = |f: fn() -> FoldseekError| {
             let fetcher = &fetcher;
@@ -1758,7 +1763,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_accession_or_no_model_is_no_structure_and_never_a_score() {
-        let (fetcher, work) = structure_scratch("missing");
+        let (_tmp, fetcher, work) = structure_scratch("missing");
         let never =
             |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
                 panic!("Foldseek must not run without two models")
@@ -1793,7 +1798,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_work_directory_that_cannot_hold_the_models_does_not_run_foldseek() {
-        let (fetcher, work) = structure_scratch("staging");
+        let (_tmp, fetcher, work) = structure_scratch("staging");
         seed_both(&fetcher);
         let never =
             |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
