@@ -337,10 +337,10 @@ fn drop_page_furniture(text: &str) -> Vec<&str> {
 fn count_admitting_headings(lines: &[&str]) -> HashMap<Section, usize> {
     let mut c = HashMap::new();
     for l in lines {
-        if let Some(h) = heading(l.trim()) {
-            if h.reports_a_measured_result() {
-                *c.entry(h).or_insert(0) += 1;
-            }
+        if let Some(h) = heading(l.trim())
+            && h.reports_a_measured_result()
+        {
+            *c.entry(h).or_insert(0) += 1;
         }
     }
     c
@@ -613,10 +613,12 @@ fn strip_number(t: &str) -> Option<&str> {
         let rest = rest.strip_prefix('.').unwrap_or(rest);
         return rest.starts_with(' ').then(|| rest.trim_start());
     }
-    if let Some((num, rest)) = t.split_once(". ") {
-        if !num.is_empty() && num.len() <= 4 && num.chars().all(|c| "IVX".contains(c)) {
-            return Some(rest.trim_start());
-        }
+    if let Some((num, rest)) = t.split_once(". ")
+        && !num.is_empty()
+        && num.len() <= 4
+        && num.chars().all(|c| "IVX".contains(c))
+    {
+        return Some(rest.trim_start());
     }
     Some(t)
 }

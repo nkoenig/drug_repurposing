@@ -208,10 +208,10 @@ impl Splitter {
                 let in_body =
                     (self.inside("body") || self.inside("back")) && !self.inside("abstract");
                 let top_level = in_body && !self.stack.iter().any(|f| f.name == "sec");
-                if let Some(s) = typed.clone() {
-                    if top_level || !s.reports_a_measured_result() {
-                        frame.section = Some(s);
-                    }
+                if let Some(s) = typed.clone()
+                    && (top_level || !s.reports_a_measured_result())
+                {
+                    frame.section = Some(s);
                 }
                 if in_body && typed.is_none() {
                     frame.awaiting_title = true;

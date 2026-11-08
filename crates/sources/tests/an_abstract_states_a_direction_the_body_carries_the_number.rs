@@ -47,10 +47,9 @@ fn magnitudes(d: &bioc::BiocDocument) -> Vec<(Section, String)> {
                 if let Some(num) = tok.strip_suffix("-fold").or_else(|| {
                     tok.strip_suffix("-fold,")
                         .or_else(|| tok.strip_suffix("-fold."))
-                }) {
-                    if num.parse::<f64>().is_ok() {
-                        out.push((p.section.clone(), num.to_string()));
-                    }
+                }) && num.parse::<f64>().is_ok()
+                {
+                    out.push((p.section.clone(), num.to_string()));
                 }
             }
         }
@@ -323,14 +322,13 @@ fn one_word_in_one_paper_resolves_to_two_species_accessions() {
     let mut by_section: Vec<(Section, u32)> = Vec::new();
     for p in &d.passages {
         for a in &p.annotations {
-            if a.kind == AnnotationKind::Gene {
-                if let Ok(g) = a.to_gene_ref() {
-                    if a.text.eq_ignore_ascii_case("utrophin") {
-                        let id: u32 = a.identifier.as_deref().unwrap().parse().unwrap();
-                        assert_eq!(*g.accession(), Accession::ncbi_gene(id).unwrap());
-                        by_section.push((p.section.clone(), id));
-                    }
-                }
+            if a.kind == AnnotationKind::Gene
+                && let Ok(g) = a.to_gene_ref()
+                && a.text.eq_ignore_ascii_case("utrophin")
+            {
+                let id: u32 = a.identifier.as_deref().unwrap().parse().unwrap();
+                assert_eq!(*g.accession(), Accession::ncbi_gene(id).unwrap());
+                by_section.push((p.section.clone(), id));
             }
         }
     }
