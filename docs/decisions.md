@@ -134,7 +134,7 @@ Every case produces one report with a verdict field. Negatives run the same pipe
 2. **A failed direction check and a prohibitive risk tier block `build()`.** The doc treated these as safety annotations. They are now emission blockers, alongside the four-slot rule — the clozapine-for-epilepsy case fails even with all four slots filled.
 3. **`MeasuredEffect` requires a named measurement context.** Not in the doc. "Measured somewhere" is the failure mode this project keeps hitting; an effect with no tissue or cell type attached is not usable as slot-2 evidence.
 
-**Also decided:** Rust edition 2024, `rust-version = 1.85`. `core` depends only on `chrono`, `serde` and `thiserror` — no async runtime, no database, no HTTP in the crate everything else compiles against. `CaseVerdict` distinguishes `Candidates(vec![])` from `Abstained{..}` because "we found none" and "we did not conclude" are different claims (D-010).
+**Also decided:** Rust edition 2024, `rust-version = 1.85`. **Corrected 2026-11-08:** the code uses let chains, which need Rust 1.88, so `rust-version` is 1.88. `core` depends only on `chrono`, `serde` and `thiserror` — no async runtime, no database, no HTTP in the crate everything else compiles against. `CaseVerdict` distinguishes `Candidates(vec![])` from `Abstained{..}` because "we found none" and "we did not conclude" are different claims (D-010).
 
 **Reverses if:** a real engine needs to record a noise-tier value for audit rather than discard it. If so, the right fix is a separate `RejectedMeasurement` record, not loosening `MeasuredEffect`.
 

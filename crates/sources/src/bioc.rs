@@ -720,10 +720,10 @@ impl GeneVocabulary {
 
     /// How this annotation matches, or `None` if it does not.
     pub fn match_of(&self, a: &BiocAnnotation) -> Option<GeneMatch> {
-        if let (Some(want), Ok(g)) = (self.ncbi_gene, a.to_gene_ref()) {
-            if dr_core::ids::Accession::ncbi_gene(want).is_ok_and(|w| *g.accession() == w) {
-                return Some(GeneMatch::Accession);
-            }
+        if let (Some(want), Ok(g)) = (self.ncbi_gene, a.to_gene_ref())
+            && dr_core::ids::Accession::ncbi_gene(want).is_ok_and(|w| *g.accession() == w)
+        {
+            return Some(GeneMatch::Accession);
         }
         let text = a.text.trim().to_ascii_lowercase();
         // Slice membership — whole-string equality against a closed list, not

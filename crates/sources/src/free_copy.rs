@@ -545,24 +545,24 @@ pub fn candidates(
     let mut out: Vec<FreeCopyCitation> = Vec::new();
     // Europe PMC's own full text first: the publisher's section markup rather
     // than a layout guess, and no PDF host to refuse the download.
-    if let EuropePmcLookup::Record(r) = europepmc {
-        if let Some(url) = r.full_text_xml_url() {
-            out.push(FreeCopyCitation {
-                host: host_of(&url),
-                version: if r.author_manuscript {
-                    CopyVersion::AcceptedManuscript
-                } else {
-                    CopyVersion::Published
-                },
-                license: r.license.clone(),
-                found_by: CopyIndex::EuropePmc,
-                format: CopyFormat::JatsXml,
-                host_type: Some("repository".into()),
-                retrieved: None,
-                fetched_from: None,
-                url,
-            });
-        }
+    if let EuropePmcLookup::Record(r) = europepmc
+        && let Some(url) = r.full_text_xml_url()
+    {
+        out.push(FreeCopyCitation {
+            host: host_of(&url),
+            version: if r.author_manuscript {
+                CopyVersion::AcceptedManuscript
+            } else {
+                CopyVersion::Published
+            },
+            license: r.license.clone(),
+            found_by: CopyIndex::EuropePmc,
+            format: CopyFormat::JatsXml,
+            host_type: Some("repository".into()),
+            retrieved: None,
+            fetched_from: None,
+            url,
+        });
     }
     if let UnpaywallLookup::Located { record } = unpaywall {
         for l in record.pdf_locations() {
@@ -718,10 +718,10 @@ impl PaperIdentity {
         if doi.is_none() && title.is_none() {
             return Err("no DOI or title to check the copy against".into());
         }
-        if let Some(doi) = &doi {
-            if contains_doi(head, doi) {
-                return Ok(());
-            }
+        if let Some(doi) = &doi
+            && contains_doi(head, doi)
+        {
+            return Ok(());
         }
         if let Some(title) = &title {
             // A word broken across lines by a hyphen is one word.
@@ -828,15 +828,15 @@ async fn copy_text(
         });
     }
     let key = CacheKey::today(text_source(), url);
-    if let Ok(Some(hit)) = fetcher.cached(&key) {
-        if let Ok(c) = serde_json::from_str::<CachedText>(&hit.body) {
-            identity.check_text(&c.text).map_err(not_this)?;
-            return Ok(CopyText {
-                text: c.text,
-                date: key.date,
-                fetched_from: c.fetched_from,
-            });
-        }
+    if let Ok(Some(hit)) = fetcher.cached(&key)
+        && let Ok(c) = serde_json::from_str::<CachedText>(&hit.body)
+    {
+        identity.check_text(&c.text).map_err(not_this)?;
+        return Ok(CopyText {
+            text: c.text,
+            date: key.date,
+            fetched_from: c.fetched_from,
+        });
     }
     let refused = refusal_to_list(url);
     #[cfg(test)]

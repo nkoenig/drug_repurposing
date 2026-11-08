@@ -430,21 +430,20 @@ fn extract_ncbi_genes(input: &str) -> Vec<(String, Accession)> {
     while let Some(pos) = rest.find("@GENE_") {
         let after = &rest[pos + "@GENE_".len()..];
         let digits_len = after.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digits_len > 0 {
-            if let Ok(id) = after[..digits_len].parse::<u32>() {
-                if let Ok(acc) = Accession::ncbi_gene(id) {
-                    let after_id = &after[digits_len..];
-                    if let Some(open) = after_id.find("@@@") {
-                        // Ensure no other `@GENE_` intervened before `@@@`.
-                        if !after_id[..open].contains("@GENE_") {
-                            let surface_part = &after_id[open + 3..];
-                            if let Some(close) = surface_part.find("@@@") {
-                                let surface = surface_part[..close].to_string();
-                                let pair = (surface, acc);
-                                if !out.contains(&pair) {
-                                    out.push(pair);
-                                }
-                            }
+        if digits_len > 0
+            && let Ok(id) = after[..digits_len].parse::<u32>()
+            && let Ok(acc) = Accession::ncbi_gene(id)
+        {
+            let after_id = &after[digits_len..];
+            if let Some(open) = after_id.find("@@@") {
+                // Ensure no other `@GENE_` intervened before `@@@`.
+                if !after_id[..open].contains("@GENE_") {
+                    let surface_part = &after_id[open + 3..];
+                    if let Some(close) = surface_part.find("@@@") {
+                        let surface = surface_part[..close].to_string();
+                        let pair = (surface, acc);
+                        if !out.contains(&pair) {
+                            out.push(pair);
                         }
                     }
                 }
