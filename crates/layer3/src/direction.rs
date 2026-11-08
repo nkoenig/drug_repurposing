@@ -867,9 +867,11 @@ mod tests {
     async fn run_direction_check_and_yaml_loader_work_against_cache() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l3-dir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("dr-l3-dir-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
 
         let yaml_path = dir.join("onsides.yaml");
         std::fs::write(&yaml_path, "entries: []\n").unwrap();
@@ -924,8 +926,6 @@ mod tests {
         // `D-036`: the same retrieval resolves identity. Allopurinol is approved
         // under ANDA075798, so the live path yields an emittable compound.
         assert!(verdict.1.is_approved(), "{:?}", verdict.1.status());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

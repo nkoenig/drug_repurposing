@@ -14,6 +14,7 @@
 use dr_core::gene::GeneRef;
 use dr_core::ids::Accession;
 use dr_core::provenance::L1000Tier;
+use dr_core::tissue::Tissue;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -36,6 +37,16 @@ pub enum LincsError {
     MalformedTsv { line: usize, reason: String },
     #[error("malformed JSON from SigCom LINCS: {0}")]
     Json(#[from] serde_json::Error),
+    /// `fetch/rank` returned fewer signatures than it was asked for. Measured
+    /// 2026-11-07: a request for 4,452 returned 4,000 with a 200, so a short
+    /// answer is a truncation and never a smaller dataset.
+    #[error("SigCom fetch/rank returned {returned} of {requested} signatures")]
+    FetchRankShort { requested: usize, returned: usize },
+    /// `fetch/rank` returned the right number of rows, but not one rank for
+    /// each signature asked for. Dropping such rows would shrink a drug's
+    /// signature count and the correction's denominator without a word.
+    #[error("SigCom fetch/rank reply does not match the request: {reason}")]
+    FetchRankMismatch { reason: String },
 }
 
 /// One row from `GSE92742_Broad_LINCS_gene_info.txt.gz`.
@@ -278,8 +289,168 @@ pub struct SigComSignatureMeta {
     pub pubchem_id: Option<serde_json::Value>,
 }
 
+/// L1000 cell lines whose signatures speak to `tissue`. **Retrieval only** (`D-060`).
+///
+/// `POST /enrich/rank` ranks a gene's signatures over every cell type, and the
+/// top few are nearly always cancer lines: CDKL2's best neuron signature ranks
+/// 212th, so a limit of 3 never reaches it. This table says where else to look.
+/// It decides nothing — Slot 3 is still decided by
+/// `dr_core::tissue::match_evidence` on each returned signature's own tissue
+/// label (invariant 6), so a cell line listed here that SigCom labelled
+/// otherwise would still fail the gate.
+///
+/// Brain is neurons only: neural progenitors (`NPC`) wait on the calibration
+/// `OQ-26` asks for, which is what can say whether a progenitor counts
+/// (`D-059`). Skeletal muscle includes myoblasts (`SKB`) because they are
+/// nearly all the muscle data L1000 holds — 2,450 compounds against 169 for
+/// `SKL` — and carry the same progenitor question, so every hit names its
+/// cell line in the report.
+pub fn tissue_matched_cell_lines(tissue: Tissue) -> &'static [&'static str] {
+    match tissue {
+        Tissue::Brain => &["NEU"],
+        Tissue::SkeletalMuscle => &["SKB", "SKL"],
+        _ => &[],
+    }
+}
+
+/// Ceiling on one cell line's signature list. A response this long may be
+/// truncated, so reaching it is an error rather than a silently partial list.
+/// The largest list in use is NEU at 4,452 (2026-11-06).
+pub const SIGNATURE_LIST_LIMIT: usize = 20_000;
+
+/// One row of `GET /metadata-api/signatures?filter={..."fields":["id","meta.pert_name"]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureId {
+    pub id: String,
+    #[serde(default)]
+    pub meta: SigComSignatureName,
+}
+
+/// The perturbagen a signature measured, as SigCom names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureName {
+    pub pert_name: Option<String>,
+}
+
+/// Signatures per `fetch/rank` request. The endpoint silently caps a reply
+/// at 4,000 (`LincsError::FetchRankShort`).
+pub const FETCH_RANK_BATCH: usize = 2_000;
+
+/// `POST /data-api/api/v1/fetch/rank`: each requested entity's rank within
+/// each requested signature.
+///
+/// **Rank 0 is the most decreased gene and `maxrank - 1` the most increased**,
+/// verified 2026-11-07 against `enrich/rank` hits whose direction the API
+/// states. It is the gene's position in one signature, which is the quantity
+/// `enrich/rank`'s single-gene z-score is a rescaling of.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComFetchRank {
+    pub maxrank: u32,
+    pub signatures: Vec<SigComSignatureRanks>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SigComSignatureRanks {
+    pub uid: String,
+    /// One rank per requested entity, in request order.
+    pub ranks: Vec<u32>,
+}
+
+/// Parse a `fetch/rank` reply for a single entity and refuse one that is
+/// short, or that does not carry exactly one rank for each requested
+/// signature.
+pub fn parse_fetch_rank(body: &str, requested: &[String]) -> Result<SigComFetchRank, LincsError> {
+    let parsed: SigComFetchRank = serde_json::from_str(body)?;
+    if parsed.signatures.len() != requested.len() {
+        return Err(LincsError::FetchRankShort {
+            requested: requested.len(),
+            returned: parsed.signatures.len(),
+        });
+    }
+    let mut wanted: std::collections::BTreeSet<&str> =
+        requested.iter().map(String::as_str).collect();
+    for row in &parsed.signatures {
+        if !wanted.remove(row.uid.as_str()) {
+            return Err(LincsError::FetchRankMismatch {
+                reason: format!("signature {} was not asked for, or came twice", row.uid),
+            });
+        }
+        if row.ranks.len() != 1 {
+            return Err(LincsError::FetchRankMismatch {
+                reason: format!(
+                    "signature {} carries {} ranks for one entity",
+                    row.uid,
+                    row.ranks.len()
+                ),
+            });
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn parse_signature_ids(body: &str) -> Result<Vec<SigComSignatureId>, LincsError> {
+    Ok(serde_json::from_str(body)?)
+}
+
 pub mod urls {
-    use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE};
+    use super::{SIGCOM_DATA_BASE, SIGCOM_METADATA_BASE, SIGNATURE_LIST_LIMIT};
+
+    /// `GET /metadata-api/signatures?filter=...`: the id and perturbagen name
+    /// of every chemical perturbation signature in one cell line.
+    pub fn chemical_signatures_in_cell_line(cell_line: &str) -> String {
+        let filter = serde_json::json!({
+            "where": { "meta.cell_line": cell_line, "meta.pert_type": "Chemical" },
+            "fields": ["id", "meta.pert_name"],
+            "limit": SIGNATURE_LIST_LIMIT,
+        })
+        .to_string();
+        format!(
+            "{SIGCOM_METADATA_BASE}/signatures?filter={}",
+            urlencoding::encode(&filter)
+        )
+    }
+
+    /// `POST /data-api/api/v1/fetch/rank`
+    pub fn fetch_rank() -> String {
+        format!("{SIGCOM_DATA_BASE}/fetch/rank")
+    }
+
+    /// Body asking for one entity's rank within each of `signatures`.
+    pub fn fetch_rank_body(entity_uuid: &str, signatures: &[String], database: &str) -> String {
+        serde_json::json!({
+            "entities": [entity_uuid],
+            "signatures": signatures,
+            "database": database,
+        })
+        .to_string()
+    }
+
+    /// Cache key for one batch of a tissue's `fetch/rank`. It carries a
+    /// digest of the batch's signature ids, so a reply is only ever served
+    /// for the exact list it answered, even if the listing's order or
+    /// contents change between two calls on one date.
+    pub fn fetch_rank_cache_key(
+        entity_uuid: &str,
+        database: &str,
+        cell_lines: &[&str],
+        signatures: &[String],
+    ) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for id in signatures {
+            h.update(id.as_bytes());
+            h.update(b"\n");
+        }
+        let digest: String = h.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!(
+            "{SIGCOM_DATA_BASE}/fetch/rank#entity={entity_uuid}&db={database}&within={}&n={}&ids={digest}",
+            cell_lines.join(","),
+            signatures.len()
+        )
+    }
 
     /// `GET /metadata-api/entities?filter={"where":{"meta.symbol":"<SYMBOL>"}}`
     pub fn entity_by_symbol(symbol: &str) -> String {
@@ -431,5 +602,141 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(urls::enrich_rank_body("u1", 5, "l1000_cp").contains("l1000_cp"));
         assert!(urls::enrich_rank_cache_key("u1", 5, "l1000_cp").contains("limit=5"));
         assert!(urls::signature_by_id("u1").ends_with("/signatures/u1"));
+    }
+
+    #[test]
+    fn tissue_matched_retrieval_names_neurons_and_muscle_and_nothing_else() {
+        // `D-060`: neurons only for brain; progenitors wait on `OQ-26`.
+        assert_eq!(tissue_matched_cell_lines(Tissue::Brain), &["NEU"]);
+        assert_eq!(
+            tissue_matched_cell_lines(Tissue::SkeletalMuscle),
+            &["SKB", "SKL"]
+        );
+        assert!(tissue_matched_cell_lines(Tissue::Kidney).is_empty());
+
+        let url = urls::chemical_signatures_in_cell_line("NEU");
+        let decoded = urlencoding::decode(&url).unwrap();
+        assert!(decoded.contains(r#""meta.cell_line":"NEU""#));
+        assert!(decoded.contains(r#""meta.pert_type":"Chemical""#));
+        assert!(decoded.contains(&format!(r#""limit":{SIGNATURE_LIST_LIMIT}"#)));
+        assert!(decoded.contains(r#""fields":["id","meta.pert_name"]"#));
+
+        let body = urls::fetch_rank_body("u1", &["s1".into(), "s2".into()], "l1000_cp");
+        assert!(body.contains(r#""signatures":["s1","s2"]"#));
+
+        // A key is the exact list of ids: another batch, or the same ids in
+        // another order, is another key.
+        let ab: Vec<String> = vec!["a".into(), "b".into()];
+        let ba: Vec<String> = vec!["b".into(), "a".into()];
+        let cd: Vec<String> = vec!["c".into(), "d".into()];
+        let k = |s: &[String]| urls::fetch_rank_cache_key("u1", "l1000_cp", &["SKB", "SKL"], s);
+        assert_eq!(k(&ab), k(&ab));
+        assert_ne!(k(&ab), k(&ba));
+        assert_ne!(k(&ab), k(&cd));
+        assert!(k(&ab).contains("&within=SKB,SKL&n=2&ids="));
+
+        // Shape of a real reply (2026-11-07), and a row without a name.
+        let ids = parse_signature_ids(
+            r#"[{"id":"00639703-d25b-5f7f-b7d7-a6fa70b004f6","meta":{"pert_name":"spermidine"}},{"id":"b"}]"#,
+        )
+        .unwrap();
+        assert_eq!(ids[0].meta.pert_name.as_deref(), Some("spermidine"));
+        assert_eq!(ids[1].meta.pert_name, None);
+    }
+
+    /// `fetch/rank` caps a reply at 4,000 signatures with a 200, so a short
+    /// reply is an error and not a smaller answer.
+    #[test]
+    fn a_short_fetch_rank_reply_is_an_error() {
+        let body = r#"{"entities":["90ce97a1-aed4-43db-a9f5-c585287371ed"],"maxrank":12327,"signatures":[{"uid":"13c4388a-4812-5bac-a6a7-99269b2d3162","ranks":[1763]},{"uid":"b23a644c-89d9-503c-9c03-32558c96c7b5","ranks":[12099]}]}"#;
+        let asked: Vec<String> = vec![
+            "13c4388a-4812-5bac-a6a7-99269b2d3162".into(),
+            "b23a644c-89d9-503c-9c03-32558c96c7b5".into(),
+        ];
+        let ok = parse_fetch_rank(body, &asked).unwrap();
+        assert_eq!(ok.maxrank, 12327);
+        assert_eq!(ok.signatures[1].ranks, vec![12099]);
+        let three = [asked.clone(), vec!["c".into()]].concat();
+        assert!(matches!(
+            parse_fetch_rank(body, &three),
+            Err(LincsError::FetchRankShort {
+                requested: 3,
+                returned: 2
+            })
+        ));
+    }
+
+    #[test]
+    fn a_gene_table_that_cannot_be_read_is_an_io_error_naming_it() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        // Absent, and present but not gzip.
+        for name in ["no-such-gene-info.txt.gz", "hgnc_fetch_utrn.json"] {
+            let err = L1000Index::from_gzip_path(fixtures.join(name)).unwrap_err();
+            assert!(matches!(err, LincsError::Io { .. }), "{name}: {err}");
+            assert!(err.to_string().contains(name), "{err}");
+        }
+        assert!(L1000Index::default().is_empty());
+        assert!(!L1000Index::from_tsv_str(SAMPLE_TSV).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_enrichment_z_gives_a_sign_and_nothing_else() {
+        // The recurring value from `D-033`'s 348 cached hits.
+        let rank_json = r#"{"queryTimeSec":1.65,"results":[{"uuid":"4a6034dd-93cd-5899-902b-197d6da9888a","zscore":-1.7319103045625566,"p-value":0.083,"fdr":0.99,"direction":-1,"type":"down"}]}"#;
+        let hit = &parse_enrich_rank(rank_json).unwrap().results[0];
+        assert_eq!(hit.zscore.raw(), -1.7319103045625566);
+        assert!(!hit.zscore.is_up());
+        assert!(EnrichmentZ::new(1.607).is_up());
+        assert_eq!(hit.direction(), Some(dr_core::evidence::Direction::Down));
+    }
+
+    #[test]
+    fn direction_comes_from_the_api_fields_and_never_from_the_z() {
+        use dr_core::evidence::Direction;
+        let hit = |direction: i32, kind: &str, z: f64| SigComRankHit {
+            uuid: "u".into(),
+            zscore: EnrichmentZ::new(z),
+            p_value: None,
+            fdr: None,
+            direction,
+            hit_type: kind.into(),
+        };
+        assert_eq!(hit(1, "down", -1.7).direction(), Some(Direction::Up));
+        assert_eq!(hit(-1, "up", 1.7).direction(), Some(Direction::Down));
+        assert_eq!(hit(0, "up", -1.7).direction(), Some(Direction::Up));
+        assert_eq!(hit(0, "down", 1.7).direction(), Some(Direction::Down));
+        assert_eq!(
+            hit(0, "", 1.7).direction(),
+            None,
+            "a positive z with no stated direction is not a direction"
+        );
+    }
+
+    #[test]
+    fn fetch_rank_posts_to_the_data_api() {
+        assert_eq!(
+            urls::fetch_rank(),
+            "https://maayanlab.cloud/sigcom-lincs/data-api/api/v1/fetch/rank"
+        );
+    }
+
+    /// The right row count is not enough: every row must be a signature that
+    /// was asked for, once, with one rank.
+    #[test]
+    fn a_fetch_rank_reply_that_does_not_match_the_request_is_an_error() {
+        let asked: Vec<String> = vec!["s1".into(), "s2".into()];
+        for body in [
+            r#"{"maxrank":10,"signatures":[{"uid":"s1","ranks":[1]},{"uid":"other","ranks":[2]}]}"#,
+            r#"{"maxrank":10,"signatures":[{"uid":"s1","ranks":[1]},{"uid":"s1","ranks":[2]}]}"#,
+            r#"{"maxrank":10,"signatures":[{"uid":"s1","ranks":[1]},{"uid":"s2","ranks":[]}]}"#,
+        ] {
+            assert!(
+                matches!(
+                    parse_fetch_rank(body, &asked),
+                    Err(LincsError::FetchRankMismatch { .. })
+                ),
+                "{body}"
+            );
+        }
     }
 }

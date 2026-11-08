@@ -19,3 +19,5 @@ tokio.workspace = true
 urlencoding.workspace = true
 calamine = { version = "0.35.0", default-features = false }
 
+[dev-dependencies]
+tempfile.workspace = true

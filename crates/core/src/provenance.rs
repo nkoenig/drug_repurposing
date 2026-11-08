@@ -247,4 +247,38 @@ mod tests {
         assert_eq!(back.tier(), EvidenceTier::Inferred);
         assert!(back.is_inferred());
     }
+
+    #[test]
+    fn a_citation_names_its_source_at_every_tier() {
+        let primary = Provenance::primary(Pmid::new(22028826).unwrap(), Some("Fig 2A".into()));
+        assert_eq!(primary.citation(), "PMID:22028826 (Fig 2A)");
+        let bare = Provenance::primary(Pmid::new(22028826).unwrap(), None);
+        assert_eq!(bare.citation(), "PMID:22028826");
+
+        // A database claim carries the date it was queried, because a live
+        // source can move between runs (invariant 4).
+        let db = Provenance::database(DbSource::Gtex, "ENSG00000138769", when());
+        assert_eq!(db.tier(), EvidenceTier::Database);
+        assert_eq!(db.citation(), "Gtex:ENSG00000138769 (retrieved 2026-10-17)");
+
+        let computed = Provenance::computed("foldseek", "9.427", 0xbeef);
+        assert_eq!(computed.citation(), "foldseek v9.427 (params 0xbeef)");
+
+        let inferred = Provenance::inferred(
+            vec![EvidenceId::new("a").unwrap(), EvidenceId::new("b").unwrap()],
+            "paralog of a measured gene",
+        );
+        assert_eq!(inferred.citation(), "inferred from 2 record(s)");
+        assert!(inferred.is_inferred());
+        assert!(!computed.is_inferred());
+    }
+
+    #[test]
+    fn a_landmark_flag_wins_over_bing() {
+        // A landmark gene is also in the bing set; the direct measurement is
+        // the tier that describes it.
+        assert_eq!(L1000Tier::from_flags(true, true), L1000Tier::Landmark);
+        assert_eq!(L1000Tier::from_flags(true, false), L1000Tier::Landmark);
+        assert!(L1000Tier::Landmark.is_usable());
+    }
 }

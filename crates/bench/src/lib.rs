@@ -95,10 +95,10 @@ impl Baselines {
     /// simply absent; no default rank is invented (see [`baseline`]).
     pub fn ranks_for(&self, entry: &BenchmarkEntry, drug_name: &str) -> Vec<BaselineRank> {
         let mut out = Vec::new();
-        if let Some(matrix) = &self.matrix {
-            if let Some(r) = matrix.lookup(&entry.disease.mondo_id, drug_name) {
-                out.push(r);
-            }
+        if let Some(matrix) = &self.matrix
+            && let Some(r) = matrix.lookup(&entry.disease.mondo_id, drug_name)
+        {
+            out.push(r);
         }
         if let Some(arms) = self.txgnn.get(&entry.entry_id) {
             for arm in arms {
@@ -310,10 +310,10 @@ pub fn score_all(
     baseline_top_k: usize,
 ) -> BenchmarkReport {
     let mut arms: Vec<String> = Vec::new();
-    if let Some(m) = baselines.matrix() {
-        if !m.is_empty() {
-            arms.push("matrix".to_string());
-        }
+    if let Some(m) = baselines.matrix()
+        && !m.is_empty()
+    {
+        arms.push("matrix".to_string());
     }
     for list in baselines.txgnn.values() {
         for arm in list {

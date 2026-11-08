@@ -156,8 +156,11 @@ async fn the_pipeline_builds_its_vocabulary_from_the_hgnc_record_it_fetched() {
     use dr_layer2::literature::{GeneVocabularyBasis, gene_vocabulary};
     use dr_sources::{Cache, CacheKey, Fetcher};
 
-    let dir = std::env::temp_dir().join(format!("dr-vocab-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::Builder::new()
+        .prefix("dr-vocab-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().join("cache");
     let cache = Cache::new(&dir);
     let url = hgnc::urls::fetch_symbol("UTRN");
     cache
@@ -180,8 +183,6 @@ async fn the_pipeline_builds_its_vocabulary_from_the_hgnc_record_it_fetched() {
     // The thing the paper writes, reached through the pipeline's own path.
     assert!(vocab.names().iter().any(|n| n == "utrophin"));
     assert_eq!(vocab.ncbi_gene(), Some(7402));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A gene HGNC has no record for falls back, and says so.
@@ -191,8 +192,11 @@ async fn an_unresolvable_symbol_falls_back_to_symbols_and_reports_the_basis() {
     use dr_layer2::literature::{GeneVocabularyBasis, gene_vocabulary};
     use dr_sources::{Cache, Fetcher};
 
-    let dir = std::env::temp_dir().join(format!("dr-vocab-miss-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::Builder::new()
+        .prefix("dr-vocab-miss-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().join("cache");
     // Empty cache and no network reachable for this key: the fetch fails and
     // the fallback is what a caller gets.
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
@@ -206,8 +210,6 @@ async fn an_unresolvable_symbol_falls_back_to_symbols_and_reports_the_basis() {
     );
     assert!(matches!(basis, GeneVocabularyBasis::SymbolsOnly { .. }));
     assert_eq!(vocab.ncbi_gene(), Some(7402));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// "We did not look" and "we looked with the wrong words" are different claims.

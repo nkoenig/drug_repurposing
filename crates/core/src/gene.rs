@@ -163,4 +163,15 @@ mod tests {
         let g = known::cdkl2().unwrap();
         assert!(g.matches_symbol(" cdkl2 "));
     }
+
+    #[test]
+    fn a_gene_prints_its_accession_and_keeps_its_rename_history() {
+        let adss1 = known::adss1().unwrap();
+        assert_eq!(adss1.to_string(), "ADSS1 [UniProt:Q8N142]");
+        assert_eq!(adss1.prior_symbols(), ["ADSSL1".to_string()]);
+        // Recording the same prior symbol twice, or an empty one, adds nothing.
+        let again = adss1.with_prior_symbol("ADSSL1").with_prior_symbol("");
+        assert_eq!(again.prior_symbols(), ["ADSSL1".to_string()]);
+        assert_eq!(known::cdkl5().unwrap().prior_symbols(), [] as [String; 0]);
+    }
 }

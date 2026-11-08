@@ -42,11 +42,14 @@ use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
 use dr_sources::anthropic::{self, ExtractionRequest};
 use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
-use dr_sources::bioc::{BiocDocument, QuoteLocation, Section};
+use dr_sources::bioc::{BiocDocument, Grounding, QuoteLocation, Section, TextOrigin};
 use dr_sources::bioc::{GeneVocabulary, parse_biocjson};
 use dr_sources::cache::CacheKey;
+use dr_sources::free_copy::{self, ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::http::Fetcher;
 use dr_sources::pubtator;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Why a proposal was not accepted.
 ///
@@ -157,6 +160,10 @@ pub struct VerifiedReading {
     pub system: String,
     /// Which experiment inside `system` produced the number (`D-048`).
     pub condition: ExperimentalCondition,
+    /// The text the quote was verified against. A free copy names itself
+    /// here -- URL, host, version, licence -- so a reading from a preprint is
+    /// never cited as the published paper (`D-058`).
+    pub text: TextOrigin,
 }
 
 impl VerifiedReading {
@@ -229,13 +236,19 @@ impl VerifiedReading {
         .map_err(|error| Slot2Refusal::NotAnEffect { error })
     }
 
-    /// Where in the article the quote sits, as a provenance locus.
+    /// Where in the article the quote sits, as a provenance locus. For a free
+    /// copy the locus names the copy: the PMID identifies the paper, and only
+    /// this says which text of it was read.
     pub fn locus(&self) -> String {
-        format!(
+        let at = format!(
             "{} at offset {}",
             self.location.section.as_str(),
             self.location.offset_in_passage
-        )
+        );
+        match self.text.free_copy() {
+            Some(copy) => format!("{at} in {copy}"),
+            None => at,
+        }
     }
 }
 
@@ -258,6 +271,9 @@ pub enum ExtractionRoute<'a> {
         /// Cap per paper, because one paper can carry dozens of candidate
         /// sentences and each one is a request.
         max_statements_per_paper: usize,
+        /// Whether a paper with no PubTator full text is read from a free
+        /// copy instead (`D-058`). `Off` by default.
+        free_copies: &'a FreeCopyRoute,
     },
 }
 
@@ -287,6 +303,66 @@ pub struct PairReadings {
     /// Sentences that could not be attempted at all: no credential, or the
     /// request failed. **Not** evidence that the literature says nothing.
     pub unread: usize,
+    /// What the free-copy route did for papers PubTator had no full text for.
+    pub free_copies: FreeCopyTally,
+    /// Every sentence counted in `statements_about_pair`, with where it sat
+    /// and how its mentions were grounded, so a caller can see which text a
+    /// count came from rather than only how large it was.
+    pub selected: Vec<SelectedStatement>,
+}
+
+/// One magnitude-bearing sentence selected as about the pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedStatement {
+    pub pmid: u32,
+    pub section: Section,
+    /// Read from a free copy rather than from PubTator's export.
+    pub from_free_copy: bool,
+    pub sentence: String,
+    /// The grounding of every gene and compound mention in the sentence.
+    pub groundings: Vec<Grounding>,
+}
+
+/// What the free-copy route did across a set of papers (`D-058`).
+///
+/// Counted by verdict, because "no open copy exists" and "Unpaywall was not
+/// configured" are different claims and only the first is about the paper.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreeCopyTally {
+    /// Whether the route was on. A zero below means nothing when it was off.
+    pub route_on: bool,
+    /// Papers with no PubTator full text, which are the route's denominator.
+    pub papers_without_full_text: usize,
+    /// Papers whose PubTator export could not be fetched or parsed. Counted
+    /// whether or not the route is on, kept out of `papers_without_full_text`
+    /// and never sent to the free-copy route: whether PubTator has their full
+    /// text is unknown, which is a fact about this run.
+    #[serde(default)]
+    pub pubtator_unavailable: usize,
+    /// What came of each of those papers.
+    pub by_verdict: BTreeMap<FreeCopyVerdict, usize>,
+    /// Magnitude-bearing sentences about the pair found in free copies.
+    pub statements_about_pair: usize,
+}
+
+impl FreeCopyTally {
+    /// Papers whose free copy was read.
+    pub fn read(&self) -> usize {
+        self.by_verdict
+            .get(&FreeCopyVerdict::Read)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.route_on |= other.route_on;
+        self.papers_without_full_text += other.papers_without_full_text;
+        self.pubtator_unavailable += other.pubtator_unavailable;
+        self.statements_about_pair += other.statements_about_pair;
+        for (v, n) in &other.by_verdict {
+            *self.by_verdict.entry(*v).or_insert(0) += n;
+        }
+    }
 }
 
 /// Why a verified reading still cannot fill Slot 2.
@@ -514,6 +590,7 @@ pub fn verify(
         measurand: to_measurand(&proposal.measurand, &proposal.measured_entity),
         system: system.to_string(),
         condition: ExperimentalCondition::stated(&proposal.condition),
+        text: document.origin.clone(),
     }))
 }
 
@@ -523,18 +600,23 @@ pub fn verify(
 /// Engine L can call. It performs no scoring and makes no judgement: each
 /// sentence goes to the model and each answer goes through [`verify`].
 ///
-/// `chemical_mesh` selects sentences by what the tagger *resolved* a mention to
-/// rather than by its spelling, which is invariant 7's argument applied to
-/// sentence selection and one of the two defects `D-046`'s control found.
+/// `chemical_names.mesh()` selects sentences by what the tagger *resolved* a
+/// mention to rather than by its spelling, which is invariant 7's argument
+/// applied to sentence selection and one of the two defects `D-046`'s control
+/// found.
 /// `vocab` does the same on the gene side, where the trap is the opposite:
 /// selecting by the human accession alone finds nothing on a paper whose body
 /// tags the mouse ortholog.
+///
+/// A paper whose PubTator export has no body text is read from a free copy
+/// when `free_copies` is on (`D-058`); `chemical_names` are what its
+/// sentences are matched by, since no tagger has read that text.
 pub async fn read_pair(
     fetcher: &Fetcher,
     route: &ExtractionRoute<'_>,
-    pmids: &[Pmid],
+    papers: &[(Pmid, Option<String>)],
     chemical: &str,
-    chemical_mesh: &str,
+    chemical_names: &ChemicalNames,
     gene_mention: &str,
     vocab: &GeneVocabulary,
 ) -> PairReadings {
@@ -543,23 +625,42 @@ pub async fn read_pair(
         model,
         api_key,
         max_statements_per_paper,
+        free_copies,
     } = route
     else {
         return out;
     };
+    out.free_copies.route_on = free_copies.is_on();
 
-    for pmid in pmids {
-        let url = pubtator::urls::export_biocjson(&[*pmid], true);
-        let Ok(resp) = fetcher
-            .get(&CacheKey::today(DbSource::PubTator, &url))
-            .await
-        else {
-            continue;
+    for (pmid, doi) in papers {
+        let doc = match pubtator_full_text(fetcher, *pmid).await {
+            PubTatorText::Unavailable => {
+                out.free_copies.pubtator_unavailable += 1;
+                continue;
+            }
+            PubTatorText::NotInExport => None,
+            PubTatorText::Document(d) => Some(d),
         };
-        let Ok(docs) = parse_biocjson(&resp.body) else {
-            continue;
+        let doc = match (doc, free_copies.reader()) {
+            (Some(d), _) if d.has_body_text() => Some(d),
+            (pubtator, Some(reader)) => {
+                out.free_copies.papers_without_full_text += 1;
+                let search = free_copy::read(fetcher, reader, *pmid, doi.as_deref()).await;
+                *out.free_copies
+                    .by_verdict
+                    .entry(search.verdict())
+                    .or_insert(0) += 1;
+                match search.document {
+                    Some(mut d) => {
+                        free_copy::ground(&mut d, vocab, chemical_names);
+                        Some(d)
+                    }
+                    None => pubtator,
+                }
+            }
+            (pubtator, None) => pubtator,
         };
-        let Some(doc) = docs.into_iter().find(|d| d.pmid == *pmid) else {
+        let Some(doc) = doc else {
             continue;
         };
         out.full_text_read += 1;
@@ -567,9 +668,27 @@ pub async fn read_pair(
         let about: Vec<_> = doc
             .candidate_statements(false)
             .into_iter()
-            .filter(|c| c.is_about(chemical_mesh, vocab).is_some())
+            .filter(|c| c.is_about(chemical_names.mesh(), vocab).is_some())
             .collect();
         out.statements_about_pair += about.len();
+        let from_free_copy = doc.origin.free_copy().is_some();
+        if from_free_copy {
+            out.free_copies.statements_about_pair += about.len();
+        }
+        out.selected.extend(about.iter().map(|c| {
+            SelectedStatement {
+                pmid: pmid.get(),
+                section: c.section.clone(),
+                from_free_copy,
+                sentence: c.sentence.text.clone(),
+                groundings: c
+                    .genes
+                    .iter()
+                    .chain(&c.chemicals)
+                    .map(|m| m.grounding)
+                    .collect(),
+            }
+        }));
 
         for c in about.into_iter().take(*max_statements_per_paper) {
             let passage = &doc.passages[c.passage_index];
@@ -601,6 +720,35 @@ pub async fn read_pair(
     }
 
     out
+}
+
+/// What PubTator's export said about one paper.
+enum PubTatorText {
+    /// The paper's document, which may hold only the title and abstract.
+    Document(BiocDocument),
+    /// The export answered and does not carry this paper.
+    NotInExport,
+    /// The request or the parse failed: whether PubTator has the paper's
+    /// full text is unknown.
+    Unavailable,
+}
+
+/// PubTator's annotated export of one paper.
+async fn pubtator_full_text(fetcher: &Fetcher, pmid: Pmid) -> PubTatorText {
+    let url = pubtator::urls::export_biocjson(&[pmid], true);
+    let Ok(resp) = fetcher
+        .get(&CacheKey::today(DbSource::PubTator, &url))
+        .await
+    else {
+        return PubTatorText::Unavailable;
+    };
+    match parse_biocjson(&resp.body) {
+        Ok(docs) => docs
+            .into_iter()
+            .find(|d| d.pmid == pmid)
+            .map_or(PubTatorText::NotInExport, PubTatorText::Document),
+        Err(_) => PubTatorText::Unavailable,
+    }
 }
 
 /// One magnitude type reaches the rest of the pipeline.
@@ -957,5 +1105,318 @@ mod tests {
                 "{r:?} is the model's word, not the article's"
             );
         }
+    }
+
+    #[test]
+    fn every_rejection_label_names_its_rule_and_its_operands() {
+        let cases = [
+            (
+                Rejection::QuoteNotInArticle,
+                "quote is not in the retrieved article",
+            ),
+            (
+                Rejection::SectionCannotReportAResult {
+                    section: "discussion".into(),
+                },
+                "section `discussion` cannot report this paper's own result",
+            ),
+            (
+                Rejection::RolesSwapped {
+                    agent: "AngII".into(),
+                    measured: "triglyceride".into(),
+                },
+                "roles swapped: agent `AngII`, measured `triglyceride`",
+            ),
+            (
+                Rejection::AnotherAgentOwnsTheNumber {
+                    agent: "TNF-alpha".into(),
+                    candidate: "E2".into(),
+                },
+                "the number belongs to `TNF-alpha`, not to `E2`",
+            ),
+            (
+                Rejection::AgentIsNotACompound {
+                    agent: "siRNA".into(),
+                },
+                "`siRNA` is not a compound",
+            ),
+            (
+                Rejection::MeasurandIsNotAGeneProduct {
+                    measured: "muscle mass".into(),
+                },
+                "`muscle mass` is not the gene's product",
+            ),
+            (
+                Rejection::MagnitudeIsNotAnEffectSize {
+                    kind: MagnitudeKind::ResidualLevel,
+                },
+                "ResidualLevel is not a magnitude of change",
+            ),
+            (
+                Rejection::MagnitudeMissing,
+                "claimed an effect size with no magnitude",
+            ),
+            (
+                Rejection::DirectionNotStated,
+                "no direction, so the magnitude cannot be signed",
+            ),
+            (
+                Rejection::MagnitudeNotPositive { magnitude: 0.0 },
+                "fold change 0 is not positive",
+            ),
+            (
+                Rejection::SystemNotStated,
+                "the passage does not say what system the measurement was made in",
+            ),
+        ];
+        for (rejection, label) in cases {
+            assert_eq!(rejection.label(), label);
+        }
+        assert!(!Rejection::SystemNotStated.checked_against_the_article());
+    }
+
+    #[test]
+    fn a_claimed_effect_with_no_number_is_rejected() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.magnitude = None;
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MagnitudeMissing
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_or_non_finite_fold_is_not_a_magnitude() {
+        let doc = article("RESULTS", PASSAGE);
+        for m in [0.0, f64::INFINITY, f64::NAN] {
+            let mut p = good();
+            p.magnitude = Some(m);
+            assert!(
+                matches!(
+                    verify(&p, &doc, "nabumetone", "utrophin"),
+                    ExtractionOutcome::Rejected {
+                        rejection: Rejection::MagnitudeNotPositive { .. }
+                    }
+                ),
+                "{m}"
+            );
+        }
+        // `verify` never reaches it with another kind, and the conversion
+        // still refuses one rather than reading it as a fold.
+        assert_eq!(as_fold_change(40.0, MagnitudeKind::ResidualLevel), None);
+        assert_eq!(
+            as_fold_change(-26.0, MagnitudeKind::PercentChange),
+            Some(1.26)
+        );
+    }
+
+    #[test]
+    fn a_no_change_finding_is_not_signed_into_an_effect() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.direction = ProposedDirection::NoChange;
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::DirectionNotStated
+            }
+        );
+    }
+
+    #[test]
+    fn a_reading_that_never_says_where_it_measured_is_refused() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.system = "   ".into();
+        assert_eq!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::SystemNotStated
+            }
+        );
+    }
+
+    #[test]
+    fn a_not_a_gene_product_measurand_is_rejected_even_when_the_flag_says_otherwise() {
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.measurand = ProposedMeasurand::NotAGeneProduct;
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::MeasurandIsNotAGeneProduct { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn an_empty_agent_never_names_the_candidate() {
+        assert!(!names_the_same_thing("", "nabumetone"));
+        assert!(!names_the_same_thing("--", "nabumetone"));
+        assert!(names_the_same_thing("Nabumetone (25 uM)", "nabumetone"));
+        let doc = article("RESULTS", PASSAGE);
+        let mut p = good();
+        p.agent = String::new();
+        assert!(matches!(
+            verify(&p, &doc, "nabumetone", "utrophin"),
+            ExtractionOutcome::Rejected {
+                rejection: Rejection::AnotherAgentOwnsTheNumber { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn every_proposed_measurand_maps_to_its_evidence_type() {
+        let cases = [
+            (ProposedMeasurand::Transcript, Measurand::Transcript),
+            (ProposedMeasurand::Protein, Measurand::Protein),
+            (
+                ProposedMeasurand::TranscriptAndProtein,
+                Measurand::TranscriptAndProtein,
+            ),
+            (
+                ProposedMeasurand::PromoterReporter,
+                Measurand::PromoterReporter,
+            ),
+            (ProposedMeasurand::Activity, Measurand::Activity),
+            (ProposedMeasurand::Unspecified, Measurand::Unspecified),
+            (
+                ProposedMeasurand::NotAGeneProduct,
+                Measurand::NotAGeneProduct("muscle mass".into()),
+            ),
+        ];
+        for (proposed, expected) in cases {
+            assert_eq!(to_measurand(&proposed, "muscle mass"), expected);
+        }
+        // Only these admit a Slot 2 fill (`D-043`).
+        let doc = article("RESULTS", PASSAGE);
+        for (proposed, fills) in [
+            (ProposedMeasurand::Transcript, true),
+            (ProposedMeasurand::TranscriptAndProtein, true),
+            (ProposedMeasurand::Activity, true),
+            (ProposedMeasurand::PromoterReporter, false),
+        ] {
+            let mut p = good();
+            p.measurand = proposed.clone();
+            let ExtractionOutcome::Verified(r) = verify(&p, &doc, "nabumetone", "utrophin") else {
+                panic!("{proposed:?} should verify");
+            };
+            assert_eq!(r.measurand_can_fill_slot2(), fills, "{proposed:?}");
+        }
+    }
+
+    #[test]
+    fn an_unrecognised_section_is_named_rather_than_blank() {
+        assert_eq!(section_label(&Section::Unknown(String::new())), "unknown");
+        assert_eq!(
+            section_label(&Section::Unknown("SUPPL_TABLE".into())),
+            "unknown:SUPPL_TABLE"
+        );
+        assert_eq!(section_label(&Section::Results), "results");
+    }
+
+    #[test]
+    fn an_outcome_reason_names_what_decided() {
+        let doc = article("RESULTS", PASSAGE);
+        let verified = verify(&good(), &doc, "nabumetone", "utrophin");
+        assert!(verified.is_verified());
+        assert_eq!(
+            verified.reason(),
+            format!(
+                "1.2000x increase on utrophin protein ({})",
+                Measurand::Protein.label()
+            )
+        );
+
+        let mut down = good();
+        down.direction = ProposedDirection::Decrease;
+        let decreased = verify(&down, &doc, "nabumetone", "utrophin");
+        assert!(
+            decreased.reason().contains("decrease"),
+            "{}",
+            decreased.reason()
+        );
+
+        let refused = ExtractionOutcome::NoEffectSize {
+            reason: "rule 3".into(),
+        };
+        assert!(!refused.is_verified());
+        assert_eq!(refused.reason(), "no effect size: rule 3");
+
+        let rejected = ExtractionOutcome::Rejected {
+            rejection: Rejection::MagnitudeMissing,
+        };
+        assert!(!rejected.is_verified());
+        assert_eq!(
+            rejected.reason(),
+            "rejected: claimed an effect size with no magnitude"
+        );
+    }
+
+    #[test]
+    fn a_verified_reading_becomes_a_slot_two_effect_only_on_its_own_terms() {
+        let doc = article("RESULTS", PASSAGE);
+        let ExtractionOutcome::Verified(r) = verify(&good(), &doc, "nabumetone", "utrophin") else {
+            panic!("expected a verified reading");
+        };
+        let utrn = GeneRef::new(dr_core::ids::Accession::ncbi_gene(7402).unwrap(), "UTRN");
+
+        let eff = r
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap();
+        assert_eq!(eff.measurand(), &Measurand::Protein);
+        assert_eq!(eff.levels(), &Levels::NotAvailable);
+        // "In Figure 5B-C, " precedes the quote.
+        assert_eq!(r.locus(), "results at offset 16");
+
+        // A decrease is evidence against an upregulation route, never re-signed.
+        let refusal = r
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Down)
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            Slot2Refusal::DirectionOpposesTheRoute {
+                reading: Direction::Up,
+                route: Direction::Down
+            }
+        );
+        assert!(refusal.label().contains("evidence against the route"));
+
+        let mut reporter = (*r).clone();
+        reporter.measurand = Measurand::PromoterReporter;
+        let refusal = reporter
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap_err();
+        assert_eq!(refusal.label(), "PromoterReporter does not fill Slot 2");
+
+        // A reading that cannot name a valid PMID has no citation to carry.
+        let mut uncited = (*r).clone();
+        uncited.pmid = 0;
+        let refusal = uncited
+            .to_measured_effect("Nabumetone", utrn.clone(), Direction::Up)
+            .unwrap_err();
+        assert!(matches!(refusal, Slot2Refusal::NotAnEffect { .. }));
+        assert_eq!(refusal.label(), EffectError::NoContext.to_string());
+    }
+
+    #[test]
+    fn the_route_is_off_unless_a_caller_turns_it_on() {
+        assert!(!ExtractionRoute::Off.is_on());
+        let fetcher = Fetcher::new(dr_sources::Cache::new(
+            std::env::temp_dir().join("dr-layer2-route-is-on"),
+        ))
+        .unwrap();
+        assert!(
+            ExtractionRoute::On {
+                model: &fetcher,
+                api_key: None,
+                max_statements_per_paper: 1,
+                free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
+            }
+            .is_on()
+        );
     }
 }

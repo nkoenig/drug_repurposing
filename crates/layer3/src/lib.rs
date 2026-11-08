@@ -47,7 +47,7 @@ use counter_evidence::{
 use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
-use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotReport};
+use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotFailure, SlotReport};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
@@ -55,6 +55,8 @@ use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
 };
 use dr_layer2::extract::ExtractionRoute;
+use dr_layer2::literature::CounterLiterature;
+use dr_layer2::replication::TissueReplication;
 use dr_layer2::signature::ProposedScreen;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -319,8 +321,12 @@ pub fn verify_case(
         // like Rarebase NGN2 neurons and cancer-line SigCom LINCS L1000 hits).
         for sh in &tr.signature_report.hits {
             let iso = verify_signature_isoform(sh, &tr.target);
-            let counter =
-                evaluate_counter_evidence(&sh.compound, tr.target.symbol(), tr.direction, &[]);
+            let counter = evaluate_counter_evidence(
+                &sh.compound,
+                tr.target.symbol(),
+                tr.direction,
+                &tr.counter_literature,
+            );
             let safety = safety_map
                 .get(&(
                     sh.compound.to_ascii_uppercase(),
@@ -334,6 +340,7 @@ pub fn verify_case(
                 sh.effect.provenance(),
                 Some(sh.source_kind),
                 sh.tissue_matched,
+                &sh.tissue_replication,
                 &l1.case.target_tissues,
             );
 
@@ -346,10 +353,14 @@ pub fn verify_case(
             // direction and a rank statistic leaves it unfilled, which blocks
             // emission by invariant 1 rather than lowering a score.
             if iso.is_resolved()
-                && !counter.has_contradiction()
                 && let Some(eff) = sh.effect.quantified()
             {
                 builder = builder.compound_to_target(eff.clone());
+            }
+            // `D-062`: a contradiction is Slot 2's own failure, so the tally
+            // counts it instead of reading it as an unfilled slot.
+            if counter.has_contradiction() {
+                builder = builder.contradicted_by_literature();
             }
             if let Some(s3) = tissue_eval.slot3_evidence.clone() {
                 builder = builder.tissue_context(s3);
@@ -405,8 +416,12 @@ pub fn verify_case(
         // 2. Evaluate Engine L literature hits.
         for lh in &tr.literature_hits {
             let iso = verify_literature_isoform(lh);
-            let counter =
-                evaluate_counter_evidence(&lh.compound, tr.target.symbol(), tr.direction, &[]);
+            let counter = evaluate_counter_evidence(
+                &lh.compound,
+                tr.target.symbol(),
+                tr.direction,
+                &tr.counter_literature,
+            );
             let safety = safety_map
                 .get(&(
                     lh.compound.to_ascii_uppercase(),
@@ -427,9 +442,7 @@ pub fn verify_case(
                     iso.summary()
                 );
             } else if let Some(eff) = &lh.measured_effect {
-                if !counter.has_contradiction() {
-                    builder = builder.compound_to_target(eff.clone());
-                }
+                builder = builder.compound_to_target(eff.clone());
                 let tissue_eval = evaluate_tissue_context(
                     &lh.compound,
                     &tr.target,
@@ -437,6 +450,7 @@ pub fn verify_case(
                     eff.provenance(),
                     None,
                     false,
+                    &TissueReplication::NotApplicable,
                     &l1.case.target_tissues,
                 );
                 rationale = tissue_eval.rationale;
@@ -450,6 +464,16 @@ pub fn verify_case(
                     lh.matched_gene_symbol,
                     lh.papers.len()
                 );
+            }
+
+            if counter.has_contradiction() {
+                builder = builder.contradicted_by_literature();
+                if iso.is_resolved() {
+                    rationale = format!(
+                        "Withheld on Slot 2 (CompoundToTarget): {}",
+                        SlotFailure::ContradictedByLiterature
+                    );
+                }
             }
 
             if let Some(s4) = safety.clone() {
@@ -521,7 +545,10 @@ pub fn verify_case(
                     &d.compound,
                     &d.pathway_node_symbol,
                     Direction::Down,
-                    &[],
+                    // Engine L never queries a pathway node's relations, so
+                    // this pair has no literature search; the report says so
+                    // rather than reading as a clean one (`D-061`).
+                    &CounterLiterature::NotSearched,
                 );
                 let safety = safety_map
                     .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
@@ -652,6 +679,23 @@ pub async fn run_live_case(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     let (l1, l2) =
         dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs, route).await?;
+    let l3 = verify_live(fetcher, case, &l1, &l2, ema).await?;
+    Ok((l1, l2, l3))
+}
+
+/// The Layer 3 half of [`run_live_case`]: run the live direction check and
+/// identity resolution for every `(compound, target)` pair the Layer 1 and
+/// Layer 2 reports name, then [`verify_case`] over the results.
+///
+/// `case` is the case the Layer 1 report was run for; the hazard keywords
+/// passed to each direction check are derived from it.
+pub async fn verify_live(
+    fetcher: &Fetcher,
+    case: &CaseInput,
+    l1: &Layer1Report,
+    l2: &Layer2Report,
+    ema: &EmaLookup<'_>,
+) -> Result<Layer3Report, Layer3Error> {
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
 
@@ -712,8 +756,7 @@ pub async fn run_live_case(
         safety_map.insert(key, verdict);
     }
 
-    let l3 = verify_case(&l1, &l2, &safety_map, &compound_map);
-    Ok((l1, l2, l3))
+    Ok(verify_case(l1, l2, &safety_map, &compound_map))
 }
 
 #[cfg(test)]
@@ -904,6 +947,7 @@ mod tests {
                             // Rarebase NGN2 screen: a real measured fold change,
                             // which is why this anchor can fill Slot 2 at all.
                             effect: EffectEvidence::Quantified(Box::new(allo_eff.clone())),
+                            tissue_replication: TissueReplication::NotApplicable,
                         },
                         SignatureCompoundHit {
                             compound: "pinitol".into(),
@@ -925,11 +969,29 @@ mod tests {
                                     .into(),
                                 provenance: pinitol_eff.provenance().clone(),
                             },
+                            tissue_replication: TissueReplication::NotApplicable,
                         },
                     ],
                     proposed_screen: None,
                 },
                 slot2_effects: vec![allo_eff, pinitol_eff],
+                // `D-062`, end to end: PubTator indexes Cytarabine moving
+                // CDKL2 against the route in 4 publications and with it in 1.
+                counter_literature: {
+                    let rel = |kind, n| dr_layer2::literature::SourcedRelation {
+                        relation: dr_sources::pubtator::Relation {
+                            relation: kind,
+                            source: "@CHEMICAL_Cytarabine".into(),
+                            target: "@GENE_CDKL2".into(),
+                            publications: n,
+                        },
+                        provenance: p_silvestre.clone(),
+                    };
+                    CounterLiterature::Searched {
+                        supporting: vec![rel(RelationType::PositiveCorrelate, 1)],
+                        opposing: vec![rel(RelationType::NegativeCorrelate, 4)],
+                    }
+                },
             }],
             pathway_report: Some(PathwayReport {
                 seed_symbol: "CDKL5".into(),
@@ -1037,6 +1099,24 @@ mod tests {
         // - OXYPURINOL (missing Slot 2 + Sekine 2023 counter-evidence)
         // - Clozapine (missing Slot 2 + DirectionCheckFailed on seizure boxed warning)
         assert_eq!(l3.withheld_candidates.len(), 4);
+        let cyt = l3
+            .withheld_candidates
+            .iter()
+            .find(|w| w.compound == "Cytarabine")
+            .unwrap();
+        assert_eq!(
+            cyt.slots.compound_to_target,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::ContradictedByLiterature
+            },
+            "the contradiction reaches the slot report (D-062)"
+        );
+        assert!(
+            cyt.build_error.starts_with("Slot 2 is contradicted")
+                && cyt.build_error.contains("also unfilled"),
+            "{}",
+            cyt.build_error
+        );
         let cloz = l3
             .withheld_candidates
             .iter()
@@ -1173,6 +1253,7 @@ mod tests {
                     }),
                 },
                 slot2_effects: vec![met_eff],
+                counter_literature: CounterLiterature::NotSearched,
             }],
             pathway_report: None,
             kg_prior_report: None,

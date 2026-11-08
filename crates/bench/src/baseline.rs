@@ -379,4 +379,57 @@ Metformin,7,MONDO:0014877
         assert!(arm.is_empty());
         assert_eq!(arm.pairs_covered(), 0);
     }
+
+    #[test]
+    fn a_quantile_needs_a_nonzero_total() {
+        let r = BaselineRank {
+            arm: "matrix".into(),
+            rank: 1,
+            of_total: Some(0),
+            percentile: None,
+        };
+        assert_eq!(r.quantile(), None);
+        let unknown = BaselineRank {
+            of_total: None,
+            ..r
+        };
+        assert_eq!(unknown.quantile(), None);
+    }
+
+    #[test]
+    fn a_short_matrix_row_is_an_error_naming_its_line() {
+        let short = "mondo_id,drug_name,rank_drug\nMONDO:1,Aspirin,3\nMONDO:1,Ibuprofen\n";
+        match MatrixArm::parse(short, "t.csv") {
+            Err(BaselineError::MalformedRow { line, reason, .. }) => {
+                assert_eq!(line, 3);
+                assert!(reason.contains("got 2"), "{reason}");
+            }
+            other => panic!("expected a malformed row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_txgnn_file_that_is_absent_or_malformed_is_an_error_naming_it() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dr-bench-txgnn-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
+
+        let absent = dir.join("absent.csv");
+        let err = TxgnnArm::load(&absent, "txgnn:indication").unwrap_err();
+        assert!(matches!(err, BaselineError::Io { .. }), "{err:?}");
+        assert!(err.to_string().contains("absent.csv"), "{err}");
+
+        // TxGNN's header, then a row with three of its five columns.
+        let malformed = dir.join("malformed.csv");
+        std::fs::write(
+            &malformed,
+            "rank,drug_id,drug,score,percentile\n1,DB06823,Tiopronin\n",
+        )
+        .unwrap();
+        let err = TxgnnArm::load(&malformed, "txgnn:indication").unwrap_err();
+        assert!(matches!(err, BaselineError::Txgnn { .. }), "{err:?}");
+        assert!(err.to_string().contains("malformed.csv"), "{err}");
+    }
 }

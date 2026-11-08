@@ -72,6 +72,11 @@ pub enum SlotFailure {
     /// not an absence because the retrieval succeeded — the number is in hand
     /// and it does not mean what the slot asks.
     MeasurandCannotAnswerSlot2,
+    /// More indexed publications say the compound moves the target the wrong
+    /// way than say it moves it the right way (`D-062`). A failure whether or
+    /// not an effect size is in hand: the literature has answered Slot 2's
+    /// question, and the answer is the opposite direction.
+    ContradictedByLiterature,
 }
 
 impl fmt::Display for SlotFailure {
@@ -81,6 +86,9 @@ impl fmt::Display for SlotFailure {
             Self::DirectionCheckNotPassed => "direction check did not pass",
             Self::MeasurandCannotAnswerSlot2 => {
                 "effect size does not measure the gene product's abundance or activity"
+            }
+            Self::ContradictedByLiterature => {
+                "more publications report the opposite direction than the route's"
             }
         };
         f.write_str(s)
@@ -226,6 +234,15 @@ impl fmt::Display for SlotReport {
             blocked.len(),
             parts.join("; ")
         )
+    }
+}
+
+fn also_unfilled_suffix(slots: &[Slot]) -> String {
+    if slots.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+        format!("; also unfilled: {}", names.join(", "))
     }
 }
 
@@ -466,6 +483,7 @@ pub struct CandidateBuilder {
     compound_to_target: Option<MeasuredEffect>,
     tissue_context: Option<Evidence>,
     safety: Option<SafetyVerdict>,
+    contradicted_by_literature: bool,
 }
 
 /// Why a candidate was not emitted.
@@ -487,6 +505,14 @@ pub enum BuildError {
         "Slot 2 effect size measures {measurand}, which is not the gene product's abundance or activity"
     )]
     MeasurandCannotAnswerSlot2 { measurand: String },
+    /// `D-062`: the opposing literature outnumbers the supporting literature.
+    /// Reported whatever else is missing, so a contradiction is never hidden
+    /// behind an unfilled slot, and the unfilled slots are named with it.
+    #[error(
+        "Slot 2 is contradicted: more publications report the opposite direction than the route's{}",
+        also_unfilled_suffix(.also_unfilled)
+    )]
+    ContradictedByLiterature { also_unfilled: Vec<Slot> },
     /// `OQ-15`: a candidate must resolve to a drug with regulatory approval.
     /// Anything else is a `proposed_screens` output. This is **not** a missing
     /// slot — the evidence may be complete and the thing still not be a drug.
@@ -528,6 +554,13 @@ impl CandidateBuilder {
         self
     }
 
+    /// Record that the literature contradicts the route (`D-062`). Slot 2 then
+    /// fails whether or not an effect size was supplied.
+    pub fn contradicted_by_literature(mut self) -> Self {
+        self.contradicted_by_literature = true;
+        self
+    }
+
     /// The state of all four slots.
     ///
     /// This is what an abstention report must read. The predecessor,
@@ -551,6 +584,9 @@ impl CandidateBuilder {
             // `D-037` gave for Slot 4 — a gate that is right and a tally that
             // is silent is the defect, not the gate.
             compound_to_target: match &self.compound_to_target {
+                _ if self.contradicted_by_literature => SlotState::FilledButFailed {
+                    failure: SlotFailure::ContradictedByLiterature,
+                },
                 None => SlotState::Unfilled,
                 Some(e) if !e.can_fill_slot2() => SlotState::FilledButFailed {
                     failure: SlotFailure::MeasurandCannotAnswerSlot2,
@@ -582,6 +618,13 @@ impl CandidateBuilder {
     /// Emit the candidate, or say exactly why not.
     pub fn build(self) -> Result<Candidate, BuildError> {
         let missing = self.unfilled();
+        // A contradicted Slot 2 is failed, not unfilled, so `unfilled()` does
+        // not list it and it must be checked before the unwraps below.
+        if self.contradicted_by_literature {
+            return Err(BuildError::ContradictedByLiterature {
+                also_unfilled: missing,
+            });
+        }
         if !missing.is_empty() {
             return Err(BuildError::Missing(MissingSlots(missing)));
         }
@@ -735,6 +778,58 @@ mod tests {
         assert!(!c.rests_on_inference());
     }
 
+    /// `D-062`: a contradiction blocks with four slots supplied, and it is
+    /// Slot 2's own failure whether or not an effect size was supplied, so a
+    /// tally counts it rather than reading an empty slot.
+    #[test]
+    fn a_contradiction_fails_slot_two_with_or_without_an_effect_size() {
+        let with_effect = full().contradicted_by_literature();
+        assert_eq!(
+            with_effect.slot_report().compound_to_target.failure(),
+            Some(SlotFailure::ContradictedByLiterature)
+        );
+        assert_eq!(
+            with_effect.build().unwrap_err(),
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![]
+            }
+        );
+
+        let without_effect = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .tissue_context(ev("ev-2", "expressed in cortex"))
+            .safety(safe())
+            .contradicted_by_literature();
+        let report = without_effect.slot_report();
+        assert_eq!(
+            report.compound_to_target.failure(),
+            Some(SlotFailure::ContradictedByLiterature)
+        );
+        assert!(report.unfilled().is_empty());
+        assert_eq!(
+            without_effect.build().unwrap_err(),
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![]
+            }
+        );
+
+        // With another slot unfilled the error still names Slot 2.
+        let also_missing = CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .target_justification(ev("ev-1", "paralog"))
+            .safety(safe())
+            .contradicted_by_literature();
+        let err = also_missing.build().unwrap_err();
+        assert_eq!(
+            err,
+            BuildError::ContradictedByLiterature {
+                also_unfilled: vec![Slot::TissueContext]
+            }
+        );
+        let text = err.to_string();
+        assert!(text.starts_with("Slot 2 is contradicted"), "{text}");
+        assert!(text.contains("also unfilled: tissue"), "{text}");
+    }
+
     #[test]
     fn a_failed_direction_check_blocks_emission() {
         // The clozapine-for-epilepsy case: everything present, but the drug
@@ -880,5 +975,125 @@ mod tests {
         };
         assert!(reason.contains("monograph M003"), "{reason}");
         assert!(reason.contains("proposed_screens"), "{reason}");
+    }
+
+    #[test]
+    fn a_prohibitive_tier_is_reported_ahead_of_a_failed_direction_check() {
+        // Both halves of the verdict fail. `slot_report` and `build` must name
+        // the same one, or the tally and the gate tell different stories.
+        let both = SafetyVerdict {
+            risk: RiskTier::Prohibitive,
+            flags: vec![SafetyFlag::hazard("boxed warning: seizures")],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        let builder = full().safety(both);
+        let report = builder.slot_report();
+        assert_eq!(
+            report.safety_direction,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::ProhibitiveRisk
+            }
+        );
+        assert_eq!(report.safety_direction.label(), "failed");
+        assert_eq!(
+            report.to_string(),
+            "1 of 4 slots blocked: safety direction: failed (risk tier is prohibitive)"
+        );
+        // Failed is not unfilled: the narrow question still finds nothing.
+        assert!(builder.unfilled().is_empty());
+        assert_eq!(builder.build().unwrap_err(), BuildError::ProhibitiveRisk);
+    }
+
+    #[test]
+    fn a_full_report_says_so_and_every_state_has_its_own_word() {
+        let report = full().slot_report();
+        assert!(report.all_filled());
+        assert_eq!(report.to_string(), "all four slots filled");
+        assert_eq!(SlotState::Unfilled.label(), "unfilled");
+        assert_eq!(SlotState::Filled.label(), "filled");
+        assert_eq!(SlotState::Filled.to_string(), "filled");
+        assert_eq!(SlotState::Unfilled.failure(), None);
+        assert_eq!(
+            SlotState::FilledButFailed {
+                failure: SlotFailure::MeasurandCannotAnswerSlot2
+            }
+            .to_string(),
+            "failed (effect size does not measure the gene product's abundance or activity)"
+        );
+    }
+
+    #[test]
+    fn only_a_hazard_or_an_unperformed_check_blocks() {
+        let cases = [
+            (SafetyFlag::hazard("h"), true, "hazard"),
+            (SafetyFlag::not_performed("n"), true, "not evaluated"),
+            (
+                SafetyFlag::discounted("d"),
+                false,
+                "clinical setting, discounted",
+            ),
+            (SafetyFlag::target_ceiling("t"), false, "target ceiling"),
+            (SafetyFlag::informational("i"), false, "informational"),
+        ];
+        for (flag, blocks, label) in cases {
+            assert_eq!(flag.blocks(), blocks, "{label}");
+            assert_eq!(flag.kind.label(), label);
+            // A flag displays as its message and nothing else, because the
+            // message is what a withheld record quotes.
+            assert_eq!(flag.to_string(), flag.message);
+        }
+    }
+
+    #[test]
+    fn a_failure_reason_quotes_every_blocking_flag_and_never_a_discounted_one() {
+        // Clozapine's shape (`D-042`): one discounted match and one hazard on
+        // the same label. The reason must be the hazard, whatever the order.
+        let clozapine = SafetyVerdict {
+            risk: RiskTier::High,
+            flags: vec![
+                SafetyFlag::discounted("seizure in warnings: treated as the clinical setting"),
+                SafetyFlag::hazard("boxed_warning: seizure"),
+                SafetyFlag::not_performed("no hazard keywords for this case"),
+            ],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        assert!(clozapine.flags_and_verdict_agree());
+        assert_eq!(
+            clozapine.failure_reason().unwrap(),
+            "boxed_warning: seizure AND no hazard keywords for this case"
+        );
+        // A passing check has no failure to explain.
+        assert_eq!(safe().failure_reason(), None);
+        assert!(safe().flags_and_verdict_agree());
+    }
+
+    #[test]
+    fn a_failed_check_with_no_blocking_flag_says_its_reason_is_missing() {
+        let unsourced = SafetyVerdict {
+            risk: RiskTier::Moderate,
+            flags: vec![SafetyFlag::informational("label consulted")],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        // The flags and the boolean disagree, and the report must not paper
+        // over that by quoting the nearest string.
+        assert!(!unsourced.flags_and_verdict_agree());
+        let reason = unsourced.failure_reason().unwrap();
+        assert!(reason.contains("no blocking flag was recorded"), "{reason}");
+        assert!(
+            reason.contains("the reason is missing, not absent"),
+            "{reason}"
+        );
+        assert!(!reason.contains("label consulted"), "{reason}");
+
+        // And a passed check carrying a blocking flag disagrees the other way.
+        let contradictory = SafetyVerdict {
+            direction_check_passed: true,
+            flags: vec![SafetyFlag::hazard("myopathy")],
+            ..unsourced
+        };
+        assert!(!contradictory.flags_and_verdict_agree());
     }
 }

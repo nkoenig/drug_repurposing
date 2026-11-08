@@ -224,4 +224,118 @@ mod tests {
             "data_AF-P51608-F1\n#\n_entry.id AF-P51608-F1\n"
         ));
     }
+
+    // Captured responses for CDKL2 (Q92772): the prediction API's answer, the
+    // head of the v6 PDB and mmCIF models it points at, and the HTML page
+    // AlphaFold serves for the retired v4 path.
+    use crate::test_support::{Seeded, fixture};
+
+    const CDKL2: &str = "Q92772";
+    const CIF: &str = "https://alphafold.ebi.ac.uk/files/AF-Q92772-F1-model_v6.cif";
+    const PDB: &str = "https://alphafold.ebi.ac.uk/files/AF-Q92772-F1-model_v6.pdb";
+
+    fn seeded(name: &str, cif: Option<&str>, pdb: Option<&str>) -> Seeded {
+        let s = Seeded::new(name);
+        s.put(
+            &CacheKey::today(source(), api_url(CDKL2)),
+            &fixture("alphafold_prediction_Q92772.json"),
+        );
+        if let Some(body) = cif {
+            s.put(&CacheKey::today(source(), CIF), body);
+        }
+        if let Some(body) = pdb {
+            s.put(&CacheKey::today(source(), PDB), body);
+        }
+        s
+    }
+
+    #[test]
+    fn the_source_is_alphafold_and_the_url_is_normalised() {
+        assert_eq!(source(), DbSource::Other("AlphaFold".into()));
+        assert_eq!(
+            api_url(" q92772 "),
+            "https://alphafold.ebi.ac.uk/api/prediction/Q92772"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_model_is_resolved_through_the_api_and_read_back_with_its_version() {
+        let s = seeded("af-resolve", None, None);
+        let (sref, resp) = resolve_structure(&s.fetcher, "q92772").await.unwrap();
+        assert_eq!(sref.entry_id, "AF-Q92772-F1");
+        assert_eq!(sref.version, 6);
+        assert_eq!(sref.cif_url, CIF);
+        assert!(resp.from_cache);
+        assert!(resp.provenance.citation().contains("AlphaFold"));
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
+    }
+
+    #[tokio::test]
+    async fn the_pdb_sits_beside_the_cif_the_api_names() {
+        let s = seeded(
+            "af-pdb",
+            None,
+            Some(&fixture("alphafold_AF-Q92772-F1-model_v6_head.pdb")),
+        );
+        let (sref, resp) = fetch_pdb(&s.fetcher, CDKL2).await.unwrap();
+        assert_eq!(sref.version, 6);
+        assert!(looks_like_pdb(&resp.body));
+        assert!(resp.provenance.citation().contains("model_v6.pdb"));
+    }
+
+    #[tokio::test]
+    async fn the_mmcif_model_is_fetched_from_the_url_the_api_names() {
+        let s = seeded(
+            "af-cif",
+            Some(&fixture("alphafold_AF-Q92772-F1-model_v6_head.cif")),
+            None,
+        );
+        let (sref, resp) = fetch_structure(&s.fetcher, CDKL2).await.unwrap();
+        assert_eq!(sref.entry_id, "AF-Q92772-F1");
+        assert!(resp.body.starts_with("data_AF-Q92772-F1"));
+    }
+
+    #[tokio::test]
+    async fn an_error_page_at_the_model_url_is_malformed_not_a_structure() {
+        // The guard that keeps an HTML 403 from reaching Foldseek, where it
+        // would fail several steps later as a confusing parse error.
+        let page = fixture("alphafold_retired_v4_403.html");
+        let s = seeded("af-403", Some(&page), Some(&page));
+        match fetch_structure(&s.fetcher, CDKL2).await.unwrap_err() {
+            FetchError::Malformed { url, reason } => {
+                assert_eq!(url, CIF);
+                assert!(reason.contains("not mmCIF"), "{reason}");
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+        match fetch_pdb(&s.fetcher, CDKL2).await.unwrap_err() {
+            FetchError::Malformed { url, reason } => {
+                assert_eq!(url, PDB);
+                assert!(reason.contains("not PDB"), "{reason}");
+            }
+            other => panic!("expected Malformed, got {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_page_from_the_api_is_malformed_and_nothing_further_is_asked() {
+        let s = Seeded::new("af-api-403");
+        s.put(
+            &CacheKey::today(source(), api_url(CDKL2)),
+            &fixture("alphafold_retired_v4_403.html"),
+        );
+        for err in [
+            resolve_structure(&s.fetcher, CDKL2).await.unwrap_err(),
+            fetch_pdb(&s.fetcher, CDKL2).await.unwrap_err(),
+            fetch_structure(&s.fetcher, CDKL2).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, FetchError::Malformed { url, reason }
+                    if url.ends_with("/api/prediction/Q92772")
+                        && reason.contains("not an AlphaFold prediction list")),
+                "{err}"
+            );
+        }
+        assert_eq!(s.fetcher.traffic().live_fetches, 0);
+    }
 }

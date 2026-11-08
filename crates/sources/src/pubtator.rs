@@ -430,21 +430,20 @@ fn extract_ncbi_genes(input: &str) -> Vec<(String, Accession)> {
     while let Some(pos) = rest.find("@GENE_") {
         let after = &rest[pos + "@GENE_".len()..];
         let digits_len = after.chars().take_while(|c| c.is_ascii_digit()).count();
-        if digits_len > 0 {
-            if let Ok(id) = after[..digits_len].parse::<u32>() {
-                if let Ok(acc) = Accession::ncbi_gene(id) {
-                    let after_id = &after[digits_len..];
-                    if let Some(open) = after_id.find("@@@") {
-                        // Ensure no other `@GENE_` intervened before `@@@`.
-                        if !after_id[..open].contains("@GENE_") {
-                            let surface_part = &after_id[open + 3..];
-                            if let Some(close) = surface_part.find("@@@") {
-                                let surface = surface_part[..close].to_string();
-                                let pair = (surface, acc);
-                                if !out.contains(&pair) {
-                                    out.push(pair);
-                                }
-                            }
+        if digits_len > 0
+            && let Ok(id) = after[..digits_len].parse::<u32>()
+            && let Ok(acc) = Accession::ncbi_gene(id)
+        {
+            let after_id = &after[digits_len..];
+            if let Some(open) = after_id.find("@@@") {
+                // Ensure no other `@GENE_` intervened before `@@@`.
+                if !after_id[..open].contains("@GENE_") {
+                    let surface_part = &after_id[open + 3..];
+                    if let Some(close) = surface_part.find("@@@") {
+                        let surface = surface_part[..close].to_string();
+                        let pair = (surface, acc);
+                        if !out.contains(&pair) {
+                            out.push(pair);
                         }
                     }
                 }
@@ -812,6 +811,109 @@ mod tests {
         assert_eq!(
             hits[0].entity_id().expect("a handle").as_str(),
             "@CHEMICAL_Nabumetone"
+        );
+    }
+
+    #[test]
+    fn a_gene_entity_whose_id_is_not_a_number_is_not_a_gene_ref() {
+        // `ncbi_gene` with a non-numeric id cannot be an accession, so it is
+        // refused rather than turned into a symbol-only gene (invariant 3).
+        let body = AUTOCOMPLETE.replace(r#""db_id":"8999""#, r#""db_id":"CDKL2""#);
+        let hit = &parse_entities(&body).unwrap()[0];
+        match hit.to_gene_ref() {
+            Err(PubTatorError::NotAnNcbiGene { db }) => assert_eq!(db, "ncbi_gene"),
+            other => panic!("expected NotAnNcbiGene, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_relation_reports_its_types_claim() {
+        let rel = &parse_relations(RELATIONS).unwrap()[0];
+        assert_eq!(rel.claim_type(), rel.relation.claim_type());
+    }
+
+    /// `text_hl` highlights as the live search endpoint sent them (cached
+    /// 2026-10-18 and 2026-10-22): one cut off inside a tag, one whose last
+    /// annotation is never closed, and one that tags FOXA2's id twice in a
+    /// row.
+    const HL_CUT_IN_A_TAG: &str =
+        "These findings suggest that @<m>CHEMICAL_Tunicamycin</m> @CHEMICAL_MESH:";
+    const HL_UNCLOSED: &str = "@<m>GENE_CDKL2</m> @GENE_8999 @@@p56@@@/@GENE_LYN @GENE_4067 @@@p53lyn@@@ @GENE_TXK @GENE_7294 @@@tyrosine kinase@@@ activation in mammalian cells treated with @<m>CHEMICAL_Mitomycin</m> @CHEMICAL_MESH:D016685 @@@mitomycin C";
+    const HL_REPEATED_ID: &str = "The protein expression of @GENE_NOD1 @GENE_781426 @@@NOD1@@@, p-@<m>GENE_NFKBIA</m> @GENE_282291 @@@IkappaBalpha@@@, p-NF-kappaB/p-@GENE_SYT1 @GENE_281511 @@@p65@@@, LC3-II, @GENE_ATG5 @GENE_532686 @@@ATG5@@@, and @GENE_BECN1 @GENE_527278 @@@beclin 1@@@ were significantly upregulated and that of @GENE_SQSTM1 @GENE_338045 @@@SQSTM1@@@/p62, p-@GENE_MTOR @GENE_100139219 @@@mTOR@@@, and @GENE_503580 @GENE_503580 @@@FOXA2@@@ were significantly downregulated in response to @<m>CHEMICAL_GGMDA</m> @CHEMICAL_MESH:C034331 @@@iE-DAP@@@. ";
+
+    #[test]
+    fn malformed_markup_is_kept_as_written_rather_than_dropped() {
+        // A highlight cut off mid-tag has no annotation to resolve; every
+        // character survives, so nothing is silently removed from a quote.
+        assert_eq!(clean_pubtator_markup(HL_CUT_IN_A_TAG), HL_CUT_IN_A_TAG);
+        let cleaned = clean_pubtator_markup(HL_UNCLOSED);
+        assert!(
+            cleaned.starts_with("p56/p53lyn tyrosine kinase activation in mammalian cells"),
+            "{cleaned}"
+        );
+        assert!(cleaned.ends_with("@@@mitomycin C"), "{cleaned}");
+        assert_eq!(clean_pubtator_markup("a@b.example"), "a@b.example");
+    }
+
+    #[test]
+    fn a_gene_id_is_read_only_from_its_own_annotation() {
+        let genes = extract_ncbi_genes(HL_REPEATED_ID);
+        let ids: Vec<(&str, Accession)> =
+            genes.iter().map(|(s, a)| (s.as_str(), a.clone())).collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("NOD1", Accession::NcbiGene(781426)),
+                ("IkappaBalpha", Accession::NcbiGene(282291)),
+                ("p65", Accession::NcbiGene(281511)),
+                ("ATG5", Accession::NcbiGene(532686)),
+                ("beclin 1", Accession::NcbiGene(527278)),
+                ("SQSTM1", Accession::NcbiGene(338045)),
+                ("mTOR", Accession::NcbiGene(100139219)),
+                ("FOXA2", Accession::NcbiGene(503580)),
+            ],
+            "FOXA2 once, though its id is tagged twice"
+        );
+        // An id with no annotation after it, and one too large for an id.
+        assert!(extract_ncbi_genes("@GENE_8999 and nothing else").is_empty());
+        assert!(extract_ncbi_genes("@GENE_99999999999 @@@X@@@").is_empty());
+        assert!(extract_ncbi_genes("@GENE_8999 @@@unclosed").is_empty());
+    }
+
+    #[test]
+    fn every_url_is_built_on_the_api_root() {
+        assert_eq!(
+            urls::autocomplete("CDKL2", 5),
+            format!("{API_ROOT}/entity/autocomplete/?query=CDKL2&limit=5")
+        );
+        assert!(urls::search("x", Some(2)).ends_with("&page=2"));
+        assert!(!urls::search("x", None).contains("page="));
+        let pmids = [Pmid::new(22028826).unwrap(), Pmid::new(36058289).unwrap()];
+        assert_eq!(
+            urls::export_biocjson(&pmids, true),
+            format!("{API_ROOT}/publications/export/biocjson?pmids=22028826,36058289&full=true")
+        );
+        assert!(!urls::export_biocjson(&pmids[..1], false).contains("full"));
+        let pair = urls::search_pair(
+            &EntityId::gene("CDKL5"),
+            &EntityId::gene("CDKL2"),
+            None,
+            None,
+        );
+        assert_eq!(
+            urlencoding::decode(&pair).unwrap(),
+            format!("{API_ROOT}/search/?text=relations:ANY|@GENE_CDKL5|@GENE_CDKL2")
+        );
+        let typed = urls::search_pair(
+            &EntityId::gene("CDKL5"),
+            &EntityId::gene("CDKL2"),
+            Some("associate"),
+            Some(1),
+        );
+        assert!(
+            urlencoding::decode(&typed)
+                .unwrap()
+                .contains("relations:associate|")
         );
     }
 }

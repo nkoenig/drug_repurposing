@@ -19,10 +19,15 @@ use dr_core::provenance::DbSource;
 use dr_sources::http::FetchError;
 use dr_sources::{Cache, CacheKey, FailedRequest, FailureKind, FailureLog, Fetcher, TrafficCounts};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("dr-absent-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A path that does not exist yet, inside a directory removed with
+/// everything under it when the returned guard drops.
+fn tmp(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let guard = tempfile::Builder::new()
+        .prefix(&format!("dr-absent-{name}-"))
+        .tempdir()
+        .unwrap();
+    let dir = guard.path().join(name);
+    (guard, dir)
 }
 
 fn rec(kind: FailureKind, source: DbSource, url: &str) -> FailedRequest {
@@ -219,7 +224,7 @@ async fn a_live_404_lands_in_absent_and_leaves_failures_at_zero() {
         }
     });
 
-    let dir = tmp("live404");
+    let (_tmp, dir) = tmp("live404");
     let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
     let url = format!("http://{addr}/api/prediction/P21817");
     let key = CacheKey::today(DbSource::Other("AlphaFold".into()), &url);

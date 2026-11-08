@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for pdftotext in tests, called as
+# `pdftotext -enc UTF-8 -nopgbrk -q -l <pages> <in.pdf> -` with an empty
+# environment, so it uses shell builtins only, and writes the text to standard
+# output. It acts on the first line of the PDF it is handed: `no-text` writes
+# only whitespace, as a scanned PDF with no text layer does; `fails` exits 1
+# with an error, as a damaged PDF does; `slow` spins for several seconds before
+# answering; anything else writes one word, then the text of every
+# `%doi <doi>` line, so a test PDF can name the paper it stands for.
+read -r first < "$7"
+case "$first" in
+  *no-text*) printf '  \n\n'; exit 0 ;;
+  *fails*) echo "Syntax Error: Couldn't read xref table" >&2; exit 1 ;;
+  *slow*) i=0; while [ "$i" -lt 3000000 ]; do i=$((i + 1)); done ;;
+esac
+printf 'Results\n'
+while read -r line; do
+  case "$line" in
+    "%doi "*) printf '%s\n' "${line#%doi }" ;;
+  esac
+done < "$7"

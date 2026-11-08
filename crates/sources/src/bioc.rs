@@ -83,6 +83,15 @@ pub enum Section {
     Reference,
     /// Abbreviation lists, competing interests, author contributions, funding.
     FrontOrBackMatter,
+    /// A figure or table legend found in a free copy's text by
+    /// [`crate::free_copy::sections`], not by a publisher's markup.
+    ///
+    /// **Labelled and not admitted.** `D-058` makes figure-derived numbers a
+    /// lower trust tier whose weight needs its own gold set first, and a PDF
+    /// legend's boundaries are guessed from layout, so a number here cannot
+    /// yet count as this paper's measured result. A PubTator caption is
+    /// [`Section::FigureCaption`] and is unaffected.
+    FreeCopyLegend,
     /// A section type this table does not know. A claim about our vocabulary,
     /// not about the article — the same distinction `TissueMatch::UnknownTerm`
     /// draws, and the reason this is not silently folded into `Other`-as-false.
@@ -148,6 +157,7 @@ impl Section {
             Self::Supplementary => "supplementary",
             Self::Reference => "reference",
             Self::FrontOrBackMatter => "front_or_back_matter",
+            Self::FreeCopyLegend => "free_copy_legend",
             Self::Unknown(s) => s,
         }
     }
@@ -197,6 +207,23 @@ pub struct BiocAnnotation {
     pub offset_in_passage: usize,
     /// Document-absolute offset, as reported. Carried for provenance.
     pub document_offset: usize,
+    /// Who found this mention. Absent from PubTator's JSON, so a parsed
+    /// annotation is [`MentionSource::Tagger`].
+    #[serde(default)]
+    pub source: MentionSource,
+}
+
+/// Who located a mention, which decides the [`Grounding`] it can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionSource {
+    /// PubTator's tagger, at this offset.
+    #[default]
+    Tagger,
+    /// A whole-word match of a name this pipeline supplied, in text no tagger
+    /// read (a free copy's PDF text). Its identifier, where it has one, is the
+    /// one that name was resolved to, never one read off this occurrence.
+    NameMatch,
 }
 
 impl BiocAnnotation {
@@ -363,17 +390,25 @@ impl BiocPassage {
             .filter(|a| &a.kind == kind)
             .map(|a| ResolvedMention {
                 annotation: a,
-                grounding: Grounding::AnnotatedHere,
+                grounding: match a.source {
+                    MentionSource::Tagger => Grounding::AnnotatedHere,
+                    MentionSource::NameMatch => Grounding::NameMatchOnly,
+                },
                 offset_in_sentence: a.offset_in_passage - sentence.start_in_passage,
             })
             .collect();
 
         // Distinct normalised surface forms of this kind anywhere in the
         // passage. Longest first, so `utrophin A` would win over `utrophin`.
+        // Only the tagger's: a name match already found every occurrence of
+        // its name, and borrowing its identifier here would report it as a
+        // form the tagger normalised.
         let mut forms: Vec<&BiocAnnotation> = self
             .annotations
             .iter()
-            .filter(|a| &a.kind == kind && a.identifier.is_some())
+            .filter(|a| {
+                &a.kind == kind && a.identifier.is_some() && a.source == MentionSource::Tagger
+            })
             .collect();
         forms.sort_by_key(|a| std::cmp::Reverse(a.text.len()));
 
@@ -383,17 +418,7 @@ impl BiocPassage {
                 continue;
             }
             let needle = form.text.to_ascii_lowercase();
-            let mut from = 0usize;
-            while let Some(rel) = lower[from..].find(&needle) {
-                let pos = from + rel;
-                from = pos + needle.len();
-                let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
-                let after = pos + needle.len();
-                let after_ok =
-                    after >= lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
-                if !before_ok || !after_ok {
-                    continue;
-                }
+            for pos in whole_word_occurrences(&lower, &needle) {
                 let already = out.iter().any(|m| {
                     m.offset_in_sentence <= pos
                         && pos < m.offset_in_sentence + m.annotation.text.len()
@@ -433,6 +458,11 @@ impl BiocPassage {
 /// still comes from PubTator, from a mention PubTator itself normalised, in the
 /// **same passage**, with the **same surface form**. What is relaxed is only
 /// the requirement that the tagger marked this particular occurrence.
+///
+/// A third tier exists for text no tagger has read: a free copy's PDF
+/// (`D-058`). There the only evidence that a sentence names a gene is that a
+/// name from its HGNC record occurs as a whole word, which is weaker than
+/// either tagger tier and must say so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Grounding {
     /// PubTator annotated this occurrence, at this offset.
@@ -440,6 +470,10 @@ pub enum Grounding {
     /// This occurrence is unannotated, but the identical surface form is
     /// annotated elsewhere in the same passage.
     SameFormInPassage,
+    /// No tagger read this text. The occurrence is a whole-word match of a
+    /// name this pipeline supplied: a gene's HGNC names, or the names a
+    /// compound was resolved under.
+    NameMatchOnly,
 }
 
 impl Grounding {
@@ -472,6 +506,33 @@ pub struct BiocDocument {
     pub pmid: dr_core::Pmid,
     pub pmcid: Option<String>,
     pub passages: Vec<BiocPassage>,
+    /// Where the text came from. PubTator's JSON does not carry this, so a
+    /// parsed document is [`TextOrigin::PubTator`].
+    #[serde(default)]
+    pub origin: TextOrigin,
+}
+
+/// Which text a document is, so a reading from it can name its source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum TextOrigin {
+    /// PubTator's annotated export of the indexed article.
+    #[default]
+    PubTator,
+    /// A free copy found outside PubMed Central and converted from PDF
+    /// (`D-058`). Names the copy, because a preprint or an accepted
+    /// manuscript is not the published paper.
+    FreeCopy(crate::free_copy::FreeCopyCitation),
+}
+
+impl TextOrigin {
+    /// The copy, when this text is one.
+    pub fn free_copy(&self) -> Option<&crate::free_copy::FreeCopyCitation> {
+        match self {
+            Self::FreeCopy(c) => Some(c),
+            Self::PubTator => None,
+        }
+    }
 }
 
 impl BiocDocument {
@@ -614,23 +675,43 @@ pub enum GeneMatch {
 pub struct GeneVocabulary {
     ncbi_gene: Option<u32>,
     names: Vec<String>,
+    /// The same names as HGNC writes them, for matching text no tagger read.
+    written: Vec<String>,
 }
 
 impl GeneVocabulary {
     /// `names` are compared case-insensitively against the whole mention.
     pub fn new(ncbi_gene: Option<u32>, names: impl IntoIterator<Item = String>) -> Self {
-        let mut names: Vec<String> = names
+        let mut written: Vec<String> = names
             .into_iter()
-            .map(|n| n.trim().to_ascii_lowercase())
+            .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .collect();
+        written.sort();
+        written.dedup();
+        let mut names: Vec<String> = written.iter().map(|n| n.to_ascii_lowercase()).collect();
         names.sort();
         names.dedup();
-        Self { ncbi_gene, names }
+        Self {
+            ncbi_gene,
+            names,
+            written,
+        }
     }
 
     pub fn names(&self) -> &[String] {
         &self.names
+    }
+
+    /// The names as given, with their case.
+    ///
+    /// A symbol is a name with no space and a capital or a digit in it
+    /// (`UTRN`, `REST`, `DRP1`); [`crate::free_copy::ground`] matches those
+    /// exactly as written, because `REST`, `CLOCK`, `MAX` and `SET` are also
+    /// English words. Anything else (`utrophin`, `adenylosuccinate synthase
+    /// 2`) is a name and is matched in any case.
+    pub fn names_as_written(&self) -> &[String] {
+        &self.written
     }
 
     pub const fn ncbi_gene(&self) -> Option<u32> {
@@ -639,10 +720,10 @@ impl GeneVocabulary {
 
     /// How this annotation matches, or `None` if it does not.
     pub fn match_of(&self, a: &BiocAnnotation) -> Option<GeneMatch> {
-        if let (Some(want), Ok(g)) = (self.ncbi_gene, a.to_gene_ref()) {
-            if dr_core::ids::Accession::ncbi_gene(want).is_ok_and(|w| *g.accession() == w) {
-                return Some(GeneMatch::Accession);
-            }
+        if let (Some(want), Ok(g)) = (self.ncbi_gene, a.to_gene_ref())
+            && dr_core::ids::Accession::ncbi_gene(want).is_ok_and(|w| *g.accession() == w)
+        {
+            return Some(GeneMatch::Accession);
         }
         let text = a.text.trim().to_ascii_lowercase();
         // Slice membership — whole-string equality against a closed list, not
@@ -702,6 +783,33 @@ pub fn states_a_magnitude(s: &str) -> bool {
 
 fn normalize_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Byte offsets where `needle` occurs in `haystack` as a whole word: the bytes
+/// on either side, where there are any, are not ASCII letters or digits.
+///
+/// Both arguments are expected lower-cased with `to_ascii_lowercase`, which
+/// leaves byte offsets unchanged. This is the one comparison a name may be
+/// matched by. It is never a substring test: `ADSS` does not match inside
+/// `ADSS2`, and `utrophin` does not match inside `utrophins`.
+pub fn whole_word_occurrences(haystack: &str, needle: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let bytes = haystack.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = haystack.get(from..).and_then(|h| h.find(needle)) {
+        let pos = from + rel;
+        from = pos + needle.len();
+        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after = pos + needle.len();
+        let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            out.push(pos);
+        }
+    }
+    out
 }
 
 /// `None` for a mention PubTator recognised but could not normalise.
@@ -875,6 +983,7 @@ pub fn parse_biocjson(body: &str) -> Result<Vec<BiocDocument>, PubTatorError> {
                     text: a.text,
                     offset_in_passage: rel,
                     document_offset: loc.offset,
+                    source: MentionSource::Tagger,
                 });
             }
             passages.push(BiocPassage {
@@ -888,7 +997,240 @@ pub fn parse_biocjson(body: &str) -> Result<Vec<BiocDocument>, PubTatorError> {
             pmid,
             pmcid: d.pmcid.filter(|s| !s.trim().is_empty()),
             passages,
+            origin: TextOrigin::PubTator,
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Edge states of the BioC parser and the sentence funnel, built on the
+    //! captured `publications/export/biocjson?pmids=22028826&full=true`
+    //! response. Where a test needs a shape that response does not carry, it
+    //! edits one field of it and says so.
+
+    use super::*;
+    use crate::test_support::fixture;
+    use serde_json::{Value, json};
+
+    fn real() -> Value {
+        serde_json::from_str(&fixture("pubtator_biocjson_22028826.json")).unwrap()
+    }
+
+    fn doc() -> BiocDocument {
+        parse_biocjson(&fixture("pubtator_biocjson_22028826.json"))
+            .unwrap()
+            .remove(0)
+    }
+
+    /// The first annotation of the title passage: `Utrophin`, NCBI 7402.
+    fn first_annotation(v: &mut Value) -> &mut Value {
+        &mut v["PubTator3"][0]["passages"][0]["annotations"][0]
+    }
+
+    #[test]
+    fn every_section_type_resolves_and_reports_its_own_name() {
+        let table = [
+            ("TITLE", Section::Title, "title"),
+            ("ABSTRACT", Section::Abstract, "abstract"),
+            ("INTRO", Section::Introduction, "introduction"),
+            ("METHODS", Section::Methods, "methods"),
+            ("RESULTS", Section::Results, "results"),
+            ("FIG", Section::FigureCaption, "figure_caption"),
+            ("TABLE", Section::TableCaption, "table_caption"),
+            ("DISCUSS", Section::Discussion, "discussion"),
+            ("CONCL", Section::Conclusion, "conclusion"),
+            ("SUPPL", Section::Supplementary, "supplementary"),
+            ("REF", Section::Reference, "reference"),
+            (
+                "ACK_FUND",
+                Section::FrontOrBackMatter,
+                "front_or_back_matter",
+            ),
+        ];
+        for (raw, section, name) in table {
+            assert_eq!(Section::parse(Some(raw), None), section, "{raw}");
+            assert_eq!(section.as_str(), name);
+        }
+        for raw in ["ABBR", "COMP_INT", "AUTH_CONT", "FRONT", "KEYWORD"] {
+            assert_eq!(
+                Section::parse(Some(raw), None),
+                Section::FrontOrBackMatter,
+                "{raw}"
+            );
+        }
+        assert_eq!(Section::FreeCopyLegend.as_str(), "free_copy_legend");
+        let unknown = Section::parse(Some("APPENDIX"), None);
+        assert_eq!(unknown, Section::Unknown("APPENDIX".into()));
+        assert_eq!(unknown.as_str(), "APPENDIX");
+        assert!(!unknown.reports_a_measured_result(), "fails closed");
+
+        // The abstract-only response carries `type` and no `section_type`.
+        assert_eq!(Section::parse(None, Some("front")), Section::Title);
+        assert_eq!(Section::parse(None, Some(" abstract ")), Section::Abstract);
+        assert_eq!(
+            Section::parse(None, Some("paragraph")),
+            Section::Unknown("paragraph".into())
+        );
+        assert_eq!(Section::parse(None, None), Section::Unknown(String::new()));
+    }
+
+    #[test]
+    fn every_annotation_type_resolves_and_an_unknown_one_is_kept() {
+        for raw in ["Variant", "Mutation", "DNAMutation", "ProteinMutation"] {
+            assert_eq!(AnnotationKind::parse(raw), AnnotationKind::Variant);
+        }
+        assert_eq!(AnnotationKind::parse("CellLine"), AnnotationKind::CellLine);
+        assert_eq!(
+            AnnotationKind::parse("Chromosome"),
+            AnnotationKind::Unknown("Chromosome".into())
+        );
+    }
+
+    #[test]
+    fn the_real_title_annotation_is_read_at_its_span() {
+        let d = doc();
+        assert_eq!(d.origin.free_copy(), None, "PubTator's own text");
+        let a = &d.passages[0].annotations[0];
+        assert_eq!(a.text, "Utrophin");
+        assert_eq!(a.identifier.as_deref(), Some("7402"));
+        assert_eq!(
+            &d.passages[0].text[a.offset_in_passage..a.end_in_passage()],
+            "Utrophin"
+        );
+        assert!(
+            d.passages_reporting_results()
+                .all(|p| p.section.reports_a_measured_result())
+        );
+        assert!(
+            d.passages_reporting_results()
+                .any(|p| p.section == Section::Results)
+        );
+        assert!(
+            d.passages_reporting_results()
+                .all(|p| p.section != Section::Title)
+        );
+    }
+
+    #[test]
+    fn a_pmid_sent_as_a_string_is_read_and_one_sent_as_anything_else_is_refused() {
+        let mut v = real();
+        v["PubTator3"][0]["pmid"] = json!("22028826");
+        let d = parse_biocjson(&v.to_string()).unwrap();
+        assert_eq!(d[0].pmid.get(), 22028826);
+
+        v["PubTator3"][0]["pmid"] = json!(true);
+        assert!(
+            parse_biocjson(&v.to_string()).is_err(),
+            "no PMID, no document"
+        );
+    }
+
+    #[test]
+    fn an_identifier_sent_as_a_number_is_kept_and_any_other_shape_is_none() {
+        let mut v = real();
+        first_annotation(&mut v)["infons"]["identifier"] = json!(7402);
+        let d = parse_biocjson(&v.to_string()).unwrap().remove(0);
+        assert_eq!(
+            d.passages[0].annotations[0].identifier.as_deref(),
+            Some("7402")
+        );
+
+        first_annotation(&mut v)["infons"]["identifier"] = json!([7402]);
+        let d = parse_biocjson(&v.to_string()).unwrap().remove(0);
+        assert_eq!(d.passages[0].annotations[0].identifier, None);
+    }
+
+    #[test]
+    fn an_annotation_with_no_location_is_skipped() {
+        let mut v = real();
+        first_annotation(&mut v)["locations"] = json!([]);
+        let d = parse_biocjson(&v.to_string()).unwrap().remove(0);
+        assert!(
+            d.passages[0]
+                .annotations
+                .iter()
+                .all(|a| a.document_offset != 51 || a.text != "Utrophin")
+        );
+    }
+
+    #[test]
+    fn an_annotation_placed_before_its_passage_is_refused() {
+        let mut v = real();
+        let abstract_ = &mut v["PubTator3"][0]["passages"][1];
+        let start = abstract_["offset"].as_u64().unwrap();
+        abstract_["annotations"][0]["locations"][0]["offset"] = json!(start - 1);
+        match parse_biocjson(&v.to_string()) {
+            Err(PubTatorError::OffsetOutsidePassage {
+                pmid,
+                passage_offset,
+                ..
+            }) => {
+                assert_eq!(pmid, 22028826);
+                assert_eq!(passage_offset as u64, start);
+            }
+            other => panic!("expected OffsetOutsidePassage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reported_length_that_disagrees_with_the_mention_is_refused() {
+        // The non-ASCII guard: a length in characters that is not the byte
+        // length would slide every later offset in the passage.
+        let mut v = real();
+        first_annotation(&mut v)["locations"][0]["length"] = json!(9);
+        match parse_biocjson(&v.to_string()) {
+            Err(PubTatorError::AnnotationOffsetMismatch { mention, found, .. }) => {
+                assert_eq!(mention, "Utrophin");
+                assert!(found.contains("reported length 9"), "{found}");
+            }
+            other => panic!("expected AnnotationOffsetMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_name_matches_nowhere() {
+        assert!(whole_word_occurrences("utrophin", "").is_empty());
+    }
+
+    #[test]
+    fn a_tagged_form_with_no_text_cannot_resolve_a_mention() {
+        // A normalised gene form with no surface text, outside the sentence:
+        // it must not be matched everywhere as the empty string.
+        let mut d = doc();
+        let p = &mut d.passages[0];
+        let mut blank = p.annotations[0].clone();
+        blank.text = String::new();
+        blank.offset_in_passage = p.text.len();
+        p.annotations.insert(0, blank);
+        let sentence = p.sentences().remove(0);
+        let found = p.resolve_in_sentence(&sentence, &AnnotationKind::Gene);
+        assert!(found.iter().all(|m| !m.annotation.text.is_empty()));
+        assert!(found.iter().any(|m| m.annotation.text == "Utrophin"));
+    }
+
+    #[test]
+    fn an_accession_match_outranks_a_name_match() {
+        // The body tags mouse Utrn (NCBI 22288). Asked about that accession
+        // with "utrophin" also in the vocabulary, the stronger basis wins.
+        let d = doc();
+        let vocab = GeneVocabulary::new(Some(22288), ["utrophin".to_string()]);
+        assert_eq!(vocab.ncbi_gene(), Some(22288));
+        let bases: Vec<GeneMatch> = d
+            .candidate_statements(false)
+            .iter()
+            .filter_map(|c| c.is_about("MESH:D000077430", &vocab))
+            .collect();
+        assert!(!bases.is_empty());
+        assert!(bases.contains(&GeneMatch::Accession), "{bases:?}");
+
+        let by_name = GeneVocabulary::new(None, ["utrophin".to_string()]);
+        assert!(
+            d.candidate_statements(false)
+                .iter()
+                .filter_map(|c| c.is_about("MESH:D000077430", &by_name))
+                .all(|m| m == GeneMatch::HgncName)
+        );
+    }
 }

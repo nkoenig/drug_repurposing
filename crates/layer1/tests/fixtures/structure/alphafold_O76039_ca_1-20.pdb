@@ -1,0 +1,25 @@
+HEADER                                            01-AUG-25                     
+TITLE     ALPHAFOLD MONOMER V2.0 PREDICTION FOR CYCLIN-DEPENDENT KINASE-LIKE 5  
+TITLE    2 (O76039)                                                             
+ATOM      2  CA  MET A   1     -28.054  21.115  12.012  1.00 33.88           C  
+ATOM     10  CA  LYS A   2     -27.638  21.632  15.794  1.00 33.38           C  
+ATOM     19  CA  ILE A   3     -25.613  18.674  17.194  1.00 48.09           C  
+ATOM     27  CA  PRO A   4     -27.848  16.614  19.623  1.00 44.19           C  
+ATOM     34  CA  ASN A   5     -27.232  17.331  23.328  1.00 41.09           C  
+ATOM     42  CA  ILE A   6     -23.917  15.669  23.888  1.00 48.47           C  
+ATOM     50  CA  GLY A   7     -23.746  14.320  27.495  1.00 40.25           C  
+ATOM     54  CA  ASN A   8     -24.807  10.665  26.990  1.00 53.38           C  
+ATOM     62  CA  VAL A   9     -23.376   9.387  23.623  1.00 58.59           C  
+ATOM     69  CA  MET A  10     -20.459   7.252  24.994  1.00 62.81           C  
+ATOM     77  CA  ASN A  11     -22.963   5.681  27.471  1.00 73.31           C  
+ATOM     85  CA  LYS A  12     -24.673   4.142  24.335  1.00 88.31           C  
+ATOM     94  CA  PHE A  13     -21.370   2.447  23.328  1.00 92.94           C  
+ATOM    105  CA  GLU A  14     -19.517  -0.491  24.938  1.00 93.38           C  
+ATOM    114  CA  ILE A  15     -15.779  -0.686  23.983  1.00 94.31           C  
+ATOM    122  CA  LEU A  16     -14.830  -4.227  22.816  1.00 94.62           C  
+ATOM    130  CA  GLY A  17     -11.219  -3.327  21.827  1.00 92.12           C  
+ATOM    134  CA  VAL A  18      -8.808  -1.210  19.742  1.00 91.06           C  
+ATOM    141  CA  VAL A  19      -8.824  -1.794  15.932  1.00 89.12           C  
+ATOM    148  CA  GLY A  20      -5.728   0.436  15.595  1.00 82.31           C  
+TER
+END

@@ -1084,4 +1084,223 @@ mod tests {
         });
         assert_eq!(dims_dist.substrate_overlap.score(), Some(0.10));
     }
+
+    fn tx(tissue: &str, median: f64, unit: &str) -> TissueExpression {
+        TissueExpression {
+            median,
+            tissue_site_detail_id: tissue.into(),
+            ontology_id: String::new(),
+            gencode_id: "ENSG00000000000.1".into(),
+            gene_symbol: "G".into(),
+            unit: unit.into(),
+        }
+    }
+
+    fn scoring_input<'a>(
+        hom: &'a ParalogHomology,
+        p: &'a Provenance,
+        tissues: &'a [String],
+        disease_gtex: &'a [TissueExpression],
+        paralog_gtex: Option<&'a [TissueExpression]>,
+    ) -> ParalogScoringInput<'a> {
+        ParalogScoringInput {
+            homology: (hom, p),
+            disease_hgnc: None,
+            paralog_hgnc: None,
+            target_tissues: tissues,
+            disease_gtex,
+            paralog_gtex: paralog_gtex.map(|g| (g, p)),
+            disease_ot: None,
+            paralog_ot: None,
+            co_citations: None,
+            structure: StructuralEvidence::NotRun,
+            redundancy: RedundancyEvidence::NotLoaded,
+        }
+    }
+
+    #[test]
+    fn abundance_is_read_where_the_disease_gene_is_highest_and_every_tissue_is_kept() {
+        let (p, hom) = (sample_prov(), sample_homology());
+        let disease = vec![
+            tx("Brain_Cerebellum", 20.0, ""),
+            tx("Brain_Cortex", 8.0, ""),
+        ];
+        let paralog = vec![tx("Brain_Cerebellum", 1.0, ""), tx("Brain_Cortex", 4.0, "")];
+        // Whichever order the case lists them in, the ratio is taken where
+        // the deficit is largest, not where it flatters the paralog.
+        for order in [
+            ["Brain_Cerebellum".to_string(), "Brain_Cortex".to_string()],
+            ["Brain_Cortex".to_string(), "Brain_Cerebellum".to_string()],
+        ] {
+            let a =
+                score_paralog_abundance(&scoring_input(&hom, &p, &order, &disease, Some(&paralog)));
+            let ParalogAbundance::Measured {
+                ratio,
+                tissue,
+                units,
+                per_tissue,
+                precision,
+                ..
+            } = &a
+            else {
+                panic!("expected a measurement, got {a:?}");
+            };
+            assert_eq!(tissue, "Brain_Cerebellum");
+            assert!((ratio - 0.05).abs() < 1e-12);
+            // GTEx left the unit blank; the ratio's units are still stated.
+            assert_eq!(units, "TPM");
+            assert_eq!(*precision, AbundancePrecision::Coarse);
+            assert_eq!(per_tissue.len(), 2);
+            assert_eq!(per_tissue[0].0, order[0]);
+            assert!(a.summary().contains("bulk tissue, cell type unresolved"));
+        }
+    }
+
+    #[test]
+    fn abundance_is_not_measured_rather_than_zero_or_infinite() {
+        let (p, hom) = (sample_prov(), sample_homology());
+        let cortex = ["Brain_Cortex".to_string()];
+        let paralog = vec![tx("Brain_Cortex", 4.0, "TPM"), tx("Lung", 2.0, "TPM")];
+
+        let reason = |a: ParalogAbundance| match a {
+            ParalogAbundance::NotMeasured { reason } => reason,
+            other => panic!("expected NotMeasured, got {other:?}"),
+        };
+        assert!(
+            reason(score_paralog_abundance(&scoring_input(
+                &hom,
+                &p,
+                &cortex,
+                &[],
+                None
+            )))
+            .contains("not retrieved")
+        );
+        assert!(
+            reason(score_paralog_abundance(&scoring_input(
+                &hom,
+                &p,
+                &[],
+                &[],
+                Some(&paralog)
+            )))
+            .contains("no target tissue")
+        );
+        // The paralog is measured in the tissue and the disease gene is not.
+        let elsewhere = vec![tx("Lung", 3.0, "TPM")];
+        let a = score_paralog_abundance(&scoring_input(
+            &hom,
+            &p,
+            &cortex,
+            &elsewhere,
+            Some(&paralog),
+        ));
+        assert!(reason(a).contains("both genes"));
+        // A disease gene at zero has no ratio to take, not an infinite one.
+        let silent = vec![tx("Brain_Cortex", 0.0, "TPM")];
+        let a = score_paralog_abundance(&scoring_input(&hom, &p, &cortex, &silent, Some(&paralog)));
+        assert_eq!(a.ratio(), None);
+        // A target tissue GTEx does not carry for the paralog.
+        let a = score_paralog_abundance(&scoring_input(
+            &hom,
+            &p,
+            &["Kidney_Cortex".to_string()],
+            &silent,
+            Some(&paralog),
+        ));
+        assert!(reason(a).contains("both genes"));
+    }
+
+    #[test]
+    fn a_resolved_cell_type_says_so_in_its_summary() {
+        let a = ParalogAbundance::Measured {
+            ratio: 0.5,
+            tissue: "NGN2 neurons".into(),
+            paralog_tpm: 2.0,
+            disease_tpm: 4.0,
+            units: "TPM".into(),
+            precision: AbundancePrecision::CellType,
+            per_tissue: vec![],
+            provenance: sample_prov(),
+        };
+        assert!(a.summary().contains("resolved cell type"));
+        assert_eq!(a.ratio(), Some(0.5));
+    }
+
+    #[test]
+    fn structure_evidence_maps_to_dimension_two_by_what_was_actually_done() {
+        let (p, hom) = (sample_prov(), sample_homology());
+        let with = |structure: StructuralEvidence| {
+            let mut i = scoring_input(&hom, &p, &[], &[], None);
+            i.structure = structure;
+            score_paralog(&i).structural_similarity
+        };
+        // Both models existed and no fold was shared: a measurement at zero,
+        // which narrows the interval like any other.
+        assert_eq!(with(StructuralEvidence::NoAlignment).score(), Some(0.0));
+        match with(StructuralEvidence::NoStructure {
+            reason: "RYR1 has no AlphaFold model".into(),
+        }) {
+            DimensionStatus::Unscored { reason } => assert!(reason.contains("RYR1")),
+            other => panic!("expected Unscored, got {other:?}"),
+        }
+        // An out-of-range TM-score is clamped, never passed through.
+        assert_eq!(
+            with(StructuralEvidence::Measured {
+                tm_score: 1.2,
+                summary: "s".into(),
+                provenance: p.clone(),
+            })
+            .score(),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn mouse_phenotypes_with_no_shared_class_score_zero_and_say_none() {
+        let (p, hom) = (sample_prov(), sample_homology());
+        let profile = |class: &str| TargetProfile {
+            id: "ENSG0".into(),
+            approved_symbol: "G".into(),
+            safety_liabilities: vec![],
+            hallmarks: None,
+            mouse_phenotypes: vec![dr_sources::opentargets::MousePhenotype {
+                model_phenotype_id: "MP:1".into(),
+                model_phenotype_label: "l".into(),
+                model_phenotype_classes: vec![dr_sources::opentargets::PhenotypeClass {
+                    id: class.into(),
+                    label: class.into(),
+                }],
+            }],
+        };
+        let (d, q) = (profile("MP:0005369"), profile("MP:0005376"));
+        let mut i = scoring_input(&hom, &p, &[], &[], None);
+        i.disease_ot = Some(&d);
+        i.paralog_ot = Some((&q, &p));
+        match score_paralog(&i).knockout_phenotype_overlap {
+            DimensionStatus::Scored { score, summary, .. } => {
+                assert_eq!(score.get(), 0.0);
+                assert!(summary.contains("0 shared class(es): none"), "{summary}");
+            }
+            other => panic!("expected a scored zero, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn expression_with_no_matched_tissue_and_no_shared_profile_is_unscored() {
+        let (p, hom) = (sample_prov(), sample_homology());
+        let paralog = vec![tx("Lung", 2.0, "TPM")];
+        let tissues = ["Brain_Cortex".to_string()];
+        let dims = score_paralog(&scoring_input(&hom, &p, &tissues, &[], Some(&paralog)));
+        match dims.expression_overlap {
+            DimensionStatus::Unscored { reason } => {
+                assert!(reason.contains("not matched"), "{reason}")
+            }
+            other => panic!("expected Unscored, got {other:?}"),
+        }
+        // With a shared profile and no target tissue, cosine alone scores it.
+        let disease = vec![tx("Lung", 3.0, "TPM")];
+        let dims = score_paralog(&scoring_input(&hom, &p, &tissues, &disease, Some(&paralog)));
+        assert!(dims.expression_overlap.is_scored());
+    }
 }

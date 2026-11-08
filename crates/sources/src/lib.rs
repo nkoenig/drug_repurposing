@@ -23,7 +23,9 @@ pub mod bioc;
 pub mod cache;
 pub mod ema;
 pub mod ensembl;
+pub mod europepmc;
 pub mod foldseek;
+pub mod free_copy;
 pub mod gtex;
 pub mod hgnc;
 pub mod http;
@@ -31,8 +33,13 @@ pub mod lincs;
 pub mod openfda;
 pub mod opentargets;
 pub mod paralog_redundancy;
+pub mod pdftotext;
 pub mod pubtator;
 pub mod uniprot;
+pub mod unpaywall;
+
+#[cfg(test)]
+mod test_support;
 
 pub use cache::{Cache, CacheKey, CachedResponse};
 pub use http::{FailedRequest, FailureKind, FailureLog, Fetcher, TrafficCounts};

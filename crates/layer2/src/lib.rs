@@ -23,10 +23,14 @@ pub mod extract;
 pub mod kg_prior;
 pub mod literature;
 pub mod pathway;
+pub mod replication;
 pub mod signature;
 
+#[cfg(test)]
+mod test_support;
+
 use crate::extract::ExtractionRoute;
-use crate::literature::ExtractionFunnel;
+use crate::literature::{CounterLiterature, ExtractionFunnel};
 use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -114,6 +118,11 @@ pub struct TargetCompoundReport {
     pub signature_report: TargetSignatureReport,
     /// Unified list of Slot-2-ready [`MeasuredEffect`]s discovered across Engine L and Engine S.
     pub slot2_effects: Vec<MeasuredEffect>,
+    /// Chemical relations PubTator indexes *against* this target's route, which
+    /// Layer 3's counter-evidence check reads (`D-061`). `serde(default)` only
+    /// so that a report written before that record still loads.
+    #[serde(default)]
+    pub counter_literature: CounterLiterature,
 }
 
 /// Full Layer 2 output for a case.
@@ -128,6 +137,7 @@ pub struct Layer2Report {
 }
 
 /// Assemble a [`TargetCompoundReport`] from Engine L and Engine S outputs for one target.
+#[allow(clippy::too_many_arguments)]
 pub fn combine_target_engines(
     target: GeneRef,
     target_class: (GeneClass, Option<String>),
@@ -136,6 +146,7 @@ pub fn combine_target_engines(
     literature_hits: Vec<LiteratureCompoundHit>,
     extraction: ExtractionFunnel,
     signature_report: TargetSignatureReport,
+    counter_literature: CounterLiterature,
 ) -> TargetCompoundReport {
     let mut slot2_effects = Vec::new();
 
@@ -181,6 +192,7 @@ pub fn combine_target_engines(
         extraction,
         signature_report,
         slot2_effects,
+        counter_literature,
     }
 }
 
@@ -219,6 +231,7 @@ pub async fn run_for_target(
         engine_l.hits,
         engine_l.funnel,
         sig_report,
+        engine_l.counter_literature,
     ))
 }
 
@@ -356,6 +369,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             vec![],
+            signature::TissueRanking::none(),
         );
         let combined = combine_target_engines(
             cdkl2,
@@ -365,6 +379,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             vec![],
             ExtractionFunnel::not_run(),
             sig_report,
+            CounterLiterature::NotSearched,
         );
 
         assert_eq!(combined.slot2_effects.len(), 1);
@@ -374,8 +389,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
     #[tokio::test]
     async fn run_for_target_executes_against_cached_pubtator_and_sigcom_responses() {
-        let root = std::env::temp_dir().join(format!("dr-layer2-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let (_tmp, root) = crate::test_support::scratch("layer2-test");
         let cache = Cache::new(&root);
 
         let adss2 = known::adss2().unwrap();
@@ -467,6 +481,20 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             )
             .unwrap();
 
+        // A muscle case also lists the muscle cell lines' signatures
+        // (`D-062`); empty here so the test stays offline.
+        for cell in ["SKB", "SKL"] {
+            cache
+                .put(
+                    &dr_sources::CacheKey::today(
+                        DbSource::SigComLincs,
+                        dr_sources::lincs::urls::chemical_signatures_in_cell_line(cell),
+                    ),
+                    "[]",
+                )
+                .unwrap();
+        }
+
         let fetcher = Fetcher::new(cache).unwrap();
         let idx = L1000Index::from_tsv_str(SAMPLE_TSV).unwrap();
         let screens = ScreenLibrary::builtin();
@@ -523,7 +551,61 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             text_hl: String::new(),
         };
         let _ = Provenance::primary(Pmid::new(36058289).unwrap(), None);
+    }
 
-        let _ = std::fs::remove_dir_all(&root);
+    #[tokio::test]
+    async fn a_case_layer_one_abstains_on_reaches_no_engine_and_reports_nothing_found() {
+        // The real CDKL5 HGNC record without its Ensembl id: Layer 1 has no
+        // paralogs to look up, Engine P has no seed, and the repository root
+        // holds no TxGNN predictions.
+        let mut hgnc_body: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/cdkl5/hgnc_symbol_CDKL5.json"
+        ))
+        .unwrap();
+        hgnc_body["response"]["docs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ensembl_gene_id");
+        let (_tmp, root) = crate::test_support::scratch("layer2-abstain");
+        let cache = Cache::new(root.join("cache"));
+        cache
+            .put(
+                &dr_sources::CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL5")),
+                &hgnc_body.to_string(),
+            )
+            .unwrap();
+        let fetcher = Fetcher::new(cache).unwrap();
+        let case = CaseInput {
+            case_id: "cdkl5_n1".into(),
+            disease_name: "CDKL5 deficiency disorder".into(),
+            disease_id: None,
+            gene_symbol: "CDKL5".into(),
+            variant_hgvs: None,
+            consequence: dr_layer1::MolecularConsequence::DeletionNoTranscript,
+            zygosity: dr_layer1::Zygosity::Heterozygous,
+            sex: Some(dr_layer1::BiologicalSex::Female),
+            target_tissues: vec!["Brain_Cortex".into()],
+            phenotypes_hpo: vec![],
+            current_medications_rxnorm: vec![],
+            age_at_onset: None,
+            prior_treatments: vec![],
+        };
+
+        let (l1, l2) = run_live_case(
+            &fetcher,
+            &root,
+            &case,
+            &Layer2Config::default(),
+            Layer1Inputs::default(),
+            &ExtractionRoute::Off,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(l1.verdict, Layer1Verdict::Abstained { .. }));
+        assert_eq!(l2.disease_gene.symbol(), "CDKL5");
+        assert!(l2.target_reports.is_empty());
+        assert!(l2.pathway_report.is_none());
+        assert!(l2.kg_prior_report.is_none());
+        assert_eq!(fetcher.traffic().live_fetches, 0);
     }
 }

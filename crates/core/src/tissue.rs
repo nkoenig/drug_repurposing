@@ -179,6 +179,10 @@ fn exact(term: &str) -> Option<Tissue> {
         "muscle skeletal"
         | "skeletal muscle"
         | "skeletal muscle tissue"
+        // SigCom LINCS's label for the SKB and SKL primary muscle lines, seen
+        // in a live response on 2026-11-06 (`D-060`). Without it every muscle
+        // signature is `UnknownEvidence` and fails Slot 3 on our vocabulary.
+        | "skeletal muscle organ"
         | "myotube"
         | "myotubes"
         | "myoblast"
@@ -522,6 +526,13 @@ mod tests {
         // and must resolve before the first-token rule sees "muscle".
         assert_eq!(classify("muscle"), Classified::TooCoarse);
         assert_eq!(classify("muscle organ"), Classified::TooCoarse);
+        // ... but SigCom's "skeletal muscle organ" names the organ, and is the
+        // label on every SKB/SKL signature (`D-060`).
+        assert_eq!(
+            classify("skeletal muscle organ"),
+            Classified::Known(Tissue::SkeletalMuscle)
+        );
+        assert!(match_evidence(&["Muscle_Skeletal".into()], "skeletal muscle organ").is_match());
         assert_eq!(
             classify("Muscle_Skeletal"),
             Classified::Known(Tissue::SkeletalMuscle)
@@ -674,5 +685,97 @@ mod tests {
         assert!(Tissue::Brain.needs_bbb_penetration());
         assert!(!Tissue::SkeletalMuscle.needs_bbb_penetration());
         assert!(!Tissue::PeripheralNerve.needs_bbb_penetration());
+    }
+
+    const EVERY_TISSUE: [Tissue; 17] = [
+        Tissue::Brain,
+        Tissue::PeripheralNerve,
+        Tissue::SkeletalMuscle,
+        Tissue::Heart,
+        Tissue::Blood,
+        Tissue::Bone,
+        Tissue::Breast,
+        Tissue::Cervix,
+        Tissue::Endometrium,
+        Tissue::Intestine,
+        Tissue::Kidney,
+        Tissue::Liver,
+        Tissue::Lung,
+        Tissue::LymphoidSystem,
+        Tissue::Pancreas,
+        Tissue::Prostate,
+        Tissue::Skin,
+    ];
+
+    #[test]
+    fn every_category_label_classifies_back_to_its_own_category() {
+        // A report prints `label()`; if that string did not resolve to the
+        // same category, a label written by this module could not be read by
+        // it, and the round trip would land in `Unknown`.
+        for t in EVERY_TISSUE {
+            assert_eq!(classify(t.label()), Classified::Known(t), "{t:?}");
+            assert_eq!(t.to_string(), t.label());
+        }
+    }
+
+    #[test]
+    fn a_growth_readout_speaks_only_to_dividing_tissues() {
+        let silent: Vec<Tissue> = EVERY_TISSUE
+            .into_iter()
+            .filter(|t| !t.fitness_readout_is_informative())
+            .collect();
+        assert_eq!(
+            silent,
+            vec![
+                Tissue::Brain,
+                Tissue::PeripheralNerve,
+                Tissue::SkeletalMuscle,
+                Tissue::Heart
+            ]
+        );
+        assert!(fitness_readout_is_relevant(&["Liver".into()]));
+        // One unclassifiable tissue makes the whole case unknown, and unknown
+        // is the conservative direction.
+        assert!(!fitness_readout_is_relevant(&[
+            "Liver".into(),
+            "Not_A_Tissue".into()
+        ]));
+        assert!(!fitness_readout_is_relevant(&[]));
+    }
+
+    #[test]
+    fn every_way_of_not_matching_gives_its_own_reason() {
+        let brain = vec!["Brain_Cortex".to_string()];
+        let cases = [
+            (
+                match_evidence(&brain, "NGN2 neurons"),
+                "measured in brain, the case's target tissue",
+            ),
+            (
+                match_evidence(&brain, "Liver"),
+                "measured in liver, but the case's target tissue is brain",
+            ),
+            (
+                match_evidence(&brain, "epithelium"),
+                "names no specific organ",
+            ),
+            (
+                match_evidence(&brain, ""),
+                "is not in dr_core::tissue's vocabulary",
+            ),
+            (
+                match_evidence(&["Not_A_Tissue".into()], "Liver"),
+                "the case's target tissue \"Not_A_Tissue\" is not in",
+            ),
+            (match_evidence(&[], "Liver"), "names no target tissue"),
+        ];
+        for (m, expected) in &cases {
+            assert!(m.reason().contains(expected), "{m:?}: {}", m.reason());
+        }
+        // Only the first is a match; the other five block Slot 3.
+        let matched: Vec<bool> = cases.iter().map(|(m, _)| m.is_match()).collect();
+        assert_eq!(matched, vec![true, false, false, false, false, false]);
+        assert!(matches!(cases[3].0, TissueMatch::UnknownEvidence { .. }));
+        assert!(matches!(cases[4].0, TissueMatch::UnknownTarget { .. }));
     }
 }

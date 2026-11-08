@@ -1,0 +1,13 @@
+# Excerpt from Dede M, McLaughlin M, Kim E, Hart T. "Multiplex enCas12a screens
+# detect functional buffering among paralogs otherwise masked in monogenic Cas9
+# knockout screens." Genome Biology 21:262 (2020). PMID:33059726.
+# DOI: 10.1186/s13059-020-02173-2 -- open access, CC BY 4.0.
+# Additional file 3 (Table S2), enCas12a zdLFC. 5 of 403 rows, verbatim.
+# Chosen to span the range: CNOT7/CNOT8 is synthetic lethal in all three lines;
+# ABL1/ABL2 and ACVR2A/ACVR2B were screened and do not buffer.
+	A549	HT29	OVCAR8
+ABHD4_ABHD5	-0.609	-0.036	-0.046
+ABL1_ABL2	0.088	0.887	0.080
+ACVR2A_ACVR2B	1.656	1.359	0.572
+CNOT7_CNOT8	-5.194	-6.953	-7.569
+MAP2K1_MAP2K2	1.074	0.822	-1.856

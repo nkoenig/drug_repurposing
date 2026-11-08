@@ -6,6 +6,81 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-08 (session 9v) — the two rules the human chose, reviewed and corrected; the tissue weight; free copies (`D-062`, `D-063`, `D-064`)
+
+**Reviewed before any PR.** Four independent reviews, one per piece, and every finding below is fixed and tested:
+- **Replication** used a fixed 5% chance rate. Genes are not equally variable, so AGT (19.6% of neuron signatures in that tail) "replicated" by chance and CDKL2 (0%) never could. The tail is now each gene's own most extreme 5% and the chance rate its actual share. A `fetch/rank` reply must carry one rank per requested signature, the cache key carries a digest of the batch's ids, and `passes()` compares against `MAX_Q` and not a threshold in the data.
+- **Contradiction** counted a relation twice when PubTator returned it under two of a gene's symbols (`ADSS2` and `ADSS`). The build error now names a contradiction even when other slots are unfilled. A report without the supporting relations does not deserialize.
+- **Free copies** had 15 findings, the worst two being that an Unpaywall redirect could carry the contact address to another host, and that common heading and legend layouts let a Discussion or legend number through as Results. All are fixed (`D-064` lists what the route now does).
+- **The records** overstated several things; `D-062`, `D-063` and `D-064` are rewritten against the evidence.
+
+**Verified by controlled A/B, 2026-11-08, one cache date, only the binary differing, 16 of 16 entries in every arm:** every METRICS line and the anchor report identical; 143 of 479 eligible candidates contradicted with and without the one-relation-once fix; eligible Slot 3 fills 8 → 0 under the reviewed replication rule (`D-062`).
+
+**Also verified:** 885 pass, 0 fail, 7 ignored, in three consecutive full runs; clippy and fmt clean; a full test run leaves nothing in /tmp, because every test's temporary directory is now removed when it ends. `D-064`'s 8-pair measurement re-run on 2026-11-08 with the fixed code. `D-063`'s figures checked against the probe's output by a reviewer.
+
+**Not verified:** that repeat signatures are independent, which `D-063` measures to be optimistic; the PDF splitter beyond three PDFs and the eight probe pairs; the two ADSS2 numbers and the "Cheng et al. 2022 Fig 3" attribution, which wait on the human pass (`OQ-24`). **Not changed:** the items under `D-062`'s "Open for review", which are the human's to decide.
+
+**Resume here.** Five PRs, stacked, opened 2026-11-08 at the human's request:
+
+| PR | Branch | Base | Holds |
+|---|---|---|---|
+| #19 | `opposing-literature-blocks-only-when-it-outnumbers` | `readme-install-and-architecture-diagram` | majority rule and its review fixes |
+| #20 | `tissue-hit-fills-slot3-only-when-it-replicates` | #19 | replication and its review fixes |
+| #21 | `measure-cancer-line-transfer-to-neurons-and-muscle` | #20 | the `D-063` calibration probe |
+| #22 | `read-free-copies-of-papers` | #21 | free copies and their review fixes |
+| #23 | `contradiction-majority-and-replicated-tissue-hits` | `ci-coverage-dependabot` | the merged #18, #19–#22 merged with the CI tests updated, the temp-dir fix, these docs |
+
+1. **Review and merge is the human's.** A fix to a lower PR goes on its branch and is merged up the stack, as the review fixes were.
+2. **`main` holds only #13.** PRs #14–#18 were merged into each other's branches, so `main` lacks `D-058` onward. That is the human's to resolve.
+
+---
+
+## 2026-11-06 (session 9u, fourteenth pass) — counter-evidence reads the literature it was always handed empty (`D-061`)
+
+**Verified:** all three production calls of `evaluate_counter_evidence` passed `&[]`, and `run_engine_l` dropped the opposing relations at its direction filter. Fixed by carrying them as `CounterLiterature` on the Layer 2 report, with the response's provenance replacing `Utc::now()`. One new test, plus the existing ones migrated to the state. 500 pass, 0 fail, 7 ignored. clippy and fmt clean.
+
+**Verified by controlled A/B on top of `D-060`, same UTC date, 100% cache replay:** both labeled sets' reports byte-identical. From per-case JSON: 909 of 1,989 candidates contradicted (45.7%), 253 of 479 eligible, anchors not contradicted.
+
+**Not decided:** whether one opposing relation should outweigh many supporting ones, and how the tally should show a contradiction (`OQ-28`). **Not changed:** the four hand-written audits, which still match compounds by name, and the pathway call site, which now reports `NotSearched` rather than fetching relations for pathway nodes.
+
+---
+
+## 2026-11-06 (session 9u, thirteenth pass) — Engine S asks for neuron and muscle signatures (`D-060`)
+
+**Verified before building:** SigCom serves NEU (4,452 chemical signatures), SKB (2,517, matching GEO) and SKL. It labels SKB and SKL `skeletal muscle organ`. `/enrich/rank` accepts a `signatures` list, and on CDKL2 the restricted call returns neuron hits that the unrestricted ranking puts at 212th and below.
+
+**Built:** `lincs::tissue_matched_cell_lines` (brain: NEU; muscle: SKB, SKL), the signature-list URL, the restricted body and a cache key distinct from the unrestricted one, a refusal for a list at its ceiling, a second ranking in `run_engine_s`, and the term `skeletal muscle organ` in `classify`. Two new tests. 499 pass, 0 fail, 7 ignored. clippy and fmt clean.
+
+**Verified by controlled A/B, both arms on UTC date 2026-11-06:** arm A was a 100% cache replay with metrics identical to the `D-056` run; arm B made 159 live requests, all new queries. Considered 1,937 → 1,989, eligible 471 → 479, eligible with Slot 3 filled **0 → 8**, METRICS identical on both sets. The 8 were named from per-case `layer3 run --format json`.
+
+**Not verified / open:** all 8 rest on hits with FDR 0.48–0.89 (`OQ-27`), so the Slot 3 fills are retrieval working and not yet evidence. Whether neurons agree with brain biology better than cancer lines is `OQ-26`'s measurement, not done.
+
+---
+
+## 2026-11-06 (session 9u, twelfth pass) — the calibration survey, which found the tissue data `OQ-14` said did not exist
+
+The human approved step 1 of `D-058`: survey what calibration data L1000 already has. Result recorded as `D-059`.
+
+**Verified, from L1000's GEO metadata** (`GSE92742`/`GSE70138` `cell_info` + `sig_info`, 13 MB, fetched 2026-11-06 into the gitignored `data/benchmark/l1000_meta/` with a `FETCHED_ON` stamp): non-cancer iPSC neurons carry **2,659** compounds, neural progenitors **3,651**, primary skeletal muscle **2,570**; of those, **2,260 / 3,265 / 2,569** also have a tumour-line profile at the same dose and time; at least **200 / 424 / 386** are on Every Cure's US-approved list, and **179 / 404 / 386** of the approved ones are calibratable. One command reproduces every figure: `bench/calibration/l1000_tissue_overlap.py` (new throwaway probe; `duckdb` for the drug-list read).
+
+**Verified — this withdraws `OQ-14`'s premise.** "L1000's panel has no brain or skeletal-muscle line" rested on cache counts (0 muscle, 19 brain/CNS records). The neuron lines have no `primary_site` in GEO's metadata; SigCom labels them `central nervous system` and the cache already holds 14 NEU signatures, one of them `D-032`'s spurious `BRD-A32241587` emission. Engine S simply never asks for these cell lines.
+
+**Verified — per-signature level-5 files are fetchable per query, and are directions.** One file fetched to the session scratchpad: HTTP 200, 217,071 bytes, 12,327 genes, values are characteristic-direction coefficients (−0.058 to +0.045). Fine for calibration and Slot 3; cannot fill Slot 2.
+
+**Not verified:** that SigCom serves the SKB/SKL muscle signatures GEO lists (none in our cache); the transfer weight itself (no expression values read beyond one file); how many of the generated set's 471 eligible candidates have a neuron or muscle signature. The approved counts are a name-match lower bound, not identities. Not done: no pipeline code changed.
+
+---
+
+## 2026-11-06 (session 9u, eleventh pass) — nearby evidence at a measured weight: decided, not built
+
+The human proposed better paper reading and graded use of evidence from less relevant tissues, and decided four questions (`D-058`): free copies outside PMC, figure numbers counted at a lower trust tier, tissue-transferred evidence emitted above a threshold and screened below it, and **weights measured from data, never chosen**. Recorded only. **No code was written.**
+
+**Verified — the chosen paper route does not reach `OQ-24`'s two papers.** Europe PMC REST, 2026-11-06: PMID 36058289 and 40638403 both `isOpenAccess=N`, `inPMC=N`, `hasPDF=N`, only link "Subscription required". Probe JSON was written to the session scratchpad, not to `.dr-cache`.
+
+**Not verified:** Unpaywall, which needs a contact email per request and none has been agreed; whether any dataset overlaps enough compounds across tissues to measure a weight (`OQ-26`); the size of L1000's neural-cell coverage beyond the 19 cached records.
+
+---
+
 ## 2026-11-06 (session 9u, tenth pass) — where the three built-in anchor numbers actually came from
 
 Asked by the human while reviewing a status report: are the hand-entered anchor measurements from data they supplied, or from something a session found online? Traced all three (`D-057`).

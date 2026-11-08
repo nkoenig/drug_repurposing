@@ -22,6 +22,7 @@ use dr_sources::cache::{Cache, CacheKey};
 use dr_sources::hgnc;
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
 use dr_sources::pubtator::{self, EntityId};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +84,18 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 3)]
     extract_max_statements: usize,
 
+    /// Read a paper PubTator has no full text for from a free copy instead:
+    /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
+    /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
+    /// so every existing figure stays valid. Takes effect under `--extract`
+    /// and in `dr extract probe`.
+    ///
+    /// Unpaywall is asked only when `DR_UNPAYWALL_EMAIL` is set; the address
+    /// is sent to Unpaywall and nowhere else. Without it only Europe PMC is
+    /// asked, and the run says so rather than reporting that no copy exists.
+    #[arg(long, global = true)]
+    free_copies: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -101,6 +114,32 @@ fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
         );
     }
     Ok(Some(dir.to_path_buf()))
+}
+
+/// The free-copy route, with a line on stderr saying what it will ask.
+fn free_copy_route(on: bool) -> dr_sources::free_copy::FreeCopyRoute {
+    use dr_sources::free_copy::{FreeCopyReader, FreeCopyRoute};
+    if !on {
+        return FreeCopyRoute::Off;
+    }
+    let reader = FreeCopyReader::from_env();
+    eprintln!(
+        "free copies: Europe PMC{}; pdftotext {}",
+        if reader.unpaywall.is_configured() {
+            " and Unpaywall"
+        } else {
+            " only -- Unpaywall NOT asked (DR_UNPAYWALL_EMAIL unset or not an address)"
+        },
+        if reader.pdf.is_available() {
+            format!("at {}", reader.pdf.binary.display())
+        } else {
+            format!(
+                "MISSING at {} -- every PDF copy will report as unreadable",
+                reader.pdf.binary.display()
+            )
+        }
+    );
+    FreeCopyRoute::On(reader)
 }
 
 /// Load EMA's centralised medicines report if a path was given.
@@ -548,7 +587,20 @@ async fn main() -> Result<()> {
 
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
+    let api_key = dr_sources::anthropic::api_key_from_env().ok();
+    execute_with(cli, &fetcher, api_key, out).await
+}
 
+/// [`execute`] with the REST fetcher and the model credential supplied by the
+/// caller, so a test can run any command over a seeded cache with retries off,
+/// check afterwards that nothing was fetched live, and be certain no model call
+/// is paid for whatever its environment holds.
+async fn execute_with(
+    cli: Cli,
+    fetcher: &Fetcher,
+    api_key: Option<String>,
+    out: &mut dyn Write,
+) -> Result<()> {
     // Resolved once, here, and passed to every command that runs Layer 1 —
     // including through Layer 2, Layer 3 and the benchmark. Both flags are
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
@@ -594,7 +646,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     )
     .context("building the extraction http client")?;
     let extract_key = if cli.extract {
-        let k = dr_sources::anthropic::api_key_from_env().ok();
+        let k = api_key.clone();
         if k.is_none() {
             eprintln!(
                 "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
@@ -605,11 +657,19 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     } else {
         None
     };
+    // Resolved once and threaded down for `D-028`'s reason. The provenance
+    // line says which indexes will be asked, because a run without Unpaywall
+    // finds fewer copies and must not read as a literature with fewer.
+    let free_copies = free_copy_route(cli.free_copies);
+    if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
+        eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
+    }
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
+            free_copies: &free_copies,
         }
     } else {
         dr_layer2::extract::ExtractionRoute::Off
@@ -644,7 +704,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 },
             };
 
-            let report = dr_layer1::run_live_full(&fetcher, &case, l1_inputs).await?;
+            let report = dr_layer1::run_live_full(fetcher, &case, l1_inputs).await?;
             render_layer1(&report, cli.format, out)?;
         }
 
@@ -663,7 +723,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, l2) = dr_layer2::run_live_case(
-                    &fetcher,
+                    fetcher,
                     Path::new("."),
                     &case,
                     &config,
@@ -679,7 +739,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 tissues,
                 sigcom_limit,
             } => {
-                let target = resolve_gene_for_cli(&fetcher, &symbol).await?;
+                let target = resolve_gene_for_cli(fetcher, &symbol).await?;
                 let l1000_path = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
                 let l1000_index = if l1000_path.exists() {
                     L1000Index::from_gzip_path(l1000_path)?
@@ -688,7 +748,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 };
                 let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
                 let rep = dr_layer2::run_for_target(
-                    &fetcher,
+                    fetcher,
                     &target,
                     direction.into(),
                     &tissues,
@@ -723,7 +783,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ..Layer2Config::default()
                 };
                 let (_l1, _l2, l3) = dr_layer3::run_live_case(
-                    &fetcher,
+                    fetcher,
                     Path::new("."),
                     &case,
                     &config,
@@ -770,7 +830,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 }
                 let onsides = dr_layer3::direction::OnSidesLibrary::builtin();
                 let verdict = dr_layer3::direction::run_direction_check(
-                    &fetcher, &compound, &target, None, &kws, &onsides, &ema,
+                    fetcher, &compound, &target, None, &kws, &onsides, &ema,
                 )
                 .await?;
                 let (verdict, compound_ref) = verdict;
@@ -785,7 +845,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
         Command::Pubtator { what } => match what {
             PubTatorCmd::Entity { query, limit } => {
                 let url = pubtator::urls::autocomplete(&query, limit);
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let hits = pubtator::parse_entities(&resp).context("parsing entities")?;
                 render_entities(&hits, cli.format, out)?;
             }
@@ -807,7 +867,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 for sym in &symbols {
                     let e1 = EntityId::gene(sym);
                     let url = pubtator::urls::relations(&e1, r#type.as_deref(), None);
-                    let resp = fetch(&fetcher, &url).await?;
+                    let resp = fetch(fetcher, &url).await?;
                     let mut parsed =
                         pubtator::parse_relations(&resp).context("parsing relations")?;
                     rels.append(&mut parsed);
@@ -834,7 +894,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     ),
                 };
 
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let parsed = pubtator::parse_search(&resp).context("parsing search response")?;
                 render_search(&parsed, cli.format, out)?;
             }
@@ -849,7 +909,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     .collect::<Result<Vec<_>, _>>()
                     .context("a PMID must be a positive integer")?;
                 let url = pubtator::urls::export_biocjson(&ids, full);
-                let resp = fetch(&fetcher, &url).await?;
+                let resp = fetch(fetcher, &url).await?;
                 let docs = dr_sources::bioc::parse_biocjson(&resp)
                     .context("parsing BioC JSON full-text response")?;
                 render_fulltext(&docs, all_sections, cli.format, out)?;
@@ -910,7 +970,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
 
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
-                                &fetcher,
+                                fetcher,
                                 Path::new("."),
                                 &case,
                                 &config,
@@ -1032,7 +1092,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 if dry_run {
                     let mut prepared = Vec::with_capacity(selected.len());
                     for row in &selected {
-                        prepared.push((row.n, prepare_row(&fetcher, row).await.map(|_| ())));
+                        prepared.push((row.n, prepare_row(fetcher, row).await.map(|_| ())));
                     }
                     render_extraction_dry_run(&prepared, &set, cli.format, out)?;
                     return Ok(());
@@ -1041,7 +1101,6 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 // Absent is not fatal: every reading already cached is
                 // served from disk, so a re-score after a change to the
                 // scorer costs nothing and needs no credential.
-                let api_key = dr_sources::anthropic::api_key_from_env().ok();
                 if api_key.is_none() {
                     eprintln!(
                         "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
@@ -1072,7 +1131,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(&fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
+                        extract_one_row(fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
                             .await,
                     ));
                 }
@@ -1102,7 +1161,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 // casing returns an empty 200, which is indistinguishable from
                 // a literature that reports nothing (`D-046`).
                 let ac = pubtator::urls::autocomplete(&chemical, 10);
-                let resp = fetch(&fetcher, &ac).await?;
+                let resp = fetch(fetcher, &ac).await?;
                 let entities =
                     pubtator::parse_entities(&resp).context("resolving the compound name")?;
                 let chem_hit = entities
@@ -1118,12 +1177,13 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     .entity_id()
                     .context("the resolved chemical has a malformed handle")?;
                 // The MeSH id, not the name: a sentence is selected by what its
-                // mentions resolved to (invariants 3 and 7).
-                let mesh = if chem_hit.db_id.starts_with("MESH:") {
-                    chem_hit.db_id.clone()
-                } else {
-                    format!("MESH:{}", chem_hit.db_id)
-                };
+                // mentions resolved to (invariants 3 and 7). The names are for
+                // free copies, which no tagger has read, and come from the
+                // builder Engine L uses.
+                let chem_names =
+                    dr_sources::free_copy::ChemicalNames::from_entity(&chemical, chem_hit)
+                        .context("the resolved entity is not a chemical")?;
+                let mesh = chem_names.mesh().to_string();
 
                 // The gene, through HGNC rather than PubTator autocomplete.
                 // Autocomplete is not species-aware: asked for `XDH` it returns
@@ -1135,7 +1195,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let mut found = None;
                     for sym in &symbols {
                         let url = dr_sources::hgnc::urls::fetch_symbol(sym);
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let docs = dr_sources::hgnc::parse_fetch(&resp)
                             .context("parsing the HGNC record")?;
                         if let Some(d) = docs.into_iter().next() {
@@ -1175,7 +1235,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     let e_gene = EntityId::gene(sym);
                     for page in 1..=pages.max(1) {
                         let url = pubtator::urls::search_pair(&e_chem, &e_gene, None, Some(page));
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let parsed =
                             pubtator::parse_search(&resp).context("parsing pair search")?;
                         let empty = parsed.results.is_empty();
@@ -1206,7 +1266,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     }
                     for page in 1..=pages.max(1) {
                         let url = pubtator::urls::search(&format!("{chemical} {term}"), Some(page));
-                        let resp = fetch(&fetcher, &url).await?;
+                        let resp = fetch(fetcher, &url).await?;
                         let parsed =
                             pubtator::parse_search(&resp).context("parsing free-text search")?;
                         let empty = parsed.results.is_empty();
@@ -1223,7 +1283,7 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                 let api_key = if dry_run {
                     None
                 } else {
-                    let k = dr_sources::anthropic::api_key_from_env().ok();
+                    let k = api_key.clone();
                     if k.is_none() {
                         eprintln!(
                             "ANTHROPIC_API_KEY is not set: cached readings only. \
@@ -1252,30 +1312,46 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                     records: hits.len(),
                     from_relations,
                     with_pmcid: 0,
+                    full_text_unavailable: 0,
                     full_text_read: 0,
                     statements_any_pair: 0,
                     statements_this_pair: 0,
                     by_accession: 0,
                     outcomes: Vec::new(),
+                    free: None,
                 };
 
+                // Route 2: PubTator's full text, for papers in PMC. A paper
+                // this route cannot give a body for is the third route's.
+                let mut lacking: Vec<&pubtator::SearchHit> = Vec::new();
+                let mut seen_about: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
                 for hit in &hits {
                     if hit.pmcid.is_none() {
+                        lacking.push(hit);
                         continue;
                     }
                     funnel.with_pmcid += 1;
                     let url = pubtator::urls::export_biocjson(&[hit.pmid], true);
                     let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
-                    let Ok(resp) = fetcher.get(&key).await else {
-                        continue;
+                    // A failed fetch or parse says nothing about whether
+                    // PubTator has the paper's full text, so the paper is
+                    // counted apart and not handed to the free-copy route.
+                    let parsed = match fetcher.get(&key).await {
+                        Ok(resp) => dr_sources::bioc::parse_biocjson(&resp.body).ok(),
+                        Err(_) => None,
                     };
-                    let Ok(docs) = dr_sources::bioc::parse_biocjson(&resp.body) else {
+                    let Some(docs) = parsed else {
+                        funnel.full_text_unavailable += 1;
                         continue;
                     };
                     let Some(doc) = docs.into_iter().find(|d| d.pmid == hit.pmid) else {
+                        lacking.push(hit);
                         continue;
                     };
                     funnel.full_text_read += 1;
+                    if !doc.has_body_text() {
+                        lacking.push(hit);
+                    }
 
                     let all = doc.candidate_statements(all_sections);
                     funnel.statements_any_pair += all.len();
@@ -1288,42 +1364,98 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
                         .iter()
                         .filter(|(_, m)| *m == dr_sources::bioc::GeneMatch::Accession)
                         .count();
+                    seen_about.entry(hit.pmid.get()).or_default().extend(
+                        about
+                            .iter()
+                            .map(|(c, _)| normalised_sentence(&c.sentence.text)),
+                    );
 
                     for (c, _basis) in about {
                         if funnel.outcomes.len() >= max_statements {
                             break;
                         }
-                        let sentence = c.sentence.text.trim().to_string();
-                        if dry_run {
-                            funnel.outcomes.push((
-                                hit.pmid.get(),
-                                sentence,
-                                Err("dry run: not read".into()),
-                            ));
-                            continue;
-                        }
-                        let passage = &doc.passages[c.passage_index];
-                        let request = dr_sources::anthropic::ExtractionRequest {
-                            pmid: hit.pmid.get(),
-                            section: passage.section.as_str(),
-                            passage: &passage.text,
-                            chemical: &chemical,
-                            gene: &gene,
-                        };
-                        let outcome = match dr_sources::anthropic::extract(
+                        let outcome = probe_read(
                             &model_fetcher,
                             api_key.as_deref(),
-                            &request,
+                            dry_run,
+                            &doc,
+                            &c,
+                            &chemical,
+                            &gene,
                         )
-                        .await
-                        {
-                            Ok((proposal, _)) => Ok(dr_layer2::extract::verify(
-                                &proposal, &doc, &chemical, &gene,
-                            )),
-                            Err(e) => Err(e.to_string()),
-                        };
-                        funnel.outcomes.push((hit.pmid.get(), sentence, outcome));
+                        .await;
+                        funnel.outcomes.push((
+                            hit.pmid.get(),
+                            c.sentence.text.trim().to_string(),
+                            outcome,
+                        ));
                     }
+                }
+
+                // Route 3: free copies, for every paper route 2 could not
+                // give a body for (`D-058`). Off unless `--free-copies`.
+                if let Some(reader) = free_copies.reader() {
+                    let mut fc = FreeCopyProbe {
+                        unpaywall_configured: reader.unpaywall.is_configured(),
+                        ..FreeCopyProbe::default()
+                    };
+                    for hit in lacking {
+                        fc.without_full_text += 1;
+                        let search = dr_sources::free_copy::read(
+                            fetcher,
+                            reader,
+                            hit.pmid,
+                            hit.doi.as_deref(),
+                        )
+                        .await;
+                        let verdict = search.verdict();
+                        *fc.by_verdict.entry(verdict).or_insert(0) += 1;
+                        fc.papers
+                            .push((hit.pmid.get(), verdict, free_copy_detail(&search)));
+                        let Some(mut doc) = search.document else {
+                            continue;
+                        };
+                        dr_sources::free_copy::ground(&mut doc, &vocab, &chem_names);
+
+                        let all = doc.candidate_statements(all_sections);
+                        fc.statements_any_pair += all.len();
+                        let about: Vec<_> = all
+                            .into_iter()
+                            .filter(|c| c.is_about(&mesh, &vocab).is_some())
+                            .collect();
+                        fc.statements_this_pair += about.len();
+                        let already = seen_about.get(&hit.pmid.get());
+                        fc.new_this_pair += about
+                            .iter()
+                            .filter(|c| {
+                                already.is_none_or(|s| {
+                                    !s.contains(&normalised_sentence(&c.sentence.text))
+                                })
+                            })
+                            .count();
+
+                        for c in about {
+                            if funnel.outcomes.len() >= max_statements {
+                                break;
+                            }
+                            let outcome = probe_read(
+                                &model_fetcher,
+                                api_key.as_deref(),
+                                dry_run,
+                                &doc,
+                                &c,
+                                &chemical,
+                                &gene,
+                            )
+                            .await;
+                            funnel.outcomes.push((
+                                hit.pmid.get(),
+                                c.sentence.text.trim().to_string(),
+                                outcome,
+                            ));
+                        }
+                    }
+                    funnel.free = Some(fc);
                 }
 
                 render_extraction_probe(&funnel, cli.format, out)?;
@@ -1419,6 +1551,9 @@ struct ProbeFunnel {
     /// text on the gene's name.
     from_relations: usize,
     with_pmcid: usize,
+    /// Of those, papers whose PubTator export could not be fetched or parsed.
+    /// Not "no full text", and not read from a free copy.
+    full_text_unavailable: usize,
     full_text_read: usize,
     statements_any_pair: usize,
     statements_this_pair: usize,
@@ -1430,6 +1565,121 @@ struct ProbeFunnel {
         String,
         Result<dr_layer2::extract::ExtractionOutcome, String>,
     )>,
+    /// The third route, when `--free-copies` is on.
+    free: Option<FreeCopyProbe>,
+}
+
+/// What the free-copy route found for the papers PubTator had no body for.
+#[derive(Default)]
+struct FreeCopyProbe {
+    unpaywall_configured: bool,
+    /// No PMCID, or PubTator's export had no body text: the route's
+    /// denominator.
+    without_full_text: usize,
+    by_verdict: BTreeMap<dr_sources::free_copy::FreeCopyVerdict, usize>,
+    statements_any_pair: usize,
+    statements_this_pair: usize,
+    /// Of those, not already selected from PubTator's text of the same paper.
+    new_this_pair: usize,
+    papers: Vec<(u32, dr_sources::free_copy::FreeCopyVerdict, String)>,
+}
+
+impl FreeCopyProbe {
+    fn count(&self, v: dr_sources::free_copy::FreeCopyVerdict) -> usize {
+        self.by_verdict.get(&v).copied().unwrap_or(0)
+    }
+
+    /// Papers for which some index listed a copy.
+    fn found(&self) -> usize {
+        use dr_sources::free_copy::FreeCopyVerdict as V;
+        self.count(V::Read) + self.count(V::CopyUnreadable) + self.count(V::CopyNotThePaper)
+    }
+}
+
+/// One line on what the free-copy route did for a paper.
+fn free_copy_detail(s: &dr_sources::free_copy::FreeCopySearch) -> String {
+    use dr_sources::free_copy::{EuropePmcLookup, FreeCopyVerdict as V};
+    use dr_sources::unpaywall::UnpaywallLookup as U;
+    let epmc = match &s.europepmc {
+        EuropePmcLookup::Record(r) => {
+            format!("Europe PMC {} free PDF(s)", r.free_pdf_links().count())
+        }
+        EuropePmcLookup::NoRecord => "Europe PMC no record".into(),
+        EuropePmcLookup::Unavailable { reason } => format!("Europe PMC unavailable ({reason})"),
+    };
+    let upw = match &s.unpaywall {
+        U::NotConfigured => "Unpaywall not configured".into(),
+        U::NoDoi => "no DOI".into(),
+        U::NoRecord { .. } => "Unpaywall no record".into(),
+        U::NoPdfCopy { oa_status, .. } => format!(
+            "Unpaywall no PDF copy (oa_status {})",
+            oa_status.as_deref().unwrap_or("not stated")
+        ),
+        U::OpenWithoutPdf { oa_status, .. } => format!(
+            "Unpaywall open as a web page only (oa_status {})",
+            oa_status.as_deref().unwrap_or("not stated")
+        ),
+        U::Located { record } => {
+            format!("Unpaywall {} PDF copy(ies)", record.pdf_locations().count())
+        }
+        U::Unavailable { reason, .. } => format!("Unpaywall unavailable ({reason})"),
+    };
+    let doi = s.doi.as_deref().unwrap_or("no DOI");
+    match s.verdict() {
+        V::Read => format!(
+            "{doi}: read {}",
+            s.document
+                .as_ref()
+                .and_then(|d| d.origin.free_copy())
+                .map_or_else(String::new, |c| c.to_string())
+        ),
+        V::CopyUnreadable | V::CopyNotThePaper => format!(
+            "{doi}: {}",
+            s.tried
+                .iter()
+                .map(|(c, r)| match r {
+                    Ok(_) => format!("{} ok", c.host),
+                    Err(e) => format!("{}: {e}", c.host),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        _ => format!("{doi}: {epmc}; {upw}"),
+    }
+}
+
+/// A sentence as compared across the two texts of one paper: whitespace
+/// collapsed, nothing else.
+fn normalised_sentence(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Put one candidate sentence's passage to the model and verify the answer,
+/// or report that the dry run stopped before it.
+async fn probe_read(
+    model_fetcher: &Fetcher,
+    api_key: Option<&str>,
+    dry_run: bool,
+    doc: &dr_sources::bioc::BiocDocument,
+    c: &dr_sources::bioc::CandidateStatement<'_>,
+    chemical: &str,
+    gene: &str,
+) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
+    if dry_run {
+        return Err("dry run: not read".into());
+    }
+    let passage = &doc.passages[c.passage_index];
+    let request = dr_sources::anthropic::ExtractionRequest {
+        pmid: doc.pmid.get(),
+        section: passage.section.as_str(),
+        passage: &passage.text,
+        chemical,
+        gene,
+    };
+    match dr_sources::anthropic::extract(model_fetcher, api_key, &request).await {
+        Ok((proposal, _)) => Ok(dr_layer2::extract::verify(&proposal, doc, chemical, gene)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write) -> Result<()> {
@@ -1453,6 +1703,7 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "records": f.records,
                 "from_relation_index": f.from_relations,
                 "with_pmcid": f.with_pmcid,
+                "full_text_unavailable": f.full_text_unavailable,
                 "full_text_read": f.full_text_read,
                 "statements_any_pair": f.statements_any_pair,
                 "statements_this_pair": f.statements_this_pair,
@@ -1460,6 +1711,19 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "read": f.outcomes.len(),
                 "verified": verified.len(),
             },
+            "free_copies": f.free.as_ref().map(|fc| serde_json::json!({
+                "unpaywall_configured": fc.unpaywall_configured,
+                "without_pubtator_full_text": fc.without_full_text,
+                "copy_found": fc.found(),
+                "text_extracted": fc.count(dr_sources::free_copy::FreeCopyVerdict::Read),
+                "by_verdict": fc.by_verdict.iter().map(|(v, n)| (format!("{v:?}"), *n)).collect::<BTreeMap<_, _>>(),
+                "statements_any_pair": fc.statements_any_pair,
+                "statements_this_pair": fc.statements_this_pair,
+                "new_statements_this_pair": fc.new_this_pair,
+                "papers": fc.papers.iter().map(|(pmid, v, d)| serde_json::json!({
+                    "pmid": pmid, "verdict": format!("{v:?}"), "detail": d,
+                })).collect::<Vec<_>>(),
+            })),
             "readings": verified.iter().map(|(pmid, r)| serde_json::json!({
                 "pmid": pmid,
                 "fold_change": r.fold_change,
@@ -1470,6 +1734,7 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
                 "agent": r.agent,
                 "measured_entity": r.measured_entity,
                 "quote": r.quote,
+                "text": r.text.free_copy().map_or_else(|| "pubtator".to_string(), |c| c.to_string()),
             })).collect::<Vec<_>>(),
             "not_verified": f.outcomes.iter().filter(|(_, _, o)| !matches!(o, Ok(ExtractionOutcome::Verified(_))))
                 .map(|(pmid, sentence, o)| serde_json::json!({
@@ -1498,8 +1763,17 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
     )?;
     writeln!(
         out,
-        "  full text reachable  {} with a PMCID, {} read",
-        f.with_pmcid, f.full_text_read
+        "  full text reachable  {} with a PMCID, {} read{}",
+        f.with_pmcid,
+        f.full_text_read,
+        if f.full_text_unavailable > 0 {
+            format!(
+                ", {} could not be fetched or parsed (not \"no full text\")",
+                f.full_text_unavailable
+            )
+        } else {
+            String::new()
+        }
     )?;
     writeln!(
         out,
@@ -1509,6 +1783,45 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         f.by_accession,
         f.statements_this_pair - f.by_accession
     )?;
+    if let Some(fc) = &f.free {
+        use dr_sources::free_copy::FreeCopyVerdict as V;
+        writeln!(
+            out,
+            "  free copies          {} without PubTator full text -> {} with a PDF or XML copy listed, \
+             {} text extracted{}",
+            fc.without_full_text,
+            fc.found(),
+            fc.count(V::Read),
+            if fc.unpaywall_configured {
+                ""
+            } else {
+                " (Unpaywall NOT asked)"
+            }
+        )?;
+        writeln!(
+            out,
+            "    no text            {} no open copy listed, {} open only as a web page, {} no \
+             DOI, {} Unpaywall not configured, {} not in Unpaywall, {} index unreachable, {} \
+             listed but unreadable, {} listed but another paper",
+            fc.count(V::NoOpenCopy),
+            fc.count(V::OpenCopyNotReadable),
+            fc.count(V::NoDoi),
+            fc.count(V::UnpaywallNotConfigured),
+            fc.count(V::UnpaywallNoRecord),
+            fc.count(V::IndexUnavailable),
+            fc.count(V::CopyUnreadable),
+            fc.count(V::CopyNotThePaper),
+        )?;
+        writeln!(
+            out,
+            "    magnitude sentences {} for any pair, {} about this pair ({} not already \
+             in PubTator's text; mentions matched by name, not tagged)",
+            fc.statements_any_pair, fc.statements_this_pair, fc.new_this_pair
+        )?;
+        for (pmid, v, d) in &fc.papers {
+            writeln!(out, "    PMID {pmid:<9} {:<32} {d}", v.label())?;
+        }
+    }
     writeln!(
         out,
         "  read by the model    {} -> {} verified",
@@ -1564,6 +1877,9 @@ fn render_extraction_probe(f: &ProbeFunnel, format: Format, out: &mut dyn Write)
         writeln!(out, "    agent    {}", r.agent)?;
         writeln!(out, "    measured {}", r.measured_entity)?;
         writeln!(out, "    quote    {}", r.quote)?;
+        if let Some(copy) = r.text.free_copy() {
+            writeln!(out, "    text     {copy}")?;
+        }
     }
 
     let unread: Vec<_> = f
@@ -2585,6 +2901,31 @@ fn write_target_compound_table(
             f.readings_verified,
             f.sentences_unread,
         )?;
+        if f.free_copies.route_on {
+            let fc = &f.free_copies;
+            let verdicts: Vec<String> = fc
+                .by_verdict
+                .iter()
+                .map(|(v, n)| format!("{n} {}", v.label()))
+                .collect();
+            writeln!(
+                out,
+                "               free copies: {} paper(s) without PubTator full text \
+                 -> {} read, {} statement(s) about a pair [{}]",
+                fc.papers_without_full_text,
+                fc.read(),
+                fc.statements_about_pair,
+                verdicts.join(", ")
+            )?;
+        }
+        if f.free_copies.pubtator_unavailable > 0 {
+            writeln!(
+                out,
+                "               {} paper(s) whose PubTator export could not be fetched or \
+                 parsed: not counted as lacking full text",
+                f.free_copies.pubtator_unavailable
+            )?;
+        }
         for (rule, n) in &f.refused_by_rule {
             writeln!(out, "               refused x{n}: {rule}")?;
         }
@@ -3265,7 +3606,13 @@ fn tally_line(t: &SlotTally) -> String {
         .enumerate()
         .map(|(i, (_, c))| format!("slot{} {}/{}", i + 1, c.unfilled, c.failed))
         .collect();
-    format!("{} (unfilled/failed)", parts.join(", "))
+    // `D-062`: a contradiction is a Slot 2 failure, named so it cannot be
+    // mistaken for an effect size that measures the wrong thing.
+    format!(
+        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature",
+        parts.join(", "),
+        t.contradicted
+    )
 }
 
 /// One line saying what an abstention actually means, so a reader does not
@@ -3331,972 +3678,4 @@ async fn fetch(fetcher: &Fetcher, url: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dr_core::ids::{Accession, Pmid};
-
-    /// The abstention line is the reader-facing artifact that `D-035` broke:
-    /// it printed `slot4 0` while Slot 4 was blocking 36 of 59 candidates.
-    /// It must now show both blocking states, both populations, and the
-    /// identity rejections that are not slots at all.
-    #[test]
-    fn the_abstention_line_shows_both_states_and_both_populations() {
-        use dr_bench::metrics::{SlotCounts, SlotTally};
-
-        let stage = AbstentionStage::AllWithheld {
-            considered: 59,
-            eligible: 16,
-            slots: SlotTally {
-                population: 59,
-                compound_to_target: SlotCounts {
-                    unfilled: 59,
-                    failed: 0,
-                },
-                safety_direction: SlotCounts {
-                    unfilled: 0,
-                    failed: 36,
-                },
-                ..Default::default()
-            },
-            eligible_slots: SlotTally {
-                population: 16,
-                tissue_context: SlotCounts {
-                    unfilled: 16,
-                    failed: 0,
-                },
-                ..Default::default()
-            },
-            hazard_keywords_missing: false,
-        };
-        let text = describe_abstention(&stage);
-
-        // The failure that used to be invisible.
-        assert!(text.contains("slot4 0/36"), "{text}");
-        // The population that used to be silently folded in.
-        assert!(text.contains("43 of them are not approved drugs"), "{text}");
-        assert!(text.contains("16 eligible"), "{text}");
-        // Both tallies, each labelled with which population it is over.
-        assert!(text.contains("over the 16 ELIGIBLE"), "{text}");
-        assert!(text.contains("over all 59 considered"), "{text}");
-        assert!(text.contains("(unfilled/failed)"), "{text}");
-    }
-    use dr_core::{Confidence, Direction, GeneRef, Provenance, RiskTier};
-    use dr_layer1::{
-        CeilingAssessment, CeilingFlag, DroppedParalog, ParalogDimensions, TargetCandidate,
-        TargetRole, VariantAssessment,
-    };
-    use dr_sources::ensembl;
-    use dr_sources::gtex;
-    use dr_sources::hgnc;
-    use dr_sources::opentargets;
-
-    #[test]
-    fn cli_enums_map_cleanly_and_symbol_expansion_works() {
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::NonsenseOrFrameshiftWithNmd),
-            MolecularConsequence::NonsenseOrFrameshiftWithNmd
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::DeletionNoTranscript),
-            MolecularConsequence::DeletionNoTranscript
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::CanonicalSpliceLoss),
-            MolecularConsequence::CanonicalSpliceLoss
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::HypomorphicMissense),
-            MolecularConsequence::HypomorphicMissense
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::DominantNegative),
-            MolecularConsequence::DominantNegative
-        );
-        assert_eq!(
-            MolecularConsequence::from(CliConsequence::GainOfFunction),
-            MolecularConsequence::GainOfFunction
-        );
-
-        assert_eq!(
-            Zygosity::from(CliZygosity::Heterozygous),
-            Zygosity::Heterozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::Homozygous),
-            Zygosity::Homozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::CompoundHeterozygous),
-            Zygosity::CompoundHeterozygous
-        );
-        assert_eq!(
-            Zygosity::from(CliZygosity::Hemizygous),
-            Zygosity::Hemizygous
-        );
-        assert_eq!(BiologicalSex::from(CliSex::Female), BiologicalSex::Female);
-        assert_eq!(BiologicalSex::from(CliSex::Male), BiologicalSex::Male);
-
-        assert_eq!(symbols_for_query("ADSS2", false), vec!["ADSS2", "ADSS"]);
-        assert_eq!(symbols_for_query("ADSS2", true), vec!["ADSS2"]);
-        assert_eq!(symbols_for_query("UNKNOWN_XYZ", false), vec!["UNKNOWN_XYZ"]);
-    }
-
-    #[test]
-    fn renderers_format_table_csv_and_json_cleanly() {
-        let hits = vec![
-            pubtator::EntityHit {
-                id: "@GENE_CDKL2".into(),
-                biotype: "gene".into(),
-                db_id: "8999".into(),
-                db: "ncbi_gene".into(),
-                name: "CDKL2".into(),
-                description: String::new(),
-                r#match: String::new(),
-            },
-            pubtator::EntityHit {
-                id: "@VARIANT_rs1".into(),
-                biotype: "variant".into(),
-                db_id: "rs1".into(),
-                db: "litvar".into(),
-                name: "rs1".into(),
-                description: String::new(),
-                r#match: String::new(),
-            },
-        ];
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_entities(&hits, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let rels = vec![pubtator::Relation {
-            relation: pubtator::RelationType::PositiveCorrelate,
-            source: "@CHEMICAL_Metformin".into(),
-            target: "@GENE_ADSS".into(),
-            publications: 1,
-        }];
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_relations(&rels, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let search = pubtator::SearchResponse {
-            results: vec![pubtator::SearchHit {
-                pmid: Pmid::new(36058289).unwrap(),
-                title: "Metformin study".into(),
-                journal: "Eur J Pharmacol".into(),
-                authors: vec![],
-                date: Some("2022-10-15".into()),
-                doi: Some("10.1016/test".into()),
-                pmcid: None,
-                text_hl: "regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@ in muscle.".into(),
-            }],
-            count: 1,
-            page_size: 10,
-            current: 1,
-            total_pages: 1,
-        };
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_search(&search, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-    }
-
-    #[test]
-    fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
-        let p = Provenance::primary(Pmid::new(38326557).unwrap(), None);
-        let scored = DimensionStatus::Scored {
-            score: Confidence::new(0.8).unwrap(),
-            summary: "ok".into(),
-            provenance: p.clone(),
-        };
-        let unscored = DimensionStatus::Unscored {
-            reason: "not run".into(),
-        };
-        let dims = ParalogDimensions {
-            sequence_similarity: scored.clone(),
-            structural_similarity: unscored.clone(),
-            substrate_overlap: scored.clone(),
-            expression_overlap: scored.clone(),
-            knockout_phenotype_overlap: unscored.clone(),
-            published_compensation: scored.clone(),
-            functional_redundancy: unscored,
-        };
-        let case = CaseInput {
-            case_id: "c1".into(),
-            disease_name: "CDKL5 disorder".into(),
-            disease_id: None,
-            gene_symbol: "CDKL5".into(),
-            variant_hgvs: None,
-            consequence: MolecularConsequence::DeletionNoTranscript,
-            zygosity: Zygosity::Heterozygous,
-            sex: Some(BiologicalSex::Female),
-            target_tissues: vec!["Brain_Cortex".into()],
-            phenotypes_hpo: vec![],
-            current_medications_rxnorm: vec![],
-            age_at_onset: None,
-            prior_treatments: vec![],
-        };
-        let va = VariantAssessment::evaluate(&case, true);
-        let g_cdkl2 = GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2");
-        let report = Layer1Report {
-            case: case.clone(),
-            disease_gene: GeneRef::new(Accession::ncbi_gene(6792).unwrap(), "CDKL5"),
-            variant_assessment: va.clone(),
-            verdict: Layer1Verdict::Targets {
-                candidates: vec![TargetCandidate {
-                    target: g_cdkl2.clone(),
-                    role: TargetRole::CompensatingParalog,
-                    direction: Direction::Up,
-                    composite_score: 0.8,
-                    composite: dr_layer1::CompositeScore::measured(0.8, 0.70).unwrap(),
-                    scored_dimensions: 4,
-                    rationale: "good paralog".into(),
-                    slot1_evidence: dr_core::Evidence {
-                        id: dr_core::EvidenceId::new("ev-1").unwrap(),
-                        claim: dr_core::ClaimType::FunctionallyRedundantWith,
-                        subject: "CDKL2".into(),
-                        object: "CDKL5".into(),
-                        provenance: p.clone(),
-                        confidence: Confidence::new(0.8).unwrap(),
-                        statement: "good paralog".into(),
-                    },
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Moderate,
-                        flags: vec![CeilingFlag {
-                            summary: "EMT flag".into(),
-                            tier: RiskTier::Moderate,
-                            provenance: p.clone(),
-                        }],
-                    },
-                    dimensions: Some(dims),
-                    abundance: dr_layer1::ParalogAbundance::Measured {
-                        ratio: 0.441,
-                        tissue: "Brain_Cortex".into(),
-                        paralog_tpm: 3.57879,
-                        disease_tpm: 8.11125,
-                        units: "TPM".into(),
-                        precision: dr_layer1::AbundancePrecision::Coarse,
-                        per_tissue: vec![("Brain_Cortex".into(), 0.441)],
-                        provenance: p.clone(),
-                    },
-                    class: dr_core::GeneClass::KinaseOrPhosphatase,
-                    class_source: Some("Kinase".into()),
-                }],
-                dropped: vec![DroppedParalog {
-                    target: g_cdkl2.clone(),
-                    reason: "blocked".into(),
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Prohibitive,
-                        flags: vec![],
-                    },
-                }],
-            },
-        };
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer1(&report, fmt, &mut buf).unwrap();
-            assert!(!buf.is_empty());
-        }
-
-        let abstained = Layer1Report {
-            case,
-            disease_gene: g_cdkl2.clone(),
-            variant_assessment: va,
-            verdict: Layer1Verdict::Abstained {
-                reason: "none".into(),
-                dropped: vec![DroppedParalog {
-                    target: g_cdkl2,
-                    reason: "blocked".into(),
-                    ceiling: CeilingAssessment {
-                        risk_tier: RiskTier::Prohibitive,
-                        flags: vec![],
-                    },
-                }],
-                would_change_this: vec!["run Engine P".into()],
-            },
-        };
-        let mut buf = Vec::new();
-        render_layer1(&abstained, Format::Table, &mut buf).unwrap();
-        assert!(String::from_utf8(buf).unwrap().contains("ABSTAINED"));
-    }
-
-    #[tokio::test]
-    async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
-        let root = std::env::temp_dir().join(format!("dr-cli-exec-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let cache = Cache::new(&root);
-
-        // Seed PubTator cache entries
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::autocomplete("CDKL2", 10),
-                ),
-                r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("ADSS2"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("ADSS"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::search_pair(
-                        &EntityId::parse("@CHEMICAL_Metformin").unwrap(),
-                        &EntityId::gene("ADSS"),
-                        None,
-                        None,
-                    ),
-                ),
-                r#"{"results":[],"count":0,"page_size":10,"current":1,"total_pages":0}"#,
-            )
-            .unwrap();
-
-        // Seed Layer 1 cache entries for CDKL2
-        cache
-            .put(
-                &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL2")),
-                r#"{"response":{"numFound":1,"docs":[{"hgnc_id":"HGNC:1782","symbol":"CDKL2","ensembl_gene_id":"ENSG00000138769","entrez_id":"8999"}]}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::Gtex,
-                    gtex::urls::reference_gene("ENSG00000138769"),
-                ),
-                r#"{"data":[]}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::cache_query_key("ENSG00000138769"),
-                ),
-                r#"{"data":{"target":null}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::Ensembl,
-                    ensembl::urls::paralogues_by_id("ENSG00000138769"),
-                ),
-                r#"{"data":[]}"#,
-            )
-            .unwrap();
-
-        let mut out = Vec::new();
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "entity",
-                "CDKL2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "relations",
-                "ADSS2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "pubtator",
-                "search",
-                "--e1",
-                "@CHEMICAL_Metformin",
-                "--e2",
-                "@GENE_ADSS",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "layer1",
-                "gene",
-                "CDKL2",
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        let yaml_path = root.join("case.yaml");
-        std::fs::write(
-            &yaml_path,
-            "case_id: t\ndisease_name: d\ngene_symbol: CDKL2\nconsequence: hypomorphic_missense\nzygosity: heterozygous\n",
-        )
-        .unwrap();
-        execute(
-            Cli::parse_from([
-                "dr",
-                "--cache",
-                root.to_str().unwrap(),
-                "layer1",
-                "run",
-                yaml_path.to_str().unwrap(),
-            ]),
-            &mut out,
-        )
-        .await
-        .unwrap();
-
-        // Seed PubTator relations and Open Targets pathway_drugs for CDKL2 Layer 2 run
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(&EntityId::gene("CDKL2"), None, None),
-                ),
-                "[]",
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::pathway_cache_query_key("ENSG00000138769"),
-                ),
-                r#"{"data":{"target":{"id":"ENSG00000138769","approvedSymbol":"CDKL2","pathways":[{"pathwayId":"R-HSA-1","pathway":"Kinase signaling","topLevelTerm":"Signal Transduction"}],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":0,"rows":[]}}}}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenTargets,
-                    opentargets::pathway_cache_query_key("ENSG00000158125"),
-                ),
-                r#"{"data":{"target":{"id":"ENSG00000158125","approvedSymbol":"XDH","pathways":[],"interactions":{"count":0,"rows":[]},"drugAndClinicalCandidates":{"count":1,"rows":[{"id":"r1","maxClinicalStage":"APPROVAL","drug":{"id":"CHEMBL1467","name":"ALLOPURINOL","drugType":"Small molecule","maximumClinicalStage":"APPROVAL","mechanismsOfAction":{"rows":[{"actionType":"INHIBITOR","mechanismOfAction":"XDH inhibitor"}]}}}]}}}}"#,
-            )
-            .unwrap();
-
-        for fmt in ["table", "csv", "json"] {
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer2",
-                    "target",
-                    "CDKL2",
-                    "--direction",
-                    "up",
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer2",
-                    "run",
-                    yaml_path.to_str().unwrap(),
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-        }
-
-        // Seed OpenFDA and PubTator chemical relations for Layer 3 direction & run
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::OpenFda,
-                    dr_sources::openfda::urls::label_by_generic_name("ALLOPURINOL", 3),
-                ),
-                r#"{"results":[]}"#,
-            )
-            .unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    pubtator::urls::relations(
-                        &EntityId::chemical_in_pubtator_casing("Allopurinol"),
-                        Some("CAUSE"),
-                        None,
-                    ),
-                ),
-                "[]",
-            )
-            .unwrap();
-
-        for fmt in ["table", "csv", "json"] {
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer3",
-                    "direction",
-                    "ALLOPURINOL",
-                    "--disease",
-                    "CDKL5 deficiency disorder",
-                    "--target",
-                    "CDKL2",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-
-            execute(
-                Cli::parse_from([
-                    "dr",
-                    "--cache",
-                    root.to_str().unwrap(),
-                    "--format",
-                    fmt,
-                    "layer3",
-                    "run",
-                    yaml_path.to_str().unwrap(),
-                    "--sigcom-limit",
-                    "0",
-                ]),
-                &mut out,
-            )
-            .await
-            .unwrap();
-        }
-
-        assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
-        assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn render_layer2_formats_all_engines_across_table_csv_and_json() {
-        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
-        use dr_core::provenance::L1000Tier;
-        use dr_layer2::kg_prior::{KgPriorReport, KgPriorRow};
-        use dr_layer2::literature::{CitedLiteraturePaper, LiteratureCompoundHit};
-        use dr_layer2::pathway::{PathwayDrugCandidate, PathwayNode, PathwayReport};
-        use dr_layer2::signature::{
-            ProposedScreen, SignatureCompoundHit, SignatureSourceKind, TargetSignatureReport,
-        };
-        use dr_sources::opentargets::PathwayEntry;
-
-        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
-        let g_adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
-        let eff = MeasuredEffect::new(
-            "Metformin",
-            g_adss2.clone(),
-            2.12,
-            Measurand::Transcript,
-            "C57BL/6J mouse gastrocnemius, RT-qPCR",
-            ExperimentalCondition::Unstated,
-            Levels::NotAvailable,
-            p.clone(),
-        )
-        .unwrap()
-        .with_padj(0.01);
-
-        let tr = TargetCompoundReport {
-            extraction: dr_layer2::literature::ExtractionFunnel::not_run(),
-            target: g_adss2.clone(),
-            target_class: dr_core::GeneClass::MetabolicEnzyme,
-            class_source: Some("Ligase".into()),
-            direction: Direction::Up,
-            slot1_justification: None,
-            literature_hits: vec![
-                LiteratureCompoundHit {
-                    compound: "Metformin, HCl".into(),
-                    chemical_entity_id: "@CHEMICAL_Metformin".into(),
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    matched_gene_symbol: "ADSS".into(),
-                    relation_type: pubtator::RelationType::PositiveCorrelate,
-                    papers: vec![CitedLiteraturePaper {
-                        pmid: Pmid::new(36058289).unwrap(),
-                        title: "Metformin study".into(),
-                        journal: "Eur J Pharmacol".into(),
-                        date: Some("2022-10-15".into()),
-                        snippet: "snippet".into(),
-                        mentioned_ncbi_genes: vec![],
-                        provenance: p.clone(),
-                    }],
-                    isoform_resolved: true,
-                    isoform_note: "curated".into(),
-                    measured_effect: Some(eff.clone()),
-                },
-                LiteratureCompoundHit {
-                    compound: "OtherCompound".into(),
-                    chemical_entity_id: "@CHEMICAL_Other".into(),
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    matched_gene_symbol: "ADSS".into(),
-                    relation_type: pubtator::RelationType::PositiveCorrelate,
-                    papers: vec![],
-                    isoform_resolved: false,
-                    isoform_note: "unresolved".into(),
-                    measured_effect: None,
-                },
-            ],
-            signature_report: TargetSignatureReport {
-                target: g_adss2.clone(),
-                direction: Direction::Up,
-                l1000_tier: L1000Tier::Bing,
-                l1000_matched_symbol: Some("ADSS".into()),
-                l1000_queried: true,
-                hits: vec![SignatureCompoundHit {
-                    compound: "pinitol".into(),
-                    source_kind: SignatureSourceKind::SigComLincsL1000,
-                    cell_line_or_model: "PC3".into(),
-                    dose: Some("1 uM".into()),
-                    timepoint: Some("24 h".into()),
-                    tissue_matched: false,
-                    // A SigCom LINCS hit: direction known, magnitude never
-                    // measured (`D-033`). This fixture exercises the CSV and
-                    // human-readable paths that must leave the effect-size
-                    // columns empty rather than print a rank statistic.
-                    effect: dr_layer2::signature::EffectEvidence::DirectionOnly {
-                        direction: Direction::Up,
-                        statistic: "SigCom LINCS L1000 PC3 single-gene rank enrichment \
-                                    z=1.7319 (not a fold change), L1000 tier Bing, \
-                                    dose=1 uM, time=24 h"
-                            .into(),
-                        provenance: eff.provenance().clone(),
-                    },
-                }],
-                proposed_screen: Some(ProposedScreen {
-                    target: g_adss2.clone(),
-                    direction: Direction::Up,
-                    recommended_cell_model: "Myotubes".into(),
-                    recommended_readout: "qPCR".into(),
-                    rationale: "confirm in muscle".into(),
-                    shortlist_compounds: vec!["pinitol".into()],
-                }),
-            },
-            slot2_effects: vec![eff],
-        };
-
-        let kg_row = KgPriorRow {
-            rank: 1,
-            drug_id: "DB001".into(),
-            drug: "TestDrug".into(),
-            score: 1.5,
-            percentile: 99.9,
-            promiscuous_hub: false,
-            collapsed_embedding: false,
-            adjusted_score: 1.5,
-        };
-
-        let report = Layer2Report {
-            case_id: "adss1-test".into(),
-            disease_name: "ADSS1 myopathy".into(),
-            disease_gene: GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1"),
-            target_reports: vec![tr],
-            pathway_report: Some(PathwayReport {
-                seed_symbol: "ADSS1".into(),
-                seed_ensembl_id: "ENSG00000185100".into(),
-                pathways: vec![PathwayEntry {
-                    pathway_id: "R-HSA-73817".into(),
-                    pathway: "Purine biosynthesis".into(),
-                    top_level_term: Some("Metabolism".into()),
-                }],
-                inspected_nodes: vec![PathwayNode {
-                    ensembl_id: "ENSG00000116748".into(),
-                    symbol: "AMPD1".into(),
-                    interaction_score: None,
-                    relationship: "cycle partner".into(),
-                }],
-                drug_candidates: vec![PathwayDrugCandidate {
-                    compound: "D-ribose, oral".into(),
-                    chembl_id: "DB001".into(),
-                    max_clinical_stage: "APPROVAL".into(),
-                    action_type: "SUBSTRATE".into(),
-                    mechanism_of_action: "Purine pool substrate".into(),
-                    pathway_node_symbol: "AMPD1".into(),
-                    pathway_node_ensembl: "ENSG00000116748".into(),
-                    node_relationship: "cycle partner".into(),
-                    provenance: p,
-                }],
-            }),
-            kg_prior_report: Some(KgPriorReport {
-                total_drugs_scored: 10,
-                promiscuous_hubs_flagged: 1,
-                collapsed_embeddings_flagged: 0,
-                top_indications: vec![kg_row.clone()],
-                top_contraindications: vec![],
-                audited_compounds: vec![kg_row],
-            }),
-        };
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer2(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("Metformin"));
-            assert!(text.contains("D-ribose"));
-        }
-    }
-
-    #[test]
-    fn render_bench_formats_the_real_labeled_set_across_table_csv_and_json() {
-        use dr_bench::Baselines;
-        use std::path::Path;
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let set = LabeledSet::from_yaml_file(root.join("bench/labeled_set.yaml"))
-            .expect("the committed labeled set loads");
-        // No MATRIX extract: the data directory is gitignored, so the arm is
-        // absent here. That is exactly the case the renderer must not dress up.
-        let baselines =
-            Baselines::load_for(&set, &root, None).expect("TxGNN arms load from txgnn/");
-        let report = dr_bench::score_all(&set, &Default::default(), &baselines, 100);
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_bench(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("BM-001"), "{fmt:?} names the entries");
-            assert!(text.contains("Allopurinol"), "{fmt:?} names the labels");
-            assert!(
-                text.contains("txgnn:indication"),
-                "{fmt:?} names the baseline arm it used"
-            );
-        }
-
-        // The table must say "n/a" rather than print 0.0% for a rate nothing
-        // was measured over, and must not claim a MATRIX comparison it lacks.
-        let mut buf = Vec::new();
-        render_bench(&report, Format::Table, &mut buf).unwrap();
-        let table = String::from_utf8(buf).unwrap();
-        assert!(table.contains("n/a"), "undefined rates render as n/a");
-        assert!(table.contains("NOT ATTEMPTED"));
-        assert!(
-            table.contains("no labels: contributes behaviour, not scores"),
-            "the unscorable ADSS1 entry is called out"
-        );
-        assert!(!table.contains("matrix #"), "no MATRIX arm was loaded");
-    }
-
-    #[test]
-    fn render_bench_reports_an_undefined_rate_as_n_a_not_zero() {
-        // Guards the distinction directly: pct(None) and pct(Some(0.0)) must
-        // never render the same, or a reader concludes we measured and failed.
-        assert_eq!(pct(None), "n/a");
-        assert_eq!(pct(Some(0.0)), "0.0%");
-        assert_eq!(pct(Some(1.0)), "100.0%");
-    }
-
-    #[test]
-    fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
-        use dr_core::evidence::{ExperimentalCondition, Levels, Measurand, MeasuredEffect};
-        use dr_core::{CandidateBuilder, ClaimType, Evidence, EvidenceId, SafetyVerdict};
-        use dr_layer2::signature::ProposedScreen;
-        use dr_layer3::counter_evidence::{
-            CounterEvidenceItem, CounterEvidenceReport, CounterEvidenceSeverity, SourceType,
-            TaggedSource,
-        };
-        use dr_layer3::isoform::{IsoformMethod, IsoformResolution};
-        use dr_layer3::{VerifiedCandidate, WithheldCandidate, build_drugmech_path};
-
-        let p = Provenance::primary(Pmid::new(36058289).unwrap(), None);
-        let adss1 = GeneRef::new(Accession::ncbi_gene(122622).unwrap(), "ADSS1");
-        let adss2 = GeneRef::new(Accession::ncbi_gene(159).unwrap(), "ADSS2");
-        let s1 = Evidence {
-            id: EvidenceId::new("s1").unwrap(),
-            claim: ClaimType::ParalogOf,
-            subject: "ADSS2".into(),
-            object: "ADSS1".into(),
-            provenance: p.clone(),
-            confidence: Confidence::new(0.84).unwrap(),
-            statement: "ADSS2 paralog".into(),
-        };
-        let eff = MeasuredEffect::new(
-            "Metformin",
-            adss2.clone(),
-            0.85,
-            Measurand::TranscriptAndProtein,
-            "Rat skeletal muscle in vivo",
-            ExperimentalCondition::Unstated,
-            Levels::NotAvailable,
-            p.clone(),
-        )
-        .unwrap();
-        let s3 = Evidence {
-            id: EvidenceId::new("s3").unwrap(),
-            claim: ClaimType::ExpressedIn,
-            subject: "ADSS2".into(),
-            object: "Muscle_Skeletal".into(),
-            provenance: p.clone(),
-            confidence: Confidence::new(0.85).unwrap(),
-            statement: "Muscle delivery verified".into(),
-        };
-        let safety = SafetyVerdict {
-            direction_check_passed: true,
-            risk: RiskTier::Low,
-            supporting: vec![s3.clone()],
-            flags: vec![dr_core::candidate::SafetyFlag::informational(
-                "caution lactic acidosis",
-            )],
-        };
-        let metformin = dr_core::compound::CompoundRef::new(
-            "Metformin",
-            dr_core::compound::RegulatoryStatus::Approved {
-                pathway: dr_core::compound::ApprovalPathway::NewDrug,
-                application_number: "NDA208026".into(),
-                accession: dr_core::compound::CompoundAccession::unii("786Z46389E").unwrap(),
-            },
-        );
-        let cand = CandidateBuilder::new(metformin, adss2.clone())
-            .target_justification(s1)
-            .compound_to_target(eff)
-            .tissue_context(s3)
-            .safety(safety)
-            .build()
-            .unwrap();
-        let case = CaseInput {
-            case_id: "adss1".into(),
-            disease_name: "ADSS1 myopathy".into(),
-            disease_id: None,
-            gene_symbol: "ADSS1".into(),
-            variant_hgvs: None,
-            consequence: MolecularConsequence::HypomorphicMissense,
-            zygosity: Zygosity::CompoundHeterozygous,
-            sex: None,
-            target_tissues: vec!["Muscle_Skeletal".into()],
-            phenotypes_hpo: vec!["myopathy".into()],
-            current_medications_rxnorm: vec![],
-            age_at_onset: None,
-            prior_treatments: vec![],
-        };
-        let path = build_drugmech_path(&case, &adss1, &cand);
-        let ce = CounterEvidenceReport {
-            items: vec![CounterEvidenceItem {
-                compound: "Metformin".into(),
-                target_symbol: "ADSS2".into(),
-                source_type: SourceType::PeerReviewed,
-                severity: CounterEvidenceSeverity::WeakensMechanisticClaim,
-                summary: "test counter-evidence".into(),
-                contrasts_with: Some("Allopurinol".into()),
-                provenance: p,
-            }],
-        };
-
-        let report = Layer3Report {
-            case,
-            disease_gene: adss1,
-            hazard_keywords: vec!["myopathy".into()],
-            layer1_targets: 1,
-            targets_examined: 1,
-            emitted_candidates: vec![VerifiedCandidate {
-                candidate: cand,
-                source_engine: "EngineL".into(),
-                isoform_resolution: IsoformResolution::Resolved {
-                    accession: Accession::ncbi_gene(159).unwrap(),
-                    symbol: "ADSS2".into(),
-                    method: IsoformMethod::AntibodyImmunogenVerified,
-                    note: "ABclonal A6516 -> P30520".into(),
-                },
-                mechanism_path: path,
-                counter_evidence: ce.clone(),
-                source_tags: vec![TaggedSource {
-                    slot_or_role: "Slot 2".into(),
-                    source_type: SourceType::PeerReviewed,
-                    citation: "PMID:36058289".into(),
-                    is_inferred: false,
-                }],
-                rests_on_inference: false,
-            }],
-            withheld_candidates: vec![WithheldCandidate {
-                compound_ref: dr_core::compound::CompoundRef::unresolved("Oxypurinol"),
-                compound: "OXYPURINOL".into(),
-                target: adss2.clone(),
-                source_engine: "EngineP".into(),
-                isoform_resolution: IsoformResolution::Unresolved {
-                    symbol_queried: "ADSS".into(),
-                    reason: "pathway".into(),
-                },
-                slots: dr_core::SlotReport {
-                    target_justification: dr_core::SlotState::Filled,
-                    compound_to_target: dr_core::SlotState::Unfilled,
-                    tissue_context: dr_core::SlotState::Filled,
-                    safety_direction: dr_core::SlotState::Filled,
-                },
-                build_error: "missing slots".into(),
-                rationale: "no measured effect".into(),
-                counter_evidence: ce,
-            }],
-            proposed_screens: vec![ProposedScreen {
-                target: adss2,
-                direction: Direction::Up,
-                recommended_cell_model: "Myotubes".into(),
-                recommended_readout: "qPCR".into(),
-                rationale: "confirm in muscle".into(),
-                shortlist_compounds: vec!["sirolimus".into()],
-            }],
-        };
-
-        for fmt in [Format::Table, Format::Csv, Format::Json] {
-            let mut buf = Vec::new();
-            render_layer3(&report, fmt, &mut buf).unwrap();
-            let text = String::from_utf8(buf).unwrap();
-            assert!(text.contains("Metformin"));
-            assert!(text.contains("OXYPURINOL"));
-        }
-    }
-}
+mod tests;

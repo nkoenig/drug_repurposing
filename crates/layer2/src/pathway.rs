@@ -395,8 +395,7 @@ mod tests {
     async fn run_engine_p_queries_cache_and_inspects_interactors() {
         use dr_sources::cache::Cache;
 
-        let dir = std::env::temp_dir().join(format!("dr-l2-pathway-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_tmp, dir) = crate::test_support::scratch("l2-pathway");
         let cache = Cache::new(&dir);
 
         cache
@@ -427,7 +426,74 @@ mod tests {
         assert_eq!(rep.drug_candidates.len(), 1);
         assert_eq!(rep.drug_candidates[0].compound, "TESTDRUG");
         assert!(!rep.drug_candidates[0].is_approved());
+    }
 
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn a_row_without_a_drug_is_skipped_and_a_drug_is_listed_once_per_node() {
+        let prov = Provenance::database(
+            DbSource::OpenTargets,
+            "ENSG00000158125",
+            Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+        );
+        let row = |id: &str, name: Option<&str>| ClinicalCandidateRow {
+            id: id.into(),
+            max_clinical_stage: Some("APPROVAL".into()),
+            drug: name.map(|n| OtDrug {
+                id: "CHEMBL1467".into(),
+                name: n.into(),
+                drug_type: Some("Small molecule".into()),
+                maximum_clinical_stage: None,
+                mechanisms_of_action: None,
+            }),
+        };
+        let xdh = TargetPathwayDrugs {
+            id: "ENSG00000158125".into(),
+            approved_symbol: "XDH".into(),
+            pathways: vec![],
+            interactions: None,
+            drug_and_clinical_candidates: Some(ClinicalCandidatesPage {
+                count: 3,
+                rows: vec![
+                    row("r0", None),
+                    row("r1", Some("ALLOPURINOL")),
+                    row("r2", Some("Allopurinol")),
+                ],
+            }),
+        };
+        let node = curated_pathway_partner_nodes("CDKL5").remove(0);
+        let report = evaluate_pathway("CDKL5", "ENSG00000008086", None, vec![(node, xdh, prov)]);
+        assert!(report.pathways.is_empty());
+        assert_eq!(report.drug_candidates.len(), 1);
+        let d = &report.drug_candidates[0];
+        // The row's own stage stands in when the drug carries none, and a
+        // drug with no stated mechanism is a modulator, not a guess.
+        assert!(d.is_approved());
+        assert_eq!(d.action_type, "MODULATOR");
+    }
+
+    #[tokio::test]
+    async fn a_partner_open_targets_does_not_know_is_not_inspected() {
+        use dr_sources::cache::Cache;
+
+        let (_tmp, dir) = crate::test_support::scratch("l2-pathway-null");
+        let cache = Cache::new(&dir);
+        for ens in ["ENSG00000008086", "ENSG00000158125"] {
+            cache
+                .put(
+                    &CacheKey::today(
+                        DbSource::OpenTargets,
+                        opentargets::pathway_cache_query_key(ens),
+                    ),
+                    r#"{"data":{"target":null}}"#,
+                )
+                .unwrap();
+        }
+        let fetcher = Fetcher::new(cache).unwrap();
+        let rep = run_engine_p(&fetcher, "CDKL5", "ENSG00000008086", 3)
+            .await
+            .unwrap();
+        assert!(rep.inspected_nodes.is_empty());
+        assert!(rep.drug_candidates.is_empty());
+        assert_eq!(fetcher.traffic().live_fetches, 0);
     }
 }

@@ -1,0 +1,376 @@
+{
+ "meta": {
+  "disclaimer": "Do not rely on openFDA to make decisions regarding medical care. While we make every effort to ensure that data is accurate, you should assume all results are unvalidated. We may limit or otherwise restrict your access to the API in line with our Terms of Service.",
+  "terms": "https://open.fda.gov/terms/",
+  "license": "https://open.fda.gov/license/",
+  "last_updated": "2026-10-21",
+  "results": {
+   "skip": 0,
+   "limit": 3,
+   "total": 104
+  }
+ },
+ "results": [
+  {
+   "spl_product_data_elements": [
+    "Haloperidol haloperidol HALOPERIDOL HALOPERIDOL CELLULOSE, MICROCRYSTALLINE LACTOSE MONOHYDRATE SILICON DIOXIDE MAGNESIUM STEARATE STARCH, CORN white to off-white with notch LS;1 Haloperidol haloperidol HALOPERIDOL HALOPERIDOL CELLULOSE, MICROCRYSTALLINE LACTOSE MONOHYDRATE SILICON DIOXIDE MAGNESIUM STEARATE STARCH, CORN D&C YELLOW NO. 10 ALUMINUM LAKE FD&C YELLOW NO. 6 light yellow with notch LS;2 Haloperidol haloperidol HALOPERIDOL HALOPERIDOL CELLULOSE, MICROCRYSTALLINE LACTOSE MONOHYDRATE SILICON DIOXIDE MAGNESIUM STEARATE STARCH, CORN D&C YELLOW NO. 10 ALUMINUM LAKE FD&C YELLOW NO. 6 FD&C"
+   ],
+   "boxed_warning": [
+    "BOXED WARNING WARNING Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Analyses of seventeen placebo-controlled trials (modal duration of 10 weeks), largely in patients taking atypical antipsychotic drugs, revealed a risk of death in drug-treated patients of between 1.6 to 1.7 times the risk of death in placebo-treated patients. Over the course of a typical 10-week controlled trial, the rate of death in drug-treated patients was about 4.5%, compared to a r"
+   ],
+   "description": [
+    "DESCRIPTION Haloperidol, USP is the first of the butyrophenone series of major tranquilizers. The chemical designation is 4-[4-( p -chloro-phenyl)-4-hydroxypiperidino]-4'-fluorobutyrophenone and it has the following structural formula: Haloperidol, USP is supplied as tablets for oral administration containing 0.5 mg, 1 mg, 2 mg, 5 mg, 10 mg or 20 mg of haloperidol, USP and contains the following inactive ingredients: colloidal silicon dioxide, lactose monohydrate, magnesium stearate, microcrystalline cellulose and pregelatinized starch (corn). In addition, the 1 mg, 2 mg, 5 mg, and 10 mg table"
+   ],
+   "clinical_pharmacology": [
+    "CLINICAL PHARMACOLOGY The precise mechanism of action has not been clearly established."
+   ],
+   "indications_and_usage": [
+    "INDICATIONS AND USAGE Haloperidol tablets are indicated for use in the management of manifestations of psychotic disorders. Haloperidol tablets are indicated for the control of tics and vocal utterances of Tourette's Disorder in children and adults. Haloperidol tablets are effective for the treatment of severe behavior problems in children of combative, explosive hyperexcitability (which cannot be accounted for by immediate provocation). Haloperidol tablets are also effective in the short-term treatment of hyperactive children who show excessive motor activity with accompanying conduct disorde"
+   ],
+   "contraindications": [
+    "CONTRAINDICATIONS Haloperidol tablets are contraindicated in severe toxic central nervous system depression or comatose states from any cause and in individuals who are hypersensitive to this drug or have Parkinson's disease."
+   ],
+   "warnings": [
+    "WARNINGS Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Haloperidol is not approved for the treatment of patients with dementia-related psychosis (see BOXED WARNING). Cardiovascular Effects Cases of sudden death, QT-prolongation, and Torsades de pointes have been reported in patients receiving haloperidol. Higher than recommended doses of any formulation of haloperidol appear to be associated with a higher risk of QT-prolongation and Torsades de pointes."
+   ],
+   "precautions": [
+    "PRECAUTIONS Leukopenia, Neutropenia and Agranulocytosis In clinical trial and post-marketing experience, events of leukopenia/neutropenia have been reported temporally related to antipsychotic agents, including haloperidol. Agranulocytosis (including fatal cases) has also been reported. Possible risk factors for leukopenia/neutropenia include preexisting low white blood cell count (WBC) and history of drug induced leukopenia/neutropenia. Patients with a preexisting low WBC or a history of drug induced leukopenia/neutropenia should have their complete blood count (CBC) monitored frequently duri"
+   ],
+   "adverse_reactions": [
+    "ADVERSE REACTIONS Cardiovascular Effects Tachycardia, hypotension, and hypertension have been reported. QT prolongation and/or ventricular arrhythmias have also been reported, in addition to ECG pattern changes compatible with the polymorphous configuration of Torsades de pointes, and may occur more frequently with high doses and in predisposed patients (see WARNINGS and PRECAUTIONS). Cases of sudden and unexpected death have been reported in association with the administration of haloperidol. The nature of the evidence makes it impossible to determine definitively what role, if any, haloperid"
+   ],
+   "overdosage": [
+    "OVERDOSAGE Manifestations In general, the symptoms of overdosage would be an exaggeration of known pharmacologic effects and adverse reactions, the most prominent of which would be: 1) severe extrapyramidal reactions, 2) hypotension, or 3) sedation. The patient would appear comatose with respiratory depression and hypotension which could be severe enough to produce a shock-like state. The extrapyramidal reaction would be manifest by muscular weakness or rigidity and a generalized or localized tremor as demonstrated by the akinetic or agitans types respectively. With accidental overdosage, hype"
+   ],
+   "dosage_and_administration": [
+    "DOSAGE AND ADMINISTRATION There is considerable variation from patient to patient in the amount of medication required for treatment. As with all antipsychotic drugs, dosage should be individualized according to the needs and response of each patient. Dosage adjustments, either upward or downward, should be carried out as rapidly as practicable to achieve optimum therapeutic control. To determine the initial dosage, consideration should be given to the patient's age, severity of illness, previous response to other antipsychotic drugs, and any concomitant medication or disease state. Children, "
+   ],
+   "dosage_and_administration_table": [
+    "<table ID=\"ID35\" width=\"100%\" styleCode=\"Noautorules\"><col width=\"100%\"/><tbody><tr><td valign=\"top\" styleCode=\"Lrule Toprule Botrule Rrule\" align=\"left\"> Moderate Symptomatology - 0.5 mg to 2 mg b.i.d. or t.i.d.  Severe Symptomatology - 3 mg to 5 mg b.i.d. or t.i.d. </td></tr></tbody></table>",
+    "<table ID=\"ID37\" width=\"897\" styleCode=\"Noautorules\"><col width=\"897\"/><tbody><tr><td valign=\"top\" styleCode=\"Lrule Toprule Botrule Rrule\" align=\"left\"> Geriatric or Debilitated Patients - 0.5 mg to 2 mg b.i.d. or t.i.d.  Chronic or Resistant Patients - 3 mg to 5 mg b.i.d. or t.i.d. <content styleCode=\"bold\"> Patients who remain severely disturbed or inadequately controlled may require dosage adjustment. Daily dosages up to 100 mg may be necessary in some cases to achieve an optimal response. Infrequently, haloperidol has been used in doses above 100 mg for severely resistant patients; however",
+    "<table ID=\"ID39\" width=\"897\" styleCode=\"Noautorules\"><col width=\"897\"/><tbody><tr><td valign=\"top\" styleCode=\"Lrule Toprule Botrule Rrule\" align=\"left\"> Psychotic Disorders - 0.05 mg/kg/day to 0.15 mg/kg/day  Nonpsychotic Behavior Disorders and Tourette&apos;s Disorder - 0.05 mg/kg/day to 0.075 mg/kg/day <content styleCode=\"bold\"> Severely disturbed psychotic children may require higher doses. In severely disturbed, non-psychotic children or in hyperactive children with accompanying conduct disorders, who have failed to respond to psychotherapy or medications other than antipsychotics, it shou"
+   ],
+   "how_supplied": [
+    "HOW SUPPLIED Haloperidol Tablets, USP are available containing 0.5 mg, 1 mg, 2 mg, 5 mg, 10 mg or 20 mg of haloperidol, USP. The 0.5 mg tablets are white to off-white color, round, functionally scored tablets with notch, debossed with \"LS\" and \"1\" separated by score line on one side and score line on the other side. They are available as follows: NDC 70756-001-11 bottles of 100 tablets with child-resistant closure NDC 70756-001-12 bottles of 1000 tablets The 1 mg tablets are light yellow to yellow color, round, functionally scored tablets with notch, debossed with \"LS\" and \"2\" separated by sco"
+   ],
+   "package_label_principal_display_panel": [
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-001-11 Haloperidol Tablets, USP 0.5 mg Rx only 100 Tablets NDC 70756-001-12 Haloperidol Tablets, USP 0.5 mg Rx only 1000 Tablets 0.5mg100 0.5mg1000",
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-002-11 Haloperidol Tablets, USP 1 mg Rx only 100 Tablets NDC 70756-002-12 Haloperidol Tablets, USP 1 mg Rx only 1000 Tablets 1mg100 1mg1000",
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-003-11 Haloperidol Tablets, USP 2 mg Rx only 100 Tablets NDC 70756-003-12 Haloperidol Tablets, USP 2 mg Rx only 1000 Tablets 2mg100 2mg1000",
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-004-11 Haloperidol Tablets, USP 5 mg Rx only 100 Tablets NDC 70756-004-12 Haloperidol Tablets, USP 5 mg Rx only 1000 Tablets 5mg100 5mg1000",
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-242-11 Haloperidol Tablets, USP 10 mg Rx only 100 Tablets NDC 70756-242-12 Haloperidol Tablets, USP 10 mg Rx only 1000 Tablets 10mg100 10mg1000",
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL NDC 70756-236-11 Haloperidol Tablets, USP 20 mg Rx only 100 Tablets NDC 70756-236-12 Haloperidol Tablets, USP 20 mg Rx only 1000 Tablets 20mg100 20mg1000"
+   ],
+   "set_id": "00bb61c8-db35-4c04-9ef7-47d447d2496b",
+   "id": "7b545974-2d39-4106-8975-76c124a6c5ee",
+   "effective_time": "20241115",
+   "version": "5",
+   "openfda": {
+    "application_number": [
+     "ANDA216918"
+    ],
+    "brand_name": [
+     "Haloperidol"
+    ],
+    "generic_name": [
+     "HALOPERIDOL"
+    ],
+    "manufacturer_name": [
+     "Lifestar Pharma LLC"
+    ],
+    "product_ndc": [
+     "70756-001",
+     "70756-002",
+     "70756-003",
+     "70756-004",
+     "70756-242",
+     "70756-236"
+    ],
+    "product_type": [
+     "HUMAN PRESCRIPTION DRUG"
+    ],
+    "route": [
+     "ORAL"
+    ],
+    "substance_name": [
+     "HALOPERIDOL"
+    ],
+    "rxcui": [
+     "197754",
+     "310670",
+     "310671",
+     "310672",
+     "314034",
+     "314035"
+    ],
+    "spl_id": [
+     "7b545974-2d39-4106-8975-76c124a6c5ee"
+    ],
+    "spl_set_id": [
+     "00bb61c8-db35-4c04-9ef7-47d447d2496b"
+    ],
+    "package_ndc": [
+     "70756-001-11",
+     "70756-001-12",
+     "70756-002-11",
+     "70756-002-12",
+     "70756-003-11",
+     "70756-003-12",
+     "70756-004-11",
+     "70756-004-12",
+     "70756-242-11",
+     "70756-242-12",
+     "70756-236-11",
+     "70756-236-12"
+    ],
+    "is_original_packager": [
+     true
+    ],
+    "upc": [
+     "0370756242123",
+     "0370756003120",
+     "0370756004127",
+     "0370756236122"
+    ],
+    "nui": [
+     "N0000180182"
+    ],
+    "pharm_class_epc": [
+     "Typical Antipsychotic [EPC]"
+    ],
+    "unii": [
+     "J6292F8L3D"
+    ]
+   }
+  },
+  {
+   "spl_product_data_elements": [
+    "Haloperidol Haloperidol HALOPERIDOL HALOPERIDOL MAGNESIUM STEARATE MICROCRYSTALLINE CELLULOSE FD&C RED NO. 40 Salmon 155;I"
+   ],
+   "spl_unclassified_section": [
+    "H aloperidol T ablets , USP Rx only"
+   ],
+   "boxed_warning": [
+    "WARNING Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Analyses of seventeen placebo-controlled trials (modal duration of 10 weeks), largely in patients taking atypical antipsychotic drugs, revealed a risk of death in drug-treated patients of between 1.6 to 1.7 times the risk of death in placebo-treated patients. Over the course of a typical 10-week controlled trial, the rate of death in drug-treated patients was about 4.5%, compared to a rate of about 2"
+   ],
+   "description": [
+    "DESCRIPTION Haloperidol is the first of the butyrophenone series of major tranquilizers. The chemical designation is 4-[4-(p-chloro-phenyl)-4-hydroxypiperidino]-4’—fluorobutyrophenone and it has the following structural formula: C 21 H 23 ClFNO 2 375.87 Haloperidol is supplied as tablets for oral administration containing 0.5 mg, 1 mg, 2 mg, 5 mg, 10 mg or 20 mg of haloperidol, USP and contains the following inactive ingredients: magnesium stearate, microcrystalline cellulose, pregelatinized starch. In addition, the 1 mg, 5 mg and 10 mg tablets contain D&C Yellow No. 10 Aluminum Lake. The 5 mg"
+   ],
+   "clinical_pharmacology": [
+    "CLINICAL PHARMACOLOGY The precise mechanism of action has not been clearly established."
+   ],
+   "indications_and_usage": [
+    "INDICATIONS AND USAGE Haloperidol tablets, USP are indicated for use in the management of manifestations of psychotic disorders. Haloperidol tablets, USP are indicated for the control of tics and vocal utterances of Tourette’s Disorder in children and adults. Haloperidol tablets, USP are effective for the treatment of severe behavior problems in children of combative, explosive hyperexcitability (which cannot be accounted for by immediate provocation). Haloperidol tablets, USP are also effective in the short-term treatment of hyperactive children who show excessive motor activity with accompan"
+   ],
+   "contraindications": [
+    "CONTRAINDICATIONS Haloperidol tablets, USP are contraindicated in severe toxic central nervous system depression or comatose states from any cause and in individuals who are hypersensitive to this drug or have Parkinson’s disease."
+   ],
+   "warnings": [
+    "WARNINGS Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Haloperidol is not approved for the treatment of patients with dementia-related psychosis (see BOXED WARNING ). Cardiovascular Effects Cases of sudden death, QT-prolongation, and Torsades de pointes have been reported in patients receiving haloperidol. Higher than recommended doses of any formulation of haloperidol appear to be associated with a higher risk of QT-prolongation and Torsades de pointes"
+   ],
+   "general_precautions": [
+    "General A number of cases of bronchopneumonia, some fatal, have followed the use of antipsychotic drugs, including haloperidol. It has been postulated that lethargy and decreased sensation of thirst due to central inhibition may lead to dehydration, hemoconcentration and reduced pulmonary ventilation. Therefore, if the above signs and symptoms appear, especially in the elderly, the physician should institute remedial therapy promptly. Although not reported with haloperidol, decreased serum cholesterol and/or cutaneous and ocular changes have been reported in patients receiving chemically-relat"
+   ],
+   "precautions": [
+    "PRECAUTIONS Leukopenia, Neutropenia and Agranulocytosis In clinical trial and post-marketing experience, events of leukopenia/neutropenia have been reported temporally related to antipsychotic agents, including haloperidol. Agranulocytosis (including fatal cases) has also been reported. Possible risk factors for leukopenia/neutropenia include preexisting low white blood cell count (WBC) and history of drug induced leukopenia/neutropenia. Patients with a preexisting low WBC or a history of drug induced leukopenia/neutropenia should have their complete blood count (CBC) monitored frequently duri"
+   ],
+   "pediatric_use": [
+    "Pediatric Use Safety and effectiveness in pediatric patients have not been established."
+   ],
+   "geriatric_use": [
+    "Geriatric Use Clinical studies of haloperidol did not include sufficient numbers of subjects aged 65 and over to determine whether they respond differently from younger subjects. Other reported clinical experience has not consistently identified differences in responses between the elderly and younger patients. However, the prevalence of tardive dyskinesia appears to be highest among the elderly, especially elderly women (see WARNINGS: Tardive Dyskinesia ). Also, the pharmacokinetics of haloperidol in geriatric patients generally warrants the use of lower doses (see DOSAGE AND ADMINISTRATION )"
+   ],
+   "adverse_reactions": [
+    "ADVERSE REACTIONS Cardiovascular Effects Tachycardia, hypotension, and hypertension have been reported. QT prolongation and/or ventricular arrhythmias have also been reported, in addition to ECG pattern changes compatible with the polymorphous configuration of Torsades de pointes, and may occur more frequently with high doses and in predisposed patients (see WARNINGS and PRECAUTIONS ). Cases of sudden and unexpected death have been reported in association with the administration of haloperidol. The nature of the evidence makes it impossible to determine definitively what role, if any, haloperi"
+   ],
+   "safe_handling_warning": [
+    "OVERDOSAGE Manifestations In general, the symptoms of overdosage would be an exaggeration of known pharmacologic effects and adverse reactions, the most prominent of which would be: 1) severe extrapyramidal reactions, 2) hypotension, or 3) sedation. The patient would appear comatose with respiratory depression and hypotension which could be severe enough to produce a shock-like state. The extrapyramidal reaction would be manifest by muscular weakness or rigidity and a generalized or localized tremor as demonstrated by the akinetic or agitans types respectively. With accidental overdosage, hype"
+   ],
+   "how_supplied": [
+    "Haloperidol Tablets, USP are available containing or 20 mg of haloperidol, USP. The 20 mg tablets are salmon color, round, flat tablets with bevel edge, debossed “155” on one side and “I” on the other side. They are available as follows: NDC: 70518-3021-00 NDC: 70518-3021-01 NDC: 70518-3021-02 PACKAGING: 30 in 1 BLISTER PACK PACKAGING: 100 in 1 BOX PACKAGING: 1 in 1 POUCH Store at 20° to 25°C (68° to 77°F). [See USP Controlled Room Temperature.] Protect from light. Dispense in a tight, light-resistant container as defined in the USP using a child-resistant closure. Repackaged and Distributed B"
+   ],
+   "dosage_and_administration": [
+    "DOSAGE AND ADMINISTRATION There is considerable variation from patient to patient in the amount of medication required for treatment. As with all antipsychotic drugs, dosage should be individualized according to the needs and response of each patient. Dosage adjustments, either upward or downward, should be carried out as rapidly as practicable to achieve optimum therapeutic control. To determine the initial dosage, consideration should be given to the patient’s age, severity of illness, previous response to other antipsychotic drugs, and any concomitant medication or disease state. Children, "
+   ],
+   "dosage_and_administration_table": [
+    "<table><col width=\"638\"/><tbody><tr><td styleCode=\"Toprule Lrule Rrule \">Moderate Symptomatology - 0.5 mg to 2 mg b.i.d. or t.i.d.   Severe Symptomatology - 3 mg to 5 mg b.i.d. or t.i.d. </td></tr></tbody></table>",
+    "<table><col width=\"638\"/><tbody><tr><td styleCode=\"Toprule Lrule Rrule \">Geriatric or Debilitated Patients - 0.5 mg to 2 mg b.i.d. or t.i.d.   Chronic or Resistant Patients - 3 mg to 5 mg b.i.d. or t.i.d.  <content styleCode=\"bold\">Patients who remain severely disturbed or inadequately controlled may require dosage adjustment. Daily dosages up to 100 mg may be necessary in some cases to achieve an optimal response. Infrequently haloperidol has been used in doses above 100 mg for severely resistant patients; however the limited clinical usage has not demonstrated the safety of prolonged adminis",
+    "<table><col width=\"638\"/><tbody><tr><td styleCode=\"Toprule Lrule Rrule \">Psychotic Disorders - 0.05 mg/kg/day to 0.15 mg/kg/day   Nonpsychotic Behavior Disorders and Tourette&#x2019;s Disorder - 0.05 mg/kg/day to 0.075 mg/kg/day  <content styleCode=\"bold\">Severely disturbed psychotic children may require higher doses. In severely disturbed, non-psychotic children or in hyperactive children with accompanying conduct disorders, who have failed to respond to psychotherapy or medications other than antipsychotics, it should be noted that since these behaviors may be short lived, short term adminis"
+   ],
+   "package_label_principal_display_panel": [
+    "DRUG: Haloperidol GENERIC: Haloperidol DOSAGE: TABLET ADMINSTRATION: ORAL NDC: 70518-3021-0 NDC: 70518-3021-1 NDC: 70518-3021-2 COLOR: pink SHAPE: ROUND SCORE: No score SIZE: 11 mm IMPRINT: 155;I PACKAGING: 30 in 1 BLISTER PACK PACKAGING: 100 in 1 BOX PACKAGING: 1 in 1 POUCH ACTIVE INGREDIENT(S): HALOPERIDOL 20mg in 1 INACTIVE INGREDIENT(S): MICROCRYSTALLINE CELLULOSE MAGNESIUM STEARATE FD&C RED NO. 40 MM1 MM2 MM3"
+   ],
+   "set_id": "051f3c99-7d16-4185-a857-c90440e1b1c5",
+   "id": "57eb50a1-f783-0264-e063-6294a90a29e6",
+   "effective_time": "20260731",
+   "version": "9",
+   "openfda": {
+    "application_number": [
+     "ANDA071173"
+    ],
+    "brand_name": [
+     "Haloperidol"
+    ],
+    "generic_name": [
+     "HALOPERIDOL"
+    ],
+    "manufacturer_name": [
+     "REMEDYREPACK INC."
+    ],
+    "product_ndc": [
+     "70518-3021"
+    ],
+    "product_type": [
+     "HUMAN PRESCRIPTION DRUG"
+    ],
+    "route": [
+     "ORAL"
+    ],
+    "substance_name": [
+     "HALOPERIDOL"
+    ],
+    "rxcui": [
+     "197754"
+    ],
+    "spl_id": [
+     "57eb50a1-f783-0264-e063-6294a90a29e6"
+    ],
+    "spl_set_id": [
+     "051f3c99-7d16-4185-a857-c90440e1b1c5"
+    ],
+    "package_ndc": [
+     "70518-3021-0",
+     "70518-3021-2",
+     "70518-3021-1"
+    ],
+    "original_packager_product_ndc": [
+     "58657-705"
+    ],
+    "nui": [
+     "N0000180182"
+    ],
+    "pharm_class_epc": [
+     "Typical Antipsychotic [EPC]"
+    ],
+    "unii": [
+     "J6292F8L3D"
+    ]
+   }
+  },
+  {
+   "spl_product_data_elements": [
+    "HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL SESAME OIL BENZYL ALCOHOL HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL SESAME OIL BENZYL ALCOHOL HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL DECANOATE HALOPERIDOL SESAME OIL BENZYL ALCOHOL"
+   ],
+   "boxed_warning": [
+    "WARNING Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Analyses of seventeen placebo-controlled trials (modal duration of 10 weeks), largely in patients taking atypical antipsychotic drugs, revealed a risk of death in drug-treated patients of between 1.6 to 1.7 times the risk of death in placebo-treated patients. Over the course of a typical 10-week controlled trial, the rate of death in drug-treated patients was about 4.5%, compared to a rate of about 2"
+   ],
+   "description": [
+    "DESCRIPTION Haloperidol decanoate is the decanoate ester of the butyrophenone, haloperidol. It has a markedly extended duration of effect. It is available in sesame oil in sterile form for intramuscular (IM) injection. The structural formula of haloperidol decanoate, 4-(4-chlorophenyl)-1-[4-(4-fluorophenyl)-4-oxobutyl]-4 piperidinyl decanoate, is: Haloperidol decanoate is almost insoluble in water (0.01 mg/mL), but is soluble in most organic solvents. Each mL of Haloperidol decanoate injection, 50 mg/mL for intramuscular injection contains 50 mg haloperidol (present as haloperidol decanoate 70"
+   ],
+   "clinical_pharmacology": [
+    "CLINICAL PHARMACOLOGY Haloperidol decanoate injection, 50 mg/mL and haloperidol decanoate injection, 100 mg/mL are the long-acting forms of haloperidol, an antipsychotic. The mechanism of action of haloperidol for the treatment of schizophrenia is unclear. However, its efficacy could be mediated through its activity as an antagonist at central dopamine type 2 receptors. Haloperidol also binds to alpha-1 adrenergic receptors, but with lower affinity, and displays minimal binding to muscarinic cholinergic and histaminergic (H 1 ) receptors. Administration of haloperidol decanoate in sesame oil r"
+   ],
+   "indications_and_usage": [
+    "INDICATIONS AND USAGE Haloperidol decanoate injection, 50 mg/mL and haloperidol decanoate injection, 100 mg/mL are indicated for the treatment of patients with schizophrenia who require prolonged parenteral antipsychotic therapy."
+   ],
+   "contraindications": [
+    "CONTRAINDICATIONS Since the pharmacologic and clinical actions of haloperidol decanoate injection, 50 mg/mL and haloperidol decanoate injection, 100 mg/mL are attributed to haloperidol as the active medication, Contraindications, Warnings, and additional information are those of haloperidol, modified only to reflect the prolonged action. Haloperidol is contraindicated in patients with: Severe toxic central nervous system depression or comatose states from any cause. Hypersensitivity to this drug – hypersensitivity reactions have included anaphylactic reaction and angioedema (see WARNINGS, Hype"
+   ],
+   "warnings": [
+    "WARNINGS Increased Mortality in Elderly Patients with Dementia-Related Psychosis Elderly patients with dementia-related psychosis treated with antipsychotic drugs are at an increased risk of death. Haloperidol decanoate is not approved for the treatment of patients with dementia-related psychosis (see BOXED WARNING). Cardiovascular Effects Cases of sudden death, QTc interval-prolongation, and Torsades de Pointes have been reported in patients receiving haloperidol (see ADVERSE REACTIONS). Higher than recommended doses of any formulation and intravenous administration of haloperidol appear to b"
+   ],
+   "precautions": [
+    "PRECAUTIONS Leukopenia, Neutropenia, and Agranulocytosis Class Effect: In clinical trial and/or postmarketing experience, events of leukopenia/neutropenia have been reported temporally related to antipsychotic agents, including haloperidol decanoate. Agranulocytosis has also been reported. Possible risk factors for leukopenia/neutropenia include pre-existing low white blood cell count (WBC) and history of drug-induced leukopenia/neutropenia. Patients with a history of a clinically significant low WBC or a drug-induced leukopenia/neutropenia should have their complete blood count (CBC) monitore"
+   ],
+   "adverse_reactions": [
+    "ADVERSE REACTIONS The following adverse reactions are discussed in more detail in other sections of the labeling: WARNINGS, Increased mortality in Elderly Patients with Dementia-Related Psychosis WARNINGS, Cardiovascular Effects WARNINGS, Tardive Dyskinesia WARNINGS, Neuroleptic Malignant Syndrome WARNINGS, Hypersensitivity Reactions WARNINGS, Falls WARNINGS, Combined Use of Haloperidol and Lithium WARNINGS, General PRECAUTIONS, Leukopenia, Neutropenia, and Agranulocytosis PRECAUTIONS, Other PRECAUTIONS, Usage in Pregnancy Clinical Trials Experience Because clinical trials are conducted under "
+   ],
+   "adverse_reactions_table": [
+    "<table ID=\"ID28\" width=\"600\" styleCode=\"Noautorules\"><caption/><col width=\"200\"/><col width=\"200\"/><col width=\"200\"/><tbody><tr><td valign=\"top\" styleCode=\" Toprule\" align=\"left\"><content styleCode=\"bold\"> S</content><content styleCode=\"bold\"> ystem/Organ Class</content> <content styleCode=\"bold\"> </content> Adverse Reaction </td><td valign=\"top\" styleCode=\" Toprule\" align=\"center\"><content styleCode=\"bold\"> Haloperidol decanoate</content> <content styleCode=\"bold\"> (n=36)</content> <content styleCode=\"bold\"> %</content> </td><td valign=\"top\" styleCode=\" Toprule\" align=\"center\"><content styleC"
+   ],
+   "overdosage": [
+    "OVERDOSAGE While overdosage is less likely to occur with a parenteral than with an oral medication, information pertaining to haloperidol is presented, modified only to reflect the extended duration of action of haloperidol decanoate. Manifestations In general, the symptoms of overdosage would be an exaggeration of known pharmacologic effects and adverse reactions, the most prominent of which would be: 1) severe extrapyramidal reactions, 2) hypotension, or 3) sedation. The patient would appear comatose with respiratory depression and hypotension which could be severe enough to produce a shock-"
+   ],
+   "dosage_and_administration": [
+    "DOSAGE AND ADMINISTRATION Haloperidol decanoate injection, 50 mg/mL and haloperidol decanoate injection, 100 mg/mL should be administered by deep intramuscular injection. A 21 gauge needle is recommended. The maximum volume per injection site should not exceed 3 mL. DO NOT ADMINISTER INTRAVENOUSLY. Parenteral drug products should be inspected visually for particulate matter and discoloration prior to administration, whenever solution and container permit. Haloperidol decanoate injection, 50 mg/mL and haloperidol decanoate injection, 100 mg/mL are intended for use in schizophrenic patients who "
+   ],
+   "dosage_and_administration_table": [
+    "<table ID=\"ID36\" width=\"623\" styleCode=\"Noautorules\"><caption/><col width=\"217\"/><col width=\"184\"/><col width=\"223\"/><tbody><tr><td colspan=\"3\" valign=\"top\" align=\"center\"><content styleCode=\"bold\"> HALOPERIDOL DECANOATE DOSING RECOMMENDATIONS</content> </td></tr><tr><td valign=\"top\" align=\"left\"> <content styleCode=\"bold\"> Patients</content> </td><td valign=\"top\" align=\"center\"><content styleCode=\"bold\"> Monthly</content> <content styleCode=\"bold\"> 1<sup>st</sup> Month</content> </td><td valign=\"top\" align=\"left\"> <content styleCode=\"bold\"> Maintenance</content> </td></tr><tr><td valign=\"top\""
+   ],
+   "how_supplied": [
+    "HOW SUPPLIED Haloperidol decanoate injection, 50 mg haloperidol as 70.52 mg per mL haloperidol decanoate is supplied as: NDC Number Strength Pack styleCode Code Description 70069-866-10 50 mg/mL* 10 vials per carton 1 mL fill in 2 mL Single-Dose Vial Discard unused portion 70069-866-01 50 mg/mL* 1 vial per carton 1 mL fill in 2 mL Single-Dose Vial Discard unused portion * as haloperidol Haloperidol decanoate injection, 100 mg haloperidol as 141.04 mg per mL haloperidol decanoate is supplied as: NDC Number Strength Pack styleCode Code Description 70069-867-10 100 mg/mL* 10 vials per carton 1 mL"
+   ],
+   "how_supplied_table": [
+    "<table ID=\"ID40\" width=\"602\" styleCode=\"Noautorules\"><caption/><col width=\"123\"/><col width=\"132\"/><col width=\"161\"/><col width=\"186\"/><tbody><tr><td valign=\"top\" styleCode=\"Lrule Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> NDC Number</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> Strength</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> Pack styleCode Code</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleC",
+    "<table ID=\"ID42\" width=\"602\" styleCode=\"Noautorules\"><caption/><col width=\"123\"/><col width=\"132\"/><col width=\"161\"/><col width=\"186\"/><tbody><tr><td valign=\"top\" styleCode=\"Lrule Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> NDC Number</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> Strength</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleCode=\"bold\"> Pack styleCode Code</content> </td><td valign=\"top\" styleCode=\" Toprule Botrule Rrule\" align=\"center\"><content styleC"
+   ],
+   "spl_unclassified_section": [
+    "Manufactured for: Somerset Therapeutics, LLC. Somerset, NJ 08873 Made in India Code: TN/Drugs/TN00003457 Revised: August 2025 22201362"
+   ],
+   "package_label_principal_display_panel": [
+    "PACKAGE LABEL.PRINCIPAL DISPLAY PANEL Haloperidol Decanoate Injection 50 mg/mL - Container Label Haloperidol Decanoate Injection 50 mg/mL - 1s Pack Haloperidol Decanoate Injection 50 mg/mL - 10s Pack Haloperidol Decanoate Injection 100 mg/mL – Container Label Haloperidol Decanoate Injection 100 mg/mL – 1s Pack Haloperidol Decanoate Injection 100 mg/mL – 5s Pack Haloperidol Decanoate Injection 100 mg/mL – 10s Pack Haloperidol Decanoate Injection 500 mg/5 mL (100 mg/mL) – Container Label Haloperidol Decanoate Injection 500 mg/5 mL (100 mg/mL) – 1s Pack Image Image Image Image Image Image Image I"
+   ],
+   "set_id": "068fc913-779d-44c6-9585-3aa80e751bee",
+   "id": "75154f5d-21e4-4278-85f9-78a4a4e85741",
+   "effective_time": "20250930",
+   "version": "1",
+   "openfda": {
+    "application_number": [
+     "ANDA219168"
+    ],
+    "brand_name": [
+     "HALOPERIDOL DECANOATE"
+    ],
+    "generic_name": [
+     "HALOPERIDOL DECANOATE"
+    ],
+    "manufacturer_name": [
+     "Somerset Therapeutics, LLC"
+    ],
+    "product_ndc": [
+     "70069-866",
+     "70069-867",
+     "70069-868"
+    ],
+    "product_type": [
+     "HUMAN PRESCRIPTION DRUG"
+    ],
+    "route": [
+     "INTRAMUSCULAR"
+    ],
+    "substance_name": [
+     "HALOPERIDOL DECANOATE"
+    ],
+    "rxcui": [
+     "859871",
+     "1719803",
+     "1719862"
+    ],
+    "spl_id": [
+     "75154f5d-21e4-4278-85f9-78a4a4e85741"
+    ],
+    "spl_set_id": [
+     "068fc913-779d-44c6-9585-3aa80e751bee"
+    ],
+    "package_ndc": [
+     "70069-866-01",
+     "70069-866-10",
+     "70069-867-01",
+     "70069-867-10",
+     "70069-867-05",
+     "70069-868-01"
+    ],
+    "is_original_packager": [
+     true
+    ],
+    "upc": [
+     "0370069868010",
+     "0370069867013"
+    ],
+    "unii": [
+     "AC20PJ4101"
+    ]
+   }
+  }
+ ]
+}

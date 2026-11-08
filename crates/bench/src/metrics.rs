@@ -20,7 +20,7 @@
 
 use crate::baseline::BaselineRank;
 use crate::labels::{LabelBasis, LabelVerdict};
-use dr_core::{Slot, SlotReport};
+use dr_core::{Slot, SlotFailure, SlotReport};
 use serde::{Deserialize, Serialize};
 
 /// What the pipeline did with one labeled pair.
@@ -172,6 +172,12 @@ pub struct SlotTally {
     pub compound_to_target: SlotCounts,
     pub tissue_context: SlotCounts,
     pub safety_direction: SlotCounts,
+    /// Of `compound_to_target.failed`, those failed because the literature
+    /// contradicts the route (`D-062`). Named apart because the other Slot 2
+    /// failure, an effect size measuring the wrong thing, calls for different
+    /// work.
+    #[serde(default)]
+    pub contradicted: usize,
 }
 
 impl SlotTally {
@@ -189,8 +195,11 @@ impl SlotTally {
                 };
                 if state.is_unfilled() {
                     c.unfilled += 1;
-                } else if state.failure().is_some() {
+                } else if let Some(failure) = state.failure() {
                     c.failed += 1;
+                    if failure == SlotFailure::ContradictedByLiterature {
+                        t.contradicted += 1;
+                    }
                 }
             }
         }

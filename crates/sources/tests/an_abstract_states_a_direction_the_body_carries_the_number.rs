@@ -47,10 +47,9 @@ fn magnitudes(d: &bioc::BiocDocument) -> Vec<(Section, String)> {
                 if let Some(num) = tok.strip_suffix("-fold").or_else(|| {
                     tok.strip_suffix("-fold,")
                         .or_else(|| tok.strip_suffix("-fold."))
-                }) {
-                    if num.parse::<f64>().is_ok() {
-                        out.push((p.section.clone(), num.to_string()));
-                    }
+                }) && num.parse::<f64>().is_ok()
+                {
+                    out.push((p.section.clone(), num.to_string()));
                 }
             }
         }
@@ -261,6 +260,7 @@ fn resolution_never_leaves_the_passage_and_never_matches_inside_a_word() {
             text: "Dystrophin".to_string(),
             offset_in_passage: 0,
             document_offset: 0,
+            source: bioc::MentionSource::Tagger,
         }],
     };
     let s = p.sentences().remove(0);
@@ -303,6 +303,7 @@ fn dmso_is_a_comparator_and_is_recognised_by_its_mesh_id() {
         text: "dimethyl fumarate".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(!named_like_a_vehicle.is_vehicle());
 }
@@ -321,14 +322,13 @@ fn one_word_in_one_paper_resolves_to_two_species_accessions() {
     let mut by_section: Vec<(Section, u32)> = Vec::new();
     for p in &d.passages {
         for a in &p.annotations {
-            if a.kind == AnnotationKind::Gene {
-                if let Ok(g) = a.to_gene_ref() {
-                    if a.text.eq_ignore_ascii_case("utrophin") {
-                        let id: u32 = a.identifier.as_deref().unwrap().parse().unwrap();
-                        assert_eq!(*g.accession(), Accession::ncbi_gene(id).unwrap());
-                        by_section.push((p.section.clone(), id));
-                    }
-                }
+            if a.kind == AnnotationKind::Gene
+                && let Ok(g) = a.to_gene_ref()
+                && a.text.eq_ignore_ascii_case("utrophin")
+            {
+                let id: u32 = a.identifier.as_deref().unwrap().parse().unwrap();
+                assert_eq!(*g.accession(), Accession::ncbi_gene(id).unwrap());
+                by_section.push((p.section.clone(), id));
             }
         }
     }
@@ -404,6 +404,7 @@ fn an_unnormalised_mention_has_no_accession_and_no_fallback() {
         text: "utrophin".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(
         unresolved.to_gene_ref().is_err(),
@@ -415,6 +416,7 @@ fn an_unnormalised_mention_has_no_accession_and_no_fallback() {
         text: "nabumetone".to_string(),
         offset_in_passage: 0,
         document_offset: 0,
+        source: bioc::MentionSource::Tagger,
     };
     assert!(not_a_gene.to_gene_ref().is_err());
 }

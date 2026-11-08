@@ -691,6 +691,7 @@ mod tests {
             measurand,
             system: "mdx mouse muscle".into(),
             condition: ExperimentalCondition::Unstated,
+            text: dr_sources::bioc::TextOrigin::PubTator,
         }))
     }
 
@@ -932,5 +933,225 @@ mod tests {
             score_row(row, &reading(7.77, Measurand::Protein)),
             RowScore::DisagreedOnMagnitude { .. }
         ));
+    }
+
+    #[test]
+    fn every_outcome_prints_a_label_that_says_which_it_is() {
+        let labels: Vec<String> = [
+            RowScore::Agreed {
+                measurand_matches: Some(true),
+            },
+            RowScore::Agreed {
+                measurand_matches: Some(false),
+            },
+            RowScore::Agreed {
+                measurand_matches: None,
+            },
+            RowScore::DisagreedOnMagnitude {
+                gold: 1.2,
+                proposed: 1.8,
+            },
+            RowScore::AgreedOnAnAlternate {
+                gold: 1.2,
+                proposed: 3.5,
+                condition: "promoter reporter".into(),
+                measurand_matches: Some(true),
+            },
+            RowScore::AgreedOnAnAlternate {
+                gold: 1.2,
+                proposed: 3.5,
+                condition: "c".into(),
+                measurand_matches: Some(false),
+            },
+            RowScore::AgreedOnAnAlternate {
+                gold: 1.2,
+                proposed: 3.5,
+                condition: "c".into(),
+                measurand_matches: None,
+            },
+            RowScore::Missed {
+                why: "rule 3".into(),
+            },
+            RowScore::CorrectlyDeclined {
+                why: "rule 1".into(),
+            },
+            RowScore::FalsePositive {
+                proposed: 2.0,
+                why: "verified".into(),
+            },
+            RowScore::NotAttempted {
+                why: "no outcome".into(),
+            },
+        ]
+        .iter()
+        .map(RowScore::label)
+        .collect();
+        assert_eq!(
+            labels,
+            [
+                "agreed, measurand right",
+                "agreed, measurand wrong",
+                "agreed",
+                "NEEDS A HUMAN: gold 1.2000x, proposed 1.8000x",
+                "alternate reading, measurand right: proposed 3.5000x (promoter reporter); this row is 1.2000x",
+                "alternate reading, measurand wrong: proposed 3.5000x (c); this row is 1.2000x",
+                "alternate reading: proposed 3.5000x (c); this row is 1.2000x",
+                "missed: rule 3",
+                "declined: rule 1",
+                "FALSE POSITIVE: proposed 2.0000x — verified",
+                "not attempted: no outcome",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_usable_row_the_route_declined_is_a_miss_and_counts_against_recall_only() {
+        let g = gold();
+        let row = g.rows.iter().find(|r| r.is_usable()).unwrap();
+        let declined = ExtractionOutcome::NoEffectSize {
+            reason: "rule 3".into(),
+        };
+        assert!(matches!(score_row(row, &declined), RowScore::Missed { .. }));
+        let card = score(&g, &[(row.n, Ok(declined))]);
+        assert_eq!(card.missed(), 1);
+        assert_eq!(card.proposed(), 0);
+        assert_eq!(card.precision(), None, "declining proposes nothing");
+        assert_eq!(card.recall(), Some(0.0));
+        assert_eq!(card.recall_article_true(), Some(0.0));
+        assert_eq!(card.measurand_precision(), None);
+    }
+
+    #[test]
+    fn an_errored_row_is_not_attempted_and_keeps_its_error() {
+        let g = gold();
+        let n = g.rows[0].n;
+        let card = score(&g, &[(n, Err("api.anthropic.com 529".into()))]);
+        assert_eq!(
+            card.scores.iter().find(|(m, _)| *m == n).unwrap().1,
+            RowScore::NotAttempted {
+                why: "api.anthropic.com 529".into()
+            }
+        );
+        assert_eq!(card.attempted(), 0);
+        assert_eq!(g.row(n).map(|r| r.n), Some(n));
+        assert!(g.row(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn a_row_in_a_unit_with_no_fold_change_cannot_be_scored() {
+        let g = gold();
+        let mut row = g.rows.iter().find(|r| r.is_usable()).unwrap().clone();
+        row.extracted.unit = "cells per field".into();
+        assert_eq!(row.fold_change(), None);
+        match score_row(&row, &reading(1.5, Measurand::Protein)) {
+            RowScore::NotAttempted { why } => assert!(why.contains("cells per field"), "{why}"),
+            other => panic!("expected not attempted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_non_finite_or_non_positive_proposal_never_agrees() {
+        let g = gold();
+        let row = g.rows.iter().find(|r| r.is_usable()).unwrap();
+        for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            assert!(
+                matches!(
+                    score_row(row, &reading(bad, Measurand::Protein)),
+                    RowScore::DisagreedOnMagnitude { .. }
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_measurand_outside_the_gold_vocabulary_is_never_counted_right() {
+        let g = gold();
+        let row = g
+            .rows
+            .iter()
+            .find(|r| r.is_usable() && r.measurand_truth_key().is_some())
+            .expect("a usable row with a checkable measurand");
+        let fold = row.fold_change().unwrap();
+        for m in [
+            Measurand::TranscriptAndProtein,
+            Measurand::PromoterReporter,
+            Measurand::NotAGeneProduct("muscle mass".into()),
+            Measurand::Unspecified,
+        ] {
+            if Some(super::measurand_key(&m)) == row.measurand_truth_key() {
+                continue;
+            }
+            assert_eq!(
+                score_row(row, &reading(fold, m.clone())),
+                RowScore::Agreed {
+                    measurand_matches: Some(false)
+                },
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alternate_with_a_checkable_measurand_enters_measurand_precision() {
+        let g = gold();
+        let (row, alt) = g
+            .rows
+            .iter()
+            .find_map(|r| {
+                r.alternates
+                    .iter()
+                    .find(|a| a.measurand_key().is_some())
+                    .map(|a| (r, a))
+            })
+            .expect("an alternate with a gold-vocabulary measurand");
+        let card = score(
+            &g,
+            &[(
+                row.n,
+                Ok(reading(alt.fold_change().unwrap(), Measurand::Activity)),
+            )],
+        );
+        let right = alt.measurand_key() == Some("activity");
+        assert_eq!(
+            card.measurand_precision(),
+            Some(if right { 1.0 } else { 0.0 })
+        );
+    }
+
+    #[test]
+    fn an_empty_baseline_reports_zero_rather_than_dividing_by_it() {
+        let b = Baseline {
+            rows: 0,
+            usable: 0,
+            measurand_stated: 0,
+            measurand_stated_usable: 0,
+            measurand_stated_and_labelled_right: 0,
+        };
+        assert_eq!(b.precision(), 0.0);
+        assert_eq!(b.precision_with_measurand(), 0.0);
+    }
+
+    #[test]
+    fn a_gold_file_that_cannot_be_read_or_parsed_names_the_path() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dr-bench-gold-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
+        let missing = dir.join("absent.yaml");
+        let err = GoldSet::from_yaml_file(&missing).unwrap_err();
+        assert!(
+            err.starts_with("reading ") && err.contains("absent.yaml"),
+            "{err}"
+        );
+
+        let malformed = dir.join("malformed.yaml");
+        std::fs::write(&malformed, "rows: [ { n: one } ]\n").unwrap();
+        let err = GoldSet::from_yaml_file(&malformed).unwrap_err();
+        assert!(
+            err.starts_with("parsing ") && err.contains("malformed.yaml"),
+            "{err}"
+        );
     }
 }
