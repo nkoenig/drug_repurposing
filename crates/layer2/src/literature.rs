@@ -326,6 +326,7 @@ pub async fn run_engine_l(
     route: &ExtractionRoute<'_>,
 ) -> Result<EngineLOutput, LiteratureError> {
     let mut relations_with_hits = Vec::new();
+    let mut supporting = Vec::new();
     let mut opposing = Vec::new();
 
     for sym in target.query_symbols() {
@@ -342,7 +343,12 @@ pub async fn run_engine_l(
                 continue;
             }
             match rel.relation.direction() {
-                Some(d) if d == desired_direction => {}
+                // Kept as well as searched: Layer 3 weighs it against the
+                // opposing relations (`D-062`).
+                Some(d) if d == desired_direction => supporting.push(SourcedRelation {
+                    relation: rel.clone(),
+                    provenance: rel_resp.provenance.clone(),
+                }),
                 // `D-061`: an opposing relation is the counter-evidence Layer 3
                 // looks for. This filter used to drop it here.
                 Some(_) => {
@@ -381,7 +387,10 @@ pub async fn run_engine_l(
             &extracted,
         ),
         funnel,
-        counter_literature: CounterLiterature::Searched { opposing },
+        counter_literature: CounterLiterature::Searched {
+            supporting,
+            opposing,
+        },
     })
 }
 
@@ -396,9 +405,8 @@ pub async fn run_engine_l(
 pub struct EngineLOutput {
     pub hits: Vec<LiteratureCompoundHit>,
     pub funnel: ExtractionFunnel,
-    /// The chemical relations Engine L fetched whose direction opposes the
-    /// route (`D-061`). They were dropped at the direction filter, so Layer 3's
-    /// counter-evidence check was always handed an empty list.
+    /// The chemical relations on the target in both directions, for Layer 3's
+    /// counter-evidence check (`D-061`, `D-062`).
     pub counter_literature: CounterLiterature,
 }
 
@@ -421,9 +429,18 @@ pub struct SourcedRelation {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum CounterLiterature {
-    /// Every PubTator relation on the target's symbols was fetched; these are
-    /// the chemical relations whose direction opposes the route.
-    Searched { opposing: Vec<SourcedRelation> },
+    /// Every PubTator relation on the target's symbols was fetched. Both
+    /// directions are kept, because whether opposing literature contradicts a
+    /// route depends on how much literature supports it (`D-062`).
+    Searched {
+        /// Chemical relations whose direction is the route's. Required: a
+        /// report that did not record them cannot say whether the opposing
+        /// literature outnumbers them, and reading the gap as zero would
+        /// make any one opposing relation a contradiction.
+        supporting: Vec<SourcedRelation>,
+        /// Chemical relations whose direction opposes the route.
+        opposing: Vec<SourcedRelation>,
+    },
     /// No relation search ran for this pair, e.g. a pathway node Engine L
     /// never queried. The `Default` exists only so that a report serialized
     /// before `D-061` still deserializes.
@@ -778,6 +795,72 @@ fn clean_chemical_name(entity_id: &str) -> String {
 mod tests {
     use super::*;
     use dr_core::gene::known;
+
+    /// `D-062`: Engine L hands Layer 3 the relations in the route's direction
+    /// as well as the opposing ones, because a contradiction is decided by
+    /// weighing the two.
+    #[tokio::test]
+    async fn engine_l_keeps_supporting_and_opposing_relations_for_layer_three() {
+        use dr_sources::cache::Cache;
+        let dir = std::env::temp_dir().join(format!("dr-l2-lit-sides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(&dir);
+        let cdkl2 = known::cdkl2().unwrap();
+        let rel = |kind, chem: &str, n| Relation {
+            relation: kind,
+            source: format!("@CHEMICAL_{chem}"),
+            target: "@GENE_CDKL2".into(),
+            publications: n,
+        };
+        let supporting = rel(RelationType::PositiveCorrelate, "ChemA", 2);
+        let relations = vec![
+            supporting.clone(),
+            rel(RelationType::NegativeCorrelate, "ChemA", 5),
+            rel(RelationType::NegativeCorrelate, "ChemB", 1),
+        ];
+        for sym in cdkl2.query_symbols() {
+            let url = pubtator::urls::relations(&EntityId::gene(sym), None, None);
+            let body = if sym == "CDKL2" {
+                serde_json::to_string(&relations).unwrap()
+            } else {
+                "[]".to_string()
+            };
+            cache
+                .put(&CacheKey::today(DbSource::PubTator, &url), &body)
+                .unwrap();
+        }
+        cache
+            .put(
+                &CacheKey::today(
+                    DbSource::PubTator,
+                    pubtator::urls::search_relation(&supporting, None),
+                ),
+                r#"{"results":[]}"#,
+            )
+            .unwrap();
+        let fetcher = Fetcher::new(cache).unwrap();
+
+        let out = run_engine_l(
+            &fetcher,
+            &cdkl2,
+            Direction::Up,
+            CuratedEvidence::Admitted,
+            &ExtractionRoute::Off,
+        )
+        .await
+        .unwrap();
+        let CounterLiterature::Searched {
+            supporting,
+            opposing,
+        } = out.counter_literature
+        else {
+            panic!("Engine L searched");
+        };
+        assert_eq!(supporting.len(), 1);
+        assert_eq!(supporting[0].relation.publications, 2);
+        assert_eq!(opposing.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn engine_l_recovers_metformin_and_imeglimin_for_adss2_with_slot2_effects() {

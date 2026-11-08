@@ -3265,7 +3265,13 @@ fn tally_line(t: &SlotTally) -> String {
         .enumerate()
         .map(|(i, (_, c))| format!("slot{} {}/{}", i + 1, c.unfilled, c.failed))
         .collect();
-    format!("{} (unfilled/failed)", parts.join(", "))
+    // `D-062`: a contradiction is a Slot 2 failure, named so it cannot be
+    // mistaken for an effect size that measures the wrong thing.
+    format!(
+        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature",
+        parts.join(", "),
+        t.contradicted
+    )
 }
 
 /// One line saying what an abstention actually means, so a reader does not
@@ -3379,6 +3385,10 @@ mod tests {
         assert!(text.contains("over the 16 ELIGIBLE"), "{text}");
         assert!(text.contains("over all 59 considered"), "{text}");
         assert!(text.contains("(unfilled/failed)"), "{text}");
+        assert!(
+            text.contains("0 slot2 failure(s) contradicted by the literature"),
+            "{text}"
+        );
     }
     use dr_core::{Confidence, Direction, GeneRef, Provenance, RiskTier};
     use dr_layer1::{

@@ -47,7 +47,7 @@ use counter_evidence::{
 use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
-use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotReport};
+use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotFailure, SlotReport};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
@@ -351,10 +351,14 @@ pub fn verify_case(
             // direction and a rank statistic leaves it unfilled, which blocks
             // emission by invariant 1 rather than lowering a score.
             if iso.is_resolved()
-                && !counter.has_contradiction()
                 && let Some(eff) = sh.effect.quantified()
             {
                 builder = builder.compound_to_target(eff.clone());
+            }
+            // `D-062`: a contradiction is Slot 2's own failure, so the tally
+            // counts it instead of reading it as an unfilled slot.
+            if counter.has_contradiction() {
+                builder = builder.contradicted_by_literature();
             }
             if let Some(s3) = tissue_eval.slot3_evidence.clone() {
                 builder = builder.tissue_context(s3);
@@ -436,9 +440,7 @@ pub fn verify_case(
                     iso.summary()
                 );
             } else if let Some(eff) = &lh.measured_effect {
-                if !counter.has_contradiction() {
-                    builder = builder.compound_to_target(eff.clone());
-                }
+                builder = builder.compound_to_target(eff.clone());
                 let tissue_eval = evaluate_tissue_context(
                     &lh.compound,
                     &tr.target,
@@ -459,6 +461,16 @@ pub fn verify_case(
                     lh.matched_gene_symbol,
                     lh.papers.len()
                 );
+            }
+
+            if counter.has_contradiction() {
+                builder = builder.contradicted_by_literature();
+                if iso.is_resolved() {
+                    rationale = format!(
+                        "Withheld on Slot 2 (CompoundToTarget): {}",
+                        SlotFailure::ContradictedByLiterature
+                    );
+                }
             }
 
             if let Some(s4) = safety.clone() {
@@ -942,7 +954,23 @@ mod tests {
                     proposed_screen: None,
                 },
                 slot2_effects: vec![allo_eff, pinitol_eff],
-                counter_literature: CounterLiterature::NotSearched,
+                // `D-062`, end to end: PubTator indexes Cytarabine moving
+                // CDKL2 against the route in 4 publications and with it in 1.
+                counter_literature: {
+                    let rel = |kind, n| dr_layer2::literature::SourcedRelation {
+                        relation: dr_sources::pubtator::Relation {
+                            relation: kind,
+                            source: "@CHEMICAL_Cytarabine".into(),
+                            target: "@GENE_CDKL2".into(),
+                            publications: n,
+                        },
+                        provenance: p_silvestre.clone(),
+                    };
+                    CounterLiterature::Searched {
+                        supporting: vec![rel(RelationType::PositiveCorrelate, 1)],
+                        opposing: vec![rel(RelationType::NegativeCorrelate, 4)],
+                    }
+                },
             }],
             pathway_report: Some(PathwayReport {
                 seed_symbol: "CDKL5".into(),
@@ -1050,6 +1078,24 @@ mod tests {
         // - OXYPURINOL (missing Slot 2 + Sekine 2023 counter-evidence)
         // - Clozapine (missing Slot 2 + DirectionCheckFailed on seizure boxed warning)
         assert_eq!(l3.withheld_candidates.len(), 4);
+        let cyt = l3
+            .withheld_candidates
+            .iter()
+            .find(|w| w.compound == "Cytarabine")
+            .unwrap();
+        assert_eq!(
+            cyt.slots.compound_to_target,
+            SlotState::FilledButFailed {
+                failure: SlotFailure::ContradictedByLiterature
+            },
+            "the contradiction reaches the slot report (D-062)"
+        );
+        assert!(
+            cyt.build_error.starts_with("Slot 2 is contradicted")
+                && cyt.build_error.contains("also unfilled"),
+            "{}",
+            cyt.build_error
+        );
         let cloz = l3
             .withheld_candidates
             .iter()
