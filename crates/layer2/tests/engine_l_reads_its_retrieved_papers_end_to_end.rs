@@ -222,6 +222,7 @@ async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_say
         api_key: None,
         max_statements_per_paper: 4,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
 
     let out = run(&fetcher, &route).await;
@@ -287,6 +288,7 @@ async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
         api_key: None,
         max_statements_per_paper: 4,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
 
     let out = run(&fetcher, &route).await;
@@ -324,6 +326,7 @@ async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
         api_key: None,
         max_statements_per_paper: 4,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
 
     let out = run(&fetcher, &route).await;
@@ -361,6 +364,7 @@ async fn a_model_that_finds_no_effect_size_is_neither_a_reading_nor_a_rule_refus
         api_key: None,
         max_statements_per_paper: 4,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
 
     let out = run(&fetcher, &route).await;
@@ -399,6 +403,7 @@ async fn the_per_paper_cap_bounds_what_is_put_to_the_model() {
         api_key: None,
         max_statements_per_paper: 0,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
     let out = run(&fetcher, &route).await;
     // Selected and counted, but a cap of zero sends nothing.
@@ -454,6 +459,7 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
         api_key: None,
         max_statements_per_paper: 4,
         free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
 
     let r = read_pair(

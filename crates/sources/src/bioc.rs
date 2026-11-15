@@ -307,6 +307,19 @@ pub struct BiocPassage {
     pub document_offset: usize,
     pub text: String,
     pub annotations: Vec<BiocAnnotation>,
+    /// The image a figure caption describes, from BioC's `id` and `file`
+    /// infons. `None` on every other passage, and on a caption whose export
+    /// names no file (`D-068`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<FigureFile>,
+}
+
+/// The figure a BioC caption belongs to: its id in the article (`fig3`) and
+/// the image file PMC stores it under (`pone.0026169.g003.jpg`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FigureFile {
+    pub id: Option<String>,
+    pub file: String,
 }
 
 impl BiocPassage {
@@ -868,6 +881,10 @@ struct RawInfons {
     section_type: Option<String>,
     #[serde(rename = "type", default)]
     infon_type: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -986,11 +1003,21 @@ pub fn parse_biocjson(body: &str) -> Result<Vec<BiocDocument>, PubTatorError> {
                     source: MentionSource::Tagger,
                 });
             }
+            let figure = match (&section, p.infons.file) {
+                (Section::FigureCaption, Some(file)) if !file.trim().is_empty() => {
+                    Some(FigureFile {
+                        id: p.infons.id.filter(|i| !i.trim().is_empty()),
+                        file: file.trim().to_string(),
+                    })
+                }
+                _ => None,
+            };
             passages.push(BiocPassage {
                 section,
                 document_offset: p.offset,
                 text: p.text,
                 annotations,
+                figure,
             });
         }
         out.push(BiocDocument {

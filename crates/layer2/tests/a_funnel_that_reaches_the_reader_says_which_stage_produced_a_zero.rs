@@ -29,6 +29,7 @@ fn ran(vocab_names: usize) -> ExtractionFunnel {
         refused_by_rule: Default::default(),
         sentences_unread: 0,
         free_copies: Default::default(),
+        figures: Default::default(),
     }
 }
 

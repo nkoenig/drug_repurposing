@@ -114,6 +114,34 @@ struct Cli {
     #[arg(long, global = true, value_parser = parse_transfer_threshold)]
     transfer_threshold: Option<dr_core::transfer::TransferThreshold>,
 
+    /// Read the figures whose legends name a candidate pair, under `--extract`
+    /// (`D-068`). Off by default. Each figure is one model call with an image.
+    ///
+    /// Without `--figure-trust`, readings are reported on the funnel and fill
+    /// nothing: the figure reader's precision has not been measured.
+    #[arg(long, global = true)]
+    figures: bool,
+
+    /// A trust score written by `dr extract figures --write-trust`. With
+    /// `--figure-bar` and `--figure-min-proposed`, decides whether verified
+    /// figure readings may fill Slot 2, at the figure tier.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        requires_all = ["figure_bar", "figure_min_proposed"]
+    )]
+    figure_trust: Option<PathBuf>,
+
+    /// The precision a figure trust score must reach, in (0, 1]. No default:
+    /// the bar is the team's to set (`D-058`).
+    #[arg(long, global = true, requires = "figure_trust")]
+    figure_bar: Option<f64>,
+
+    /// The proposed gold rows that precision must be measured over, at least 1.
+    #[arg(long, global = true, requires = "figure_trust")]
+    figure_min_proposed: Option<usize>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -132,6 +160,45 @@ fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
         );
     }
     Ok(Some(dir.to_path_buf()))
+}
+
+/// The figure route (`D-068`), with a line on stderr saying whether its
+/// readings can count.
+fn figure_route(cli: &Cli) -> Result<dr_layer2::figure::FigureRoute> {
+    use dr_layer2::figure::{
+        FigureReader, FigureRoute, FigureTrust, FigureTrustScore, PrecisionBar,
+    };
+    if !cli.figures {
+        if cli.figure_trust.is_some() {
+            eprintln!("note: --figure-trust takes effect only with --figures");
+        }
+        return Ok(FigureRoute::Off);
+    }
+    let trust = match (&cli.figure_trust, cli.figure_bar, cli.figure_min_proposed) {
+        (Some(path), Some(bar), Some(min)) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let score: FigureTrustScore = serde_json::from_str(&text)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            let bar = PrecisionBar::new(bar, min).map_err(|e| anyhow::anyhow!(e))?;
+            FigureTrust::measured(score, bar).map_err(|e| anyhow::anyhow!(e))?
+        }
+        _ => FigureTrust::Unmeasured,
+    };
+    let reader = FigureReader::new(trust);
+    eprintln!(
+        "figures: trust {}; pdftoppm {}",
+        reader.trust.label(),
+        if reader.renderer.is_available() {
+            format!("at {}", reader.renderer.binary.display())
+        } else {
+            format!(
+                "MISSING at {} -- free-copy figures will report as unavailable",
+                reader.renderer.binary.display()
+            )
+        }
+    );
+    Ok(FigureRoute::On(reader))
 }
 
 /// The free-copy route, with a line on stderr saying what it will ask.
@@ -290,6 +357,23 @@ enum ExtractCmd {
         /// anything about extraction.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Score the figure reader against a hand-read figure gold set (`D-068`).
+    ///
+    /// Each row is one figure panel a person read. Readings cache by request
+    /// body, image included, so a re-score is free. `--write-trust` records the
+    /// measured precision for `--figure-trust`, and refuses when any row was
+    /// not read: a partial run is not the gold set's precision.
+    Figures {
+        #[arg(long, default_value = "bench/extract/figure_gold.yaml")]
+        gold: PathBuf,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<chrono::NaiveDate>,
+        /// Write the trust score here.
+        #[arg(long, value_name = "PATH")]
+        write_trust: Option<PathBuf>,
+        #[arg(long)]
+        verbose: bool,
     },
     /// Ask whether the literature reports one compound changing one gene by a
     /// stated amount, and by how much.
@@ -719,12 +803,17 @@ async fn execute_with(
     if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
         eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
     }
+    let figure_route = figure_route(&cli)?;
+    if cli.figures && !cli.extract {
+        eprintln!("note: --figures takes effect only with --extract");
+    }
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
             free_copies: &free_copies,
+            figures: &figure_route,
         }
     } else {
         dr_layer2::extract::ExtractionRoute::Off
@@ -1199,6 +1288,74 @@ async fn execute_with(
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
                 render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+            }
+            ExtractCmd::Figures {
+                gold,
+                as_of,
+                write_trust,
+                verbose,
+            } => {
+                let text = std::fs::read_to_string(&gold)
+                    .with_context(|| format!("reading {}", gold.display()))?;
+                let set = dr_bench::figure_gold::FigureGoldSet::from_yaml_str(&text)
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .context("loading the figure gold set")?;
+                if set.rows.is_empty() {
+                    writeln!(
+                        out,
+                        "{} has no rows: nothing to score, and the figure trust stays unmeasured. \
+                         A row is a figure panel a person read; see the file's header.",
+                        gold.display()
+                    )?;
+                    return Ok(());
+                }
+                if api_key.is_none() {
+                    eprintln!(
+                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
+                         A row with no cached reading reports as not attempted."
+                    );
+                }
+                let reader = dr_layer2::figure::FigureReader::new(
+                    dr_layer2::figure::FigureTrust::Unmeasured,
+                );
+                let card = dr_bench::figure_gold::score(
+                    fetcher,
+                    &model_fetcher,
+                    api_key.as_deref(),
+                    as_of,
+                    &reader,
+                    &set,
+                )
+                .await;
+                if verbose {
+                    for (id, row) in &card.rows {
+                        writeln!(out, "row {id}: {row:?}")?;
+                    }
+                }
+                writeln!(
+                    out,
+                    "figure gold set: {} rows, {} not attempted, {} proposed, {} agreed, precision {}",
+                    card.rows.len(),
+                    card.not_attempted(),
+                    card.proposed(),
+                    card.agreed(),
+                    card.precision()
+                        .map_or("undefined (nothing proposed)".to_string(), |p| format!(
+                            "{p:.3}"
+                        ))
+                )?;
+                if let Some(path) = write_trust {
+                    let score = card
+                        .trust_score(
+                            &dr_sources::figures::sha256_hex(text.as_bytes()),
+                            chrono::Utc::now().date_naive(),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e))
+                        .context("no trust score written")?;
+                    std::fs::write(&path, serde_json::to_string_pretty(&score)?)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    writeln!(out, "trust score written to {}", path.display())?;
+                }
             }
             ExtractCmd::Probe {
                 chemical,
@@ -2986,6 +3143,27 @@ fn write_target_compound_table(
                  parsed: not counted as lacking full text",
                 f.free_copies.pubtator_unavailable
             )?;
+        }
+        if f.figures.route_on {
+            let g = &f.figures;
+            let missing: Vec<String> = g
+                .images_unavailable
+                .iter()
+                .map(|(why, n)| format!("{n} {why}"))
+                .collect();
+            writeln!(
+                out,
+                "               figures: {} legend(s) about a pair -> {} image(s) read, \
+                 {} read by the model, {} unread, {} verified, {} admitted to Slot 2",
+                g.legends_about_pair, g.images_read, g.attempted, g.unread, g.verified, g.admitted
+            )?;
+            writeln!(out, "               figure trust: {}", g.trust)?;
+            if !missing.is_empty() {
+                writeln!(out, "               no image: {}", missing.join(", "))?;
+            }
+            for (rule, n) in &g.refused_by_rule {
+                writeln!(out, "               figure refused x{n}: {rule}")?;
+            }
         }
         for (rule, n) in &f.refused_by_rule {
             writeln!(out, "               refused x{n}: {rule}")?;

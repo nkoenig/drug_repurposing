@@ -8,6 +8,7 @@ description = "Typed clients for external biomedical sources, with a provenance-
 
 [dependencies]
 dr-core = { path = "../core" }
+base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 reqwest.workspace = true

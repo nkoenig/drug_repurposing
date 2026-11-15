@@ -20,6 +20,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod extract;
+pub mod figure;
 pub mod kg_prior;
 pub mod literature;
 pub mod pathway;

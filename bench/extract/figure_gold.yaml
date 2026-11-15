@@ -1,0 +1,29 @@
+# Figure gold set for the figure reader (D-068, building D-058 step 4).
+#
+# EMPTY ON PURPOSE. Every row is one figure panel a person read by eye. A row
+# no person read is not gold, and nothing in this repository may write one.
+# Until rows exist the figure trust stays unmeasured and figure readings fill
+# nothing (`dr extract figures --gold bench/extract/figure_gold.yaml`).
+#
+# Row schema (the loader refuses a row missing a field its verdict needs, and
+# any field not listed here):
+#
+#   - id: 1                    # unique within this file
+#     pmid: <PMID>             # a paper in PubTator's full-text export
+#     figure_id: fig2          # BioC `id` infon on the caption passage
+#     chemical: <name>         # the compound as the legend writes it
+#     chemical_mesh: MESH:...  # the MeSH id the legend's chemical annotation carries
+#     gene: <symbol>
+#     ncbi_gene: <id>          # human NCBI Gene id
+#     gene_names: []           # optional: other names the legend uses
+#     verdict: usable          # or not_usable (the figure supports no effect size)
+#     panel: A                 # usable only; "" for a single-panel figure
+#     fold_low: 1.6            # usable only: the band you read the fold change in,
+#     fold_high: 2.0           #   both >= 1.0 (a halving is 2.0 with direction decrease)
+#     direction: increase      # usable only: increase | decrease
+#     measurand: transcript    # usable only: transcript | protein | transcript_and_protein | activity
+#     read_by: <initials>      # who read it
+#     read_on: 2026-11-14      # when
+#     notes: ""                # optional: what made it hard to read
+version: 1
+rows: []

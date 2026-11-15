@@ -262,6 +262,7 @@ fn resolution_never_leaves_the_passage_and_never_matches_inside_a_word() {
             document_offset: 0,
             source: bioc::MentionSource::Tagger,
         }],
+        figure: None,
     };
     let s = p.sentences().remove(0);
     let hits = p.resolve_in_sentence(&s, &AnnotationKind::Gene);

@@ -159,6 +159,23 @@ impl PdfToText {
     /// error, if it fails); `-l` stops at [`PdfToText::max_pages`]; `-` sends
     /// the text to standard output, where it is counted as it arrives.
     pub async fn convert(&self, pdf: &[u8]) -> Result<String, PdfError> {
+        self.run(pdf, false).await
+    }
+
+    /// The text of each page, in order: [`PdfToText::convert`] without
+    /// `-nopgbrk`, split on the form feeds it then writes between pages. For
+    /// finding which page a figure legend is on (`D-068`).
+    pub async fn convert_pages(&self, pdf: &[u8]) -> Result<Vec<String>, PdfError> {
+        let text = self.run(pdf, true).await?;
+        let mut pages: Vec<String> = text.split('\u{c}').map(str::to_string).collect();
+        // pdftotext ends the last page with a form feed too.
+        if pages.len() > 1 && pages.last().is_some_and(|p| p.trim().is_empty()) {
+            pages.pop();
+        }
+        Ok(pages)
+    }
+
+    async fn run(&self, pdf: &[u8], page_breaks: bool) -> Result<String, PdfError> {
         if pdf.len() > self.max_input_bytes {
             return Err(PdfError::TooLarge {
                 bytes: pdf.len(),
@@ -181,7 +198,7 @@ impl PdfToText {
         let mut child = tokio::process::Command::new(&self.binary)
             .arg("-enc")
             .arg("UTF-8")
-            .arg("-nopgbrk")
+            .args((!page_breaks).then_some("-nopgbrk"))
             .arg("-q")
             .arg("-l")
             .arg(self.max_pages.max(1).to_string())
@@ -254,6 +271,110 @@ impl PdfToText {
             return Err(PdfError::NoText);
         }
         Ok(text)
+    }
+}
+
+/// Renders one page of a PDF to a PNG with `pdftoppm`, for showing a model
+/// the figure a free copy's legend describes (`D-068`). Bounded the way
+/// [`PdfToText`] is: input size, output size and run time.
+#[derive(Debug, Clone)]
+pub struct PdfPageRenderer {
+    pub binary: PathBuf,
+    /// Dots per inch. 150 keeps a full page under the model's image limits
+    /// while leaving axis labels legible.
+    pub resolution: u32,
+    pub max_input_bytes: usize,
+    pub max_output_bytes: usize,
+    pub timeout: Duration,
+}
+
+impl Default for PdfPageRenderer {
+    fn default() -> Self {
+        Self {
+            binary: PathBuf::from("/usr/bin/pdftoppm"),
+            resolution: 150,
+            max_input_bytes: 40 * 1024 * 1024,
+            max_output_bytes: 8 * 1024 * 1024,
+            timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+impl PdfPageRenderer {
+    pub fn is_available(&self) -> bool {
+        self.binary.is_file()
+    }
+
+    /// Page `page` (1-based) of `pdf`, as PNG bytes.
+    pub async fn render(&self, pdf: &[u8], page: u32) -> Result<Vec<u8>, PdfError> {
+        if pdf.len() > self.max_input_bytes {
+            return Err(PdfError::TooLarge {
+                bytes: pdf.len(),
+                limit: self.max_input_bytes,
+            });
+        }
+        if !looks_like_pdf(pdf) {
+            return Err(PdfError::NotAPdf);
+        }
+        if !self.is_available() {
+            return Err(PdfError::ToolMissing {
+                binary: self.binary.display().to_string(),
+            });
+        }
+        let work = Workdir::create()?;
+        let input = work.path().join("in.pdf");
+        std::fs::write(&input, pdf).map_err(|e| PdfError::Io(e.to_string()))?;
+        let page = page.max(1).to_string();
+        let child = tokio::process::Command::new(&self.binary)
+            .arg("-png")
+            .arg("-r")
+            .arg(self.resolution.to_string())
+            .arg("-f")
+            .arg(&page)
+            .arg("-l")
+            .arg(&page)
+            .arg("-singlefile")
+            .arg(&input)
+            .arg(work.path().join("out"))
+            .current_dir(work.path())
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => PdfError::ToolMissing {
+                    binary: self.binary.display().to_string(),
+                },
+                _ => PdfError::Io(e.to_string()),
+            })?;
+        let out = tokio::time::timeout(self.timeout, child.wait_with_output())
+            .await
+            .map_err(|_| PdfError::TimedOut {
+                seconds: self.timeout.as_secs(),
+            })?
+            .map_err(|e| PdfError::Io(e.to_string()))?;
+        if !out.status.success() {
+            return Err(PdfError::ToolFailed {
+                status: out.status.to_string(),
+                stderr: String::from_utf8_lossy(&out.stderr)
+                    .chars()
+                    .take(400)
+                    .collect(),
+            });
+        }
+        let png = work.path().join("out.png");
+        let size = std::fs::metadata(&png)
+            .map_err(|e| PdfError::Io(format!("no page image was written: {e}")))?
+            .len() as usize;
+        if size > self.max_output_bytes {
+            return Err(PdfError::OutputTooLarge {
+                bytes: size,
+                limit: self.max_output_bytes,
+            });
+        }
+        std::fs::read(&png).map_err(|e| PdfError::Io(e.to_string()))
     }
 }
 
@@ -417,6 +538,59 @@ mod tests {
             }
         }
         p.convert(PDF).await
+    }
+
+    #[tokio::test]
+    async fn pages_are_split_on_the_form_feeds_written_between_them() {
+        // Without `-nopgbrk`, pdftotext ends every page with a form feed.
+        let s = StandIn::new(
+            "pages",
+            r#"case "$*" in *-nopgbrk*) echo "page breaks were dropped"; exit 1;; esac
+printf 'page one\fFigure 2. Legend\f'"#,
+        );
+        let mut got = Err(PdfError::NoText);
+        for _ in 0..50 {
+            got = s.converter().convert_pages(PDF).await;
+            if !matches!(&got, Err(PdfError::Io(m)) if m.contains("os error 26")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(got.unwrap(), vec!["page one", "Figure 2. Legend"]);
+    }
+
+    #[tokio::test]
+    async fn the_renderer_asks_for_one_page_and_returns_the_image_it_wrote() {
+        // A stand-in pdftoppm: checks it was asked for page 3 alone and writes
+        // `<prefix>.png`, where `-singlefile` puts it.
+        let s = StandIn::new(
+            "pdftoppm",
+            r#"for last; do :; done
+case "$*" in *"-f 3 -l 3 -singlefile"*) printf 'PNGBYTES' > "$last.png";; *) exit 2;; esac"#,
+        );
+        let r = PdfPageRenderer {
+            binary: s.binary.clone(),
+            timeout: Duration::from_secs(20),
+            ..PdfPageRenderer::default()
+        };
+        let mut got = Err(PdfError::NoText);
+        for _ in 0..50 {
+            got = r.render(PDF, 3).await;
+            if !matches!(&got, Err(PdfError::Io(m)) if m.contains("os error 26")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(got.unwrap(), b"PNGBYTES");
+        assert_eq!(r.render(b"<html>", 1).await, Err(PdfError::NotAPdf));
+        let small = PdfPageRenderer {
+            max_input_bytes: 2,
+            ..r.clone()
+        };
+        assert!(matches!(
+            small.render(PDF, 1).await,
+            Err(PdfError::TooLarge { .. })
+        ));
     }
 
     #[tokio::test]

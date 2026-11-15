@@ -246,6 +246,7 @@ pub fn to_document(
                 document_offset: offset,
                 annotations: Vec::new(),
                 text,
+                figure: None,
             };
             offset += p.text.len() + 1;
             p
