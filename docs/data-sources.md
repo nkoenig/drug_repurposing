@@ -65,6 +65,8 @@ Because Tahoe is full-transcriptome, CDKL2 and ADSS2 are covered there regardles
 
 **Layout moved (checked 2026-10-22).** The DE tables and the metadata parquets now live under `metadata/`, not at the repo root: `metadata/pseudobulk_differential_expression/` (1,000 shards, 86.5 GB) and `metadata/gene_metadata.parquet`. The paths `tahoe_check/tahoe_probe.py` was written against return HTTP 404. Fixed in the probe. All four genes of interest are in the gene vocabulary — `CDKL5 ENSG00000008086`, `ADSS2 ENSG00000035687`, `CDKL2 ENSG00000138769`, `ADSS1 ENSG00000185100` — so *presence* was never the question; expression is.
 
+**L1000 cell-line register (`D-067`, 2026-11-14).** GEO `GSE92742_Broad_LINCS_cell_info.txt.gz` (`data/benchmark/l1000_meta/`, fetched 2026-11-06) lists 98 cell lines, 70 with `sample_type == "tumor"`. It is the only source the pipeline uses to call a line a tumour line, because `D-063`'s transfer weights were measured on exactly that column. Load it with `--l1000-cell-info`. NEU and SKB are listed `normal`, NPC and SKL `primary`. A SigCom cell-line name missing from the file reports `NotListed` and carries no weight. The gene's rank in a hit signature comes from SigCom `fetch/rank` (rank 0 most decreased), one request per target, cached under `within=enrich-hits`.
+
 ### Knowledge-graph prior (Engine K, demoted)
 
 | Source | Notes |

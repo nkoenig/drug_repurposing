@@ -6,6 +6,30 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-14 — a tumour-line L1000 hit fills Slot 3 at its measured weight, above a threshold the run sets (`D-067`, `D-058` steps 1 and 5)
+
+**Built:** `dr_core::transfer` holds `D-063`'s weight table, `TransferThreshold`, `TransferPolicy` and `TissueBasis`. `SlotFailure` gains `TransferBelowThreshold` and `TransferThresholdNotSet`, and `Candidate` carries its tissue basis. `dr_sources::l1000_cells` loads GEO `cell_info` (`--l1000-cell-info`). `dr_layer2::transfer` decides whether a hit carries a weight and reports a `TransferGap` when it does not; for landmark hits in tumour lines it fetches the gene's rank with SigCom `fetch/rank`. Slot 3 rule 3a admits a weighted transfer under `--transfer-threshold`. Refused transfers become `transfer_leads` on the target's proposed screen. An Engine L candidate takes Slot 3 from Engine S's evidence for the same pair. The bench tally gains `transfer_not_admitted`.
+
+**Verified:** 943 tests pass, 7 ignored. Clippy is clean under `-D warnings` and fmt is clean. Three-arm controlled A/B on 2026-11-14 (`D-067`):
+- the anchor reports are identical across all arms;
+- generated-set metrics are identical, and 31 of 32 entry reports match apart from the new field;
+- 46 distinct tumour-line hits reach a Slot 3 decision, 2 carry a weight (both on BM-M032 at 0.020), and 1 is on an approved drug (pivmecillinam);
+- with the threshold at 0.020 that drug's Slot 3 fills, and it stays withheld on Slots 2 and 4.
+
+Arms A and C replayed arm B's cache in full.
+
+**Not verified:**
+- weights for `bing` genes (41 of the 46 hits);
+- weights for lines GSE92742 does not list (2 hits: TMD8 and NCIH1573);
+- weights on strong hits rather than all compounds;
+- the threshold, which is the team's (`D-058` step 5).
+
+The A/B ran on the pre-merge binary. The figure tier merged afterwards is off by default and was not exercised.
+
+**Observed, not fixed:** on long `bench run --live` entries, stderr prints "! and N more, identity not recorded" once the run has recorded 256 absent answers. On this run the first 256 were recorded and every later absent counted as dropped (BM-M020: 41 recorded, 372 dropped). N therefore counts answers, not failures, while reading as failures.
+
+---
+
 ## 2026-11-14 — figure readings as their own tier (`D-068`, `D-058` step 4)
 
 **Built:** `Provenance::FigureReading` and `EvidenceTier::FigureReading`, above `Inferred` and below `Computed`, with no transition to `Primary`. The figure reader in `dr_sources::figures`: PMC figure files via BioC's `file` infon, free-copy PDF pages via `pdftoppm`, images cached with their hash, and a schema-constrained model reading cached by the whole request. Verification and the trust gate in `dr_layer2::figure`, wired into Engine L under `--extract --figures`. The figure gold-set format and scorer: `dr_bench::figure_gold`, `bench/extract/figure_gold.yaml` and `dr extract figures`.

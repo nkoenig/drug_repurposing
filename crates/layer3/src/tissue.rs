@@ -136,7 +136,7 @@ pub fn evaluate_tissue_context(
         return TissueEvaluation {
             slot3_evidence: None,
             rationale: format!(
-                "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an unrelated L1000 cancer cell line ({}), with {}; demoted to ProposedScreen shortlist per OQ-1.",
+                "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an L1000 cell line outside the case's tissues ({}), with {}; demoted to ProposedScreen shortlist per OQ-1.",
                 compound,
                 target.symbol(),
                 measurement_context,
