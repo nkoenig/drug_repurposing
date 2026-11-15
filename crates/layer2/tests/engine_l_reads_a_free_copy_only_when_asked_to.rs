@@ -125,6 +125,7 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
         api_key: None,
         max_statements_per_paper: 2,
         free_copies: &free,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
     let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
     let r = read_pair(
@@ -181,6 +182,7 @@ async fn with_the_route_off_the_abstract_is_all_that_is_read() {
         api_key: None,
         max_statements_per_paper: 2,
         free_copies: &off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
     let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
     let r = read_pair(
@@ -220,6 +222,7 @@ async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_doe
         api_key: None,
         max_statements_per_paper: 2,
         free_copies: &free,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
     let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
     let r = read_pair(
@@ -260,6 +263,7 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
         api_key: None,
         max_statements_per_paper: 2,
         free_copies: &free,
+        figures: &dr_layer2::figure::FigureRoute::Off,
     };
     let papers = [(pmid, Some(DOI.to_string()))];
     let r = read_pair(

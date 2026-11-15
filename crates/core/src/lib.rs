@@ -5,7 +5,9 @@
 //! root; the short version:
 //!
 //! 1. **Inferred never becomes stated.** [`provenance::Provenance::Inferred`]
-//!    has no transition into any other variant.
+//!    has no transition into any other variant, and neither has
+//!    [`provenance::Provenance::FigureReading`]: a number a model read off a
+//!    chart is never relabelled as one the paper states (`D-068`).
 //! 2. **Genes are accessions, not symbols.** [`gene::GeneRef`] cannot be built
 //!    from a symbol, and carries rename history so pre-2021 sources still match.
 //! 3. **Four slots or nothing.** [`candidate::Candidate`] has no public
@@ -42,7 +44,7 @@ pub use gene::GeneRef;
 pub use gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
 pub use ids::{Accession, EvidenceId, Pmid};
 pub use phenotype::PhenotypeFamily;
-pub use provenance::{DbSource, EvidenceTier, L1000Tier, Provenance};
+pub use provenance::{DbSource, EvidenceTier, FigureDocument, FigureLocus, L1000Tier, Provenance};
 
 /// What the platform concluded for one case.
 ///

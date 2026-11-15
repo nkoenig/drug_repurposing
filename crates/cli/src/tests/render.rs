@@ -857,3 +857,36 @@ fn csv_cells_with_separators_or_quotes_are_quoted() {
     assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
     assert_eq!(csv_escape("two\nlines"), "\"two\nlines\"");
 }
+
+#[test]
+fn a_target_report_says_what_the_figure_route_did_and_whether_it_could_count() {
+    // `D-068`: a verified figure reading that the unmeasured trust refuses
+    // must read as refused, not as a missing figure.
+    let mut tr = cdkl2_target_report();
+    let g = &mut tr.extraction.figures;
+    g.route_on = true;
+    g.trust = dr_layer2::figure::FigureTrust::Unmeasured.label();
+    g.legends_about_pair = 2;
+    g.images_read = 1;
+    g.attempted = 1;
+    g.verified = 1;
+    g.images_unavailable
+        .insert("the caption names no image file".into(), 1);
+    let table = render_to_string(|w| render_target_compound_report(&tr, Format::Table, w));
+    assert!(
+        table.contains(
+            "figures: 2 legend(s) about a pair -> 1 image(s) read, 1 read by the model, 0 unread, 1 verified, 0 admitted to Slot 2"
+        ),
+        "{table}"
+    );
+    assert!(table.contains("figure trust: unmeasured"), "{table}");
+    assert!(
+        table.contains("no image: 1 the caption names no image file"),
+        "{table}"
+    );
+
+    let mut off = cdkl2_target_report();
+    off.extraction.figures = Default::default();
+    let table = render_to_string(|w| render_target_compound_report(&off, Format::Table, w));
+    assert!(!table.contains("figures:"), "{table}");
+}

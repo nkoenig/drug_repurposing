@@ -24,6 +24,7 @@ pub mod cache;
 pub mod ema;
 pub mod ensembl;
 pub mod europepmc;
+pub mod figures;
 pub mod foldseek;
 pub mod free_copy;
 pub mod gtex;

@@ -6,6 +6,16 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-14 — figure readings as their own tier (`D-068`, `D-058` step 4)
+
+**Built:** `Provenance::FigureReading` and `EvidenceTier::FigureReading`, above `Inferred` and below `Computed`, with no transition to `Primary`. The figure reader in `dr_sources::figures`: PMC figure files via BioC's `file` infon, free-copy PDF pages via `pdftoppm`, images cached with their hash, and a schema-constrained model reading cached by the whole request. Verification and the trust gate in `dr_layer2::figure`, wired into Engine L under `--extract --figures`. The figure gold-set format and scorer: `dr_bench::figure_gold`, `bench/extract/figure_gold.yaml` and `dr extract figures`.
+
+**Verified:** 922 tests pass, 7 ignored, and clippy is clean under `-D warnings`. End-to-end offline tests run read_pair → image → reading → verify → gate over a seeded cache. With trust unmeasured, the reading is reported and not admitted; with a measured trust above the bar, it fills Slot 2 at `FigureReading`. The CLI scores a synthetic gold row, writes a trust score, and refuses a score for another reader. The PMC figure URL pattern was checked by one `HEAD` request (PMC10689064, 301 then 200 `image/jpeg`).
+
+**Not verified:** no live image download and no live model call, so the prompt has never read a real figure. No gold rows exist (`OQ-30`), so the trust is unmeasured and no figure reading can fill Slot 2. The bar has no default and is the team's to set. Panel detection is a legend-text heuristic. JATS free-copy figures are not read.
+
+---
+
 ## 2026-11-08 (session 9v, second pass) — the human's three answers to `D-062`'s open items (`D-065`)
 
 **Decided by the human:** a failed replication test leaves Slot 3 unfilled; a direct-screen measurement counts as support under the majority rule; the replication correction is one family across the whole case.
