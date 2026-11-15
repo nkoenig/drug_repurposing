@@ -96,6 +96,24 @@ struct Cli {
     #[arg(long, global = true)]
     free_copies: bool,
 
+    /// L1000's GEO cell-line register (`GSE92742_Broad_LINCS_cell_info.txt.gz`,
+    /// `data/benchmark/l1000_meta/`), which says which cell lines are tumour
+    /// lines (`D-067`). A tumour-line L1000 hit is weighed for tissue transfer
+    /// only with it, because `D-063`'s weights were measured on that file's
+    /// `sample_type == "tumor"` lines. Omit it and no hit is weighed, which the
+    /// run reports rather than treating every line as a non-tumour line.
+    #[arg(long, global = true)]
+    l1000_cell_info: Option<PathBuf>,
+
+    /// The smallest measured transfer weight at which a tumour-line L1000 hit
+    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
+    /// threshold is the team's policy choice, so there is no default: without
+    /// it no transfer fills Slot 3 and each weighted one is reported as a
+    /// screen lead. `D-063`'s weights are 0.020 (brain, one tumour line),
+    /// 0.053 (brain, two agreeing), 0.035 and 0.089 (skeletal muscle).
+    #[arg(long, global = true, value_parser = parse_transfer_threshold)]
+    transfer_threshold: Option<dr_core::transfer::TransferThreshold>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -140,6 +158,24 @@ fn free_copy_route(on: bool) -> dr_sources::free_copy::FreeCopyRoute {
         }
     );
     FreeCopyRoute::On(reader)
+}
+
+fn parse_transfer_threshold(
+    raw: &str,
+) -> std::result::Result<dr_core::transfer::TransferThreshold, String> {
+    let v: f64 = raw.parse().map_err(|e| format!("{raw}: {e}"))?;
+    dr_core::transfer::TransferThreshold::new(v).map_err(|e| e.to_string())
+}
+
+/// Load L1000's cell-line register if a path was given. A bad path fails the
+/// run rather than reading as "no tumour lines".
+fn load_cell_info(
+    path: Option<&Path>,
+) -> Result<Option<dr_sources::l1000_cells::CellLineRegister>> {
+    let Some(path) = path else { return Ok(None) };
+    let reg = dr_sources::l1000_cells::CellLineRegister::from_path(path)
+        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))?;
+    Ok(Some(reg))
 }
 
 /// Load EMA's centralised medicines report if a path was given.
@@ -622,6 +658,25 @@ async fn execute_with(
         None => dr_sources::ema::EmaLookup::NotConfigured,
     };
     eprintln!("{}", ema.provenance());
+    // Both resolved here and threaded down for `D-028`'s reason. The two
+    // lines always print, because "no transfer admitted" means something
+    // different under each setting (`D-067`).
+    let cell_register = load_cell_info(cli.l1000_cell_info.as_deref())?;
+    let cell_lines = match cell_register.as_ref() {
+        Some(r) => dr_sources::l1000_cells::CellLines::Register(r),
+        None => dr_sources::l1000_cells::CellLines::NotLoaded,
+    };
+    let transfer = match cli.transfer_threshold {
+        Some(at_least) => dr_core::transfer::TransferPolicy::Threshold { at_least },
+        None => dr_core::transfer::TransferPolicy::NotSet,
+    };
+    if matches!(
+        cli.command,
+        Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+    ) {
+        eprintln!("{}", cell_lines.provenance());
+        eprintln!("{}", transfer.provenance());
+    }
     // Resolved once, next to the other two global inputs and for the same
     // reason: a run mode that reaches some commands and not others reports
     // different answers for the same case without saying so (`D-028`).
@@ -729,6 +784,7 @@ async fn execute_with(
                     &config,
                     l1_inputs,
                     &route,
+                    cell_lines,
                 )
                 .await?;
                 render_layer2(&l2, cli.format, out)?;
@@ -762,6 +818,7 @@ async fn execute_with(
                     // `undetermined` rather than guessing one.
                     (dr_core::GeneClass::Unclassified, None),
                     &route,
+                    cell_lines,
                 )
                 .await?;
                 render_target_compound_report(&rep, cli.format, out)?;
@@ -790,6 +847,8 @@ async fn execute_with(
                     l1_inputs,
                     &route,
                     &ema,
+                    cell_lines,
+                    &transfer,
                 )
                 .await?;
                 render_layer3(&l3, cli.format, out)?;
@@ -977,6 +1036,8 @@ async fn execute_with(
                                 l1_inputs,
                                 &route,
                                 &ema,
+                                cell_lines,
+                                &transfer,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -3499,6 +3560,13 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     c.tissue_context().statement,
                     c.tissue_context().provenance.citation()
                 )?;
+                if let dr_core::transfer::TissueBasis::Transferred(t) = c.tissue_basis() {
+                    writeln!(
+                        out,
+                        "      ! Slot 3 is a transfer, not a measurement in the case's tissue: {}",
+                        t.describe()
+                    )?;
+                }
                 writeln!(
                     out,
                     "    Slot 4 (SafetyDirection):     direction_check_passed={}, risk={:?}",
@@ -3587,6 +3655,23 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                             ps.shortlist_compounds.join(", ")
                         )?;
                     }
+                    for lead in &ps.transfer_leads {
+                        let why = match lead.decision {
+                            dr_core::transfer::TransferDecision::BelowThreshold { threshold } => {
+                                format!("below threshold {threshold:.3}")
+                            }
+                            dr_core::transfer::TransferDecision::ThresholdNotSet => {
+                                "no threshold set".to_string()
+                            }
+                            dr_core::transfer::TransferDecision::Admitted => "admitted".to_string(),
+                        };
+                        writeln!(
+                            out,
+                            "    Transfer lead: {} -- {} ({why})",
+                            lead.compound,
+                            lead.transferred.describe()
+                        )?;
+                    }
                 }
             }
         }
@@ -3609,9 +3694,11 @@ fn tally_line(t: &SlotTally) -> String {
     // `D-062`: a contradiction is a Slot 2 failure, named so it cannot be
     // mistaken for an effect size that measures the wrong thing.
     format!(
-        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature",
+        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature; \
+         {} slot3 failure(s) a tumour-line transfer the threshold did not admit",
         parts.join(", "),
-        t.contradicted
+        t.contradicted,
+        t.transfer_not_admitted
     )
 }
 

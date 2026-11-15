@@ -25,6 +25,7 @@ pub mod literature;
 pub mod pathway;
 pub mod replication;
 pub mod signature;
+pub mod transfer;
 
 #[cfg(test)]
 mod test_support;
@@ -37,6 +38,7 @@ use dr_core::gene_class::GeneClass;
 use dr_layer1::{CaseInput, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict};
 use dr_sources::Fetcher;
 use dr_sources::hgnc::{self, HgncError};
+use dr_sources::l1000_cells::CellLines;
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index, LincsError};
 use kg_prior::{KgPriorError, KgPriorReport};
 use literature::{LiteratureCompoundHit, LiteratureError};
@@ -212,6 +214,7 @@ pub async fn run_for_target(
     curated: CuratedEvidence,
     target_class: (GeneClass, Option<String>),
     route: &ExtractionRoute<'_>,
+    cell_lines: CellLines<'_>,
 ) -> Result<TargetCompoundReport, Layer2Error> {
     let engine_l = literature::run_engine_l(fetcher, target, direction, curated, route).await?;
     let sig_report = signature::run_engine_s(
@@ -222,6 +225,7 @@ pub async fn run_for_target(
         l1000_index,
         screens,
         sigcom_limit,
+        cell_lines,
     )
     .await?;
 
@@ -259,6 +263,10 @@ pub async fn run_live_case(
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
     route: &ExtractionRoute<'_>,
+    // Required for `D-028`'s reason: whether a tumour-line hit can be weighed
+    // for tissue transfer depends on it (`D-067`), and a default here would
+    // read as "no tumour lines" rather than "no register".
+    cell_lines: CellLines<'_>,
 ) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
     let root = repo_root.as_ref();
     let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
@@ -293,6 +301,7 @@ pub async fn run_live_case(
                 &case.target_tissues,
                 &l1000_index,
                 config.sigcom_limit,
+                cell_lines,
             )
             .await?;
             retrieved.push((cand, engine_l, engine_s));
@@ -404,6 +413,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &screens,
             vec![],
             signature::TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
         let combined = combine_target_engines(
             cdkl2,
@@ -545,6 +555,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             CuratedEvidence::Admitted,
             (GeneClass::MetabolicEnzyme, Some("Ligase".into())),
             &ExtractionRoute::Off,
+            dr_sources::l1000_cells::CellLines::NotLoaded,
         )
         .await
         .unwrap();
@@ -632,6 +643,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &Layer2Config::default(),
             Layer1Inputs::default(),
             &ExtractionRoute::Off,
+            dr_sources::l1000_cells::CellLines::NotLoaded,
         )
         .await
         .unwrap();

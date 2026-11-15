@@ -269,7 +269,7 @@ pub struct SigComSignature {
     pub meta: SigComSignatureMeta,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct SigComSignatureMeta {
     #[serde(default)]
     pub pert_name: Option<String>,

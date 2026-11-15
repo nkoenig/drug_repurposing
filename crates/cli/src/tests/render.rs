@@ -520,6 +520,7 @@ fn cdkl2_target_report() -> TargetCompoundReport {
                 tissue_matched: true,
                 effect: EffectEvidence::Quantified(Box::new(screen.clone())),
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
+                transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
             proposed_screen: None,
         },

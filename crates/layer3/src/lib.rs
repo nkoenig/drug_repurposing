@@ -52,16 +52,19 @@ use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotFailure
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
+use dr_core::transfer::{TransferDecision, TransferPolicy};
 use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
 };
 use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::literature::CounterLiterature;
 use dr_layer2::replication::TissueReplication;
-use dr_layer2::signature::{EffectEvidence, ProposedScreen, SignatureSourceKind};
+use dr_layer2::signature::{EffectEvidence, ProposedScreen, SignatureSourceKind, TransferLead};
+use dr_layer2::transfer::TransferEvidence;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
 use dr_sources::ema::EmaLookup;
+use dr_sources::l1000_cells::CellLines;
 use isoform::{IsoformResolution, verify_literature_isoform, verify_signature_isoform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -327,11 +330,52 @@ fn direct_measurements(
         .collect()
 }
 
+/// Engine S's Slot 3 for `compound` on this target, for a candidate from
+/// another engine (`D-067`). A fill measured in the case's tissue is
+/// preferred to a transfer, and a heavier transfer to a lighter one.
+fn pair_slot3_from_signatures(
+    tr: &dr_layer2::TargetCompoundReport,
+    compound: &str,
+    target_tissues: &[String],
+) -> Option<tissue::TissueEvaluation> {
+    let evals: Vec<tissue::TissueEvaluation> = tr
+        .signature_report
+        .hits
+        .iter()
+        .filter(|h| h.compound.eq_ignore_ascii_case(compound))
+        .map(|h| {
+            evaluate_tissue_context(
+                &h.compound,
+                &tr.target,
+                h.effect.context(),
+                h.effect.provenance(),
+                Some(h.source_kind),
+                h.tissue_matched,
+                &h.tissue_replication,
+                &h.transfer,
+                target_tissues,
+            )
+        })
+        .filter(|e| e.slot3_evidence.is_some())
+        .collect();
+    let weight = |e: &tissue::TissueEvaluation| {
+        e.transferred
+            .as_ref()
+            .map_or(f64::INFINITY, |t| t.transfer.weight)
+    };
+    evals
+        .into_iter()
+        .max_by(|a, b| weight(a).total_cmp(&weight(b)))
+}
+
 pub fn verify_case(
     l1: &Layer1Report,
     l2: &Layer2Report,
     safety_map: &BTreeMap<(String, String), SafetyVerdict>,
     compound_map: &BTreeMap<String, CompoundRef>,
+    // Required: whether a tumour-line transfer may fill Slot 3 is the team's
+    // threshold (`D-058` step 5), and a default would choose it for them.
+    transfer: &TransferPolicy,
 ) -> Layer3Report {
     let hazard_keywords = derive_phenotype_hazard_keywords(&l1.case);
     let mut emitted_candidates = Vec::new();
@@ -340,9 +384,7 @@ pub fn verify_case(
     let mut seen_emitted: BTreeSet<(String, String)> = BTreeSet::new();
 
     for tr in &l2.target_reports {
-        if let Some(prop) = &tr.signature_report.proposed_screen {
-            proposed_screens.push(prop.clone());
-        }
+        let mut leads: Vec<TransferLead> = Vec::new();
 
         // 1. Evaluate Engine S hits first (includes direct tissue-matched cell screens
         // like Rarebase NGN2 neurons and cancer-line SigCom LINCS L1000 hits).
@@ -369,6 +411,7 @@ pub fn verify_case(
                 Some(sh.source_kind),
                 sh.tissue_matched,
                 &sh.tissue_replication,
+                &sh.transfer,
                 &l1.case.target_tissues,
             );
 
@@ -390,8 +433,20 @@ pub fn verify_case(
             if counter.has_contradiction() {
                 builder = builder.contradicted_by_literature();
             }
-            if let Some(s3) = tissue_eval.slot3_evidence.clone() {
-                builder = builder.tissue_context(s3);
+            match (tissue_eval.slot3_evidence.clone(), &tissue_eval.transferred) {
+                (Some(s3), Some(t)) => {
+                    builder = builder.tissue_context_transferred(s3, t.clone(), transfer);
+                    let decision = transfer.decide(t.transfer.weight);
+                    if decision != TransferDecision::Admitted && compound_ref.is_emittable() {
+                        leads.push(TransferLead {
+                            compound: sh.compound.clone(),
+                            transferred: t.clone(),
+                            decision,
+                        });
+                    }
+                }
+                (Some(s3), None) => builder = builder.tissue_context(s3),
+                (None, _) => {}
             }
             if let Some(s4) = safety.clone() {
                 builder = builder.safety(s4);
@@ -470,29 +525,59 @@ pub fn verify_case(
                     "Withheld on Slot 2 (CompoundToTarget): unresolved isoform identity ({})",
                     iso.summary()
                 );
-            } else if let Some(eff) = &lh.measured_effect {
-                builder = builder.compound_to_target(eff.clone());
-                let tissue_eval = evaluate_tissue_context(
-                    &lh.compound,
-                    &tr.target,
-                    eff.context(),
-                    eff.provenance(),
-                    None,
-                    false,
-                    &TissueReplication::NotApplicable,
-                    &l1.case.target_tissues,
-                );
-                rationale = tissue_eval.rationale;
-                if let Some(s3) = tissue_eval.slot3_evidence {
-                    builder = builder.tissue_context(s3);
-                }
             } else {
-                rationale = format!(
-                    "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation {:?} on {} has {} paper(s) but no extracted quantitative fold-change / effect size.",
-                    lh.relation_type,
-                    lh.matched_gene_symbol,
-                    lh.papers.len()
-                );
+                let own = lh.measured_effect.as_ref().map(|eff| {
+                    evaluate_tissue_context(
+                        &lh.compound,
+                        &tr.target,
+                        eff.context(),
+                        eff.provenance(),
+                        None,
+                        false,
+                        &TissueReplication::NotApplicable,
+                        &TransferEvidence::NotApplicable,
+                        &l1.case.target_tissues,
+                    )
+                });
+                // Slot 3 is a question about the pair, so when the paper's
+                // own system does not answer it, Engine S's evidence for the
+                // same drug on the same target may (`D-067`), as `D-065`
+                // already weighs a screen's support for any engine's
+                // candidate of that drug.
+                let tissue_eval = match own {
+                    Some(e) if e.slot3_evidence.is_some() => Some(e),
+                    own => pair_slot3_from_signatures(tr, &lh.compound, &l1.case.target_tissues)
+                        .or(own),
+                };
+                if let Some(eff) = &lh.measured_effect {
+                    builder = builder.compound_to_target(eff.clone());
+                    rationale = tissue_eval
+                        .as_ref()
+                        .map(|e| e.rationale.clone())
+                        .unwrap_or_default();
+                } else {
+                    rationale = format!(
+                        "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation {:?} on {} has {} paper(s) but no extracted quantitative fold-change / effect size.",
+                        lh.relation_type,
+                        lh.matched_gene_symbol,
+                        lh.papers.len()
+                    );
+                }
+                match tissue_eval.and_then(|e| e.slot3_evidence.map(|s3| (s3, e.transferred))) {
+                    Some((s3, Some(t))) => {
+                        builder = builder.tissue_context_transferred(s3, t.clone(), transfer);
+                        let decision = transfer.decide(t.transfer.weight);
+                        if decision != TransferDecision::Admitted && compound_ref.is_emittable() {
+                            leads.push(TransferLead {
+                                compound: lh.compound.clone(),
+                                transferred: t,
+                                decision,
+                            });
+                        }
+                    }
+                    Some((s3, None)) => builder = builder.tissue_context(s3),
+                    None => {}
+                }
             }
 
             if counter.has_contradiction() {
@@ -558,6 +643,39 @@ pub fn verify_case(
                     });
                 }
             }
+        }
+
+        // `D-058`: a transfer below the threshold is a screen entry, not an
+        // emission. One entry per drug and target, and none for a pair that
+        // was emitted on other evidence.
+        leads.retain(|l| {
+            !seen_emitted.contains(&(
+                l.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            ))
+        });
+        leads.sort_by(|a, b| {
+            a.compound
+                .to_ascii_uppercase()
+                .cmp(&b.compound.to_ascii_uppercase())
+        });
+        leads.dedup_by(|a, b| a.compound.eq_ignore_ascii_case(&b.compound));
+        match (&tr.signature_report.proposed_screen, leads.is_empty()) {
+            (Some(prop), _) => {
+                let mut prop = prop.clone();
+                prop.transfer_leads = leads;
+                proposed_screens.push(prop);
+            }
+            (None, false) => {
+                let mut prop = ProposedScreen::for_transfer_leads(
+                    tr.target.clone(),
+                    tr.direction,
+                    &l1.case.target_tissues,
+                );
+                prop.transfer_leads = leads;
+                proposed_screens.push(prop);
+            }
+            (None, true) => {}
         }
     }
 
@@ -695,6 +813,7 @@ pub fn verify_case(
 /// `l1_inputs` and `route` are passed through unchanged, so a case scores the
 /// same here as under `dr layer1 run` / `dr layer2 run` with the same flags
 /// (`D-028`, `D-048`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
@@ -706,10 +825,14 @@ pub async fn run_live_case(
     // can default this away is how `--structures` and `--redundancy` came to
     // be silently ignored by three commands.
     ema: &EmaLookup<'_>,
+    cell_lines: CellLines<'_>,
+    transfer: &TransferPolicy,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
-    let (l1, l2) =
-        dr_layer2::run_live_case(fetcher, repo_root, case, config, l1_inputs, route).await?;
-    let l3 = verify_live(fetcher, case, &l1, &l2, ema).await?;
+    let (l1, l2) = dr_layer2::run_live_case(
+        fetcher, repo_root, case, config, l1_inputs, route, cell_lines,
+    )
+    .await?;
+    let l3 = verify_live(fetcher, case, &l1, &l2, ema, transfer).await?;
     Ok((l1, l2, l3))
 }
 
@@ -725,6 +848,7 @@ pub async fn verify_live(
     l1: &Layer1Report,
     l2: &Layer2Report,
     ema: &EmaLookup<'_>,
+    transfer: &TransferPolicy,
 ) -> Result<Layer3Report, Layer3Error> {
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
@@ -786,7 +910,7 @@ pub async fn verify_live(
         safety_map.insert(key, verdict);
     }
 
-    Ok(verify_case(l1, l2, &safety_map, &compound_map))
+    Ok(verify_case(l1, l2, &safety_map, &compound_map, transfer))
 }
 
 #[cfg(test)]
@@ -978,6 +1102,7 @@ mod tests {
                             // which is why this anchor can fill Slot 2 at all.
                             effect: EffectEvidence::Quantified(Box::new(allo_eff.clone())),
                             tissue_replication: TissueReplication::NotApplicable,
+                            transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
                         },
                         SignatureCompoundHit {
                             compound: "pinitol".into(),
@@ -1000,6 +1125,7 @@ mod tests {
                                 provenance: pinitol_eff.provenance().clone(),
                             },
                             tissue_replication: TissueReplication::NotApplicable,
+                            transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
                         },
                     ],
                     proposed_screen: None,
@@ -1107,7 +1233,13 @@ mod tests {
             );
         }
 
-        let l3 = verify_case(&l1, &l2, &safety_map, &compound_identities());
+        let l3 = verify_case(
+            &l1,
+            &l2,
+            &safety_map,
+            &compound_identities(),
+            &TransferPolicy::NotSet,
+        );
 
         // Exactly 1 candidate passes all 4 slots: Allopurinol -> CDKL2
         assert_eq!(l3.emitted_candidates.len(), 1);
@@ -1280,6 +1412,7 @@ mod tests {
                         recommended_readout: "qPCR".into(),
                         rationale: "confirm".into(),
                         shortlist_compounds: vec![],
+                        transfer_leads: vec![],
                     }),
                 },
                 slot2_effects: vec![met_eff],
@@ -1337,7 +1470,13 @@ mod tests {
                 ),
             );
         }
-        let l3_adss = verify_case(&l1_adss, &l2_adss, &sm_adss, &compound_identities());
+        let l3_adss = verify_case(
+            &l1_adss,
+            &l2_adss,
+            &sm_adss,
+            &compound_identities(),
+            &TransferPolicy::NotSet,
+        );
         assert_eq!(l3_adss.emitted_candidates.len(), 1);
         assert_eq!(
             l3_adss.emitted_candidates[0].candidate.compound().name(),

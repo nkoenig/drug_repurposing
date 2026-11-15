@@ -21,6 +21,7 @@
 use crate::compound::CompoundRef;
 use crate::evidence::{Evidence, MeasuredEffect};
 use crate::gene::GeneRef;
+use crate::transfer::{TissueBasis, TransferDecision, TransferPolicy, TransferredTissue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -77,6 +78,13 @@ pub enum SlotFailure {
     /// not an effect size is in hand: the literature has answered Slot 2's
     /// question, and the answer is the opposite direction.
     ContradictedByLiterature,
+    /// Slot 3's only evidence is a tumour-line measurement carried to the
+    /// case's tissue, and its measured weight is below the run's threshold
+    /// (`D-058`, `D-067`). The candidate becomes a screen lead instead.
+    TransferBelowThreshold,
+    /// As [`SlotFailure::TransferBelowThreshold`], with no threshold set for
+    /// the run. A statement about the run's policy, not about the weight.
+    TransferThresholdNotSet,
 }
 
 impl fmt::Display for SlotFailure {
@@ -89,6 +97,12 @@ impl fmt::Display for SlotFailure {
             }
             Self::ContradictedByLiterature => {
                 "more publications report the opposite direction than the route's"
+            }
+            Self::TransferBelowThreshold => {
+                "tissue context is carried from a tumour line at a weight below the threshold"
+            }
+            Self::TransferThresholdNotSet => {
+                "tissue context is carried from a tumour line and no transfer threshold is set"
             }
         };
         f.write_str(s)
@@ -440,6 +454,7 @@ pub struct Candidate {
     target_justification: Evidence,
     compound_to_target: MeasuredEffect,
     tissue_context: Evidence,
+    tissue_basis: TissueBasis,
     safety: SafetyVerdict,
 }
 
@@ -460,6 +475,11 @@ impl Candidate {
     }
     pub fn tissue_context(&self) -> &Evidence {
         &self.tissue_context
+    }
+    /// Whether Slot 3 was measured in the case's tissue or carried from a
+    /// tumour line (`D-067`).
+    pub fn tissue_basis(&self) -> &TissueBasis {
+        &self.tissue_basis
     }
     pub fn safety(&self) -> &SafetyVerdict {
         &self.safety
@@ -482,6 +502,9 @@ pub struct CandidateBuilder {
     target_justification: Option<Evidence>,
     compound_to_target: Option<MeasuredEffect>,
     tissue_context: Option<Evidence>,
+    tissue_basis: Option<TissueBasis>,
+    /// Set when Slot 3's evidence was a transfer the policy refused.
+    tissue_transfer_refused: Option<SlotFailure>,
     safety: Option<SafetyVerdict>,
     contradicted_by_literature: bool,
 }
@@ -518,6 +541,11 @@ pub enum BuildError {
     /// slot — the evidence may be complete and the thing still not be a drug.
     #[error("compound is not an approved drug: {reason}")]
     NotApproved { reason: String },
+    /// `D-067`: Slot 3 rests on a tumour-line transfer the run's policy does
+    /// not admit. A failure rather than an absence, since the evidence is in
+    /// hand at a measured weight.
+    #[error("Slot 3 {failure}")]
+    TissueTransferNotAdmitted { failure: SlotFailure },
 }
 
 impl CandidateBuilder {
@@ -544,8 +572,40 @@ impl CandidateBuilder {
         self
     }
 
+    /// Slot 3 measured in the case's own tissue.
     pub fn tissue_context(mut self, e: Evidence) -> Self {
         self.tissue_context = Some(e);
+        self.tissue_basis = Some(TissueBasis::Matched);
+        self.tissue_transfer_refused = None;
+        self
+    }
+
+    /// Slot 3 carried from a tumour line at a measured weight (`D-067`).
+    /// `policy` decides: an admitted transfer fills the slot and labels the
+    /// candidate with its basis; a refused one fails the slot. A matched
+    /// Slot 3 already supplied is never replaced by a transfer.
+    pub fn tissue_context_transferred(
+        mut self,
+        e: Evidence,
+        transferred: TransferredTissue,
+        policy: &TransferPolicy,
+    ) -> Self {
+        if matches!(self.tissue_basis, Some(TissueBasis::Matched)) {
+            return self;
+        }
+        match policy.decide(transferred.transfer.weight) {
+            TransferDecision::Admitted => {
+                self.tissue_context = Some(e);
+                self.tissue_basis = Some(TissueBasis::Transferred(transferred));
+                self.tissue_transfer_refused = None;
+            }
+            TransferDecision::BelowThreshold { .. } => {
+                self.tissue_transfer_refused = Some(SlotFailure::TransferBelowThreshold);
+            }
+            TransferDecision::ThresholdNotSet => {
+                self.tissue_transfer_refused = Some(SlotFailure::TransferThresholdNotSet);
+            }
+        }
         self
     }
 
@@ -593,7 +653,11 @@ impl CandidateBuilder {
                 },
                 Some(_) => SlotState::Filled,
             },
-            tissue_context: filled_or_not(self.tissue_context.is_some()),
+            tissue_context: match (&self.tissue_context, self.tissue_transfer_refused) {
+                (Some(_), _) => SlotState::Filled,
+                (None, Some(failure)) => SlotState::FilledButFailed { failure },
+                (None, None) => SlotState::Unfilled,
+            },
             // The ordering matches `build()`: a prohibitive tier is reported
             // ahead of a failed direction check.
             safety_direction: match &self.safety {
@@ -637,6 +701,11 @@ impl CandidateBuilder {
                 measurand: e.measurand().to_string(),
             });
         }
+        if self.tissue_context.is_none()
+            && let Some(failure) = self.tissue_transfer_refused
+        {
+            return Err(BuildError::TissueTransferNotAdmitted { failure });
+        }
         let (Some(compound), Some(target)) = (self.compound, self.target) else {
             return Err(BuildError::Unidentified);
         };
@@ -661,6 +730,7 @@ impl CandidateBuilder {
             target_justification: self.target_justification.expect("checked by unfilled()"),
             compound_to_target: self.compound_to_target.expect("checked by unfilled()"),
             tissue_context: self.tissue_context.expect("checked by unfilled()"),
+            tissue_basis: self.tissue_basis.unwrap_or(TissueBasis::Matched),
             safety,
         })
     }
@@ -1095,5 +1165,74 @@ mod tests {
             ..unsourced
         };
         assert!(!contradictory.flags_and_verdict_agree());
+    }
+
+    fn transferred() -> TransferredTissue {
+        TransferredTissue {
+            from_cell_lines: vec!["A549".into()],
+            transfer: crate::transfer::measured_weight(
+                crate::tissue::Tissue::Brain,
+                crate::transfer::TransferBasis::OneTumourLine,
+            )
+            .unwrap(),
+        }
+    }
+
+    fn at_least(v: f64) -> TransferPolicy {
+        TransferPolicy::Threshold {
+            at_least: crate::transfer::TransferThreshold::new(v).unwrap(),
+        }
+    }
+
+    fn three_slots() -> CandidateBuilder {
+        CandidateBuilder::new(allopurinol(), known::cdkl2().unwrap())
+            .target_justification(ev("s1", "paralog"))
+            .compound_to_target(effect())
+            .safety(safe())
+    }
+
+    #[test]
+    fn an_admitted_transfer_fills_slot_three_and_the_candidate_names_it() {
+        let c = three_slots()
+            .tissue_context_transferred(ev("s3", "A549"), transferred(), &at_least(0.02))
+            .build()
+            .unwrap();
+        assert_eq!(c.tissue_basis(), &TissueBasis::Transferred(transferred()));
+    }
+
+    #[test]
+    fn a_refused_transfer_fails_slot_three_and_blocks_emission() {
+        for (policy, failure) in [
+            (TransferPolicy::NotSet, SlotFailure::TransferThresholdNotSet),
+            (at_least(0.05), SlotFailure::TransferBelowThreshold),
+        ] {
+            let b =
+                three_slots().tissue_context_transferred(ev("s3", "A549"), transferred(), &policy);
+            assert_eq!(
+                b.slot_report().tissue_context,
+                SlotState::FilledButFailed { failure }
+            );
+            assert!(b.unfilled().is_empty());
+            assert_eq!(
+                b.build().unwrap_err(),
+                BuildError::TissueTransferNotAdmitted { failure }
+            );
+        }
+    }
+
+    #[test]
+    fn a_matched_slot_three_is_kept_whichever_order_the_two_arrive_in() {
+        let first = three_slots()
+            .tissue_context(ev("s3", "NGN2"))
+            .tissue_context_transferred(ev("t", "A549"), transferred(), &TransferPolicy::NotSet)
+            .build()
+            .unwrap();
+        assert_eq!(first.tissue_basis(), &TissueBasis::Matched);
+        let second = three_slots()
+            .tissue_context_transferred(ev("t", "A549"), transferred(), &TransferPolicy::NotSet)
+            .tissue_context(ev("s3", "NGN2"))
+            .build()
+            .unwrap();
+        assert_eq!(second.tissue_basis(), &TissueBasis::Matched);
     }
 }

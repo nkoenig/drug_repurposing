@@ -29,6 +29,7 @@ pub mod free_copy;
 pub mod gtex;
 pub mod hgnc;
 pub mod http;
+pub mod l1000_cells;
 pub mod lincs;
 pub mod openfda;
 pub mod opentargets;

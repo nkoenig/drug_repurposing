@@ -26,6 +26,7 @@ pub mod ids;
 pub mod phenotype;
 pub mod provenance;
 pub mod tissue;
+pub mod transfer;
 
 pub use candidate::{
     BuildError, Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict,
