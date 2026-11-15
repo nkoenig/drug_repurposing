@@ -28,6 +28,8 @@ The A/B ran on the pre-merge binary. The figure tier merged afterwards is off by
 
 **Observed, not fixed:** on long `bench run --live` entries, stderr prints "! and N more, identity not recorded" once the run has recorded 256 absent answers. On this run the first 256 were recorded and every later absent counted as dropped (BM-M020: 41 recorded, 372 dropped). N therefore counts answers, not failures, while reading as failures.
 
+**Status:** in review as PR #35, together with `D-068`. Not merged. It conflicts with #34 (`D-066`) at the top of `docs/decisions.md`; the fix is to keep both entries. The A/B's raw JSON was kept only in session scratch space, so these figures can be rechecked only by re-running the three arms on a single cache. The commands are in `CLAUDE.md`'s reproduce block.
+
 ---
 
 ## 2026-11-14 — figure readings as their own tier (`D-068`, `D-058` step 4)
