@@ -6,6 +6,22 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
+
+**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. Found while merging `main` into a feature branch; it blocks every open PR, none of which changed this file.
+
+**The fix had to reproduce the old bytes exactly.** `digest` builds the cache key, so the encoding is part of invariant 4: a replacement that is merely plausible — uppercase, unpadded, truncated elsewhere — compiles, passes every other test, and silently orphans every response in `.dr-cache`, after which a run re-fetches everything and reads as slow rather than broken. `hex_lower` writes `{b:02x}` per byte, which is what the dropped impl wrote.
+
+**Verified against data already on disk, not against a recomputed expectation.** The query `https://rest.genenames.org/fetch/symbol/CDKL5` must key to `hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`, which is a real cached HGNC record; a second URL (`ADSS1`) matched its own file by the same construction. `the_cache_key_encoding_still_finds_a_response_already_on_disk` pins it.
+
+**Verified:** 888 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean.
+
+**Not verified:** whether any other crate formats a digest through a trait the bump removed. `format!("{:x}"` appears once in the workspace, and `cargo clippy --workspace --all-targets` is clean, so a second site would have to be unreachable from a build to hide.
+
+---
+
+---
+
 ## 2026-11-16 — the evidence store, and Phase 1's criterion measured in both arms (`D-069`, `D-070`)
 
 **Built:** `crates/store`, the `sqlx` + SQLite evidence store `ARCHITECTURE.md` §8 specified and `D-021` deferred as `OQ-7` — §8's last unbuilt Phase 1 row. `--store <path>` records every Layer 3 report produced by `layer3 run` and `bench run --live`: the whole report as JSON, one row per candidate with its accessions, regulatory status and four slot states, and one row per citation. `dr store runs|pmid|gene|compound|report` reads it back, in table, CSV or JSON. Genes are indexed under every name they have carried, so a query by a retired symbol resolves and says so.
@@ -29,6 +45,26 @@ Entries record outcomes and their evidence status, not effort. If something was 
 - whether re-reading the two anchor PDFs (`OQ-24`) would close the emission half blind. Nothing here predicts it.
 
 **Also corrected:** `CLAUDE.md` and `ARCHITECTURE.md` both still listed `sidecar/paperqa/` as a planned Python boundary. `D-021` made it moot on 2026-10-22 — Engine L passed its week-one test without it — so the documents promised a dependency the project had already decided against. Python is allowed in two places, not three.
+
+---
+
+## 2026-11-08 (session 9v, third pass) — L1000's only fold change, measured (`D-066`)
+
+**Measured** with `bench/calibration/l1000_level3_fold_change.py`. It made 2.31 GB of range reads of the LINCS 2020 level-3 files for NEU, NPC, SKB and SKL, and streamed `instinfo_beta.txt`, keeping those tissues' rows.
+- In NEU, NPC and SKB, two halves of one experiment on an approved drug disagree on a 2-fold move by a median 2.4-fold, and agree on its sign 63–65% of the time against 52–56% for a different compound.
+- SKL replicates well only because its multi-plate conditions are potent anticancer drugs.
+- Neither anchor drug is profiled in usable wells.
+- The recommendation is not to build a Slot 2 route on level 3. The human agreed on 2026-11-13, which closes `OQ-16`.
+
+**Verified:** the consolidated script reproduces every figure from the three exploratory scripts it replaced, over the same plate files.
+
+**Not verified:**
+- other baselines than the plates' vehicle median;
+- more than one seed;
+- whether replicate plates share a batch;
+- whether neurons express enough glucocorticoid receptor for the dexamethasone control to be fair.
+
+The 2.31 GB of plate files sit in `target/l1000-probe/`, outside the repository and `.dr-cache`.
 
 ---
 

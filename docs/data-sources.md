@@ -50,6 +50,13 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 
 **L1000 measurement tiers.** Three, not two. `pr_is_lm=1` marks the 978 directly measured landmarks; `pr_is_bing=1` marks the larger "best inferred" set the Broad considers well supported; neither flag set means the value is weakly imputed. Both columns live in `GSE92742_Broad_LINCS_gene_info.txt.gz` on GEO. `tahoe_check/landmark_check.sh` reads them. **Resolved 2026-10-17:** CDKL2 `lm=0,bing=1`; ADSS2 `lm=0,bing=1` (filed under pre-2021 symbol `ADSS`, gene 159); XDH `lm=0,bing=1`; CDKL5 `lm=0,bing=0`. 978/12,328 landmarks, parse verified. `ADSSL1`/`ADSS1` absent from the L1000 gene space.
 
+**L1000 level 3, the only fold change L1000 holds** (`D-066`, 2026-11-08):
+- **Files.** `s3.amazonaws.com/macchiato.clue.io/builds/LINCS2020/` serves `level3/level3_beta_trt_cp_n1805898x12328.gctx` (89 GB, float32) and `level3/level3_beta_ctl_n188708x12328.gctx` (18.6 GB, float64). The bucket refuses listing but serves these paths and honours byte ranges.
+- **Layout.** Both files are uncompressed HDF5 with a contiguous `0/DATA/0/matrix` of one row per sample, data offsets 6144 and 6003. Each plate's samples are adjacent, so a plate is one range request.
+- **Metadata.** `instinfo_beta.txt` (675 MB) is the only file mapping a well to compound, dose, time, vehicle status and `qc_pass`.
+- **Gene symbols.** `geneinfo_beta.txt` uses `feature_space` values `landmark`, `best inferred` and `inferred`, and still files ADSS2 as `ADSS`.
+- **QC.** Only 10.0% of neuron (NEU) compound wells pass Broad's QC.
+
 | Source | Query shape | Access |
 |---|---|---|
 | SigCom LINCS | accepts a single gene; returns mimickers and reversers | REST, documented API |
