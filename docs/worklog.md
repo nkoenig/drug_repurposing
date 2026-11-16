@@ -16,6 +16,42 @@ Found while merging `main` into `graded-slot3-transfer` to resolve `#35`'s confl
 
 **Verified against data already on disk, not against a recomputed expectation.** The query `https://rest.genenames.org/fetch/symbol/CDKL5` must key to `hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`, which is a real cached HGNC record; a second URL (`ADSS1`) matched its own file by the same construction. `the_cache_key_encoding_still_finds_a_response_already_on_disk` pins it.
 
+**Verified:** 888 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean.
+
+**Not verified:** whether any other crate formats a digest through a trait the bump removed. `format!("{:x}"` appears once in the workspace, and `cargo clippy --workspace --all-targets` is clean, so a second site would have to be unreachable from a build to hide.
+
+---
+
+---
+
+## 2026-11-16 — the evidence store, and Phase 1's criterion measured in both arms (`D-069`, `D-070`)
+
+**Built:** `crates/store`, the `sqlx` + SQLite evidence store `ARCHITECTURE.md` §8 specified and `D-021` deferred as `OQ-7` — §8's last unbuilt Phase 1 row. `--store <path>` records every Layer 3 report produced by `layer3 run` and `bench run --live`: the whole report as JSON, one row per candidate with its accessions, regulatory status and four slot states, and one row per citation. `dr store runs|pmid|gene|compound|report` reads it back, in table, CSV or JSON. Genes are indexed under every name they have carried, so a query by a retired symbol resolves and says so.
+
+**Verified:** 898 tests pass (11 new), 7 ignored; clippy clean under `-D warnings`; fmt clean. The store tests run over **two real anchor reports captured from live runs** rather than struct literals, which is `D-038`'s lesson applied to a new component. Measured 2026-11-16, both anchor arms recorded into one store, 100% cached in both, only `--no-curated` differing:
+- curated: 2 emitted and 47 withheld candidates; `store pmid 36058289` returns 4 citations, naming Slot 2, Slot 3 and counter-evidence on the emitted metformin -> ADSS2;
+- blind: 0 emitted, 48 withheld; the same PMID returns the counter-evidence record only;
+- `store gene ADSS` resolves to `NCBIGene:159` and reports the match as a retired symbol.
+
+**Measured, Phase 1's §9 success criterion (`D-070`), the first time it has been checked as four separate claims:**
+- surfacing Cheng 2022 and Silvestre 2024 — **met blind**, retrieved by Engine L with no hints;
+- resolving the ADSS isoform ambiguity — **detected blind, resolved only curated**; blind it reports `unresolved`, "matched via pre-rename/alias symbol ADSS";
+- emitting both anchors four-slot-complete — **curated only**; blind both abstain `AllWithheld` with Slot 2 empty, reproducing `D-044`;
+- scoring against MATRIX — the instrument works in both arms, `differentiating_pairs` empty in both (`OQ-5` unchanged).
+
+**Found by adversarially reviewing the change, and fixed before merge (`D-069`):** a gene query returned a candidate once per accession it matched, so a case whose disease gene and target both answered to the queried name reported **27 rows for 16 recorded candidates**; and `pmid_of` indexed any `pmid` found anywhere inside a provenance record, which would index a cited contradicting paper as the source of a claim. Both are the "a count that looks like a finding" class. The first is now one `IN` query keeping row identity (two real records for one pair must both survive), the second an exhaustive match with no catch-all, so a new `Provenance` variant cannot inherit a guess.
+
+**Merged with `D-067`/`D-068` on 2026-11-16, which the tests caught twice.** `pmid_of`'s exhaustive match stopped compiling on the new `Provenance::FigureReading`, which is what it was written to do; it is now indexed by the paper the figure came from. And `D-067` added a required `tissue_basis` to `Candidate`, so the captured anchor fixtures no longer deserialized. They were **re-captured from live runs** rather than given a serde default: the fixture's value is that it is a real report, and defaulting a required field to keep an old capture readable would have made the type lie about what was measured. Both anchors still emit, each with `tissue_basis: matched`, so the transfer path does not touch them.
+
+**Not verified:**
+- no cohort or cross-run queries (`OQ-3`), and a store written by a later schema is refused rather than migrated;
+- a withheld candidate records only its counter-evidence, so a PMID count is **complete for emitted candidates and partial for withheld ones**; the table output prints that caveat and a reader should not quote it as "everything that used this paper";
+- whether re-reading the two anchor PDFs (`OQ-24`) would close the emission half blind. Nothing here predicts it.
+
+**Also corrected:** `CLAUDE.md` and `ARCHITECTURE.md` both still listed `sidecar/paperqa/` as a planned Python boundary. `D-021` made it moot on 2026-10-22 — Engine L passed its week-one test without it — so the documents promised a dependency the project had already decided against. Python is allowed in two places, not three.
+
+---
+
 **Verified:** 944 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean. The merge itself was two documentation conflicts, both "keep both entries" in newest-first order: `D-068`/`D-067` above `main`'s `D-066` in `docs/decisions.md`, and the two 2026-11-14 entries above `main`'s 2026-11-08 entry here.
 
 **Not verified:** no benchmark was re-run on the merged tree, so `D-067`'s A/B figures remain the ones measured on the pre-merge binary. Nothing in `D-066` touches the transfer path, so they should hold; that is reasoning, not a measurement.

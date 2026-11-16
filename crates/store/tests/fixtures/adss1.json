@@ -1,0 +1,1178 @@
+{
+  "case": {
+    "case_id": "adss1",
+    "disease_name": "ADSS1 myopathy",
+    "disease_id": "OMIM:617030",
+    "gene_symbol": "ADSS1",
+    "variant_hgvs": "NM_152328.5:c.919del (p.Ile307Serfs*25)",
+    "consequence": "nonsense_or_frameshift_with_nmd",
+    "zygosity": "compound_heterozygous",
+    "sex": null,
+    "target_tissues": [
+      "Muscle_Skeletal",
+      "Heart_Left_Ventricle"
+    ],
+    "phenotypes_hpo": [
+      "HP:0003198",
+      "HP:0002460",
+      "HP:0003202"
+    ],
+    "current_medications_rxnorm": [],
+    "age_at_onset": null,
+    "prior_treatments": []
+  },
+  "disease_gene": {
+    "accession": {
+      "namespace": "ncbi_gene",
+      "id": 122622
+    },
+    "symbol": "ADSS1",
+    "prior_symbols": [
+      "ADSSL1"
+    ]
+  },
+  "hazard_keywords": [
+    "myopathy",
+    "rhabdomyolysis",
+    "myasthenia",
+    "polymyositis",
+    "myositis",
+    "muscle necrosis"
+  ],
+  "emitted_candidates": [
+    {
+      "candidate": {
+        "compound": {
+          "name": "Metformin",
+          "resolved_as": "METFORMIN HYDROCHLORIDE",
+          "status": {
+            "status": "approved",
+            "pathway": "abbreviated_new_drug",
+            "application_number": "ANDA090564",
+            "accession": {
+              "unii": "786Z46389E"
+            }
+          }
+        },
+        "target": {
+          "accession": {
+            "namespace": "ncbi_gene",
+            "id": 159
+          },
+          "symbol": "ADSS2",
+          "prior_symbols": [
+            "ADSS"
+          ]
+        },
+        "target_justification": {
+          "id": "slot1-paralog-ADSS2",
+          "claim": "functionally_redundant_with",
+          "subject": "ADSS2",
+          "object": "ADSS1",
+          "provenance": {
+            "kind": "primary",
+            "pmid": 41117143,
+            "locus": null
+          },
+          "confidence": 0.7784310056486057,
+          "statement": "Compensating paralog ADSS2 [NCBIGene:159] for ADSS1 [NCBIGene:122622] (5/7 dimensions scored, composite 0.78; ceiling: low; paralog is 0.022x the disease gene in Muscle_Skeletal (6.83 vs 313.43 TPM, bulk tissue, cell type unresolved))"
+        },
+        "compound_to_target": {
+          "compound": "Metformin",
+          "target": {
+            "accession": {
+              "namespace": "ncbi_gene",
+              "id": 159
+            },
+            "symbol": "ADSS2",
+            "prior_symbols": [
+              "ADSS"
+            ]
+          },
+          "direction": "up",
+          "log2_fold_change": 0.85,
+          "measurand": "transcript_and_protein",
+          "padj": 0.03,
+          "context": "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
+          "condition": {
+            "condition": "unstated"
+          },
+          "levels": {
+            "levels": "not_available"
+          },
+          "l1000_tier": null,
+          "provenance": {
+            "kind": "primary",
+            "pmid": 36058289,
+            "locus": "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)"
+          }
+        },
+        "tissue_context": {
+          "id": "slot3-metformin-adss2",
+          "claim": "expressed_in",
+          "subject": "ADSS2",
+          "object": "Muscle_Skeletal, Heart_Left_Ventricle",
+          "provenance": {
+            "kind": "primary",
+            "pmid": 36058289,
+            "locus": "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)"
+          },
+          "confidence": 0.85,
+          "statement": "Metformin engages ADSS2 in disease-relevant context (Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)) matching [Muscle_Skeletal, Heart_Left_Ventricle]. Metformin is actively transported into skeletal muscle myofibers via OCT3 (SLC22A3) and activates skeletal muscle AMPK/ADSS2 in vivo (Cheng et al. 2022, PMID:36058289)."
+        },
+        "tissue_basis": {
+          "basis": "matched"
+        },
+        "safety": {
+          "risk": "low",
+          "flags": [
+            {
+              "kind": "informational",
+              "message": "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): BOXED WARNING WARNING: LACTIC ACIDOSIS Postmarketing cases of metformin-associated lactic acidosis have resulted in deat..."
+            }
+          ],
+          "direction_check_passed": true,
+          "supporting": [
+            {
+              "id": "openfda-pass-metformin",
+              "claim": "upregulation_ceiling",
+              "subject": "Metformin",
+              "object": "FDA SPL direction check passed",
+              "provenance": {
+                "kind": "database",
+                "source": "open_fda",
+                "accession": "https://api.fda.gov/drug/label.json?search=openfda.generic_name%3A%22METFORMIN%22&limit=3",
+                "queried": "2026-11-16T00:00:00Z"
+              },
+              "confidence": 0.9,
+              "statement": "OpenFDA SPL label for METFORMIN HYDROCHLORIDE (19e4bfb8-2ed1-4a6b-adf5-853ad2953362) contains no boxed warning, contraindication, or warning for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
+            }
+          ]
+        }
+      },
+      "source_engine": "Engine L (PubTator 3 + Primary Literature)",
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "antibody_immunogen_verified",
+        "note": "Resolved via antibody immunogen ABclonal A6516 -> residues 1-280 of NP_001117.2 -> UniProt P30520 -> ADSS2 [NCBIGene:159]"
+      },
+      "mechanism_path": {
+        "path_id": "drugmech-adss1-adss2-metformin-[unii:786z46389e]",
+        "summary_chain": "Metformin [UNII:786Z46389E] --[positively_regulates_expression 1.80x]--> ADSS2 [NCBIGene:159] --[compensates LoF]--> ADSS1 [NCBIGene:122622] --[in Muscle_Skeletal/Heart_Left_Ventricle]--> ADSS1 myopathy",
+        "nodes": [
+          {
+            "id": "DRUG:Metformin [UNII:786Z46389E]",
+            "name": "Metformin [UNII:786Z46389E]",
+            "node_type": "ChemicalSubstance"
+          },
+          {
+            "id": "NCBIGene:159",
+            "name": "ADSS2",
+            "node_type": "Protein"
+          },
+          {
+            "id": "NCBIGene:122622",
+            "name": "ADSS1",
+            "node_type": "GeneLossOfFunction"
+          },
+          {
+            "id": "UBERON:Muscle_Skeletal/Heart_Left_Ventricle",
+            "name": "Muscle_Skeletal/Heart_Left_Ventricle",
+            "node_type": "GrossAnatomicalStructure"
+          },
+          {
+            "id": "OMIM:617030",
+            "name": "ADSS1 myopathy",
+            "node_type": "DiseaseOrPhenotypicFeature"
+          }
+        ],
+        "edges": [
+          {
+            "source_id": "DRUG:Metformin [UNII:786Z46389E]",
+            "target_id": "NCBIGene:159",
+            "predicate": "positively_regulates_expression (1.80x, log2FC=+0.85)",
+            "provenance_citation": "PMID:36058289 (Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520))"
+          },
+          {
+            "source_id": "NCBIGene:159",
+            "target_id": "NCBIGene:122622",
+            "predicate": "compensates_paralog_loss_of_function",
+            "provenance_citation": "PMID:41117143"
+          },
+          {
+            "source_id": "NCBIGene:159",
+            "target_id": "UBERON:Muscle_Skeletal/Heart_Left_Ventricle",
+            "predicate": "expressed_and_engaged_in",
+            "provenance_citation": "PMID:36058289 (Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520))"
+          },
+          {
+            "source_id": "UBERON:Muscle_Skeletal/Heart_Left_Ventricle",
+            "target_id": "OMIM:617030",
+            "predicate": "ameliorates_phenotype_in",
+            "provenance_citation": "OpenFda:https://api.fda.gov/drug/label.json?search=openfda.generic_name%3A%22METFORMIN%22&limit=3 (retrieved 2026-11-16)"
+          }
+        ]
+      },
+      "counter_evidence": {
+        "items": [
+          {
+            "compound": "Metformin",
+            "target_symbol": "ADSS2",
+            "severity": "informational",
+            "summary": "Cheng et al. 2022 (PMID:36058289) measured Metformin -> ADSS2 upregulation (1.80-fold mRNA/protein) in healthy rat gastrocnemius muscle in vivo; supratherapeutic metformin concentrations can mildly inhibit mitochondrial Complex I and elevate lactate, so renal function (eGFR) and plasma lactate should be monitored in myopathy patients.",
+            "source_type": "peer_reviewed",
+            "provenance": {
+              "kind": "primary",
+              "pmid": 36058289,
+              "locus": "Cheng et al. 2022 Fig 3 & FDA SPL Boxed Warning"
+            },
+            "contrasts_with": null
+          }
+        ],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      },
+      "source_tags": [
+        {
+          "slot_or_role": "Slot 1 (TargetJustification)",
+          "source_type": "peer_reviewed",
+          "citation": "PMID:41117143",
+          "is_inferred": false
+        },
+        {
+          "slot_or_role": "Slot 2 (CompoundToTarget)",
+          "source_type": "peer_reviewed",
+          "citation": "PMID:36058289 (Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520))",
+          "is_inferred": false
+        },
+        {
+          "slot_or_role": "Slot 3 (TissueContext)",
+          "source_type": "peer_reviewed",
+          "citation": "PMID:36058289 (Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520))",
+          "is_inferred": false
+        },
+        {
+          "slot_or_role": "Slot 4 (SafetyDirection)",
+          "source_type": "regulatory_label",
+          "citation": "OpenFda:https://api.fda.gov/drug/label.json?search=openfda.generic_name%3A%22METFORMIN%22&limit=3 (retrieved 2026-11-16)",
+          "is_inferred": false
+        }
+      ],
+      "rests_on_inference": false
+    }
+  ],
+  "withheld_candidates": [
+    {
+      "compound": "sirolimus",
+      "compound_ref": {
+        "name": "sirolimus",
+        "resolved_as": "SIROLIMUS",
+        "status": {
+          "status": "approved",
+          "pathway": "abbreviated_new_drug",
+          "application_number": "ANDA201676",
+          "accession": {
+            "unii": "W36ZG6FT64"
+          }
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7291 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.125 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "fmk",
+      "compound_ref": {
+        "name": "fmk",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "fmk"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): fmk -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7288 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "sirolimus",
+      "compound_ref": {
+        "name": "sirolimus",
+        "resolved_as": "SIROLIMUS",
+        "status": {
+          "status": "approved",
+          "pathway": "abbreviated_new_drug",
+          "application_number": "ANDA201676",
+          "accession": {
+            "unii": "W36ZG6FT64"
+          }
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7260 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "wortmannin",
+      "compound_ref": {
+        "name": "wortmannin",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "wortmannin"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): wortmannin -> ADSS2 has an L1000 signature in the target tissue (SigCom LINCS L1000 SKB gene rank 12048 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 4 of this drug's 8 signature(s) (binomial p=0.000, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 4 of this drug's 8 signature(s) (binomial p=0.000, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "garcinol",
+      "compound_ref": {
+        "name": "garcinol",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "garcinol"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): garcinol -> ADSS2 has an L1000 signature in the target tissue (SigCom LINCS L1000 SKL gene rank 12054 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 3 of this drug's 12 signature(s) (binomial p=0.020, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=0.04 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 3 of this drug's 12 signature(s) (binomial p=0.020, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "NPK76-II-72-1",
+      "compound_ref": {
+        "name": "NPK76-II-72-1",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "NPK76-II-72-1"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine S (SigComLincsL1000)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "l1000_probe_gene_id",
+        "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
+      },
+      "rationale": "Withheld on Slot 3 (TissueContext): NPK76-II-72-1 -> ADSS2 has an L1000 signature in the target tissue (SigCom LINCS L1000 SKL gene rank 11969 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 3 of this drug's 12 signature(s) (binomial p=0.020, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=3.33 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 11590, 5.0% of 4621 signatures in SKB+SKL) in 3 of this drug's 12 signature(s) (binomial p=0.020, BH q=0.906 over 2454 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "adenylosuccinate",
+      "compound_ref": {
+        "name": "adenylosuccinate",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "adenylosuccinate"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine L (Literature)",
+      "build_error": "candidate withheld; 1 of 4 slots unfilled: tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "filled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "inline_pub_tator_gene_accession",
+        "note": "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]"
+      },
+      "rationale": "Phenotype direction NOT EVALUATED for adenylosuccinate: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]. Slot 4 is unfilled, not satisfied.",
+      "counter_evidence": {
+        "items": [
+          {
+            "compound": "adenylosuccinate",
+            "target_symbol": "ADSS2",
+            "severity": "weakens_mechanistic_claim",
+            "summary": "PubTator 3 indexes 1 publication(s) for adenylosuccinate moving ADSS2 against the route (NegativeCorrelate x1) and 1 for it (PositiveCorrelate x1); mixed evidence, reported and not blocking",
+            "source_type": "curated_database",
+            "provenance": {
+              "kind": "database",
+              "source": "pub_tator",
+              "accession": "https://www.ncbi.nlm.nih.gov/research/pubtator3-api/relations?e1=%40GENE_ADSS2",
+              "queried": "2026-11-16T00:00:00Z"
+            },
+            "contrasts_with": null
+          }
+        ],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "imeglimin",
+      "compound_ref": {
+        "name": "imeglimin",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "imeglimin"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine L (Literature)",
+      "build_error": "candidate withheld; 1 of 4 slots unfilled: tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "filled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "inline_pub_tator_gene_accession",
+        "note": "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]"
+      },
+      "rationale": "Phenotype direction NOT EVALUATED for imeglimin: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]. Slot 4 is unfilled, not satisfied.",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "2 4 thiazolidinedione",
+      "compound_ref": {
+        "name": "2 4 thiazolidinedione",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "2 4 thiazolidinedione"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine L (Literature)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "unresolved",
+        "symbol_queried": "ADSS",
+        "reason": "Matched via pre-rename/alias symbol ADSS (NCBIGene:159); requires Layer 3 isoform resolution"
+      },
+      "rationale": "Phenotype direction NOT EVALUATED for 2 4 thiazolidinedione: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]. Slot 4 is unfilled, not satisfied.",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "alanosine",
+      "compound_ref": {
+        "name": "alanosine",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "alanosine"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "source_engine": "Engine L (Literature)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "method": "inline_pub_tator_gene_accession",
+        "note": "Inline PubTator 3 annotation matches target accession NCBIGene:159"
+      },
+      "rationale": "Phenotype direction NOT EVALUATED for alanosine: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]. Slot 4 is unfilled, not satisfied.",
+      "counter_evidence": {
+        "items": [
+          {
+            "compound": "alanosine",
+            "target_symbol": "ADSS2",
+            "severity": "weakens_mechanistic_claim",
+            "summary": "PubTator 3 indexes 1 publication(s) for alanosine moving ADSS2 against the route (NegativeCorrelate x1) and 1 for it (PositiveCorrelate x1); mixed evidence, reported and not blocking",
+            "source_type": "curated_database",
+            "provenance": {
+              "kind": "database",
+              "source": "pub_tator",
+              "accession": "https://www.ncbi.nlm.nih.gov/research/pubtator3-api/relations?e1=%40GENE_ADSS2",
+              "queried": "2026-11-16T00:00:00Z"
+            },
+            "contrasts_with": null
+          }
+        ],
+        "literature": {
+          "state": "searched",
+          "opposing_on_target": 11
+        }
+      }
+    },
+    {
+      "compound": "D-ribose",
+      "compound_ref": {
+        "name": "D-ribose",
+        "resolved_as": "CINNAMIC ACID, PHLORIDZINUM, ARGENTUM NITRICUM, ADENOSINUM TRIPHOSPHORICUM DINATRUM, BEET SUGAR, DEXTROSE, D-RIBOSE, FRUCTOSE, LYCOPODIUM CLAVATUM, MAPLE SUGAR, SACCHARUM LACTIS, SACCHARUM OFFICINALE, SARCOLACTICUM ACIDUM, MALVIN, ADRENOCORTICOTROPHIN, DYSENTERY BACILLUS, MORGAN GAERTNER",
+        "status": {
+          "status": "ambiguous_combination",
+          "label_name": "CINNAMIC ACID, PHLORIDZINUM, ARGENTUM NITRICUM, ADENOSINUM TRIPHOSPHORICUM DINATRUM, BEET SUGAR, DEXTROSE, D-RIBOSE, FRUCTOSE, LYCOPODIUM CLAVATUM, MAPLE SUGAR, SACCHARUM LACTIS, SACCHARUM OFFICINALE, SARCOLACTICUM ACIDUM, MALVIN, ADRENOCORTICOTROPHIN, DYSENTERY BACILLUS, MORGAN GAERTNER",
+          "substance_count": 16
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "ADSS1",
+        "prior_symbols": [
+          "ADSSL1"
+        ]
+      },
+      "source_engine": "Engine P (Pathway -> AMPD1)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "AMPD1",
+        "method": "inline_pub_tator_gene_accession",
+        "note": "Open Targets pathway node ENSG00000116748"
+      },
+      "rationale": "Pathway comparator on AMPD1 (Purine nucleotide cycle ribose-5-phosphate pool replenisher (AMPD1 comparator)): bypasses ADSS1 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "not_searched"
+        }
+      }
+    },
+    {
+      "compound": "OXYPURINOL",
+      "compound_ref": {
+        "name": "OXYPURINOL",
+        "resolved_as": null,
+        "status": {
+          "status": "unresolved",
+          "queried_as": "OXYPURINOL"
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "ADSS1",
+        "prior_symbols": [
+          "ADSSL1"
+        ]
+      },
+      "source_engine": "Engine P (Pathway -> XDH)",
+      "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "filled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "resolved",
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "XDH",
+        "method": "inline_pub_tator_gene_accession",
+        "note": "Open Targets pathway node ENSG00000158125"
+      },
+      "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: Sekine et al. 2023 (J Biol Chem) demonstrated that standalone oxypurinol is measurably less potent than allopurinol at inhibiting XDH: spontaneous re-oxidation of the Mo(IV) cofactor to Mo(VI) causes oxypurinol dissociation, whereas allopurinol's own catalytic hydroxylation reduces Mo(VI)->Mo(IV) to continuously regenerate the tight inhibit complex. In addition, Rarebase NGN2 neuron screening tested allopurinol (2.53x CDKL2 upregulation), not standalone oxypurinol.",
+      "counter_evidence": {
+        "items": [
+          {
+            "compound": "OXYPURINOL",
+            "target_symbol": "XDH",
+            "severity": "weakens_mechanistic_claim",
+            "summary": "Sekine et al. 2023 (J Biol Chem) demonstrated that standalone oxypurinol is measurably less potent than allopurinol at inhibiting XDH: spontaneous re-oxidation of the Mo(IV) cofactor to Mo(VI) causes oxypurinol dissociation, whereas allopurinol's own catalytic hydroxylation reduces Mo(VI)->Mo(IV) to continuously regenerate the tight inhibit complex. In addition, Rarebase NGN2 neuron screening tested allopurinol (2.53x CDKL2 upregulation), not standalone oxypurinol.",
+            "source_type": "peer_reviewed",
+            "provenance": {
+              "kind": "primary",
+              "pmid": 36642191,
+              "locus": "Sekine et al. 2023 J Biol Chem 299(2):102899"
+            },
+            "contrasts_with": "ExpertCorrespondence: Dr. Frame physician letter proposing standalone oxypurinol as equivalent/superior XO inhibitor"
+          }
+        ],
+        "literature": {
+          "state": "not_searched"
+        }
+      }
+    },
+    {
+      "compound": "Tiopronin",
+      "compound_ref": {
+        "name": "Tiopronin",
+        "resolved_as": "TIOPRONIN",
+        "status": {
+          "status": "approved",
+          "pathway": "abbreviated_new_drug",
+          "application_number": "ANDA216990",
+          "accession": {
+            "unii": "C5W04GO61S"
+          }
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "ADSS1",
+        "prior_symbols": [
+          "ADSSL1"
+        ]
+      },
+      "source_engine": "Engine K (TxGNN rank #1)",
+      "build_error": "candidate withheld; 3 of 4 slots unfilled: target justification, compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "unfilled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled"
+        }
+      },
+      "isoform_resolution": {
+        "status": "unresolved",
+        "symbol_queried": "ADSS1",
+        "reason": "Knowledge-graph disease-node prediction carries no target gene or isoform"
+      },
+      "rationale": "TxGNN rank #1 (100.0%ile): KG scores are structurally barred from filling Slot 2 (CompoundToTarget).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "not_searched"
+        }
+      }
+    },
+    {
+      "compound": "Dinutuximab",
+      "compound_ref": {
+        "name": "Dinutuximab",
+        "resolved_as": "DINUTUXIMAB",
+        "status": {
+          "status": "approved",
+          "pathway": "biologic_license",
+          "application_number": "BLA125516",
+          "accession": {
+            "unii": "7SQY4ZUD30"
+          }
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "ADSS1",
+        "prior_symbols": [
+          "ADSSL1"
+        ]
+      },
+      "source_engine": "Engine K (TxGNN rank #2)",
+      "build_error": "candidate withheld; 3 of 4 slots unfilled: target justification, compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "unfilled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled"
+        }
+      },
+      "isoform_resolution": {
+        "status": "unresolved",
+        "symbol_queried": "ADSS1",
+        "reason": "Knowledge-graph disease-node prediction carries no target gene or isoform"
+      },
+      "rationale": "TxGNN rank #2 (100.0%ile): KG scores are structurally barred from filling Slot 2 (CompoundToTarget).",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "not_searched"
+        }
+      }
+    },
+    {
+      "compound": "Penicillamine",
+      "compound_ref": {
+        "name": "Penicillamine",
+        "resolved_as": "PENICILLAMINE",
+        "status": {
+          "status": "approved",
+          "pathway": "abbreviated_new_drug",
+          "application_number": "ANDA211231",
+          "accession": {
+            "unii": "GNN1DV99GX"
+          }
+        }
+      },
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 122622
+        },
+        "symbol": "ADSS1",
+        "prior_symbols": [
+          "ADSSL1"
+        ]
+      },
+      "source_engine": "Engine K (TxGNN rank #3)",
+      "build_error": "candidate withheld; 3 of 4 slots unfilled: target justification, compound -> target effect, tissue/context plausibility",
+      "slots": {
+        "target_justification": {
+          "state": "unfilled"
+        },
+        "compound_to_target": {
+          "state": "unfilled"
+        },
+        "tissue_context": {
+          "state": "unfilled"
+        },
+        "safety_direction": {
+          "state": "filled_but_failed",
+          "failure": "direction_check_not_passed"
+        }
+      },
+      "isoform_resolution": {
+        "status": "unresolved",
+        "symbol_queried": "ADSS1",
+        "reason": "Knowledge-graph disease-node prediction carries no target gene or isoform"
+      },
+      "rationale": "TxGNN rank #3 (100.0%ile): KG scores are structurally barred from filling Slot 2 (Invariant 1 / Scientific Honesty), AND direction check FAILED: OpenFDA warnings on PENICILLAMINE matches disease phenotype hazard \"myasthenia\": \"associated with fatalities due to certain diseases such as aplastic anemia, agranulocytosis, thrombocytopenia, Goodpasture's syndrome, and myasthenia gravis. Because of the potential for serious hematological and renal adverse reactions to occur at any time, routine urinalysis, white and\" AND OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy",
+      "counter_evidence": {
+        "items": [],
+        "literature": {
+          "state": "not_searched"
+        }
+      }
+    }
+  ],
+  "proposed_screens": [
+    {
+      "target": {
+        "accession": {
+          "namespace": "ncbi_gene",
+          "id": 159
+        },
+        "symbol": "ADSS2",
+        "prior_symbols": [
+          "ADSS"
+        ]
+      },
+      "direction": "up",
+      "recommended_cell_model": "Human iPSC-derived skeletal myotubes / primary myoblasts",
+      "recommended_readout": "Drug-treated qPCR / bulk RNA-seq + isoform-specific Western blot with cell viability",
+      "rationale": "ADSS2 [NCBIGene:159] sits in L1000 tier Bing, but available L1000 signatures come from cancer cell lines rather than Human iPSC-derived skeletal myotubes / primary myoblasts; confirm in a disease-relevant cell model (`OQ-1`).",
+      "shortlist_compounds": [
+        "sirolimus",
+        "fmk",
+        "sirolimus",
+        "wortmannin",
+        "garcinol"
+      ],
+      "transfer_leads": []
+    }
+  ],
+  "layer1_targets": 1,
+  "targets_examined": 1
+}

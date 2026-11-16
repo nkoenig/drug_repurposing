@@ -96,6 +96,12 @@ struct Cli {
     #[arg(long, global = true)]
     free_copies: bool,
 
+    /// Record every Layer 3 report this run produces in an SQLite evidence
+    /// store at this path, created if absent (`D-069`, `OQ-7`). Applies to
+    /// `layer3 run` and `bench run --live`; `dr store ...` queries it. A sink
+    /// only: nothing a run scores is read back from it.
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
     /// L1000's GEO cell-line register (`GSE92742_Broad_LINCS_cell_info.txt.gz`,
     /// `data/benchmark/l1000_meta/`), which says which cell lines are tumour
     /// lines (`D-067`). A tumour-line L1000 hit is weighed for tissue transfer
@@ -310,6 +316,12 @@ enum Command {
         #[command(subcommand)]
         what: PubTatorCmd,
     },
+    /// Query the evidence store (`--store`): past runs, and the candidates
+    /// that rested on a PMID, targeted a gene or named a compound (`D-069`).
+    Store {
+        #[command(subcommand)]
+        what: StoreCmd,
+    },
     /// Benchmark harness — score the pipeline against the labeled set.
     Bench {
         #[command(subcommand)]
@@ -472,6 +484,23 @@ enum Layer3Cmd {
         #[arg(long, default_value = "epilepsy seizure disorder")]
         disease: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum StoreCmd {
+    /// Every recorded run, newest first, with its case and candidate counts.
+    Runs,
+    /// Every recorded candidate citing this PMID (`38326557` or `PMID:38326557`),
+    /// and in which slot or role. Emitted candidates carry all four slots'
+    /// citations; a withheld one carries its counter-evidence only.
+    Pmid { pmid: String },
+    /// Every recorded candidate targeting this gene, or produced for a case
+    /// about it. Takes a symbol, a retired symbol or an accession.
+    Gene { gene: String },
+    /// Every recorded candidate naming this compound (name or accession).
+    Compound { compound: String },
+    /// One case report exactly as recorded, as JSON.
+    Report { case_report_id: i64 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -741,7 +770,12 @@ async fn execute_with(
         Some(r) => dr_sources::ema::EmaLookup::Register(r),
         None => dr_sources::ema::EmaLookup::NotConfigured,
     };
-    eprintln!("{}", ema.provenance());
+    // A store query runs no engine and consults no register, so the register
+    // provenance lines would describe inputs it never used.
+    let querying_store = matches!(cli.command, Command::Store { .. });
+    if !querying_store {
+        eprintln!("{}", ema.provenance());
+    }
     // Both resolved here and threaded down for `D-028`'s reason. The two
     // lines always print, because "no transfer admitted" means something
     // different under each setting (`D-067`).
@@ -819,6 +853,22 @@ async fn execute_with(
         dr_layer2::extract::ExtractionRoute::Off
     };
 
+    let store_path = cli.store.clone();
+    if store_path.is_some()
+        && !matches!(
+            &cli.command,
+            Command::Layer3 {
+                what: Layer3Cmd::Run { .. }
+            } | Command::Bench {
+                what: BenchCmd::Run { live: true, .. }
+            } | Command::Store { .. }
+        )
+    {
+        eprintln!(
+            "evidence store: --store records the Layer 3 reports of `layer3 run` and \
+             `bench run --live`; this command produces none and records nothing"
+        );
+    }
     match cli.command {
         Command::Layer1 { what } => {
             let case = match what {
@@ -928,6 +978,7 @@ async fn execute_with(
                     curated,
                     ..Layer2Config::default()
                 };
+                let recording = Recording::begin(store_path.as_deref(), &cli.cache).await?;
                 let (_l1, _l2, l3) = dr_layer3::run_live_case(
                     fetcher,
                     Path::new("."),
@@ -940,6 +991,8 @@ async fn execute_with(
                     &transfer,
                 )
                 .await?;
+                recording.case(None, &l3).await?;
+                recording.finish().await?;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -1063,6 +1116,14 @@ async fn execute_with(
                 render_fulltext(&docs, all_sections, cli.format, out)?;
             }
         },
+        Command::Store { what } => {
+            let Some(path) = store_path.as_deref() else {
+                anyhow::bail!("`dr store` needs --store <PATH>, the store to query");
+            };
+            let store = dr_store::EvidenceStore::open_existing(path).await?;
+            render_store_query(&store, what, cli.format, out).await?;
+        }
+
         Command::Bench { what } => match what {
             BenchCmd::Run {
                 labeled_set,
@@ -1099,6 +1160,7 @@ async fn execute_with(
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
                     let run_failed_before = fetcher.failures();
+                    let recording = Recording::begin(store_path.as_deref(), &cli.cache).await?;
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -1168,8 +1230,21 @@ async fn execute_with(
                                 failed.dropped()
                             );
                         }
+                        match &outcome {
+                            Ok(l3) => recording.case(Some(&entry.entry_id), l3).await?,
+                            Err(e) => {
+                                recording
+                                    .failure(
+                                        Some(&entry.entry_id),
+                                        &case_path.display().to_string(),
+                                        e,
+                                    )
+                                    .await?
+                            }
+                        }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
+                    recording.finish().await?;
 
                     // The run-level figure a reader needs next to any metric
                     // (`D-032`): how much of this was live rather than replayed.
@@ -3917,6 +3992,287 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
             s
         }
     }
+}
+
+/// Where this run's Layer 3 reports are recorded (`D-069`). A state rather
+/// than an `Option`, and announced on stderr either way, so "nothing was
+/// recorded" and "the run was not asked to record" stay different (`D-023`).
+enum Recording {
+    Off,
+    On {
+        store: dr_store::EvidenceStore,
+        run: dr_store::RunId,
+    },
+}
+
+impl Recording {
+    async fn begin(path: Option<&Path>, cache: &Path) -> Result<Self> {
+        let Some(path) = path else {
+            eprintln!("evidence store: not recording (--store)");
+            return Ok(Self::Off);
+        };
+        let store = dr_store::EvidenceStore::open(path).await?;
+        let now = chrono::Utc::now();
+        let run = store
+            .begin_run(&dr_store::RunMeta {
+                started_at: now,
+                command: command_line(),
+                dr_version: env!("CARGO_PKG_VERSION").to_string(),
+                cache_dir: cache.display().to_string(),
+                cache_date: now.date_naive(),
+            })
+            .await?;
+        eprintln!(
+            "evidence store: recording run {} to {}",
+            run.0,
+            store.path().display()
+        );
+        Ok(Self::On { store, run })
+    }
+
+    /// A write that fails fails the command: a run asked to record that
+    /// silently did not would leave a store that looks complete.
+    async fn case(&self, entry_id: Option<&str>, report: &Layer3Report) -> Result<()> {
+        if let Self::On { store, run } = self {
+            store.record_case(*run, entry_id, report).await?;
+        }
+        Ok(())
+    }
+
+    async fn failure(&self, entry_id: Option<&str>, case_id: &str, error: &str) -> Result<()> {
+        if let Self::On { store, run } = self {
+            store
+                .record_case_failure(*run, entry_id, case_id, error)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&self) -> Result<()> {
+        if let Self::On { store, run } = self {
+            store.finish_run(*run, chrono::Utc::now()).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The command line as given, each argument quoted when it holds whitespace.
+fn command_line() -> String {
+    std::env::args()
+        .map(|a| {
+            if a.chars().any(char::is_whitespace) {
+                format!("{a:?}")
+            } else {
+                a
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn render_store_query(
+    store: &dr_store::EvidenceStore,
+    what: StoreCmd,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match what {
+        StoreCmd::Runs => {
+            let runs = store.runs().await?;
+            match format {
+                Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&runs)?)?,
+                Format::Csv => {
+                    writeln!(
+                        out,
+                        "run_id,started_at,finished_at,cache_date,cases,failed_cases,emitted,withheld,dr_version,command"
+                    )?;
+                    for r in &runs {
+                        writeln!(
+                            out,
+                            "{},{},{},{},{},{},{},{},{},{}",
+                            r.run_id,
+                            csv_escape(&r.started_at),
+                            csv_escape(r.finished_at.as_deref().unwrap_or("")),
+                            csv_escape(&r.cache_date),
+                            r.cases,
+                            r.failed_cases,
+                            r.emitted,
+                            r.withheld,
+                            csv_escape(&r.dr_version),
+                            csv_escape(&r.command)
+                        )?;
+                    }
+                }
+                Format::Table => {
+                    if runs.is_empty() {
+                        writeln!(out, "no runs recorded in {}", store.path().display())?;
+                    }
+                    for r in &runs {
+                        writeln!(
+                            out,
+                            "run {}  {}  cache {}  {} case(s){}  {} emitted, {} withheld{}",
+                            r.run_id,
+                            r.started_at,
+                            r.cache_date,
+                            r.cases,
+                            if r.failed_cases > 0 {
+                                format!(" ({} failed)", r.failed_cases)
+                            } else {
+                                String::new()
+                            },
+                            r.emitted,
+                            r.withheld,
+                            if r.finished_at.is_none() {
+                                "  [did not finish]"
+                            } else {
+                                ""
+                            }
+                        )?;
+                        writeln!(out, "    {}", r.command)?;
+                    }
+                }
+            }
+        }
+        StoreCmd::Pmid { pmid } => {
+            let n = dr_store::parse_pmid(&pmid)?;
+            let hits = store.by_pmid(n).await?;
+            match format {
+                Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&hits)?)?,
+                Format::Csv => {
+                    writeln!(out, "{},role,tier,citation", CANDIDATE_CSV_HEADER)?;
+                    for h in &hits {
+                        writeln!(
+                            out,
+                            "{},{},{},{}",
+                            candidate_csv(&h.candidate),
+                            csv_escape(&h.role),
+                            csv_escape(&h.tier),
+                            csv_escape(&h.citation)
+                        )?;
+                    }
+                }
+                Format::Table => {
+                    writeln!(out, "PMID:{n}: {} citation(s) recorded", hits.len())?;
+                    for h in &hits {
+                        writeln!(out, "  {}", candidate_line(&h.candidate))?;
+                        writeln!(out, "      as {} ({}): {}", h.role, h.tier, h.citation)?;
+                    }
+                    if !hits.iter().any(|h| h.candidate.outcome == "emitted") {
+                        writeln!(
+                            out,
+                            "  note: a withheld candidate records its counter-evidence only, \
+                             so this does not say no withheld candidate used the paper"
+                        )?;
+                    }
+                }
+            }
+        }
+        StoreCmd::Gene { gene } => {
+            let ans = store.by_gene(&gene).await?;
+            match format {
+                Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&ans)?)?,
+                Format::Csv => {
+                    writeln!(out, "{CANDIDATE_CSV_HEADER}")?;
+                    for c in &ans.candidates {
+                        writeln!(out, "{}", candidate_csv(c))?;
+                    }
+                }
+                Format::Table => {
+                    if ans.matches.is_empty() {
+                        writeln!(
+                            out,
+                            "{gene:?} matches no recorded gene: no recorded report names it"
+                        )?;
+                    }
+                    for m in &ans.matches {
+                        writeln!(
+                            out,
+                            "{gene:?} -> {} via {}{}",
+                            m.accession,
+                            m.matched_name,
+                            if m.is_current_symbol {
+                                ""
+                            } else {
+                                " (a retired symbol)"
+                            }
+                        )?;
+                    }
+                    for c in &ans.candidates {
+                        writeln!(out, "  {}", candidate_line(c))?;
+                    }
+                }
+            }
+        }
+        StoreCmd::Compound { compound } => {
+            let rows = store.by_compound(&compound).await?;
+            match format {
+                Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?,
+                Format::Csv => {
+                    writeln!(out, "{CANDIDATE_CSV_HEADER}")?;
+                    for c in &rows {
+                        writeln!(out, "{}", candidate_csv(c))?;
+                    }
+                }
+                Format::Table => {
+                    writeln!(out, "{compound:?}: {} recorded candidate(s)", rows.len())?;
+                    for c in &rows {
+                        writeln!(out, "  {}", candidate_line(c))?;
+                    }
+                }
+            }
+        }
+        StoreCmd::Report { case_report_id } => match store.report_json(case_report_id).await? {
+            Some(json) => writeln!(out, "{json}")?,
+            None => anyhow::bail!(
+                "case report {case_report_id} has no stored report (no such id, or the case failed)"
+            ),
+        },
+    }
+    Ok(())
+}
+
+const CANDIDATE_CSV_HEADER: &str = "run_id,run_started_at,cache_date,case_id,entry_id,disease_gene,outcome,compound,compound_accession,regulatory_status,target,target_accession,source_engine,slot1,slot2,slot3,slot4,build_error";
+
+fn candidate_csv(c: &dr_store::CandidateRow) -> String {
+    [
+        c.run_id.to_string(),
+        csv_escape(&c.run_started_at),
+        csv_escape(&c.cache_date),
+        csv_escape(&c.case_id),
+        csv_escape(c.entry_id.as_deref().unwrap_or("")),
+        csv_escape(c.disease_gene_symbol.as_deref().unwrap_or("")),
+        csv_escape(&c.outcome),
+        csv_escape(&c.compound_name),
+        csv_escape(c.compound_accession.as_deref().unwrap_or("")),
+        csv_escape(&c.regulatory_status),
+        csv_escape(&c.target_symbol),
+        csv_escape(&c.target_accession),
+        csv_escape(&c.source_engine),
+        csv_escape(&c.slot1),
+        csv_escape(&c.slot2),
+        csv_escape(&c.slot3),
+        csv_escape(&c.slot4),
+        csv_escape(c.build_error.as_deref().unwrap_or("")),
+    ]
+    .join(",")
+}
+
+fn candidate_line(c: &dr_store::CandidateRow) -> String {
+    format!(
+        "run {} ({}) {}{}: {} {} -> {} [{}] via {}",
+        c.run_id,
+        c.cache_date,
+        c.case_id,
+        c.entry_id
+            .as_deref()
+            .map(|e| format!(" / {e}"))
+            .unwrap_or_default(),
+        c.outcome,
+        c.compound_name,
+        c.target_symbol,
+        c.regulatory_status,
+        c.source_engine
+    )
 }
 
 fn csv_escape(s: &str) -> String {

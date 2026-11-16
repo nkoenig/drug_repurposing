@@ -349,7 +349,7 @@ Second real gain: the bulk data is genuinely large and Rust handles it without c
 | HTTP clients (PubTator, Europe PMC, SigCom LINCS, Open Targets, OnSIDES, Ensembl, UniProt) | `reqwest` + `serde_json`, one typed client module per source |
 | Serialization, strict schemas | `serde`, `schemars` for the JSON schemas handed to the LLM as tool definitions |
 | Columnar data (MATRIX parquet, PubTator bulk, PrimeKG) | `polars` / `arrow`, or embedded DuckDB via `duckdb-rs` for ad-hoc SQL over parquet |
-| Evidence store | `sqlx` + SQLite to start — see below |
+| Evidence store | `sqlx` + SQLite, built as `crates/store` (`D-069`): `--store <path>` records every Layer 3 report a run produces, and `dr store` queries it by PMID, gene (including retired symbols) and compound |
 | CLI | `clap` with subcommands per layer, so every stage is runnable standalone |
 | Sequence work | `rust-bio` for parsing and alignment handling; BLASTP and Foldseek are external binaries we shell out to regardless |
 | Errors, logging | `thiserror` / `anyhow`. **The span tree is not the provenance trace** (`D-051`): provenance is `dr_core::provenance::Provenance` on each claim plus invariant 4's dated cache, and no crate depends on `tracing`. Runtime observability is unbuilt and open as `OQ-21` |
@@ -369,6 +369,8 @@ Second real gain: the bulk data is genuinely large and Rust handles it without c
 
 Recommendation: **sidecar first, reimplement in Phase 2 if Engine L survives the week-one test.** Proving the engine works matters more than stack purity, and if it fails the test we will not have spent the reimplementation.
 
+**Resolved 2026-10-22 (`D-021`), and the conditional fell the other way: the sidecar was never built and is moot.** Engine L passed the week-one test on 2026-10-18 (`D-014`) without it, so no Python ever entered the critical path. `sidecar/paperqa/` is not in the layout below and is not planned; passage-level citation binding, if wanted, is the Rust retrieval loop this section already costs.
+
 Everything else that looked like a Python dependency is not one. BLASTP and Foldseek are command-line binaries. The ranking metrics we need (MRR, Hits@K, AUPRC) are a short module, not a scikit-learn import. The statistics in the scoring layer are arithmetic over evidence tiers.
 
 ### What we are giving up
@@ -385,10 +387,9 @@ repro/                        cargo workspace
     layer3/       verification: isoform, direction, promiscuity, counter-evidence
     rank/         deterministic scoring + report generation
     bench/        labeled sets, negatives, MATRIX baseline, metrics, regression runner
+    store/        evidence store: SQLite over every Layer 3 report a run produced (D-069)
     cli/          clap entrypoint; every stage runnable standalone
   cases/          normalized case definitions (cdkl5_n1.yaml, adss1.yaml, ...)
-  sidecar/
-    paperqa/      Python sidecar, JSON contract
   txgnn/          existing pinned Python subproject, unchanged
 ```
 
@@ -397,6 +398,8 @@ repro/                        cargo workspace
 **Phase 1 — the two engines that have worked, plus the harness.** Cargo workspace scaffolding with the provenance and four-slot types from section 8 landed first — they are what every later crate compiles against. Then case normalization, the evidence store, Engine L (literature with PubTator 3 + PaperQA2), Engine S (SigCom LINCS/DGB with the landmark check), the isoform and direction verification rules, deterministic ranking, and the benchmark harness with ≥20 positives and ORDON negatives wired in.
 
 *Success criterion:* given `CDKL5` and `ADSS1` as input with no hints, the system independently surfaces Silvestre/Khanal 2024 and Cheng 2022, resolves the ADSS isoform ambiguity on its own, and emits allopurinol and metformin as four-slot-complete candidates — while scoring measurably on the labeled set against the MATRIX baseline.
+
+*Measured 2026-11-16 (`D-070`), both arms, one cache date.* **Three of the four halves survive blinding and one does not.** Blind (`--no-curated`), Engine L retrieves `PMID:36058289` (Cheng 2022) for ADSS2 and `PMID:38326557` (Silvestre 2024) for CDKL2 on its own; the ADSS ambiguity is **detected** (`unresolved`, "matched via pre-rename/alias symbol ADSS") and **not resolved**, since the antibody-immunogen chain that resolves it is a hand-entered constant (`D-057`); both anchors **abstain**, with Slot 2 the empty slot. Curated, both emit and allopurinol ranks 1. Scoring works in both arms and `differentiating_pairs` is empty in both (`OQ-5`). **The build is complete; the criterion is met only on the arm holding two of its own answers.**
 
 **Phase 2 — Layer 1 properly, and the prior.** Paralog scoring with all seven dimensions actually computed (real BLASTP, Foldseek, GTEx TPM, DepMap/enAsCas12a redundancy), the upregulation ceiling, Engine K with promiscuity filter and degree normalization, Engine P.
 
