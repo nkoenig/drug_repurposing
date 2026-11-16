@@ -19,6 +19,7 @@
 
 pub mod baseline;
 pub mod extract_gold;
+pub mod figure_gold;
 pub mod labels;
 pub mod metrics;
 

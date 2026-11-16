@@ -10,6 +10,7 @@
 //!    sentences, and inline-tagged NCBI Gene accessions (`mentioned_ncbi_genes()`).
 
 use crate::extract::{ExtractionRoute, FreeCopyTally, VerifiedReading};
+use crate::figure::{AdmittedFigureReading, FigureRoute, FigureTally};
 use dr_core::evidence::{
     CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
     MeasuredEffect,
@@ -157,6 +158,27 @@ pub fn evaluate_literature_relations(
     curated: CuratedEvidence,
     extracted: &[(String, VerifiedReading)],
 ) -> Vec<LiteratureCompoundHit> {
+    evaluate_literature_relations_with_figures(
+        target,
+        desired_direction,
+        relations_with_hits,
+        curated,
+        extracted,
+        &[],
+    )
+}
+
+/// [`evaluate_literature_relations`], with figure readings the trust gate
+/// admitted (`D-068`). A figure reading fills Slot 2 only where neither a
+/// curated measurement nor a text-verified reading does: it is the lower tier.
+pub fn evaluate_literature_relations_with_figures(
+    target: &GeneRef,
+    desired_direction: Direction,
+    relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
+    curated: CuratedEvidence,
+    extracted: &[(String, VerifiedReading)],
+    figures: &[(String, AdmittedFigureReading)],
+) -> Vec<LiteratureCompoundHit> {
     let mut hits = Vec::new();
 
     for (matched_symbol, rel, search_hits) in relations_with_hits {
@@ -257,6 +279,30 @@ pub fn evaluate_literature_relations(
         {
             let note = format!(
                 "Slot 2 extracted and verified against the article: {} ({})",
+                eff.provenance().citation(),
+                eff.condition()
+            );
+            (true, note, Some(eff))
+        } else if let Some((eff, why)) = figures
+            .iter()
+            .filter(|(c, _)| c.eq_ignore_ascii_case(&compound))
+            .filter_map(|(_, a)| {
+                a.to_measured_effect(&compound, target.clone(), desired_direction)
+                    .ok()
+                    .map(|e| (e, a.trust_note()))
+            })
+            .max_by(|(a, _), (b, _)| {
+                measurand_rank(a.measurand())
+                    .cmp(&measurand_rank(b.measurand()))
+                    .then_with(|| {
+                        a.log2_fold_change()
+                            .abs()
+                            .total_cmp(&b.log2_fold_change().abs())
+                    })
+            })
+        {
+            let note = format!(
+                "Slot 2 {why}: {} ({})",
                 eff.provenance().citation(),
                 eff.condition()
             );
@@ -373,19 +419,20 @@ pub async fn run_engine_l(
     // Reading the papers is a second pass over what retrieval found, because
     // it costs a model call per sentence and must not run for a relation the
     // direction filter above already dropped.
-    let (extracted, funnel) = if route.is_on() {
+    let (extracted, figures, funnel) = if route.is_on() {
         read_retrieved_papers(fetcher, target, route, &relations_with_hits).await
     } else {
-        (Vec::new(), ExtractionFunnel::not_run())
+        (Vec::new(), Vec::new(), ExtractionFunnel::not_run())
     };
 
     Ok(EngineLOutput {
-        hits: evaluate_literature_relations(
+        hits: evaluate_literature_relations_with_figures(
             target,
             desired_direction,
             relations_with_hits,
             curated,
             &extracted,
+            &figures,
         ),
         funnel,
         counter_literature: CounterLiterature::Searched {
@@ -461,7 +508,11 @@ async fn read_retrieved_papers(
     target: &GeneRef,
     route: &ExtractionRoute<'_>,
     relations_with_hits: &[(String, Relation, Vec<SearchHit>)],
-) -> (Vec<(String, VerifiedReading)>, ExtractionFunnel) {
+) -> (
+    Vec<(String, VerifiedReading)>,
+    Vec<(String, AdmittedFigureReading)>,
+    ExtractionFunnel,
+) {
     let (vocab, basis) = gene_vocabulary(fetcher, target).await;
     let mut funnel = ExtractionFunnel {
         vocabulary: basis,
@@ -469,6 +520,15 @@ async fn read_retrieved_papers(
     };
 
     let mut out: Vec<(String, VerifiedReading)> = Vec::new();
+    let mut admitted: Vec<(String, AdmittedFigureReading)> = Vec::new();
+    if let ExtractionRoute::On {
+        figures: FigureRoute::On(reader),
+        ..
+    } = route
+    {
+        funnel.figures.route_on = true;
+        funnel.figures.trust = reader.trust.label();
+    }
     let mut resolved: BTreeMap<String, Option<ChemicalNames>> = BTreeMap::new();
 
     for (matched_symbol, rel, hits) in relations_with_hits {
@@ -524,12 +584,24 @@ async fn read_retrieved_papers(
         }
         funnel.readings_verified += readings.readings.len();
         funnel.free_copies.add(&readings.free_copies);
+        funnel.figures.add(&readings.figures);
         for r in readings.readings {
             out.push((compound.clone(), r));
         }
+        if let ExtractionRoute::On {
+            figures: FigureRoute::On(reader),
+            ..
+        } = route
+        {
+            for r in readings.figure_readings {
+                if let Ok(a) = reader.trust.admit(r) {
+                    admitted.push((compound.clone(), a));
+                }
+            }
+        }
     }
 
-    (out, funnel)
+    (out, admitted, funnel)
 }
 
 /// What the gene side of sentence selection was built from (`D-049`).
@@ -622,6 +694,11 @@ pub struct ExtractionFunnel {
     /// made of them (`D-058`). Empty with `route_on: false` by default.
     #[serde(default)]
     pub free_copies: FreeCopyTally,
+    /// What the figure route did (`D-068`). Empty with `route_on: false` by
+    /// default; a verified figure reading reaches Slot 2 only when `admitted`
+    /// counts it.
+    #[serde(default)]
+    pub figures: FigureTally,
 }
 
 impl ExtractionFunnel {
@@ -638,6 +715,7 @@ impl ExtractionFunnel {
             refused_by_rule: BTreeMap::new(),
             sentences_unread: 0,
             free_copies: FreeCopyTally::default(),
+            figures: FigureTally::default(),
         }
     }
 
@@ -973,6 +1051,90 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(!out[0].isoform_resolved);
         assert!(out[0].measured_effect.is_none());
+    }
+
+    #[test]
+    fn an_admitted_figure_reading_fills_slot_two_at_the_figure_tier_and_only_when_admitted() {
+        // `D-068`. Synthetic fixture: the compound, PMID, PMCID, panel and
+        // numbers describe no real measurement.
+        use crate::figure::{FigureTrust, FigureTrustScore, PrecisionBar, VerifiedFigureReading};
+        use dr_core::provenance::{EvidenceTier, FigureDocument, FigureLocus};
+        let adss2 = known::adss2().unwrap();
+        let rel = Relation {
+            relation: RelationType::PositiveCorrelate,
+            source: "@CHEMICAL_Fixture_Compound".into(),
+            target: "@GENE_ADSS2".into(),
+            publications: 1,
+        };
+        let reading = VerifiedFigureReading {
+            locus: FigureLocus {
+                document: FigureDocument::Pmc {
+                    pmid: Pmid::new(1).unwrap(),
+                    pmcid: "PMC1".into(),
+                },
+                figure: "fig2".into(),
+                panel: "A".into(),
+                image_url: "https://example.org/f.gif".into(),
+                image_sha256: "ab".repeat(32),
+            },
+            agent: "Fixture Compound".into(),
+            measured_entity: "ADSS2 protein".into(),
+            axis_quantity: "ADSS2 / GAPDH".into(),
+            reading_basis: dr_sources::figures::ReadingBasis::ReadAgainstAxis,
+            fold_change: 1.5,
+            direction: Direction::Up,
+            measurand: Measurand::Protein,
+            system: "C2C12 myotubes".into(),
+            condition: ExperimentalCondition::Unstated,
+        };
+        let trust = FigureTrust::measured(
+            FigureTrustScore {
+                reader: dr_sources::figures::reader_fingerprint(),
+                model: dr_sources::anthropic::MODEL.into(),
+                gold_sha256: "cd".repeat(32),
+                gold_rows: 20,
+                proposed: 20,
+                correct: 18,
+                scored_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 14).unwrap(),
+            },
+            PrecisionBar::new(0.8, 10).unwrap(),
+        )
+        .unwrap();
+        let admitted = trust.admit(reading).unwrap();
+        let hits = || vec![("ADSS2".to_string(), rel.clone(), vec![search_hit(1, "x")])];
+
+        let without = evaluate_literature_relations(
+            &adss2,
+            Direction::Up,
+            hits(),
+            CuratedEvidence::Withheld,
+            &[],
+        );
+        assert!(without[0].measured_effect.is_none());
+
+        let with = evaluate_literature_relations_with_figures(
+            &adss2,
+            Direction::Up,
+            hits(),
+            CuratedEvidence::Withheld,
+            &[],
+            &[("Fixture Compound".to_string(), admitted)],
+        );
+        let eff = with[0]
+            .measured_effect
+            .as_ref()
+            .expect("filled from the figure");
+        assert_eq!(eff.provenance().tier(), EvidenceTier::FigureReading);
+        assert!(
+            with[0].isoform_note.contains("read off a figure"),
+            "{}",
+            with[0].isoform_note
+        );
+        assert!(
+            with[0].isoform_note.contains("0.900"),
+            "{}",
+            with[0].isoform_note
+        );
     }
 
     fn search_hit(pmid: u32, text_hl: &str) -> SearchHit {

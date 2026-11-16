@@ -12,6 +12,7 @@
 //!    [`ProposedScreen`]** rather than a fabricated or weakly-imputed score.
 
 use crate::replication::{GeneRankObservation, Nomination, ReplicationTable, TissueReplication};
+use crate::transfer::{TransferEvidence, TransferGap};
 use chrono::{TimeZone, Utc};
 use dr_core::evidence::{
     ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
@@ -21,9 +22,11 @@ use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
 use dr_core::tissue::Tissue;
+use dr_sources::l1000_cells::CellLines;
 use dr_sources::lincs::{self, L1000Index, LincsError, SigComRankHit, SigComSignature};
 use dr_sources::{CacheKey, Fetcher};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -175,6 +178,10 @@ pub struct SignatureCompoundHit {
     /// when it does.
     #[serde(default)]
     pub tissue_replication: TissueReplication,
+    /// For a hit outside the case's tissue: whether it can be carried there,
+    /// and at what measured weight (`D-067`).
+    #[serde(default)]
+    pub transfer: TransferEvidence,
 }
 
 /// What Engine S's tissue route found (`D-062`): a replication test for every
@@ -213,7 +220,7 @@ pub struct TissueRankHit {
 }
 
 /// Recommended wet-lab screen when no tissue-matched direct measurement covers a target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProposedScreen {
     pub target: GeneRef,
     pub direction: Direction,
@@ -221,6 +228,43 @@ pub struct ProposedScreen {
     pub recommended_readout: String,
     pub rationale: String,
     pub shortlist_compounds: Vec<String>,
+    /// Approved drugs whose Slot 3 rests on a tumour-line transfer the run's
+    /// policy did not admit (`D-058`: below the threshold, a screen entry).
+    /// Filled by Layer 3, which applies the policy.
+    #[serde(default)]
+    pub transfer_leads: Vec<TransferLead>,
+}
+
+/// A drug worth testing in the case's tissue because a tumour line moved the
+/// target its way, at a weight too low to fill Slot 3 (`D-067`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferLead {
+    pub compound: String,
+    pub transferred: dr_core::transfer::TransferredTissue,
+    pub decision: dr_core::transfer::TransferDecision,
+}
+
+impl ProposedScreen {
+    /// A screen for `target` that exists only to carry transfer leads: the
+    /// target has a tissue-matched direct measurement, so Engine S proposed
+    /// none, and a lead for another drug still wants testing.
+    pub fn for_transfer_leads(
+        target: GeneRef,
+        direction: Direction,
+        target_tissues: &[String],
+    ) -> Self {
+        Self {
+            target,
+            direction,
+            recommended_cell_model: recommend_cell_model(target_tissues),
+            recommended_readout:
+                "Drug-treated qPCR / bulk RNA-seq + isoform-specific Western blot with cell viability"
+                    .into(),
+            rationale: "Drugs a tumour-line signature moved this target's way, at a transfer weight below the run's threshold (`D-067`); confirm in the case's tissue.".into(),
+            shortlist_compounds: vec![],
+            transfer_leads: vec![],
+        }
+    }
 }
 
 /// Full Engine S output for a single target gene.
@@ -362,6 +406,7 @@ impl ScreenLibrary {
 
 /// Evaluate Engine S for `target` and `desired_direction` given the L1000 index,
 /// curated/local screen library, and optional pre-fetched SigCom LINCS hits.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_signatures(
     target: &GeneRef,
     desired_direction: Direction,
@@ -370,6 +415,7 @@ pub fn evaluate_signatures(
     screens: &ScreenLibrary,
     sigcom_hits: Vec<(SigComRankHit, SigComSignature, Provenance)>,
     tissue: TissueRanking,
+    transfer: &BTreeMap<String, TransferEvidence>,
 ) -> TargetSignatureReport {
     let (l1000_tier, l1000_rec) = l1000_index.lookup(target);
     let l1000_matched_symbol = l1000_rec.map(|r| r.pr_gene_symbol.clone());
@@ -437,6 +483,7 @@ pub fn evaluate_signatures(
             // anchor can fill Slot 2 at all.
             effect: EffectEvidence::Quantified(Box::new(eff)),
             tissue_replication: TissueReplication::NotApplicable,
+            transfer: TransferEvidence::NotApplicable,
         });
     }
 
@@ -514,6 +561,16 @@ pub fn evaluate_signatures(
             } else {
                 TissueReplication::NotApplicable
             };
+            let transfer = if tissue_matched {
+                TransferEvidence::NotApplicable
+            } else {
+                transfer
+                    .get(&rank_hit.uuid)
+                    .cloned()
+                    .unwrap_or(TransferEvidence::NotWeighted {
+                        gap: TransferGap::NotAssessed,
+                    })
+            };
 
             hits.push(SignatureCompoundHit {
                 compound: pert_name.trim().to_string(),
@@ -524,6 +581,7 @@ pub fn evaluate_signatures(
                 tissue_matched,
                 effect: eff,
                 tissue_replication,
+                transfer,
             });
         }
 
@@ -582,6 +640,7 @@ pub fn evaluate_signatures(
                     provenance,
                 },
                 tissue_replication: TissueReplication::Tested(nomination.test),
+                transfer: TransferEvidence::NotApplicable,
             });
         }
     }
@@ -613,6 +672,7 @@ pub fn evaluate_signatures(
                     .into(),
             rationale,
             shortlist_compounds: shortlist,
+            transfer_leads: vec![],
         })
     } else {
         None
@@ -637,6 +697,7 @@ pub fn evaluate_signatures(
 /// [`crate::replication::correct_across`], then [`finish_engine_s`].
 ///
 /// Only queries SigCom LINCS when `l1000_tier.is_usable()` and `sigcom_limit > 0`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_engine_s(
     fetcher: &Fetcher,
     target: &GeneRef,
@@ -645,6 +706,7 @@ pub async fn run_engine_s(
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
     sigcom_limit: usize,
+    cell_lines: CellLines<'_>,
 ) -> Result<TargetSignatureReport, SignatureError> {
     let mut gathered = gather_engine_s(
         fetcher,
@@ -653,6 +715,7 @@ pub async fn run_engine_s(
         target_tissues,
         l1000_index,
         sigcom_limit,
+        cell_lines,
     )
     .await?;
     let mut tables: Vec<&mut ReplicationTable> = gathered.tables.iter_mut().collect();
@@ -670,6 +733,8 @@ pub struct EngineSGathered {
     pub target_tissues: Vec<String>,
     sigcom_hits: Vec<(SigComRankHit, SigComSignature, Provenance)>,
     pub tables: Vec<ReplicationTable>,
+    /// Tissue transfer for each hit outside the case's tissue, by signature id.
+    pub transfer: BTreeMap<String, TransferEvidence>,
 }
 
 /// Engine S's retrieval for one target: everything except choosing which
@@ -681,10 +746,12 @@ pub async fn gather_engine_s(
     target_tissues: &[String],
     l1000_index: &L1000Index,
     sigcom_limit: usize,
+    cell_lines: CellLines<'_>,
 ) -> Result<EngineSGathered, SignatureError> {
     let (l1000_tier, l1000_matched_sym) = l1000_index.lookup(target);
     let mut sigcom_hits = Vec::new();
     let mut tables = Vec::new();
+    let mut ranks: BTreeMap<String, (u32, u32)> = BTreeMap::new();
 
     if l1000_tier.is_usable() && sigcom_limit > 0 {
         // Order candidate symbols with the L1000-matched symbol first (e.g. `ADSS`
@@ -748,6 +815,32 @@ pub async fn gather_engine_s(
                     .await?;
                 let sig = lincs::parse_signature(&sig_resp.body)?;
                 sigcom_hits.push((hit, sig, sig_resp.provenance));
+            }
+
+            // `D-067`: the gene's rank in each tumour-line hit, because the
+            // transfer weight `D-063` measured holds only for a gene in the
+            // signature's extreme 5%. Asked only when a weight could apply.
+            let need: Vec<String> =
+                crate::transfer::needs_rank(&sigcom_hits, target_tissues, l1000_tier, cell_lines)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+            for chunk in need.chunks(lincs::FETCH_RANK_BATCH) {
+                let key =
+                    lincs::urls::fetch_rank_cache_key(&uuid, "l1000_cp", &["enrich-hits"], chunk);
+                let resp = fetcher
+                    .post_json(
+                        &CacheKey::today(DbSource::SigComLincs, &key),
+                        &lincs::urls::fetch_rank(),
+                        &lincs::urls::fetch_rank_body(&uuid, chunk, "l1000_cp"),
+                    )
+                    .await?;
+                let ranked = lincs::parse_fetch_rank(&resp.body, chunk)?;
+                for row in ranked.signatures {
+                    if let Some(&r) = row.ranks.first() {
+                        ranks.insert(row.uid, (r, ranked.maxrank));
+                    }
+                }
             }
 
             // `D-060`/`D-062`: the ranking above is over every cell type and
@@ -831,12 +924,21 @@ pub async fn gather_engine_s(
         }
     }
 
+    let transfer = crate::transfer::assess(
+        &sigcom_hits,
+        target_tissues,
+        desired_direction,
+        l1000_tier,
+        cell_lines,
+        &ranks,
+    );
     Ok(EngineSGathered {
         target: target.clone(),
         desired_direction,
         target_tissues: target_tissues.to_vec(),
         sigcom_hits,
         tables,
+        transfer,
     })
 }
 
@@ -874,6 +976,7 @@ pub async fn finish_engine_s(
         screens,
         gathered.sigcom_hits,
         tissue,
+        &gathered.transfer,
     ))
 }
 
@@ -922,6 +1025,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &screens,
             vec![],
             TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::Bing);
@@ -980,6 +1084,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &screens,
             vec![(fake_hit, fake_sig, prov)],
             TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::WeaklyImputed);
@@ -1031,6 +1136,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &screens,
             vec![(hit, sig, prov)],
             TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
 
         assert_eq!(report.l1000_tier, L1000Tier::Bing);
@@ -1119,6 +1225,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             1,
+            dr_sources::l1000_cells::CellLines::NotLoaded,
         )
         .await
         .unwrap();
@@ -1131,6 +1238,104 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 .recommended_cell_model
                 .contains("Patient-derived iPSC")
         );
+    }
+
+    /// `D-067`: for a brain case, a tumour-line hit on a landmark gene is
+    /// ranked and weighted; a hit from a listed non-tumour line is reported
+    /// and never weighted.
+    #[tokio::test]
+    async fn a_brain_case_weighs_a_tumour_line_hit_for_transfer_and_not_a_normal_line() {
+        use dr_sources::cache::Cache;
+        use dr_sources::l1000_cells::CellLineRegister;
+
+        let (_tmp, dir) = crate::test_support::scratch("l2-sig-transfer");
+        let cache = Cache::new(&dir);
+        // CDKL2 is `bing` in L1000; this fixture marks it a landmark so the
+        // measured weight can apply.
+        let idx = L1000Index::from_tsv_str(
+            "pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing\n8999\tCDKL2\tfixture\t1\t1\n",
+        )
+        .unwrap();
+        let cdkl2 = known::cdkl2().unwrap();
+        let uuid = "00000000-0000-0000-0000-000000008999";
+        let put = |key: CacheKey, body: &str| cache.put(&key, body).unwrap();
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::entity_by_symbol("CDKL2"),
+            ),
+            &format!(r#"[{{"id":"{uuid}","meta":{{"symbol":"CDKL2"}}}}]"#),
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::enrich_rank_cache_key(uuid, 2, "l1000_cp"),
+            ),
+            r#"{"results":[{"uuid":"sig-pc3","zscore":1.73,"p-value":0.08,"fdr":0.9,"direction":1,"type":"up"},{"uuid":"sig-ha1e","zscore":1.73,"p-value":0.08,"fdr":0.9,"direction":1,"type":"up"}]}"#,
+        );
+        for (id, cell, tissue) in [
+            ("sig-pc3", "PC3", "prostate"),
+            ("sig-ha1e", "HA1E", "kidney"),
+        ] {
+            put(
+                CacheKey::today(DbSource::SigComLincs, lincs::urls::signature_by_id(id)),
+                &format!(
+                    r#"{{"id":"{id}","meta":{{"pert_name":"pinitol","pert_dose":"10 uM","pert_time":"24 h","cell_line":"{cell}","tissue":"{tissue}"}}}}"#
+                ),
+            );
+        }
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::chemical_signatures_in_cell_line("NEU"),
+            ),
+            "[]",
+        );
+        put(
+            CacheKey::today(
+                DbSource::SigComLincs,
+                lincs::urls::fetch_rank_cache_key(
+                    uuid,
+                    "l1000_cp",
+                    &["enrich-hits"],
+                    &["sig-pc3".to_string()],
+                ),
+            ),
+            r#"{"maxrank":12327,"signatures":[{"uid":"sig-pc3","ranks":[12320]}]}"#,
+        );
+        let reg_path = dir.join("cell_info.txt");
+        std::fs::write(
+            &reg_path,
+            "cell_id\tsample_type\nPC3\ttumor\nHA1E\tnormal\n",
+        )
+        .unwrap();
+        let register = CellLineRegister::from_path(&reg_path).unwrap();
+
+        let fetcher = Fetcher::new(cache).unwrap();
+        let rep = run_engine_s(
+            &fetcher,
+            &cdkl2,
+            Direction::Up,
+            &["Brain_Cortex".into()],
+            &idx,
+            &ScreenLibrary::default(),
+            2,
+            CellLines::Register(&register),
+        )
+        .await
+        .expect("every request is seeded");
+
+        let by_cell = |c: &str| rep.hits.iter().find(|h| h.cell_line_or_model == c).unwrap();
+        let pc3 = by_cell("PC3").transfer.weighted().expect("PC3 is weighted");
+        assert_eq!(pc3.from_cell_lines, vec!["PC3"]);
+        assert_eq!(pc3.transfer.weight, 0.020);
+        assert!(matches!(
+            &by_cell("HA1E").transfer,
+            TransferEvidence::NotWeighted {
+                gap: TransferGap::NotATumourLine { .. }
+            }
+        ));
+        assert!(!by_cell("PC3").tissue_matched);
     }
 
     /// `D-062`: a muscle case ranks the gene in every muscle signature and
@@ -1249,6 +1454,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             1,
+            dr_sources::l1000_cells::CellLines::NotLoaded,
         )
         .await
         .unwrap();
@@ -1346,6 +1552,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 ),
             ],
             TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
         assert!(report.l1000_queried);
         assert_eq!(report.hits.len(), 1);
@@ -1409,6 +1616,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &library,
             vec![],
             TissueRanking::none(),
+            &std::collections::BTreeMap::new(),
         );
         assert_eq!(report.hits.len(), 1);
         let hit = &report.hits[0];
@@ -1489,6 +1697,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &ScreenLibrary::default(),
             2,
+            dr_sources::l1000_cells::CellLines::NotLoaded,
         )
         .await
         .unwrap();

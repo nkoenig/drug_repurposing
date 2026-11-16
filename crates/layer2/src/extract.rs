@@ -48,6 +48,8 @@ use dr_sources::cache::CacheKey;
 use dr_sources::free_copy::{self, ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::http::Fetcher;
 use dr_sources::pubtator;
+
+use crate::figure::{FigureRoute, FigureTally, VerifiedFigureReading};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -274,6 +276,9 @@ pub enum ExtractionRoute<'a> {
         /// Whether a paper with no PubTator full text is read from a free
         /// copy instead (`D-058`). `Off` by default.
         free_copies: &'a FreeCopyRoute,
+        /// Whether figure legends naming the pair have their figures read
+        /// (`D-068`). `Off` by default.
+        figures: &'a FigureRoute,
     },
 }
 
@@ -309,6 +314,11 @@ pub struct PairReadings {
     /// and how its mentions were grounded, so a caller can see which text a
     /// count came from rather than only how large it was.
     pub selected: Vec<SelectedStatement>,
+    /// What the figure route did for this pair (`D-068`).
+    pub figures: FigureTally,
+    /// Figure readings that survived verification. Not admitted to Slot 2
+    /// here: that is [`crate::figure::FigureTrust::admit`]'s decision.
+    pub figure_readings: Vec<VerifiedFigureReading>,
 }
 
 /// One magnitude-bearing sentence selected as about the pair.
@@ -452,7 +462,7 @@ impl ExtractionOutcome {
 /// say identity is an accession, and this never produces one. All it decides is
 /// whether the model put the candidate chemical in the agent slot, which is a
 /// question about two strings the tagger and the model both saw.
-fn names_the_same_thing(a: &str, b: &str) -> bool {
+pub(crate) fn names_the_same_thing(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
         s.to_lowercase()
             .chars()
@@ -626,11 +636,16 @@ pub async fn read_pair(
         api_key,
         max_statements_per_paper,
         free_copies,
+        figures,
     } = route
     else {
         return out;
     };
     out.free_copies.route_on = free_copies.is_on();
+    if let FigureRoute::On(reader) = figures {
+        out.figures.route_on = true;
+        out.figures.trust = reader.trust.label();
+    }
 
     for (pmid, doi) in papers {
         let doc = match pubtator_full_text(fetcher, *pmid).await {
@@ -689,6 +704,24 @@ pub async fn read_pair(
                     .collect(),
             }
         }));
+
+        if let FigureRoute::On(reader) = figures {
+            let (tally, verified) = crate::figure::read_figures(
+                fetcher,
+                model,
+                *api_key,
+                reader,
+                free_copies.reader().map(|r| &r.pdf),
+                &doc,
+                chemical,
+                chemical_names,
+                gene_mention,
+                vocab,
+            )
+            .await;
+            out.figures.add(&tally);
+            out.figure_readings.extend(verified);
+        }
 
         for c in about.into_iter().take(*max_statements_per_paper) {
             let passage = &doc.passages[c.passage_index];
@@ -770,7 +803,7 @@ fn as_fold_change(magnitude: f64, kind: MagnitudeKind) -> Option<f64> {
     (fold > 0.0).then_some(fold)
 }
 
-fn to_measurand(proposed: &ProposedMeasurand, measured_entity: &str) -> Measurand {
+pub(crate) fn to_measurand(proposed: &ProposedMeasurand, measured_entity: &str) -> Measurand {
     match proposed {
         ProposedMeasurand::Transcript => Measurand::Transcript,
         ProposedMeasurand::Protein => Measurand::Protein,
@@ -1415,6 +1448,7 @@ mod tests {
                 api_key: None,
                 max_statements_per_paper: 1,
                 free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
+                figures: &crate::figure::FigureRoute::Off,
             }
             .is_on()
         );

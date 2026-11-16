@@ -18,8 +18,10 @@ use dr_core::evidence::{ClaimType, Confidence, Evidence};
 use dr_core::gene::GeneRef;
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::Provenance;
+use dr_core::transfer::TransferredTissue;
 use dr_layer2::replication::TissueReplication;
 use dr_layer2::signature::SignatureSourceKind;
+use dr_layer2::transfer::TransferEvidence;
 use serde::{Deserialize, Serialize};
 
 /// Outcome of evaluating Slot 3 (`TissueContext`) for a compound->target effect.
@@ -33,6 +35,10 @@ pub struct TissueEvaluation {
     /// True if withheld specifically because the measurement came from an
     /// unrelated cancer cell line or non-target tissue (`OQ-1`).
     pub needs_tissue_matched_screen: bool,
+    /// Set when `slot3_evidence` is a tumour-line measurement carried to the
+    /// case's tissue at a measured weight (`D-067`). Whether that is enough
+    /// to fill Slot 3 is the run's policy, applied by the caller.
+    pub transferred: Option<TransferredTissue>,
 }
 
 /// Curated tissue pharmacokinetic / blood-brain-barrier / transporter delivery profile
@@ -108,19 +114,36 @@ pub fn evaluate_tissue_context(
     source_kind: Option<SignatureSourceKind>,
     tissue_matched_flag: bool,
     replication: &TissueReplication,
+    transfer: &TransferEvidence,
     target_tissues: &[String],
 ) -> TissueEvaluation {
-    // Rule 3a (OQ-1): Cancer-cell-line L1000 signatures never fill Slot 3.
-    if source_kind == Some(SignatureSourceKind::SigComLincsL1000) && !tissue_matched_flag {
+    // Rule 3a (OQ-1, `D-058`, `D-067`): a cancer-cell-line L1000 signature
+    // fills Slot 3 only as a transfer at a weight `D-063` measured. Without
+    // one it never does.
+    let transferred = match transfer {
+        TransferEvidence::Weighted(t)
+            if source_kind == Some(SignatureSourceKind::SigComLincsL1000)
+                && !tissue_matched_flag =>
+        {
+            Some(t.clone())
+        }
+        _ => None,
+    };
+    if source_kind == Some(SignatureSourceKind::SigComLincsL1000)
+        && !tissue_matched_flag
+        && transferred.is_none()
+    {
         return TissueEvaluation {
             slot3_evidence: None,
             rationale: format!(
-                "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an unrelated L1000 cancer cell line ({}); demoted to ProposedScreen shortlist per OQ-1.",
+                "Withheld on Slot 3 (TissueContext): {} -> {} was measured only in an L1000 cell line outside the case's tissues ({}), with {}; demoted to ProposedScreen shortlist per OQ-1.",
                 compound,
                 target.symbol(),
-                measurement_context
+                measurement_context,
+                transfer.describe()
             ),
             needs_tissue_matched_screen: true,
+            transferred: None,
         };
     }
 
@@ -142,12 +165,14 @@ pub fn evaluate_tissue_context(
                 replication.describe()
             ),
             needs_tissue_matched_screen: true,
+            transferred: None,
         };
     }
 
     // Rule 3b: Check whether the measurement context matches the disease's target tissues.
-    let matches_tissue =
-        tissue_matched_flag || context_matches_target_tissues(measurement_context, target_tissues);
+    let matches_tissue = tissue_matched_flag
+        || transferred.is_some()
+        || context_matches_target_tissues(measurement_context, target_tissues);
     if !matches_tissue {
         return TissueEvaluation {
             slot3_evidence: None,
@@ -159,6 +184,7 @@ pub fn evaluate_tissue_context(
                 target_tissues
             ),
             needs_tissue_matched_screen: true,
+            transferred: None,
         };
     }
 
@@ -185,6 +211,7 @@ pub fn evaluate_tissue_context(
                     compound, target_tissues
                 ),
                 needs_tissue_matched_screen: false,
+                transferred: None,
             };
         }
         if wants_muscle && !prof.reaches_skeletal_muscle {
@@ -195,12 +222,25 @@ pub fn evaluate_tissue_context(
                     compound, target_tissues
                 ),
                 needs_tissue_matched_screen: false,
+                transferred: None,
             };
         }
     }
 
     // A replicated L1000 hit is a gene's rank across signatures: it shows the
     // direction repeats in this cell type, not how much the target moves.
+    if let Some(t) = &transferred {
+        return transferred_evaluation(
+            compound,
+            target,
+            measurement_context,
+            measurement_provenance,
+            target_tissues,
+            delivery.map(|d| d.delivery_note),
+            t,
+        );
+    }
+
     let default_note = if source_kind == Some(SignatureSourceKind::SigComLincsL1000) {
         "The direction replicates across the drug's signatures in this cell type; a rank is not a measured amount of target engagement."
     } else {
@@ -247,6 +287,75 @@ pub fn evaluate_tissue_context(
         slot3_evidence: Some(ev),
         rationale: statement,
         needs_tissue_matched_screen: false,
+        transferred: None,
+    }
+}
+
+fn slug(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Slot 3 evidence for a tumour-line hit carried to the case's tissue
+/// (`D-067`). Its provenance is `Inferred`, because "the drug moves this gene
+/// in neurons" is reasoned from a measurement somewhere else, and its
+/// confidence is the measured transfer weight.
+fn transferred_evaluation(
+    compound: &str,
+    target: &GeneRef,
+    measurement_context: &str,
+    measurement_provenance: &Provenance,
+    target_tissues: &[String],
+    delivery_note: Option<&str>,
+    t: &TransferredTissue,
+) -> TissueEvaluation {
+    let statement = format!(
+        "{} moves {} in the route's direction in {}; carried to [{}] from a tumour-line signature, {}.{}",
+        compound,
+        target.symbol(),
+        measurement_context,
+        target_tissues.join(", "),
+        t.describe(),
+        delivery_note.map(|n| format!(" {n}")).unwrap_or_default()
+    );
+    let source = EvidenceId::new(slug(&format!(
+        "l1000-{}",
+        measurement_provenance.citation()
+    )))
+    .expect("non-empty slug");
+    let ev = Evidence {
+        id: EvidenceId::new(slug(&format!(
+            "slot3-transfer-{}-{}",
+            compound,
+            target.symbol()
+        )))
+        .expect("non-empty slug"),
+        claim: ClaimType::ExpressedIn,
+        subject: target.symbol().to_string(),
+        object: t.transfer.to.label().to_string(),
+        provenance: Provenance::inferred(
+            vec![source],
+            format!(
+                "tissue transfer from {} at a weight measured in `D-063` ({})",
+                measurement_provenance.citation(),
+                dr_core::transfer::SOURCE
+            ),
+        ),
+        confidence: Confidence::new(t.transfer.weight).expect("measured weight is in [0, 1]"),
+        statement: statement.clone(),
+    };
+    TissueEvaluation {
+        slot3_evidence: Some(ev),
+        rationale: statement,
+        needs_tissue_matched_screen: true,
+        transferred: Some(t.clone()),
     }
 }
 
@@ -284,6 +393,7 @@ mod tests {
             Some(SignatureSourceKind::SigComLincsL1000),
             false,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_pc3.slot3_evidence.is_none());
@@ -309,6 +419,7 @@ mod tests {
             None,
             false,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &["Muscle_Skeletal".into()],
         );
         assert!(eval_islet.slot3_evidence.is_none());
@@ -334,6 +445,7 @@ mod tests {
             Some(SignatureSourceKind::DirectCellScreen),
             true,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_ngn2.slot3_evidence.is_some());
@@ -359,6 +471,7 @@ mod tests {
             None,
             false,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &["Muscle_Skeletal".into()],
         );
         assert!(eval_met.slot3_evidence.is_some());
@@ -384,6 +497,7 @@ mod tests {
             None,
             true,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &["Brain_Cortex".into()],
         );
         assert!(eval_rib.slot3_evidence.is_none());
@@ -420,6 +534,7 @@ mod tests {
                 Some(SignatureSourceKind::SigComLincsL1000),
                 true,
                 replication,
+                &dr_layer2::transfer::TransferEvidence::NotApplicable,
                 &["Brain_Cortex".into()],
             )
         };
@@ -481,6 +596,7 @@ mod tests {
             None,
             false,
             &TissueReplication::NotApplicable,
+            &dr_layer2::transfer::TransferEvidence::NotApplicable,
             &[],
         );
         assert!(eval.slot3_evidence.is_none());

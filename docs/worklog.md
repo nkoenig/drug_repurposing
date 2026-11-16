@@ -6,6 +6,58 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
+
+Found while merging `main` into `graded-slot3-transfer` to resolve `#35`'s conflicts.
+
+**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. This is not a conflict between the branches — `cache.rs` is byte-identical on both — and it equally blocks `#36`.
+
+**The fix had to reproduce the old bytes exactly.** `digest` builds the cache key, so the encoding is part of invariant 4: a replacement that is merely plausible — uppercase, unpadded, truncated elsewhere — compiles, passes every other test, and silently orphans every response in `.dr-cache`, after which a run re-fetches everything and reads as slow rather than broken. `hex_lower` writes `{b:02x}` per byte, which is what the dropped impl wrote.
+
+**Verified against data already on disk, not against a recomputed expectation.** The query `https://rest.genenames.org/fetch/symbol/CDKL5` must key to `hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`, which is a real cached HGNC record; a second URL (`ADSS1`) matched its own file by the same construction. `the_cache_key_encoding_still_finds_a_response_already_on_disk` pins it.
+
+**Verified:** 944 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean. The merge itself was two documentation conflicts, both "keep both entries" in newest-first order: `D-068`/`D-067` above `main`'s `D-066` in `docs/decisions.md`, and the two 2026-11-14 entries above `main`'s 2026-11-08 entry here.
+
+**Not verified:** no benchmark was re-run on the merged tree, so `D-067`'s A/B figures remain the ones measured on the pre-merge binary. Nothing in `D-066` touches the transfer path, so they should hold; that is reasoning, not a measurement.
+
+---
+
+## 2026-11-14 — a tumour-line L1000 hit fills Slot 3 at its measured weight, above a threshold the run sets (`D-067`, `D-058` steps 1 and 5)
+
+**Built:** `dr_core::transfer` holds `D-063`'s weight table, `TransferThreshold`, `TransferPolicy` and `TissueBasis`. `SlotFailure` gains `TransferBelowThreshold` and `TransferThresholdNotSet`, and `Candidate` carries its tissue basis. `dr_sources::l1000_cells` loads GEO `cell_info` (`--l1000-cell-info`). `dr_layer2::transfer` decides whether a hit carries a weight and reports a `TransferGap` when it does not; for landmark hits in tumour lines it fetches the gene's rank with SigCom `fetch/rank`. Slot 3 rule 3a admits a weighted transfer under `--transfer-threshold`. Refused transfers become `transfer_leads` on the target's proposed screen. An Engine L candidate takes Slot 3 from Engine S's evidence for the same pair. The bench tally gains `transfer_not_admitted`.
+
+**Verified:** 943 tests pass, 7 ignored. Clippy is clean under `-D warnings` and fmt is clean. Three-arm controlled A/B on 2026-11-14 (`D-067`):
+- the anchor reports are identical across all arms;
+- generated-set metrics are identical, and 31 of 32 entry reports match apart from the new field;
+- 46 distinct tumour-line hits reach a Slot 3 decision, 2 carry a weight (both on BM-M032 at 0.020), and 1 is on an approved drug (pivmecillinam);
+- with the threshold at 0.020 that drug's Slot 3 fills, and it stays withheld on Slots 2 and 4.
+
+Arms A and C replayed arm B's cache in full.
+
+**Not verified:**
+- weights for `bing` genes (41 of the 46 hits);
+- weights for lines GSE92742 does not list (2 hits: TMD8 and NCIH1573);
+- weights on strong hits rather than all compounds;
+- the threshold, which is the team's (`D-058` step 5).
+
+The A/B ran on the pre-merge binary. The figure tier merged afterwards is off by default and was not exercised.
+
+**Observed, not fixed:** on long `bench run --live` entries, stderr prints "! and N more, identity not recorded" once the run has recorded 256 absent answers. On this run the first 256 were recorded and every later absent counted as dropped (BM-M020: 41 recorded, 372 dropped). N therefore counts answers, not failures, while reading as failures.
+
+**Status:** in review as PR #35, together with `D-068`. Not merged. It conflicts with #34 (`D-066`) at the top of `docs/decisions.md`; the fix is to keep both entries. The A/B's raw JSON was kept only in session scratch space, so these figures can be rechecked only by re-running the three arms on a single cache. The commands are in `CLAUDE.md`'s reproduce block.
+
+---
+
+## 2026-11-14 — figure readings as their own tier (`D-068`, `D-058` step 4)
+
+**Built:** `Provenance::FigureReading` and `EvidenceTier::FigureReading`, above `Inferred` and below `Computed`, with no transition to `Primary`. The figure reader in `dr_sources::figures`: PMC figure files via BioC's `file` infon, free-copy PDF pages via `pdftoppm`, images cached with their hash, and a schema-constrained model reading cached by the whole request. Verification and the trust gate in `dr_layer2::figure`, wired into Engine L under `--extract --figures`. The figure gold-set format and scorer: `dr_bench::figure_gold`, `bench/extract/figure_gold.yaml` and `dr extract figures`.
+
+**Verified:** 922 tests pass, 7 ignored, and clippy is clean under `-D warnings`. End-to-end offline tests run read_pair → image → reading → verify → gate over a seeded cache. With trust unmeasured, the reading is reported and not admitted; with a measured trust above the bar, it fills Slot 2 at `FigureReading`. The CLI scores a synthetic gold row, writes a trust score, and refuses a score for another reader. The PMC figure URL pattern was checked by one `HEAD` request (PMC10689064, 301 then 200 `image/jpeg`).
+
+**Not verified:** no live image download and no live model call, so the prompt has never read a real figure. No gold rows exist (`OQ-30`), so the trust is unmeasured and no figure reading can fill Slot 2. The bar has no default and is the team's to set. Panel detection is a legend-text heuristic. JATS free-copy figures are not read.
+
+---
+
 ## 2026-11-08 (session 9v, third pass) — L1000's only fold change, measured (`D-066`)
 
 **Measured** with `bench/calibration/l1000_level3_fold_change.py`. It made 2.31 GB of range reads of the LINCS 2020 level-3 files for NEU, NPC, SKB and SKL, and streamed `instinfo_beta.txt`, keeping those tissues' rows.

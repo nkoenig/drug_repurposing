@@ -22,12 +22,19 @@ use serde::{Deserialize, Serialize};
 pub enum EvidenceTier {
     /// A model or a human reasoned to it. Lowest tier by construction.
     Inferred = 0,
+    /// A model read a number off a figure in a primary source (`D-068`).
+    ///
+    /// Below every tier whose value can be checked: the paper is real and the
+    /// image is identified by its hash, but no text states the number, so
+    /// nothing but the model's reading supports it. Its trust is measured
+    /// against a hand-read figure gold set, never assumed.
+    FigureReading = 1,
     /// A tool computed it from inputs we can name.
-    Computed = 1,
+    Computed = 2,
     /// A curated database asserts it.
-    Database = 2,
+    Database = 3,
     /// A primary source reports it, with a citation.
-    Primary = 3,
+    Primary = 4,
 }
 
 /// Which database a claim was read out of.
@@ -52,6 +59,47 @@ pub enum DbSource {
     MatrixEveryCure,
     /// Anything not yet promoted to a variant. Name it exactly.
     Other(String),
+}
+
+/// Which document a figure was read from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FigureDocument {
+    /// The PubMed Central article, as PubTator exports it.
+    Pmc { pmid: Pmid, pmcid: String },
+    /// A free copy outside PMC (`D-064`), named by the URL its bytes came
+    /// from and its version, because a preprint is not the published paper.
+    FreeCopy {
+        pmid: Pmid,
+        url: String,
+        version: String,
+    },
+}
+
+impl FigureDocument {
+    pub fn pmid(&self) -> Pmid {
+        match self {
+            Self::Pmc { pmid, .. } | Self::FreeCopy { pmid, .. } => *pmid,
+        }
+    }
+}
+
+/// Where a figure reading came from: the paper, the figure and panel, and
+/// the exact image the model was shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FigureLocus {
+    pub document: FigureDocument,
+    /// The figure as the article labels it: `Figure 3`, or BioC's `fig3`.
+    pub figure: String,
+    /// The panel the model read the number from, as the model named it and
+    /// the legend confirmed: `B`.
+    pub panel: String,
+    /// Where the image was fetched from after redirects. For a PDF page, the
+    /// PDF's URL with `#page=N`.
+    pub image_url: String,
+    /// SHA-256 of the image bytes, hex. Identifies what the model saw even if
+    /// the URL later serves something else.
+    pub image_sha256: String,
 }
 
 /// The origin of a claim.
@@ -79,6 +127,10 @@ pub enum Provenance {
         version: String,
         params_hash: u64,
     },
+    /// A model read the number off a figure (`D-068`). Terminal like
+    /// `Inferred`: there is no conversion to `Primary`, because the paper's
+    /// text never states the number and reading a chart is not quoting it.
+    FigureReading { locus: Box<FigureLocus> },
     /// Reasoned from other evidence. Terminal: this never becomes anything else.
     Inferred {
         from: Vec<EvidenceId>,
@@ -111,6 +163,12 @@ impl Provenance {
         }
     }
 
+    pub fn figure_reading(locus: FigureLocus) -> Self {
+        Self::FigureReading {
+            locus: Box::new(locus),
+        }
+    }
+
     pub fn inferred(from: Vec<EvidenceId>, reasoning: impl Into<String>) -> Self {
         Self::Inferred {
             from,
@@ -123,6 +181,7 @@ impl Provenance {
             Self::Primary { .. } => EvidenceTier::Primary,
             Self::Database { .. } => EvidenceTier::Database,
             Self::Computed { .. } => EvidenceTier::Computed,
+            Self::FigureReading { .. } => EvidenceTier::FigureReading,
             Self::Inferred { .. } => EvidenceTier::Inferred,
         }
     }
@@ -132,6 +191,11 @@ impl Provenance {
     /// Reports must distinguish stated from inferred; this is that flag.
     pub fn is_inferred(&self) -> bool {
         matches!(self, Self::Inferred { .. })
+    }
+
+    /// True when the claim is a model's reading of a figure (`D-068`).
+    pub fn is_figure_reading(&self) -> bool {
+        matches!(self, Self::FigureReading { .. })
     }
 
     /// A short, human-readable citation for the report's evidence trace.
@@ -154,6 +218,20 @@ impl Provenance {
                 version,
                 params_hash,
             } => format!("{tool} v{version} (params {params_hash:#x})"),
+            Self::FigureReading { locus } => {
+                let source = match &locus.document {
+                    FigureDocument::Pmc { pmid, pmcid } => format!("{pmid} ({pmcid})"),
+                    FigureDocument::FreeCopy { pmid, url, version } => {
+                        format!("{pmid} ({version} at {url})")
+                    }
+                };
+                format!(
+                    "{source}, {} panel {}, read off the figure by a model (image sha256 {})",
+                    locus.figure,
+                    locus.panel,
+                    &locus.image_sha256[..locus.image_sha256.len().min(12)]
+                )
+            }
             Self::Inferred { from, .. } => {
                 format!("inferred from {} record(s)", from.len())
             }
@@ -206,7 +284,41 @@ mod tests {
     fn tiers_are_ordered_inferred_lowest() {
         assert!(EvidenceTier::Primary > EvidenceTier::Database);
         assert!(EvidenceTier::Database > EvidenceTier::Computed);
-        assert!(EvidenceTier::Computed > EvidenceTier::Inferred);
+        assert!(EvidenceTier::Computed > EvidenceTier::FigureReading);
+        assert!(EvidenceTier::FigureReading > EvidenceTier::Inferred);
+    }
+
+    fn figure_locus() -> FigureLocus {
+        // A fixture: the PMID is the nabumetone paper this repository already
+        // cites; the PMCID, panel and hash are made up for the test.
+        FigureLocus {
+            document: FigureDocument::Pmc {
+                pmid: Pmid::new(22028826).unwrap(),
+                pmcid: "PMC0000000".into(),
+            },
+            figure: "fig2".into(),
+            panel: "A".into(),
+            image_url: "https://example.org/fig2.jpg".into(),
+            image_sha256: "ab".repeat(32),
+        }
+    }
+
+    #[test]
+    fn a_figure_reading_sits_below_every_checkable_tier_and_stays_there() {
+        let p = Provenance::figure_reading(figure_locus());
+        assert_eq!(p.tier(), EvidenceTier::FigureReading);
+        assert!(p.tier() < EvidenceTier::Primary);
+        assert!(p.is_figure_reading());
+        assert!(!p.is_inferred());
+        // A round trip keeps the tier: serialisation is not a transition.
+        let back: Provenance = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.tier(), EvidenceTier::FigureReading);
+        let cite = p.citation();
+        assert!(
+            cite.contains("PMID:22028826") && cite.contains("panel A"),
+            "{cite}"
+        );
+        assert!(cite.contains("read off the figure by a model"), "{cite}");
     }
 
     #[test]

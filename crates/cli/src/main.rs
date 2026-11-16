@@ -96,6 +96,52 @@ struct Cli {
     #[arg(long, global = true)]
     free_copies: bool,
 
+    /// L1000's GEO cell-line register (`GSE92742_Broad_LINCS_cell_info.txt.gz`,
+    /// `data/benchmark/l1000_meta/`), which says which cell lines are tumour
+    /// lines (`D-067`). A tumour-line L1000 hit is weighed for tissue transfer
+    /// only with it, because `D-063`'s weights were measured on that file's
+    /// `sample_type == "tumor"` lines. Omit it and no hit is weighed, which the
+    /// run reports rather than treating every line as a non-tumour line.
+    #[arg(long, global = true)]
+    l1000_cell_info: Option<PathBuf>,
+
+    /// The smallest measured transfer weight at which a tumour-line L1000 hit
+    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
+    /// threshold is the team's policy choice, so there is no default: without
+    /// it no transfer fills Slot 3 and each weighted one is reported as a
+    /// screen lead. `D-063`'s weights are 0.020 (brain, one tumour line),
+    /// 0.053 (brain, two agreeing), 0.035 and 0.089 (skeletal muscle).
+    #[arg(long, global = true, value_parser = parse_transfer_threshold)]
+    transfer_threshold: Option<dr_core::transfer::TransferThreshold>,
+
+    /// Read the figures whose legends name a candidate pair, under `--extract`
+    /// (`D-068`). Off by default. Each figure is one model call with an image.
+    ///
+    /// Without `--figure-trust`, readings are reported on the funnel and fill
+    /// nothing: the figure reader's precision has not been measured.
+    #[arg(long, global = true)]
+    figures: bool,
+
+    /// A trust score written by `dr extract figures --write-trust`. With
+    /// `--figure-bar` and `--figure-min-proposed`, decides whether verified
+    /// figure readings may fill Slot 2, at the figure tier.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        requires_all = ["figure_bar", "figure_min_proposed"]
+    )]
+    figure_trust: Option<PathBuf>,
+
+    /// The precision a figure trust score must reach, in (0, 1]. No default:
+    /// the bar is the team's to set (`D-058`).
+    #[arg(long, global = true, requires = "figure_trust")]
+    figure_bar: Option<f64>,
+
+    /// The proposed gold rows that precision must be measured over, at least 1.
+    #[arg(long, global = true, requires = "figure_trust")]
+    figure_min_proposed: Option<usize>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -114,6 +160,45 @@ fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
         );
     }
     Ok(Some(dir.to_path_buf()))
+}
+
+/// The figure route (`D-068`), with a line on stderr saying whether its
+/// readings can count.
+fn figure_route(cli: &Cli) -> Result<dr_layer2::figure::FigureRoute> {
+    use dr_layer2::figure::{
+        FigureReader, FigureRoute, FigureTrust, FigureTrustScore, PrecisionBar,
+    };
+    if !cli.figures {
+        if cli.figure_trust.is_some() {
+            eprintln!("note: --figure-trust takes effect only with --figures");
+        }
+        return Ok(FigureRoute::Off);
+    }
+    let trust = match (&cli.figure_trust, cli.figure_bar, cli.figure_min_proposed) {
+        (Some(path), Some(bar), Some(min)) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let score: FigureTrustScore = serde_json::from_str(&text)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            let bar = PrecisionBar::new(bar, min).map_err(|e| anyhow::anyhow!(e))?;
+            FigureTrust::measured(score, bar).map_err(|e| anyhow::anyhow!(e))?
+        }
+        _ => FigureTrust::Unmeasured,
+    };
+    let reader = FigureReader::new(trust);
+    eprintln!(
+        "figures: trust {}; pdftoppm {}",
+        reader.trust.label(),
+        if reader.renderer.is_available() {
+            format!("at {}", reader.renderer.binary.display())
+        } else {
+            format!(
+                "MISSING at {} -- free-copy figures will report as unavailable",
+                reader.renderer.binary.display()
+            )
+        }
+    );
+    Ok(FigureRoute::On(reader))
 }
 
 /// The free-copy route, with a line on stderr saying what it will ask.
@@ -140,6 +225,24 @@ fn free_copy_route(on: bool) -> dr_sources::free_copy::FreeCopyRoute {
         }
     );
     FreeCopyRoute::On(reader)
+}
+
+fn parse_transfer_threshold(
+    raw: &str,
+) -> std::result::Result<dr_core::transfer::TransferThreshold, String> {
+    let v: f64 = raw.parse().map_err(|e| format!("{raw}: {e}"))?;
+    dr_core::transfer::TransferThreshold::new(v).map_err(|e| e.to_string())
+}
+
+/// Load L1000's cell-line register if a path was given. A bad path fails the
+/// run rather than reading as "no tumour lines".
+fn load_cell_info(
+    path: Option<&Path>,
+) -> Result<Option<dr_sources::l1000_cells::CellLineRegister>> {
+    let Some(path) = path else { return Ok(None) };
+    let reg = dr_sources::l1000_cells::CellLineRegister::from_path(path)
+        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))?;
+    Ok(Some(reg))
 }
 
 /// Load EMA's centralised medicines report if a path was given.
@@ -254,6 +357,23 @@ enum ExtractCmd {
         /// anything about extraction.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Score the figure reader against a hand-read figure gold set (`D-068`).
+    ///
+    /// Each row is one figure panel a person read. Readings cache by request
+    /// body, image included, so a re-score is free. `--write-trust` records the
+    /// measured precision for `--figure-trust`, and refuses when any row was
+    /// not read: a partial run is not the gold set's precision.
+    Figures {
+        #[arg(long, default_value = "bench/extract/figure_gold.yaml")]
+        gold: PathBuf,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<chrono::NaiveDate>,
+        /// Write the trust score here.
+        #[arg(long, value_name = "PATH")]
+        write_trust: Option<PathBuf>,
+        #[arg(long)]
+        verbose: bool,
     },
     /// Ask whether the literature reports one compound changing one gene by a
     /// stated amount, and by how much.
@@ -622,6 +742,25 @@ async fn execute_with(
         None => dr_sources::ema::EmaLookup::NotConfigured,
     };
     eprintln!("{}", ema.provenance());
+    // Both resolved here and threaded down for `D-028`'s reason. The two
+    // lines always print, because "no transfer admitted" means something
+    // different under each setting (`D-067`).
+    let cell_register = load_cell_info(cli.l1000_cell_info.as_deref())?;
+    let cell_lines = match cell_register.as_ref() {
+        Some(r) => dr_sources::l1000_cells::CellLines::Register(r),
+        None => dr_sources::l1000_cells::CellLines::NotLoaded,
+    };
+    let transfer = match cli.transfer_threshold {
+        Some(at_least) => dr_core::transfer::TransferPolicy::Threshold { at_least },
+        None => dr_core::transfer::TransferPolicy::NotSet,
+    };
+    if matches!(
+        cli.command,
+        Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+    ) {
+        eprintln!("{}", cell_lines.provenance());
+        eprintln!("{}", transfer.provenance());
+    }
     // Resolved once, next to the other two global inputs and for the same
     // reason: a run mode that reaches some commands and not others reports
     // different answers for the same case without saying so (`D-028`).
@@ -664,12 +803,17 @@ async fn execute_with(
     if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
         eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
     }
+    let figure_route = figure_route(&cli)?;
+    if cli.figures && !cli.extract {
+        eprintln!("note: --figures takes effect only with --extract");
+    }
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
             free_copies: &free_copies,
+            figures: &figure_route,
         }
     } else {
         dr_layer2::extract::ExtractionRoute::Off
@@ -729,6 +873,7 @@ async fn execute_with(
                     &config,
                     l1_inputs,
                     &route,
+                    cell_lines,
                 )
                 .await?;
                 render_layer2(&l2, cli.format, out)?;
@@ -762,6 +907,7 @@ async fn execute_with(
                     // `undetermined` rather than guessing one.
                     (dr_core::GeneClass::Unclassified, None),
                     &route,
+                    cell_lines,
                 )
                 .await?;
                 render_target_compound_report(&rep, cli.format, out)?;
@@ -790,6 +936,8 @@ async fn execute_with(
                     l1_inputs,
                     &route,
                     &ema,
+                    cell_lines,
+                    &transfer,
                 )
                 .await?;
                 render_layer3(&l3, cli.format, out)?;
@@ -977,6 +1125,8 @@ async fn execute_with(
                                 l1_inputs,
                                 &route,
                                 &ema,
+                                cell_lines,
+                                &transfer,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -1138,6 +1288,74 @@ async fn execute_with(
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
                 render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+            }
+            ExtractCmd::Figures {
+                gold,
+                as_of,
+                write_trust,
+                verbose,
+            } => {
+                let text = std::fs::read_to_string(&gold)
+                    .with_context(|| format!("reading {}", gold.display()))?;
+                let set = dr_bench::figure_gold::FigureGoldSet::from_yaml_str(&text)
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .context("loading the figure gold set")?;
+                if set.rows.is_empty() {
+                    writeln!(
+                        out,
+                        "{} has no rows: nothing to score, and the figure trust stays unmeasured. \
+                         A row is a figure panel a person read; see the file's header.",
+                        gold.display()
+                    )?;
+                    return Ok(());
+                }
+                if api_key.is_none() {
+                    eprintln!(
+                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
+                         A row with no cached reading reports as not attempted."
+                    );
+                }
+                let reader = dr_layer2::figure::FigureReader::new(
+                    dr_layer2::figure::FigureTrust::Unmeasured,
+                );
+                let card = dr_bench::figure_gold::score(
+                    fetcher,
+                    &model_fetcher,
+                    api_key.as_deref(),
+                    as_of,
+                    &reader,
+                    &set,
+                )
+                .await;
+                if verbose {
+                    for (id, row) in &card.rows {
+                        writeln!(out, "row {id}: {row:?}")?;
+                    }
+                }
+                writeln!(
+                    out,
+                    "figure gold set: {} rows, {} not attempted, {} proposed, {} agreed, precision {}",
+                    card.rows.len(),
+                    card.not_attempted(),
+                    card.proposed(),
+                    card.agreed(),
+                    card.precision()
+                        .map_or("undefined (nothing proposed)".to_string(), |p| format!(
+                            "{p:.3}"
+                        ))
+                )?;
+                if let Some(path) = write_trust {
+                    let score = card
+                        .trust_score(
+                            &dr_sources::figures::sha256_hex(text.as_bytes()),
+                            chrono::Utc::now().date_naive(),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e))
+                        .context("no trust score written")?;
+                    std::fs::write(&path, serde_json::to_string_pretty(&score)?)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    writeln!(out, "trust score written to {}", path.display())?;
+                }
             }
             ExtractCmd::Probe {
                 chemical,
@@ -2926,6 +3144,27 @@ fn write_target_compound_table(
                 f.free_copies.pubtator_unavailable
             )?;
         }
+        if f.figures.route_on {
+            let g = &f.figures;
+            let missing: Vec<String> = g
+                .images_unavailable
+                .iter()
+                .map(|(why, n)| format!("{n} {why}"))
+                .collect();
+            writeln!(
+                out,
+                "               figures: {} legend(s) about a pair -> {} image(s) read, \
+                 {} read by the model, {} unread, {} verified, {} admitted to Slot 2",
+                g.legends_about_pair, g.images_read, g.attempted, g.unread, g.verified, g.admitted
+            )?;
+            writeln!(out, "               figure trust: {}", g.trust)?;
+            if !missing.is_empty() {
+                writeln!(out, "               no image: {}", missing.join(", "))?;
+            }
+            for (rule, n) in &g.refused_by_rule {
+                writeln!(out, "               figure refused x{n}: {rule}")?;
+            }
+        }
         for (rule, n) in &f.refused_by_rule {
             writeln!(out, "               refused x{n}: {rule}")?;
         }
@@ -3499,6 +3738,13 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     c.tissue_context().statement,
                     c.tissue_context().provenance.citation()
                 )?;
+                if let dr_core::transfer::TissueBasis::Transferred(t) = c.tissue_basis() {
+                    writeln!(
+                        out,
+                        "      ! Slot 3 is a transfer, not a measurement in the case's tissue: {}",
+                        t.describe()
+                    )?;
+                }
                 writeln!(
                     out,
                     "    Slot 4 (SafetyDirection):     direction_check_passed={}, risk={:?}",
@@ -3587,6 +3833,23 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                             ps.shortlist_compounds.join(", ")
                         )?;
                     }
+                    for lead in &ps.transfer_leads {
+                        let why = match lead.decision {
+                            dr_core::transfer::TransferDecision::BelowThreshold { threshold } => {
+                                format!("below threshold {threshold:.3}")
+                            }
+                            dr_core::transfer::TransferDecision::ThresholdNotSet => {
+                                "no threshold set".to_string()
+                            }
+                            dr_core::transfer::TransferDecision::Admitted => "admitted".to_string(),
+                        };
+                        writeln!(
+                            out,
+                            "    Transfer lead: {} -- {} ({why})",
+                            lead.compound,
+                            lead.transferred.describe()
+                        )?;
+                    }
                 }
             }
         }
@@ -3609,9 +3872,11 @@ fn tally_line(t: &SlotTally) -> String {
     // `D-062`: a contradiction is a Slot 2 failure, named so it cannot be
     // mistaken for an effect size that measures the wrong thing.
     format!(
-        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature",
+        "{} (unfilled/failed); {} slot2 failure(s) contradicted by the literature; \
+         {} slot3 failure(s) a tumour-line transfer the threshold did not admit",
         parts.join(", "),
-        t.contradicted
+        t.contradicted,
+        t.transfer_not_admitted
     )
 }
 

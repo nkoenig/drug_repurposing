@@ -233,7 +233,13 @@ fn each_engine_audit_is_withheld_for_its_own_reason() {
     let mut safety = BTreeMap::new();
     safety.insert(("ALLOPURINOL".to_string(), "CDKL5".to_string()), passed());
 
-    let l3 = verify_case(&l1, &layer2(), &safety, &identities);
+    let l3 = verify_case(
+        &l1,
+        &layer2(),
+        &safety,
+        &identities,
+        &dr_core::transfer::TransferPolicy::NotSet,
+    );
 
     // Layer 1 abstained: no targets ranked, one examined by the Layer 2 report.
     assert_eq!(l3.layer1_targets, 0);
@@ -306,7 +312,13 @@ fn a_literature_hit_outnumbered_by_opposing_relations_fails_slot_two_and_says_so
     let mut safety = BTreeMap::new();
     safety.insert(("ALLOPURINOL".to_string(), "CDKL2".to_string()), passed());
 
-    let l3 = verify_case(&abstained(&c), &l2, &safety, &identities);
+    let l3 = verify_case(
+        &abstained(&c),
+        &l2,
+        &safety,
+        &identities,
+        &dr_core::transfer::TransferPolicy::NotSet,
+    );
     assert!(l3.emitted_candidates.is_empty());
     let lit = l3
         .withheld_candidates

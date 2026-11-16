@@ -37,6 +37,24 @@ pub struct CacheKey {
     pub date: NaiveDate,
 }
 
+/// Lowercase hex, two characters a byte.
+///
+/// Written out because `sha2` 0.11 returns a `hybrid_array::Array`, which does
+/// not implement `LowerHex`; `format!("{:x}", ..)` compiled until that bump and
+/// does not now. The encoding must stay byte-for-byte what it was: this feeds
+/// [`CacheKey::digest`], so a different string is a different cache key, and
+/// every response already on disk under invariant 4 would be unreachable
+/// without one byte of it changing. The test below pins it to a real file.
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
 impl CacheKey {
     pub fn new(source: DbSource, query: impl Into<String>, date: NaiveDate) -> Self {
         Self {
@@ -61,7 +79,7 @@ impl CacheKey {
     fn digest(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.query.as_bytes());
-        format!("{:x}", h.finalize())[..32].to_string()
+        hex_lower(&h.finalize())[..32].to_string()
     }
 
     /// Relative path this key occupies under the cache root.
@@ -162,6 +180,30 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
+    /// The cache key is the first 32 characters of the lowercase SHA-256 hex
+    /// of the query, and this pins that encoding to a response already on
+    /// disk: `.dr-cache/hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`
+    /// is the HGNC record for CDKL5, fetched on that date.
+    ///
+    /// It exists because `sha2` 0.11 removed the `LowerHex` impl this used to
+    /// format through, so the encoding had to be rewritten by hand. Rewriting
+    /// it wrongly -- uppercase, unpadded, truncated differently -- compiles,
+    /// passes every other test, and silently orphans every cached response in
+    /// the repository, which invariant 4 exists to keep reachable. A run would
+    /// then re-fetch everything and look merely slow.
+    #[test]
+    fn the_cache_key_encoding_still_finds_a_response_already_on_disk() {
+        let key = super::CacheKey::new(
+            super::DbSource::Hgnc,
+            "https://rest.genenames.org/fetch/symbol/CDKL5",
+            "2026-10-18".parse().expect("a valid date"),
+        );
+        assert_eq!(
+            key.relative_path(),
+            std::path::Path::new("hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json"),
+        );
+    }
+
     use super::*;
     use crate::test_support::scratch;
     use dr_core::EvidenceTier;
