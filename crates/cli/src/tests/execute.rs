@@ -1089,3 +1089,75 @@ async fn free_copies_outside_extraction_say_they_do_nothing() {
         .await;
     assert!(out.contains("@GENE_CDKL2"), "{out}");
 }
+
+/// `dr store` over a store seeded from the ADSS1 anchor's real report
+/// (`D-069`). The two refusals matter as much as the answers: a query with no
+/// store, or with a mistyped path, must fail rather than report "nothing
+/// recorded" about a store that does not exist.
+#[tokio::test]
+async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store() {
+    let env = Offline::new("store");
+    let path = env.path("evidence.sqlite");
+    let text =
+        std::fs::read_to_string(repo_path("crates/store/tests/fixtures/adss1.json")).unwrap();
+    let report: Layer3Report = serde_json::from_str(&text).unwrap();
+    {
+        let store = dr_store::EvidenceStore::open(&path).await.unwrap();
+        let run = store
+            .begin_run(&dr_store::RunMeta {
+                started_at: "2026-11-16T05:29:00Z".parse().unwrap(),
+                command: "dr layer3 run cases/adss1.yaml".into(),
+                dr_version: "0.1.0".into(),
+                cache_dir: "./.dr-cache".into(),
+                cache_date: "2026-11-16".parse().unwrap(),
+            })
+            .await
+            .unwrap();
+        store.record_case(run, None, &report).await.unwrap();
+        store
+            .finish_run(run, "2026-11-16T05:31:00Z".parse().unwrap())
+            .await
+            .unwrap();
+    }
+    let p = path.to_str().unwrap();
+
+    let runs = env.ok(&["--store", p, "store", "runs"]).await;
+    assert!(
+        runs.starts_with("run 1  2026-11-16T05:29:00+00:00  cache 2026-11-16  1 case(s)"),
+        "{runs}"
+    );
+    assert!(runs.contains("dr layer3 run cases/adss1.yaml"), "{runs}");
+
+    // The retired symbol resolves to ADSS2's accession and says it is retired.
+    let gene = env.ok(&["--store", p, "store", "gene", "ADSS"]).await;
+    assert!(gene.contains("(a retired symbol)"), "{gene}");
+
+    let csv = env
+        .ok(&["--store", p, "--format", "csv", "store", "gene", "ADSS1"])
+        .await;
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some(CANDIDATE_CSV_HEADER));
+    assert_eq!(
+        lines.count(),
+        report.emitted_candidates.len() + report.withheld_candidates.len(),
+        "every candidate of the ADSS1 case is reachable through its disease gene"
+    );
+
+    let json = env.ok(&["--store", p, "store", "report", "1"]).await;
+    let back: Layer3Report = serde_json::from_str(json.trim()).unwrap();
+    assert_eq!(back, report);
+
+    let no_flag = env.err(&["store", "runs"]).await;
+    assert!(no_flag.contains("needs --store"), "{no_flag}");
+    let missing = env.path("typo.sqlite");
+    let err = env
+        .err(&["--store", missing.to_str().unwrap(), "store", "runs"])
+        .await;
+    assert!(err.contains("no evidence store at"), "{err}");
+    assert!(!missing.exists(), "a query must not create a store");
+    assert!(
+        env.err(&["--store", p, "store", "pmid", "PMC123"])
+            .await
+            .contains("not a PMID")
+    );
+}

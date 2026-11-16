@@ -1,6 +1,6 @@
 # Phase 1 status, explained like you're five
 
-*Updated 2026-10-22 (second pass, same day). What exists now, in plain words. The technical version is `ARCHITECTURE.md`; the decisions are `docs/decisions.md`.*
+*Updated 2026-11-16. What exists now, in plain words. The technical version is `ARCHITECTURE.md`; the decisions are `docs/decisions.md`.*
 
 ## The short version
 
@@ -178,3 +178,74 @@ separate switch-off experiment agrees. That pairing has independent support.
 For the CDKL5 case, the honest statement is that this particular measure has
 nothing to say either way, and the pairing still rests on one published paper
 about what the protein actually does.
+
+---
+
+## 2026-11-16: the filing cabinet, and an honest scoring of our own homework
+
+Two things closed out this week, and the second is the one worth reading.
+
+### We built the filing cabinet
+
+Until now every run printed a report and that was the end of it. If you asked
+"which of our recommendations rested on that 2022 metformin paper?", there was
+no way to find out except re-running everything and reading by eye.
+
+Now there is a filing cabinet. Add `--store <file>` to a run and it keeps every
+candidate it considered, what it decided, and every paper each decision leaned
+on. Then you can ask it questions months later: show me everything that rested
+on this paper, everything we ever considered for this gene, everything about
+this drug.
+
+Two small things in it that matter more than they sound:
+
+- **It only ever writes.** The pipeline never reads from the cabinet while it
+  is working, so having a cabinet cannot change what the system recommends.
+- **It knows genes change names.** The gene we now call ADSS2 used to be called
+  ADSS, and papers from before 2021 say ADSS. Ask the cabinet about "ADSS" and
+  it finds the right gene and tells you that you used the old name. A filing
+  system that only knew today's names would answer "nothing found" and look
+  exactly like a gene nobody studied.
+
+### We finally graded ourselves against the original test
+
+When this project started we wrote down what success would look like: given the
+two patients' genes and no hints, the system should find the two key papers by
+itself, work out which of two confusingly-named genes is the right one, and
+produce allopurinol and metformin with all four pieces of evidence — while
+scoring on the scoreboard.
+
+Nobody had ever checked those four things separately. We did, twice: once
+normally, and once with the system's hand-entered notes taken away, so it has
+to work everything out itself. The results split cleanly.
+
+**What it does on its own (good):**
+
+- **It finds both papers.** With every hand-entered note removed, it still goes
+  out and retrieves the 2022 metformin paper and the 2024 CDKL5 paper. This is
+  the thing the whole literature engine was built to do, and it does it cold.
+- **It notices the gene-name trap.** It flags that it matched an old name and
+  that somebody needs to confirm which gene is meant. It does not quietly guess.
+
+**What it cannot do on its own (the honest part):**
+
+- **It cannot finish the gene-name question.** It resolves that only from a
+  note a human typed in — a detail traced back to one of our own internal
+  documents, not to the published paper.
+- **It cannot produce either recommendation.** Strip the hand-entered notes and
+  both patients come back "no recommendation", every time. The missing piece is
+  always the same one: a number saying how much the drug moved the gene.
+
+That last point is not new and not a surprise — we measured earlier that those
+numbers are simply not in any text we can retrieve. But it does mean something
+specific about how to describe this project:
+
+**The system is fully built. It passes its original test only while holding two
+answers that a person typed into it.** Anyone quoting "it found allopurinol"
+has to say which version they ran. The version that finds it is the version
+that was told.
+
+The way to change that is not more code. It is a person re-reading the two
+original PDFs and writing down the numbers with the exact experiments they came
+from. That is a human afternoon, and it is the single thing standing between
+"built" and "works unaided".

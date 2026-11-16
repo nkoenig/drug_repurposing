@@ -1,0 +1,20 @@
+[package]
+name = "dr-store"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Evidence store: every Layer 3 report a run produces, queryable by citation, gene and compound (OQ-7)"
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-layer3 = { path = "../layer3" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sqlx = { version = "0.8.6", default-features = false, features = ["sqlite", "runtime-tokio"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

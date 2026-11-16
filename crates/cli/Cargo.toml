@@ -17,6 +17,7 @@ dr-layer2 = { path = "../layer2" }
 dr-layer3 = { path = "../layer3" }
 dr-bench = { path = "../bench" }
 dr-sources = { path = "../sources" }
+dr-store = { path = "../store" }
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true

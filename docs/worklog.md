@@ -6,6 +6,30 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 — the evidence store, and Phase 1's criterion measured in both arms (`D-069`, `D-070`)
+
+**Built:** `crates/store`, the `sqlx` + SQLite evidence store `ARCHITECTURE.md` §8 specified and `D-021` deferred as `OQ-7` — §8's last unbuilt Phase 1 row. `--store <path>` records every Layer 3 report produced by `layer3 run` and `bench run --live`: the whole report as JSON, one row per candidate with its accessions, regulatory status and four slot states, and one row per citation. `dr store runs|pmid|gene|compound|report` reads it back, in table, CSV or JSON. Genes are indexed under every name they have carried, so a query by a retired symbol resolves and says so.
+
+**Verified:** 898 tests pass (11 new), 7 ignored; clippy clean under `-D warnings`; fmt clean. The store tests run over **two real anchor reports captured from live runs** rather than struct literals, which is `D-038`'s lesson applied to a new component. Measured 2026-11-16, both anchor arms recorded into one store, 100% cached in both, only `--no-curated` differing:
+- curated: 2 emitted and 47 withheld candidates; `store pmid 36058289` returns 4 citations, naming Slot 2, Slot 3 and counter-evidence on the emitted metformin -> ADSS2;
+- blind: 0 emitted, 48 withheld; the same PMID returns the counter-evidence record only;
+- `store gene ADSS` resolves to `NCBIGene:159` and reports the match as a retired symbol.
+
+**Measured, Phase 1's §9 success criterion (`D-070`), the first time it has been checked as four separate claims:**
+- surfacing Cheng 2022 and Silvestre 2024 — **met blind**, retrieved by Engine L with no hints;
+- resolving the ADSS isoform ambiguity — **detected blind, resolved only curated**; blind it reports `unresolved`, "matched via pre-rename/alias symbol ADSS";
+- emitting both anchors four-slot-complete — **curated only**; blind both abstain `AllWithheld` with Slot 2 empty, reproducing `D-044`;
+- scoring against MATRIX — the instrument works in both arms, `differentiating_pairs` empty in both (`OQ-5` unchanged).
+
+**Not verified:**
+- no cohort or cross-run queries (`OQ-3`), and a store written by a later schema is refused rather than migrated;
+- a withheld candidate records only its counter-evidence, so a PMID count is **complete for emitted candidates and partial for withheld ones**; the table output prints that caveat and a reader should not quote it as "everything that used this paper";
+- whether re-reading the two anchor PDFs (`OQ-24`) would close the emission half blind. Nothing here predicts it.
+
+**Also corrected:** `CLAUDE.md` and `ARCHITECTURE.md` both still listed `sidecar/paperqa/` as a planned Python boundary. `D-021` made it moot on 2026-10-22 — Engine L passed its week-one test without it — so the documents promised a dependency the project had already decided against. Python is allowed in two places, not three.
+
+---
+
 ## 2026-11-08 (session 9v, second pass) — the human's three answers to `D-062`'s open items (`D-065`)
 
 **Decided by the human:** a failed replication test leaves Slot 3 unfilled; a direct-screen measurement counts as support under the majority rule; the replication correction is one family across the whole case.
