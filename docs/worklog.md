@@ -8,21 +8,28 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ## 2026-11-16 (later) — Phase 2 audited and its criterion measured in both halves (`D-071`)
 
-**Audited:** every item in `ARCHITECTURE.md` §9's Phase 2 build list, against `main` at `4332d1d`. All ship: seven dimensions computed (`--structures` staged 55 AlphaFold models; `--redundancy` loaded 35,108 pairs), the upregulation ceiling, Engine K's promiscuity filter and identical-score collapse detector, Engine P. One literal gap: dimension 1 is Ensembl Compara's protein alignment identity, not a local BLASTP, which is not installed.
+All figures from one run on cache date **2026-11-16**, `main` at `4332d1d`, both `--structures` and `--redundancy` passed (`D-028`).
+
+**Audited:** every item in `ARCHITECTURE.md` §9's Phase 2 build list. All ship except one: `--structures` staged **27 distinct AlphaFold models** (54 PDB files, two per protein; the directory holds 55 entries and that is not the same count), `--redundancy` loaded 35,108 pairs, the upregulation ceiling and Engine P are in. **Engine K's `degree normalization` is not built** — there is a promiscuity filter and an identical-score collapse detector that down-weights, which is a different thing. Dimension 1 is Ensembl Compara's alignment identity plus a hand-coded +0.15 same-family bonus, not a local BLASTP, which is not installed.
 
 **Measured, the criterion's two halves:**
-- **computed-evidence ranking — not decidable**, reproducing `D-047` exactly on a fresh run: CDKL1 0.584 over CDKL2 0.542, intervals overlapping by 0.346, lead contested by 22 of 25;
-- **reaching allopurinol** — the paralog clause is met (Layer 1 puts CDKL2 first unaided, decided against 24 of 25) and the compound clause is not: blinded, allopurinol is **absent from the candidate set** for CDKL2, among 13 literature and 6 signature compounds. Curated, it arrives through the compiled-in Rarebase row that names the pair.
+- **computed-evidence ranking — not decidable**, reproducing `D-047` exactly: CDKL1 0.584 over CDKL2 0.542, intervals overlapping by 0.346, lead contested by 22 of 25. **And no experiment settles it**: a cited dimension is dropped in that arm *because* it is cited, so its weight is permanently in the ceiling; CDKL2's best achievable floor is 0.425 against CDKL1's best achievable ceiling of 0.529, short by 0.104, with the reverse order unreachable too;
+- **reaching allopurinol** — the paralog clause is met (Layer 1 puts CDKL2 first unaided, decided against 24 of 25) and the compound clause is not: blinded, **the paralog route** does not reach allopurinol among the 13 literature and 6 signature compounds for CDKL2. Curated, it arrives through the compiled-in Rarebase row that names the pair.
 
-**Built:** `bench/ablation/dimension_ablation.py` now prints what would settle a contested lead, so the planning question stops being hand arithmetic. For CDKL2 against CDKL1: `knockout_phenotype_overlap` on CDKL1 alone settles it only below 0.035 (CDKL2's own is 0.125), and `functional_redundancy` on both (`OQ-9`) settles it for CDKL2 iff CDKL2 is no more than 0.035 below CDKL1. The script still self-checks its composites against the Rust before printing anything.
+**Built:** `bench/ablation/dimension_ablation.py` now prints what would settle a contested order — in both directions, for the baseline and for the criterion's arm separately, hardest rival first, with the count of rivals shown out of the total and each unscored dimension's own reason beside it. It carries a self-check that fails the run if the arithmetic, the boundary cases or the rounding direction is wrong; mutation-tested against three deliberate errors.
 
-**Verified:** the settlement figures were derived by hand first and then reproduced by the script; the 0.035 for `knockout_phenotype_overlap` matches the 0.034 `D-047` recorded independently. 957 tests pass, 7 ignored; clippy and fmt clean (no Rust changed).
+**Corrected in this entry, after review.** Three claims in the first draft were wrong and are retracted here rather than quietly edited:
+- the ±0.034 settlement was filed under half 1. It is about the **baseline** order, which is half 2's paralog clause. Half 1 cannot be settled by any assay (above). This is `D-019`'s population error;
+- "allopurinol is absent from the candidate set" is **false** for the blinded run: `[Engine P] ALLOPURINOL -> XDH | APPROVAL` is printed by the same command, and Engine K's audit lists it at #7077. The true claim is the narrower one about the paralog route;
+- "0.035 matches `D-047`'s 0.034 independently" was neither independent (same formula, same quantity) nor correctly rounded. The exact value is 0.0345103; `<` bounds now round down and `>` bounds up so a printed rule is never looser than the real one, which restores 0.034.
 
 **Not verified:**
-- whether a local BLASTP would place dimension 1 differently. Wiring one changes dimension 1 for every pair, and every figure in `D-030`/`D-044`/`D-047` is a share of a weight vector summing to 1.0, so it would invalidate those measurements rather than extend them. Flagged for a human rather than done;
-- the settlement arithmetic assumes the weight vector is unchanged. It is recomputed from the emitted JSON each run and the script aborts on weight drift, so a change shows up as an abort rather than a wrong number.
+- whether a local BLASTP would place dimension 1 differently. It would change dimension 1 for every pair, so every composite in `D-030`/`D-044`/`D-047` would need re-measuring before being quoted again. Flagged for a human rather than done. The earlier reason given here — that every figure is a share of a weight vector summing to 1.0 — is `CLAUDE.md`'s argument against an **eighth dimension** and does not apply; retracted;
+- `WEIGHTS` in the ablation script is a hard-coded copy of `crates/layer1/src/paralog.rs`, **not** recomputed from the JSON as this entry first said. What is recomputed per run is each composite, and the script aborts if the copy fails to reproduce the Rust.
 
-**Not done, and not doable in code:** the criterion itself. Half 1 needs `OQ-9`'s assay on two genes; half 2's compound clause needs the Rarebase screen published or the two anchor PDFs re-read (`OQ-24`). Neither is an engineering task, and tuning weights until CDKL2 wins is explicitly barred.
+**Opened:** `OQ-31` — Layer 3 audits Engine P comparators only when the compound is named `OXYPURINOL` or `D-RIBOSE`, so allopurinol's absence downstream is partly that allowlist and not the evidence. Not changed here; it moves Layer 3's output and needs its own A/B.
+
+**Not done, and not doable in code:** the criterion itself. Half 1 needs a computed (non-`primary`) source for `substrate_overlap` and `published_compensation` — not a wet lab. Half 2's compound clause needs the Rarebase screen published; **`OQ-24` is not the lever** and citing it here was wrong, since `OQ-24` is the two ADSS2 papers (`D-057`) and allopurinol → CDKL2 is already sourced to this project's own screen document. Tuning weights until CDKL2 wins stays barred.
 
 ---
 
