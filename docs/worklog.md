@@ -6,6 +6,20 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
+
+**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. Found while merging `main` into a feature branch; it blocks every open PR, none of which changed this file.
+
+**The fix had to reproduce the old bytes exactly.** `digest` builds the cache key, so the encoding is part of invariant 4: a replacement that is merely plausible — uppercase, unpadded, truncated elsewhere — compiles, passes every other test, and silently orphans every response in `.dr-cache`, after which a run re-fetches everything and reads as slow rather than broken. `hex_lower` writes `{b:02x}` per byte, which is what the dropped impl wrote.
+
+**Verified against data already on disk, not against a recomputed expectation.** The query `https://rest.genenames.org/fetch/symbol/CDKL5` must key to `hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`, which is a real cached HGNC record; a second URL (`ADSS1`) matched its own file by the same construction. `the_cache_key_encoding_still_finds_a_response_already_on_disk` pins it.
+
+**Verified:** 888 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean.
+
+**Not verified:** whether any other crate formats a digest through a trait the bump removed. `format!("{:x}"` appears once in the workspace, and `cargo clippy --workspace --all-targets` is clean, so a second site would have to be unreachable from a build to hide.
+
+---
+
 ## 2026-11-08 (session 9v, third pass) — L1000's only fold change, measured (`D-066`)
 
 **Measured** with `bench/calibration/l1000_level3_fold_change.py`. It made 2.31 GB of range reads of the LINCS 2020 level-3 files for NEU, NPC, SKB and SKL, and streamed `instinfo_beta.txt`, keeping those tissues' rows.
