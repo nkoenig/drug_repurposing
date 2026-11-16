@@ -133,9 +133,13 @@ async fn a_gene_is_found_by_its_retired_symbol_and_the_answer_says_so() {
             .iter()
             .find(|m| m.accession == accession)
             .unwrap_or_else(|| panic!("{prior} did not resolve to {accession}: {ans:#?}"));
+        // Strictly: the query was the retired name, so that is what matched
+        // and it must be reported as retired. `!current || name != prior`
+        // would pass whenever either half held and assert almost nothing.
+        assert_eq!(m.matched_name, prior);
         assert!(
-            !m.is_current_symbol || m.matched_name != prior,
-            "{prior} should be reported as a retired name"
+            !m.is_current_symbol,
+            "{prior} matched but was not reported as a retired name"
         );
         assert!(
             ans.candidates
@@ -247,4 +251,46 @@ async fn reopening_a_store_keeps_its_runs() {
     }
     let store = EvidenceStore::open_existing(&path).await.unwrap();
     assert_eq!(store.runs().await.unwrap().len(), 1);
+}
+
+/// A symbol two recorded genes have carried resolves to both, and every
+/// candidate is still returned exactly once.
+///
+/// Measured before the fix: a case whose disease gene and whose target both
+/// answered to the queried name returned **27 rows for 16 recorded
+/// candidates**, because the query ran once per accession and a candidate
+/// satisfying both was collected twice. A store that over-counts what rested
+/// on a gene is `D-019`'s population error wearing a new hat.
+#[tokio::test]
+async fn one_name_on_two_genes_returns_each_candidate_once() {
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/adss1.json"
+    ))
+    .unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    // ADSS is already ADSS2's prior symbol; give the disease gene the same
+    // one, so the name resolves to two accessions in one case.
+    v["disease_gene"]["prior_symbols"] = serde_json::json!(["ADSS"]);
+    let rep: Layer3Report = serde_json::from_value(v).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = EvidenceStore::open(dir.path().join("s.sqlite"))
+        .await
+        .unwrap();
+    let run = store.begin_run(&meta("dr layer3 run")).await.unwrap();
+    let recorded = store.record_case(run, None, &rep).await.unwrap();
+
+    let ans = store.by_gene("ADSS").await.unwrap();
+    assert_eq!(
+        ans.matches.len(),
+        2,
+        "the name is carried by two genes: {:#?}",
+        ans.matches
+    );
+    assert_eq!(
+        ans.candidates.len(),
+        recorded.candidates,
+        "every recorded candidate exactly once"
+    );
 }

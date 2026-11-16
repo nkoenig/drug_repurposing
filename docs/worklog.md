@@ -21,6 +21,8 @@ Entries record outcomes and their evidence status, not effort. If something was 
 - emitting both anchors four-slot-complete — **curated only**; blind both abstain `AllWithheld` with Slot 2 empty, reproducing `D-044`;
 - scoring against MATRIX — the instrument works in both arms, `differentiating_pairs` empty in both (`OQ-5` unchanged).
 
+**Found by adversarially reviewing the change, and fixed before merge (`D-069`):** a gene query returned a candidate once per accession it matched, so a case whose disease gene and target both answered to the queried name reported **27 rows for 16 recorded candidates**; and `pmid_of` indexed any `pmid` found anywhere inside a provenance record, which would index a cited contradicting paper as the source of a claim. Both are the "a count that looks like a finding" class. The first is now one `IN` query keeping row identity (two real records for one pair must both survive), the second an exhaustive match with no catch-all, so a new `Provenance` variant cannot inherit a guess.
+
 **Not verified:**
 - no cohort or cross-run queries (`OQ-3`), and a store written by a later schema is refused rather than migrated;
 - a withheld candidate records only its counter-evidence, so a PMID count is **complete for emitted candidates and partial for withheld ones**; the table output prints that caveat and a reader should not quote it as "everything that used this paper";

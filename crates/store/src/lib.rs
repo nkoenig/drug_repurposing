@@ -474,19 +474,38 @@ impl EvidenceStore {
             by_accession
         };
         let accessions: BTreeSet<&str> = matches.iter().map(|m| m.accession.as_str()).collect();
-        let mut candidates = Vec::new();
+        if accessions.is_empty() {
+            return Ok(GeneAnswer {
+                matches,
+                candidates: Vec::new(),
+            });
+        }
+        // One query over every accession the name resolved to, rather than one
+        // query each. A candidate whose target is one of them and whose case
+        // is about another satisfies both, and querying per accession returned
+        // it once per match: 16 recorded candidates came back as 27 rows. A
+        // store that answers "which candidates rested on this" by a count that
+        // double-counts is the population error of `D-019`, and it looks like
+        // a finding rather than a defect.
+        //
+        // Deduplicating by the selected columns would be wrong in the other
+        // direction: two genuinely distinct records for the same pair in one
+        // case are real (Engine S records one per signature), so they must
+        // both survive. The `IN` keeps row identity instead.
+        let holes = vec!["?"; accessions.len()].join(", ");
         let sql = format!(
             "{CANDIDATE_SELECT} {CANDIDATE_FROM}
-             WHERE k.target_accession = ?1 OR c.disease_gene_accession = ?1
+             WHERE k.target_accession IN ({holes}) OR c.disease_gene_accession IN ({holes})
              ORDER BY r.id DESC, k.id"
         );
-        for acc in accessions {
-            let rows = sqlx::query(&sql).bind(acc).fetch_all(&self.pool).await?;
-            candidates.extend(rows.iter().map(candidate_row));
+        let mut q = sqlx::query(&sql);
+        for acc in accessions.iter().chain(accessions.iter()) {
+            q = q.bind(*acc);
         }
+        let rows = q.fetch_all(&self.pool).await?;
         Ok(GeneAnswer {
             matches,
-            candidates,
+            candidates: rows.iter().map(candidate_row).collect(),
         })
     }
 
@@ -563,21 +582,29 @@ fn tier_tag(p: &Provenance) -> Result<String> {
         .unwrap_or_else(|| format!("{:?}", p.tier()).to_lowercase()))
 }
 
-/// The PMID a provenance record names, wherever in it the field sits. Read
-/// from the serialised form so that every variant carrying a `pmid` is
-/// indexed, including any added after this was written.
-fn pmid_of(p: &Provenance) -> Result<Option<i64>> {
-    fn find(v: &serde_json::Value) -> Option<i64> {
-        match v {
-            serde_json::Value::Object(m) => m
-                .get("pmid")
-                .and_then(serde_json::Value::as_i64)
-                .or_else(|| m.values().find_map(find)),
-            serde_json::Value::Array(a) => a.iter().find_map(find),
-            _ => None,
+/// The PMID this record *is*, when it is a paper.
+///
+/// Exhaustive and deliberately not a search for a `pmid` field anywhere in the
+/// serialised form. Two reasons, and the second is why the match has no arm
+/// for the rest:
+///
+/// - "the paper this claim came from" and "a PMID mentioned somewhere inside
+///   this record" are different claims. A variant that cited a *contradicting*
+///   paper would be indexed by a search as though the claim rested on it.
+/// - a new `Provenance` variant must not quietly inherit a guess. Adding one
+///   stops this compiling, which makes someone decide whether it names a paper
+///   — the same reason the slot and tissue types are states rather than
+///   `Option`s (`D-023`, `D-037`).
+///
+/// `Database` is not a PMID even when its accession looks like one: PubTator's
+/// accession here is the query URL, and a lookup is not a reading.
+fn pmid_of(p: &Provenance) -> Option<i64> {
+    match p {
+        Provenance::Primary { pmid, .. } => Some(i64::from(pmid.get())),
+        Provenance::Database { .. } | Provenance::Computed { .. } | Provenance::Inferred { .. } => {
+            None
         }
     }
-    Ok(find(&serde_json::to_value(p)?))
 }
 
 /// One candidate row before it is written.
@@ -625,6 +652,10 @@ async fn insert_emitted(
     case_report_id: i64,
     v: &VerifiedCandidate,
 ) -> Result<i64> {
+    // All four Filled is not an assumption about this record: `build()`
+    // refuses to produce a `Candidate` unless every slot is `Filled`
+    // (invariant 1, `D-037`), so an emitted candidate cannot be in another
+    // state. The withheld path below reads its states, because those vary.
     let filled = || SlotState::Filled.to_string();
     insert_candidate(
         tx,
@@ -714,7 +745,7 @@ async fn insert_citation(
     .bind(candidate_id)
     .bind(role)
     .bind(tier_tag(p)?)
-    .bind(pmid_of(p)?)
+    .bind(pmid_of(p))
     .bind(p.citation())
     .execute(&mut **tx)
     .await?;
@@ -752,6 +783,27 @@ async fn insert_gene_names(tx: &mut Transaction<'_, Sqlite>, genes: &[&GeneRef])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A citation is indexed by the paper it *is*, not by a number that
+    /// happens to appear inside it. PubTator's `Database` accession is the
+    /// query URL, and even when a database accession is literally a PMID, a
+    /// lookup is not a reading of that paper.
+    #[test]
+    fn only_a_primary_record_is_indexed_as_a_paper() {
+        use dr_core::ids::EvidenceId;
+        use dr_core::provenance::DbSource;
+
+        let primary = Provenance::primary(dr_core::ids::Pmid::new(38326557).unwrap(), None);
+        assert_eq!(pmid_of(&primary), Some(38326557));
+
+        for p in [
+            Provenance::database(DbSource::PubTator, "38326557", chrono::Utc::now()),
+            Provenance::computed("foldseek", "9.0", 1),
+            Provenance::inferred(vec![EvidenceId::new("e1").unwrap()], "reasoned"),
+        ] {
+            assert_eq!(pmid_of(&p), None, "{p:?} is not a paper this claim read");
+        }
+    }
 
     #[test]
     fn a_pmid_is_read_with_or_without_its_prefix_and_nothing_else_is() {
