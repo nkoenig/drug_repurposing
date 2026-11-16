@@ -6,6 +6,26 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 (later) — Phase 2 audited and its criterion measured in both halves (`D-071`)
+
+**Audited:** every item in `ARCHITECTURE.md` §9's Phase 2 build list, against `main` at `4332d1d`. All ship: seven dimensions computed (`--structures` staged 55 AlphaFold models; `--redundancy` loaded 35,108 pairs), the upregulation ceiling, Engine K's promiscuity filter and identical-score collapse detector, Engine P. One literal gap: dimension 1 is Ensembl Compara's protein alignment identity, not a local BLASTP, which is not installed.
+
+**Measured, the criterion's two halves:**
+- **computed-evidence ranking — not decidable**, reproducing `D-047` exactly on a fresh run: CDKL1 0.584 over CDKL2 0.542, intervals overlapping by 0.346, lead contested by 22 of 25;
+- **reaching allopurinol** — the paralog clause is met (Layer 1 puts CDKL2 first unaided, decided against 24 of 25) and the compound clause is not: blinded, allopurinol is **absent from the candidate set** for CDKL2, among 13 literature and 6 signature compounds. Curated, it arrives through the compiled-in Rarebase row that names the pair.
+
+**Built:** `bench/ablation/dimension_ablation.py` now prints what would settle a contested lead, so the planning question stops being hand arithmetic. For CDKL2 against CDKL1: `knockout_phenotype_overlap` on CDKL1 alone settles it only below 0.035 (CDKL2's own is 0.125), and `functional_redundancy` on both (`OQ-9`) settles it for CDKL2 iff CDKL2 is no more than 0.035 below CDKL1. The script still self-checks its composites against the Rust before printing anything.
+
+**Verified:** the settlement figures were derived by hand first and then reproduced by the script; the 0.035 for `knockout_phenotype_overlap` matches the 0.034 `D-047` recorded independently. 957 tests pass, 7 ignored; clippy and fmt clean (no Rust changed).
+
+**Not verified:**
+- whether a local BLASTP would place dimension 1 differently. Wiring one changes dimension 1 for every pair, and every figure in `D-030`/`D-044`/`D-047` is a share of a weight vector summing to 1.0, so it would invalidate those measurements rather than extend them. Flagged for a human rather than done;
+- the settlement arithmetic assumes the weight vector is unchanged. It is recomputed from the emitted JSON each run and the script aborts on weight drift, so a change shows up as an abort rather than a wrong number.
+
+**Not done, and not doable in code:** the criterion itself. Half 1 needs `OQ-9`'s assay on two genes; half 2's compound clause needs the Rarebase screen published or the two anchor PDFs re-read (`OQ-24`). Neither is an engineering task, and tuning weights until CDKL2 wins is explicitly barred.
+
+---
+
 ## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
 
 Found while merging `main` into `graded-slot3-transfer` to resolve `#35`'s conflicts.

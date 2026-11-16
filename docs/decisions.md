@@ -1022,6 +1022,43 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-071 — Phase 2's build ships; its criterion has two halves, one is not decidable and the other is met only on a compiled-in row
+
+**2026-11-16 · Status: measured; criterion not met · Audits and measures `ARCHITECTURE.md` §9's Phase 2; changes no gate**
+
+`D-047` recorded that Phase 2's criterion "is not decidable on this instrument" and left it there. That was half the criterion. §9 asks two things and they have different answers, so the single verdict was hiding one of them.
+
+**The build ships.** Audited against §9's list, on `main` at `4332d1d`:
+
+| §9 asks for | State |
+|---|---|
+| Seven dimensions actually computed | **Yes**, and `dr layer1 run` prints which. On the CDKL5 anchor, 6 of 7 score for CDKL2 and 5 of 7 for CDKL1 — the gaps are `functional_redundancy` on both, refused by `D-023`'s expression floor, and `knockout_phenotype_overlap` on CDKL1 |
+| Foldseek, GTEx TPM, enAsCas12a redundancy | **Yes** — `--structures` (55 models staged on this run), GTEx v8 TPM, `--redundancy` (35,108 pairs) |
+| "real BLASTP" | **Not literally.** Dimension 1 is Ensembl Compara's protein alignment identity, which is a real alignment carrying its own provenance, not a proxy — `§3.1b`'s complaint was a dimension scored *without* an alignment, and that is not what happens here. `blastp` is not installed and is not called. See below |
+| The upregulation ceiling | **Yes** (`crates/layer1/src/ceiling.rs`), reported per candidate |
+| Engine K, promiscuity filter and degree normalization | **Yes** — top-`k` cross-disease hub filter, plus the identical-score collapse detector for degenerate embedding blocks |
+| Engine P | **Yes** (`crates/layer2/src/pathway.rs`) |
+
+**Half 1 — "CDKL2 ranks top paralog on computed evidence rather than cited evidence": not decidable, reproduced.** Ablating each candidate's own cited dimensions on a fresh run: **CDKL1 0.584 beats CDKL2 0.542 on point estimates, their intervals overlap by 0.346, and CDKL1's lead is contested by 22 of 25.** Identical to `D-047`'s figures. The ablation removes so much coverage that it orders almost nothing, so the criterion is **neither met nor failed** — it is not a question this instrument can answer.
+
+**Half 2 — "reaches allopurinol through Layer 1 → Layer 2 without being told which paralog": the two clauses differ, and the second differs by arm.**
+- **"Without being told which paralog" is met, and it is structural rather than lucky.** `cases/cdkl5_n1.yaml` names `CDKL5` and no paralog, and every `CDKL2` in `crates/layer1/src` is inside a `#[cfg(test)]` module. Layer 1 ranks 26 paralogs and puts CDKL2 first on its own, **decided against 24 of 25 rivals and contested only by CDKL1**.
+- **"Reaches allopurinol" is met only with the curated evidence.** Curated, Layer 2 fills Slot 2 for allopurinol → CDKL2 from `ScreenLibrary::builtin()`'s Rarebase row — a row that names both the compound and the paralog. Blinded (`--no-curated`), allopurinol is **not reached at all**: of the 13 literature compounds and 6 signature compounds Layer 2 surfaces for CDKL2, none is allopurinol. The blinded list is `Calcimycin, Calcium, Chlorides, Cytarabine, Decitabine, Genistein, Hydrogen Peroxide, Ionomycin, Mitomycin, Potassium Dichromate, Reactive Oxygen Species, Tyrosine, p-Methoxy-N-methylphenethylamine`.
+
+**That is a stronger statement than Phase 1's and it should not be softened.** `D-070` found both anchor *papers* retrieved blind; here the compound is not merely unemitted, it is **absent from the candidate set**. `D-046` explains why and `D-057` closes it off: allopurinol → CDKL2 is in an unpublished screen, the literature carries no magnitude sentence for the pair, so no extraction route can recover it. The paralog half of this criterion is a property of the system; the allopurinol half is a property of one compiled-in row.
+
+**What would settle half 1, as arithmetic rather than judgement.** An order is a finding only when the leader's floor clears the rival's ceiling (`D-047`), and both bounds move when an unscored dimension is scored, so "which experiment settles this" is computable. `bench/ablation/dimension_ablation.py` now prints it for any contested lead. For CDKL2 against CDKL1:
+- scoring **`knockout_phenotype_overlap` on CDKL1 alone** settles it for CDKL2 only if CDKL1 scores **below 0.035** — implausible, since CDKL2's own is 0.125 (this is `D-047`'s 0.034, recomputed);
+- scoring **`functional_redundancy` on both** — `OQ-9`'s assay — settles it for CDKL2 **iff CDKL2's value is no more than 0.035 below CDKL1's**.
+
+So the question is not "will CDKL2 score well" but "will CDKL2 score at least about as well as CDKL1 on a non-fitness buffering assay". That is one experiment covering two genes, and it is the whole of what stands between Phase 2's ranking and being a finding.
+
+**Not measured.** Whether a local BLASTP would place dimension 1 differently from Compara. Wiring one would change dimension 1's value for every pair, and **every figure in `D-030`, `D-044` and `D-047` is a share of a weight vector summing to 1.0**, so it would invalidate the measurements those records carry rather than adding to them. That is a human's call, not an agent's, and it buys independence from Compara rather than a number the system currently lacks.
+
+**Reverses if:** `OQ-9`'s assay is run on CDKL2 and CDKL1, after which half 1 should be re-measured before anyone calls the criterion met; or the Rarebase screen is published, after which half 2's blinded arm should be re-run, since the pair would then be retrievable.
+
+---
+
 ## D-070 — Phase 1's success criterion, measured in both arms: three of its four halves are met, and the fourth is met only on compiled-in constants
 
 **2026-11-16 · Status: measured, not met blind · Measures `ARCHITECTURE.md` §9's Phase 1 criterion; does not change any gate**

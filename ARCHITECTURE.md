@@ -405,6 +405,8 @@ repro/                        cargo workspace
 
 *Success criterion:* on CDKL5 input, CDKL2 ranks top paralog on computed evidence rather than cited evidence; the system reaches allopurinol through Layer 1 → Layer 2 without being told which paralog to look at.
 
+*Measured 2026-11-16 (`D-071`); the build ships and the criterion is **not met**.* It has two halves with different answers. **Computed-evidence ranking: not decidable** — ablating cited dimensions, CDKL1 0.584 leads CDKL2 0.542 with intervals overlapping by 0.346 and the lead contested by 22 of 25, so the question is neither met nor failed on this instrument (`D-047`, reproduced). **Reaching allopurinol: the paralog clause is met and the compound clause is not.** Layer 1 ranks CDKL2 first unaided — nothing outside a test names it — but blinded (`--no-curated`) allopurinol is **absent from the candidate set**, and curated it arrives only through the compiled-in Rarebase row that names the pair. What would settle the first half is one assay: scoring `functional_redundancy` on CDKL2 and CDKL1 (`OQ-9`) decides it for CDKL2 iff CDKL2 scores no more than 0.035 below CDKL1.
+
 **Phase 3 — learnable ranking and hardening.** Trainable weights once the labeled set supports it, held-out validation, provenance hardening, and whatever access control the foundation-facing use case will need.
 
 ## 10. Open questions

@@ -190,6 +190,67 @@ def position(ranking, symbol):
     return None
 
 
+def unscored_dimensions(dims):
+    """Dimensions carrying no score, with their weights."""
+    return {
+        name: w
+        for name, w in WEIGHTS.items()
+        if dims.get(name, {}).get("status") != "scored"
+    }
+
+
+def settlement(leader_row, leader_dims, rival_row, rival_dims):
+    """What measurement would turn a contested lead into a finding.
+
+    An order is `Decided` only when the leader's floor clears the rival's
+    ceiling (`D-047`). Both bounds move when an unscored dimension is scored,
+    so "which experiment settles this" is arithmetic, not judgement -- and the
+    answer is usually a *condition on the value*, not a yes.
+
+    Yields one line per dimension that could still move the pair.
+    """
+    _, lead_sym, lead_floor, lead_ceil = leader_row
+    _, riv_sym, riv_floor, riv_ceil = rival_row
+    lead_rem, riv_rem = lead_ceil - lead_floor, riv_ceil - riv_floor
+    lines = []
+    for name, w in WEIGHTS.items():
+        on_lead = name in unscored_dimensions(leader_dims)
+        on_riv = name in unscored_dimensions(rival_dims)
+        if not (on_lead or on_riv):
+            continue
+        if on_lead and on_riv:
+            # One assay covering both genes: the pair turns on the difference.
+            t = (riv_floor + riv_rem - w - lead_floor) / w
+            if t < -1.0:
+                verdict = f"settles it for {lead_sym} whatever both score"
+            elif t >= 1.0:
+                verdict = "cannot settle it, whatever both score"
+            else:
+                verdict = (
+                    f"settles it for {lead_sym} iff {lead_sym} - {riv_sym} > {t:+.3f}"
+                )
+            lines.append(f"scored on both: {name:<28} {verdict}")
+        elif on_riv:
+            t = (lead_floor - riv_floor - riv_rem + w) / w
+            if t > 1.0:
+                verdict = f"settles it for {lead_sym} whatever {riv_sym} scores"
+            elif t <= 0.0:
+                verdict = f"cannot settle it, whatever {riv_sym} scores"
+            else:
+                verdict = f"settles it for {lead_sym} iff {riv_sym} < {t:.3f}"
+            lines.append(f"scored on {riv_sym:<9} {name:<28} {verdict}")
+        else:
+            t = (riv_floor + riv_rem - lead_floor) / w
+            if t < 0.0:
+                verdict = f"settles it for {lead_sym} whatever {lead_sym} scores"
+            elif t > 1.0:
+                verdict = f"cannot settle it, whatever {lead_sym} scores"
+            else:
+                verdict = f"settles it for {lead_sym} iff {lead_sym} > {t:.3f}"
+            lines.append(f"scored on {lead_sym:<9} {name:<28} {verdict}")
+    return lines
+
+
 def report(path):
     doc = json.load(open(path))
     verdict = doc["verdict"]
@@ -224,6 +285,22 @@ def report(path):
         print(f"    #{i} {sym:<10} {sc:.3f}  [{lo:.3f}, {hi:.3f}]  "
               f"{(hi - lo) * 100:4.0f}% unmeasured{mark}")
     print(decidability_line(baseline))
+
+    # What would make the baseline order a finding (`D-047`, Phase 2's
+    # criterion). Printed only when the lead is contested, because a decided
+    # lead needs no further measurement to be read as one.
+    by_symbol = {c["target"]["symbol"]: c["dimensions"] for c in cands}
+    _, contested, _ = decidability(baseline)
+    if contested:
+        print("\n  what would settle the contested lead")
+        for riv in contested[:3]:
+            riv_row = next(r for r in baseline if r[1] == riv)
+            lines = settlement(baseline[0], by_symbol[baseline[0][1]], riv_row, by_symbol[riv])
+            print(f"    vs {riv}:")
+            for line in lines:
+                print(f"      {line}")
+            if not lines:
+                print("      nothing unscored on either: the lead is as measured as it gets")
 
     cited_for_top = cited_dimensions(cands[0]["dimensions"])
     runs = [
