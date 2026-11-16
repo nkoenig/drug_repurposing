@@ -178,6 +178,11 @@ pub struct SlotTally {
     /// work.
     #[serde(default)]
     pub contradicted: usize,
+    /// Of `tissue_context.failed`, every one: Slot 3 fails only when its
+    /// evidence is a tumour-line transfer the run's policy did not admit
+    /// (`D-067`). Named so a reader can see the threshold's cost.
+    #[serde(default)]
+    pub transfer_not_admitted: usize,
 }
 
 impl SlotTally {
@@ -199,6 +204,12 @@ impl SlotTally {
                     c.failed += 1;
                     if failure == SlotFailure::ContradictedByLiterature {
                         t.contradicted += 1;
+                    }
+                    if matches!(
+                        failure,
+                        SlotFailure::TransferBelowThreshold | SlotFailure::TransferThresholdNotSet
+                    ) {
+                        t.transfer_not_admitted += 1;
                     }
                 }
             }

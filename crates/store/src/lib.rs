@@ -601,6 +601,13 @@ fn tier_tag(p: &Provenance) -> Result<String> {
 fn pmid_of(p: &Provenance) -> Option<i64> {
     match p {
         Provenance::Primary { pmid, .. } => Some(i64::from(pmid.get())),
+        // A figure reading is a reading *of that paper* (`D-068`): the number
+        // was taken off one of its figures, so a candidate resting on it did
+        // rest on the paper, and a `pmid` query that omitted it would
+        // understate what the paper carried. The tier stays `FigureReading`
+        // and never becomes `Primary` -- indexing is not promotion, and the
+        // `tier` column keeps them apart for a reader.
+        Provenance::FigureReading { locus } => Some(i64::from(locus.document.pmid().get())),
         Provenance::Database { .. } | Provenance::Computed { .. } | Provenance::Inferred { .. } => {
             None
         }

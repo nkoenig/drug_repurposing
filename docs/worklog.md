@@ -8,7 +8,9 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
 
-**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. Found while merging `main` into a feature branch; it blocks every open PR, none of which changed this file.
+Found while merging `main` into `graded-slot3-transfer` to resolve `#35`'s conflicts.
+
+**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. This is not a conflict between the branches — `cache.rs` is byte-identical on both — and it equally blocks `#36`.
 
 **The fix had to reproduce the old bytes exactly.** `digest` builds the cache key, so the encoding is part of invariant 4: a replacement that is merely plausible — uppercase, unpadded, truncated elsewhere — compiles, passes every other test, and silently orphans every response in `.dr-cache`, after which a run re-fetches everything and reads as slow rather than broken. `hex_lower` writes `{b:02x}` per byte, which is what the dropped impl wrote.
 
@@ -39,12 +41,56 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Found by adversarially reviewing the change, and fixed before merge (`D-069`):** a gene query returned a candidate once per accession it matched, so a case whose disease gene and target both answered to the queried name reported **27 rows for 16 recorded candidates**; and `pmid_of` indexed any `pmid` found anywhere inside a provenance record, which would index a cited contradicting paper as the source of a claim. Both are the "a count that looks like a finding" class. The first is now one `IN` query keeping row identity (two real records for one pair must both survive), the second an exhaustive match with no catch-all, so a new `Provenance` variant cannot inherit a guess.
 
+**Merged with `D-067`/`D-068` on 2026-11-16, which the tests caught twice.** `pmid_of`'s exhaustive match stopped compiling on the new `Provenance::FigureReading`, which is what it was written to do; it is now indexed by the paper the figure came from. And `D-067` added a required `tissue_basis` to `Candidate`, so the captured anchor fixtures no longer deserialized. They were **re-captured from live runs** rather than given a serde default: the fixture's value is that it is a real report, and defaulting a required field to keep an old capture readable would have made the type lie about what was measured. Both anchors still emit, each with `tissue_basis: matched`, so the transfer path does not touch them.
+
 **Not verified:**
 - no cohort or cross-run queries (`OQ-3`), and a store written by a later schema is refused rather than migrated;
 - a withheld candidate records only its counter-evidence, so a PMID count is **complete for emitted candidates and partial for withheld ones**; the table output prints that caveat and a reader should not quote it as "everything that used this paper";
 - whether re-reading the two anchor PDFs (`OQ-24`) would close the emission half blind. Nothing here predicts it.
 
 **Also corrected:** `CLAUDE.md` and `ARCHITECTURE.md` both still listed `sidecar/paperqa/` as a planned Python boundary. `D-021` made it moot on 2026-10-22 — Engine L passed its week-one test without it — so the documents promised a dependency the project had already decided against. Python is allowed in two places, not three.
+
+---
+
+**Verified:** 944 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean. The merge itself was two documentation conflicts, both "keep both entries" in newest-first order: `D-068`/`D-067` above `main`'s `D-066` in `docs/decisions.md`, and the two 2026-11-14 entries above `main`'s 2026-11-08 entry here.
+
+**Not verified:** no benchmark was re-run on the merged tree, so `D-067`'s A/B figures remain the ones measured on the pre-merge binary. Nothing in `D-066` touches the transfer path, so they should hold; that is reasoning, not a measurement.
+
+---
+
+## 2026-11-14 — a tumour-line L1000 hit fills Slot 3 at its measured weight, above a threshold the run sets (`D-067`, `D-058` steps 1 and 5)
+
+**Built:** `dr_core::transfer` holds `D-063`'s weight table, `TransferThreshold`, `TransferPolicy` and `TissueBasis`. `SlotFailure` gains `TransferBelowThreshold` and `TransferThresholdNotSet`, and `Candidate` carries its tissue basis. `dr_sources::l1000_cells` loads GEO `cell_info` (`--l1000-cell-info`). `dr_layer2::transfer` decides whether a hit carries a weight and reports a `TransferGap` when it does not; for landmark hits in tumour lines it fetches the gene's rank with SigCom `fetch/rank`. Slot 3 rule 3a admits a weighted transfer under `--transfer-threshold`. Refused transfers become `transfer_leads` on the target's proposed screen. An Engine L candidate takes Slot 3 from Engine S's evidence for the same pair. The bench tally gains `transfer_not_admitted`.
+
+**Verified:** 943 tests pass, 7 ignored. Clippy is clean under `-D warnings` and fmt is clean. Three-arm controlled A/B on 2026-11-14 (`D-067`):
+- the anchor reports are identical across all arms;
+- generated-set metrics are identical, and 31 of 32 entry reports match apart from the new field;
+- 46 distinct tumour-line hits reach a Slot 3 decision, 2 carry a weight (both on BM-M032 at 0.020), and 1 is on an approved drug (pivmecillinam);
+- with the threshold at 0.020 that drug's Slot 3 fills, and it stays withheld on Slots 2 and 4.
+
+Arms A and C replayed arm B's cache in full.
+
+**Not verified:**
+- weights for `bing` genes (41 of the 46 hits);
+- weights for lines GSE92742 does not list (2 hits: TMD8 and NCIH1573);
+- weights on strong hits rather than all compounds;
+- the threshold, which is the team's (`D-058` step 5).
+
+The A/B ran on the pre-merge binary. The figure tier merged afterwards is off by default and was not exercised.
+
+**Observed, not fixed:** on long `bench run --live` entries, stderr prints "! and N more, identity not recorded" once the run has recorded 256 absent answers. On this run the first 256 were recorded and every later absent counted as dropped (BM-M020: 41 recorded, 372 dropped). N therefore counts answers, not failures, while reading as failures.
+
+**Status:** in review as PR #35, together with `D-068`. Not merged. It conflicts with #34 (`D-066`) at the top of `docs/decisions.md`; the fix is to keep both entries. The A/B's raw JSON was kept only in session scratch space, so these figures can be rechecked only by re-running the three arms on a single cache. The commands are in `CLAUDE.md`'s reproduce block.
+
+---
+
+## 2026-11-14 — figure readings as their own tier (`D-068`, `D-058` step 4)
+
+**Built:** `Provenance::FigureReading` and `EvidenceTier::FigureReading`, above `Inferred` and below `Computed`, with no transition to `Primary`. The figure reader in `dr_sources::figures`: PMC figure files via BioC's `file` infon, free-copy PDF pages via `pdftoppm`, images cached with their hash, and a schema-constrained model reading cached by the whole request. Verification and the trust gate in `dr_layer2::figure`, wired into Engine L under `--extract --figures`. The figure gold-set format and scorer: `dr_bench::figure_gold`, `bench/extract/figure_gold.yaml` and `dr extract figures`.
+
+**Verified:** 922 tests pass, 7 ignored, and clippy is clean under `-D warnings`. End-to-end offline tests run read_pair → image → reading → verify → gate over a seeded cache. With trust unmeasured, the reading is reported and not admitted; with a measured trust above the bar, it fills Slot 2 at `FigureReading`. The CLI scores a synthetic gold row, writes a trust score, and refuses a score for another reader. The PMC figure URL pattern was checked by one `HEAD` request (PMC10689064, 301 then 200 `image/jpeg`).
+
+**Not verified:** no live image download and no live model call, so the prompt has never read a real figure. No gold rows exist (`OQ-30`), so the trust is unmeasured and no figure reading can fill Slot 2. The bar has no default and is the team's to set. Panel detection is a legend-text heuristic. JATS free-copy figures are not read.
 
 ---
 

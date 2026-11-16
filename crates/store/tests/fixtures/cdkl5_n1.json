@@ -142,6 +142,9 @@
           "confidence": 0.85,
           "statement": "Allopurinol engages CDKL2 in disease-relevant context (Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)) matching [Brain_Cortex, Brain_Frontal_Cortex_BA9, Brain_Hippocampus]. Allopurinol and its active metabolite oxypurinol cross the human blood-brain barrier (CSF:plasma ~0.3-0.5; Togha 2007 / Zagnoni 1994 clinical epilepsy RCTs) and distribute to CNS neurons."
         },
+        "tissue_basis": {
+          "basis": "matched"
+        },
         "safety": {
           "risk": "moderate",
           "flags": [
@@ -377,7 +380,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): pinitol -> CDKL2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 PC3 single-gene rank enrichment z=1.6074 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.125 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): pinitol -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 PC3 single-gene rank enrichment z=1.6074 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.125 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -435,7 +438,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): regorafenib -> CDKL2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 HCC515 single-gene rank enrichment z=1.5771 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.12 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): regorafenib -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HCC515 single-gene rank enrichment z=1.5771 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.12 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -489,7 +492,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): BRD-K79410674 -> CDKL2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 VCAP single-gene rank enrichment z=1.5768 (not a fold change), FDR=1.000, L1000 tier Bing, dose=4 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): BRD-K79410674 -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 VCAP single-gene rank enrichment z=1.5768 (not a fold change), FDR=1.000, L1000 tier Bing, dose=4 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -1454,7 +1457,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): aminolevulinic-acid -> CDKL1 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 HELA single-gene rank enrichment z=1.6774 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.74 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): aminolevulinic-acid -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HELA single-gene rank enrichment z=1.6774 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.74 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -1508,7 +1511,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): BRD-A47364545 -> CDKL1 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 HT29 single-gene rank enrichment z=1.6760 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.03 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): BRD-A47364545 -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HT29 single-gene rank enrichment z=1.6760 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.03 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -1562,7 +1565,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): oncrasin-1 -> CDKL1 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 XC.P905 single-gene rank enrichment z=1.6737 (not a fold change), FDR=1.000, L1000 tier Bing, dose=1.11 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): oncrasin-1 -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 XC.P905 single-gene rank enrichment z=1.6737 (not a fold change), FDR=1.000, L1000 tier Bing, dose=1.11 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -2150,7 +2153,8 @@
         "oncrasin-1",
         "vinorelbine",
         "BRD-K18135438"
-      ]
+      ],
+      "transfer_leads": []
     }
   ],
   "layer1_targets": 26,

@@ -187,6 +187,7 @@ fn layer2() -> Layer2Report {
                         timepoint: Some("24 h".into()),
                         tissue_matched: true,
                         tissue_replication: TissueReplication::NotApplicable,
+                        transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
                         effect: EffectEvidence::Quantified(Box::new(allopurinol_effect())),
                     },
                     // In the committed EMA fixture as a single-substance
@@ -200,6 +201,7 @@ fn layer2() -> Layer2Report {
                         tissue_matched: true,
                         // No replication test ran for this hit.
                         tissue_replication: TissueReplication::NotTested,
+                        transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
                         effect: EffectEvidence::DirectionOnly {
                             direction: Direction::Up,
                             statistic: "rank enrichment z=1.73 (not a fold change)".into(),
@@ -318,6 +320,7 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
         &layer1(&case),
         &layer2(),
         &EmaLookup::Register(&register),
+        &dr_core::transfer::TransferPolicy::NotSet,
     )
     .await
     .expect("every URL is seeded");
@@ -478,9 +481,16 @@ async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
         kg_prior_report: None,
         ..layer2()
     };
-    let l3 = verify_live(&fetcher, &case, &l1, &l2, &EmaLookup::NotConfigured)
-        .await
-        .unwrap();
+    let l3 = verify_live(
+        &fetcher,
+        &case,
+        &l1,
+        &l2,
+        &EmaLookup::NotConfigured,
+        &dr_core::transfer::TransferPolicy::NotSet,
+    )
+    .await
+    .unwrap();
     assert_eq!(fetcher.traffic().total(), 0);
     assert_eq!(l3.layer1_targets, 0);
     assert!(l3.emitted_candidates.is_empty() && l3.withheld_candidates.is_empty());

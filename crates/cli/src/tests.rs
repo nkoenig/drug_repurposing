@@ -652,6 +652,7 @@ fn adss1_layer2_report() -> Layer2Report {
                     provenance: eff.provenance().clone(),
                 },
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
+                transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
             proposed_screen: Some(ProposedScreen {
                 target: g_adss2.clone(),
@@ -660,6 +661,7 @@ fn adss1_layer2_report() -> Layer2Report {
                 recommended_readout: "qPCR".into(),
                 rationale: "confirm in muscle".into(),
                 shortlist_compounds: vec!["pinitol".into()],
+                transfer_leads: vec![],
             }),
         },
         slot2_effects: vec![eff],
@@ -929,6 +931,7 @@ fn adss1_layer3_report() -> Layer3Report {
             recommended_readout: "qPCR".into(),
             rationale: "confirm in muscle".into(),
             shortlist_compounds: vec!["sirolimus".into()],
+            transfer_leads: vec![],
         }],
     }
 }

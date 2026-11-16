@@ -59,21 +59,21 @@ pub const MODEL: &str = "claude-opus-5-5";
 /// `anthropic-version`. A request that omits it is not reproducible.
 pub const API_VERSION: &str = "2026-10-21";
 
-const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
+pub(crate) const ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 
 /// Explicit because Claude Opus 5.5 defaults to `medium`, and this task is a
 /// judgement about experimental structure rather than a lookup.
-const EFFORT: &str = "high";
+pub(crate) const EFFORT: &str = "high";
 
 /// Comfortably above the schema's output. Adaptive thinking is always on for
 /// this model and its tokens count against this ceiling, so the headroom is
 /// sized for the reasoning rather than the JSON. A truncated response is an
 /// error here, not a partial answer, so headroom is the cheap side of the trade.
-const MAX_TOKENS: u32 = 16_000;
+pub(crate) const MAX_TOKENS: u32 = 16_000;
 
 /// Server-side fallback on a policy decline, so a refusal on one passage does
 /// not end a 40-row measurement run.
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+pub(crate) const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 /// Model calls are slower than the REST sources this crate otherwise speaks to,
 /// and `Fetcher`'s 60 s default would turn a slow answer into a retry. A caller
@@ -461,6 +461,15 @@ async fn extract_at(
 /// Separate from [`extract`] so the response contract is testable without a
 /// network or a credential.
 pub fn parse_response(body: &str) -> Result<RawProposal, ModelError> {
+    let text = message_text(body)?;
+    serde_json::from_str(text.trim()).map_err(|e| ModelError::Unparseable {
+        reason: format!("proposal: {e}"),
+    })
+}
+
+/// The answer text of a Messages API response, after refusing a refusal and a
+/// truncation. Shared by every reader that asks for structured output.
+pub(crate) fn message_text(body: &str) -> Result<String, ModelError> {
     let parsed: MessageResponse =
         serde_json::from_str(body).map_err(|e| ModelError::Unparseable {
             reason: format!("response envelope: {e}"),
@@ -499,10 +508,7 @@ pub fn parse_response(body: &str) -> Result<RawProposal, ModelError> {
     if text.trim().is_empty() {
         return Err(ModelError::NoTextBlock);
     }
-
-    serde_json::from_str(text.trim()).map_err(|e| ModelError::Unparseable {
-        reason: format!("proposal: {e}"),
-    })
+    Ok(text)
 }
 
 #[cfg(test)]

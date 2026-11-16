@@ -120,6 +120,9 @@
           "confidence": 0.85,
           "statement": "Metformin engages ADSS2 in disease-relevant context (Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)) matching [Muscle_Skeletal, Heart_Left_Ventricle]. Metformin is actively transported into skeletal muscle myofibers via OCT3 (SLC22A3) and activates skeletal muscle AMPK/ADSS2 in vivo (Cheng et al. 2022, PMID:36058289)."
         },
+        "tissue_basis": {
+          "basis": "matched"
+        },
         "safety": {
           "risk": "low",
           "flags": [
@@ -317,7 +320,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7291 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.125 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7291 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.125 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -373,7 +376,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): fmk -> ADSS2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7288 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): fmk -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7288 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -433,7 +436,7 @@
         "method": "l1000_probe_gene_id",
         "note": "L1000 gene-info probe pr_gene_id resolved to ADSS2 (NCBIGene:159)"
       },
-      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an unrelated L1000 cancer cell line (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7260 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h); demoted to ProposedScreen shortlist per OQ-1.",
+      "rationale": "Withheld on Slot 3 (TissueContext): sirolimus -> ADSS2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 THP1 single-gene rank enrichment z=1.7260 (not a fold change), FDR=0.676, L1000 tier Bing, dose=0.66 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
       "counter_evidence": {
         "items": [],
         "literature": {
@@ -1166,7 +1169,8 @@
         "sirolimus",
         "wortmannin",
         "garcinol"
-      ]
+      ],
+      "transfer_leads": []
     }
   ],
   "layer1_targets": 1,

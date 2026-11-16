@@ -34,6 +34,9 @@ pub enum SourceType {
     ComputationalPrediction,
     /// Unreviewed expert correspondence, clinical letter, or slide deck assertion.
     ExpertCorrespondence,
+    /// A model's reading of a figure in a peer-reviewed paper (`D-068`). Not
+    /// `PeerReviewed`: the paper never states the number.
+    ModelReadFigure,
 }
 
 impl SourceType {
@@ -51,6 +54,7 @@ impl SourceType {
                 _ => Self::CuratedDatabase,
             },
             Provenance::Computed { .. } => Self::ComputationalPrediction,
+            Provenance::FigureReading { .. } => Self::ModelReadFigure,
             Provenance::Inferred { .. } => Self::ExpertCorrespondence,
         }
     }

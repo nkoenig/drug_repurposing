@@ -1090,6 +1090,190 @@ async fn free_copies_outside_extraction_say_they_do_nothing() {
     assert!(out.contains("@GENE_CDKL2"), "{out}");
 }
 
+// --- figures (`D-068`) -----------------------------------------------------
+//
+// SYNTHETIC FIXTURES: the paper, PMCID, compound, MeSH id, gene, image and
+// reading below are made up and describe no real measurement.
+
+const FIG_LEGEND: &str =
+    "Figure 2. compoundx raises GENE1. (A) GENE1 mRNA in C2C12 myotubes treated for 24 h.";
+const FIG_FILE: &str = "fixture.g002.gif";
+const FIG_IMAGE: &[u8] = b"GIF89a fixture image bytes";
+
+async fn seed_figure_fixture(env: &Offline) {
+    let chem_at = FIG_LEGEND.find("compoundx").unwrap();
+    let gene_at = FIG_LEGEND.find("GENE1").unwrap();
+    let export = serde_json::json!({ "PubTator3": [{
+        "pmid": 1, "pmcid": "PMC1",
+        "passages": [{
+            "infons": { "section_type": "FIG", "type": "fig_caption", "id": "fig2", "file": FIG_FILE },
+            "offset": 0, "text": FIG_LEGEND,
+            "annotations": [
+                { "infons": { "type": "Chemical", "identifier": "MESH:D000001" }, "text": "compoundx",
+                  "locations": [{ "offset": chem_at, "length": 9 }] },
+                { "infons": { "type": "Gene", "identifier": "7402" }, "text": "GENE1",
+                  "locations": [{ "offset": gene_at, "length": 5 }] }
+            ]
+        }]
+    }]});
+    env.seed_pubtator(full_text_url(1), &export.to_string());
+    let url = dr_sources::figures::pmc_figure_url("PMC1", FIG_FILE).unwrap();
+    env.seed(
+        dr_sources::figures::image_source(),
+        &url,
+        &dr_sources::figures::cached_image_body(&url, FIG_IMAGE),
+    );
+    let image = dr_sources::figures::fetch_image(&env.fetcher, &url)
+        .await
+        .unwrap();
+    let request = dr_sources::figures::FigureRequest {
+        pmid: 1,
+        figure: "fig2",
+        legend: FIG_LEGEND,
+        chemical: "compoundx",
+        gene: "GENE1",
+        image: &image,
+    };
+    let reading = serde_json::json!({
+        "supports_effect_size": true, "panel": "A", "agent": "compoundx",
+        "agent_is_a_compound": true, "measured_entity": "GENE1 mRNA",
+        "measured_entity_is_the_gene_product": true, "axis_quantity": "Relative GENE1 mRNA",
+        "reading_basis": "read_against_axis", "control_value": 1.0, "treated_value": 1.8,
+        "magnitude": 1.8, "magnitude_kind": "fold", "direction": "increase",
+        "measurand": "transcript", "system": "C2C12 myotubes", "condition": "24 h",
+        "rejection_reason": ""
+    });
+    let envelope = serde_json::json!({
+        "stop_reason": "end_turn",
+        "content": [{ "type": "text", "text": reading.to_string() }]
+    });
+    env.cache()
+        .put(
+            &dr_sources::figures::reading_cache_key(&request),
+            &envelope.to_string(),
+        )
+        .unwrap();
+}
+
+const FIG_GOLD: &str = r#"version: 1
+rows:
+  - id: 1
+    pmid: 1
+    figure_id: fig2
+    chemical: compoundx
+    chemical_mesh: MESH:D000001
+    gene: GENE1
+    ncbi_gene: 7402
+    verdict: usable
+    panel: A
+    fold_low: 1.6
+    fold_high: 2.0
+    direction: increase
+    measurand: transcript
+    read_by: fixture
+    read_on: 2026-11-14
+"#;
+
+#[tokio::test]
+async fn the_shipped_figure_gold_set_is_empty_and_says_the_trust_stays_unmeasured() {
+    let env = Offline::new("fig-empty");
+    let gold = repo_path("bench/extract/figure_gold.yaml");
+    let out = env
+        .ok(&["extract", "figures", "--gold", gold.to_str().unwrap()])
+        .await;
+    assert!(out.contains("has no rows"), "{out}");
+    assert!(out.contains("stays unmeasured"), "{out}");
+}
+
+#[tokio::test]
+async fn a_scored_figure_gold_set_writes_a_trust_score_the_route_accepts() {
+    let env = Offline::new("fig-score");
+    seed_figure_fixture(&env).await;
+    let gold = env.write("figure_gold.yaml", FIG_GOLD);
+    let trust = env.path("trust.json");
+    let out = env
+        .ok(&[
+            "extract",
+            "figures",
+            "--gold",
+            gold.to_str().unwrap(),
+            "--write-trust",
+            trust.to_str().unwrap(),
+        ])
+        .await;
+    assert!(
+        out.contains("1 rows, 0 not attempted, 1 proposed, 1 agreed, precision 1.000"),
+        "{out}"
+    );
+    let score: dr_layer2::figure::FigureTrustScore =
+        serde_json::from_str(&std::fs::read_to_string(&trust).unwrap()).unwrap();
+    assert_eq!((score.proposed, score.correct, score.gold_rows), (1, 1, 1));
+    assert_eq!(
+        score.gold_sha256,
+        dr_sources::figures::sha256_hex(FIG_GOLD.as_bytes())
+    );
+
+    // The route accepts a score for this reader; one for another is refused.
+    let ok = env
+        .ok(&[
+            "--figures",
+            "--figure-trust",
+            trust.to_str().unwrap(),
+            "--figure-bar",
+            "0.9",
+            "--figure-min-proposed",
+            "1",
+            "extract",
+            "figures",
+            "--gold",
+            gold.to_str().unwrap(),
+        ])
+        .await;
+    assert!(ok.contains("precision 1.000"), "{ok}");
+    let mut other = score.clone();
+    other.reader = "00".repeat(32);
+    let bad = env.write("other.json", &serde_json::to_string(&other).unwrap());
+    let err = env
+        .err(&[
+            "--figures",
+            "--figure-trust",
+            bad.to_str().unwrap(),
+            "--figure-bar",
+            "0.9",
+            "--figure-min-proposed",
+            "1",
+            "extract",
+            "figures",
+            "--gold",
+            gold.to_str().unwrap(),
+        ])
+        .await;
+    assert!(err.contains("re-score the gold set"), "{err}");
+}
+
+#[tokio::test]
+async fn a_figure_gold_row_that_cannot_be_read_writes_no_trust() {
+    let env = Offline::new("fig-partial");
+    seed_figure_fixture(&env).await;
+    let gold = env.write(
+        "figure_gold.yaml",
+        &FIG_GOLD.replace("figure_id: fig2", "figure_id: fig9"),
+    );
+    let trust = env.path("trust.json");
+    let err = env
+        .err(&[
+            "extract",
+            "figures",
+            "--gold",
+            gold.to_str().unwrap(),
+            "--write-trust",
+            trust.to_str().unwrap(),
+        ])
+        .await;
+    assert!(err.contains("not attempted"), "{err}");
+    assert!(!trust.exists());
+}
+
 /// `dr store` over a store seeded from the ADSS1 anchor's real report
 /// (`D-069`). The two refusals matter as much as the answers: a query with no
 /// store, or with a mistyped path, must fail rather than report "nothing
