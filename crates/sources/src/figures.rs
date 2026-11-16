@@ -151,7 +151,7 @@ impl FigureImage {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::cache::hex_lower(&Sha256::digest(bytes))
 }
 
 /// Why no image was obtained. None of these is a claim about the paper.

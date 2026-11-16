@@ -6,6 +6,22 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 — `main` did not compile, and the fix had to preserve every cache key
+
+Found while merging `main` into `graded-slot3-transfer` to resolve `#35`'s conflicts.
+
+**`origin/main` does not build.** The dependabot bump to `sha2` 0.11.1 (`#31`) was merged without the breaking change it carries: `finalize()` now returns a `hybrid_array::Array`, which does not implement `LowerHex`, so the `format!("{:x}", ..)` in `CacheKey::digest` stops compiling. `cargo check -p dr-sources` on `origin/main` fails. This is not a conflict between the branches — `cache.rs` is byte-identical on both — and it equally blocks `#36`.
+
+**The fix had to reproduce the old bytes exactly.** `digest` builds the cache key, so the encoding is part of invariant 4: a replacement that is merely plausible — uppercase, unpadded, truncated elsewhere — compiles, passes every other test, and silently orphans every response in `.dr-cache`, after which a run re-fetches everything and reads as slow rather than broken. `hex_lower` writes `{b:02x}` per byte, which is what the dropped impl wrote.
+
+**Verified against data already on disk, not against a recomputed expectation.** The query `https://rest.genenames.org/fetch/symbol/CDKL5` must key to `hgnc/2026-10-18/0a6a9ac6dbc31c26dc43f8937b219455.json`, which is a real cached HGNC record; a second URL (`ADSS1`) matched its own file by the same construction. `the_cache_key_encoding_still_finds_a_response_already_on_disk` pins it.
+
+**Verified:** 944 tests pass, 7 ignored; clippy clean under `-D warnings`; fmt clean. The merge itself was two documentation conflicts, both "keep both entries" in newest-first order: `D-068`/`D-067` above `main`'s `D-066` in `docs/decisions.md`, and the two 2026-11-14 entries above `main`'s 2026-11-08 entry here.
+
+**Not verified:** no benchmark was re-run on the merged tree, so `D-067`'s A/B figures remain the ones measured on the pre-merge binary. Nothing in `D-066` touches the transfer path, so they should hold; that is reasoning, not a measurement.
+
+---
+
 ## 2026-11-14 — a tumour-line L1000 hit fills Slot 3 at its measured weight, above a threshold the run sets (`D-067`, `D-058` steps 1 and 5)
 
 **Built:** `dr_core::transfer` holds `D-063`'s weight table, `TransferThreshold`, `TransferPolicy` and `TissueBasis`. `SlotFailure` gains `TransferBelowThreshold` and `TransferThresholdNotSet`, and `Candidate` carries its tissue basis. `dr_sources::l1000_cells` loads GEO `cell_info` (`--l1000-cell-info`). `dr_layer2::transfer` decides whether a hit carries a weight and reports a `TransferGap` when it does not; for landmark hits in tumour lines it fetches the gene's rank with SigCom `fetch/rank`. Slot 3 rule 3a admits a weighted transfer under `--transfer-threshold`. Refused transfers become `transfer_leads` on the target's proposed screen. An Engine L candidate takes Slot 3 from Engine S's evidence for the same pair. The bench tally gains `transfer_not_admitted`.
@@ -39,6 +55,26 @@ The A/B ran on the pre-merge binary. The figure tier merged afterwards is off by
 **Verified:** 922 tests pass, 7 ignored, and clippy is clean under `-D warnings`. End-to-end offline tests run read_pair → image → reading → verify → gate over a seeded cache. With trust unmeasured, the reading is reported and not admitted; with a measured trust above the bar, it fills Slot 2 at `FigureReading`. The CLI scores a synthetic gold row, writes a trust score, and refuses a score for another reader. The PMC figure URL pattern was checked by one `HEAD` request (PMC10689064, 301 then 200 `image/jpeg`).
 
 **Not verified:** no live image download and no live model call, so the prompt has never read a real figure. No gold rows exist (`OQ-30`), so the trust is unmeasured and no figure reading can fill Slot 2. The bar has no default and is the team's to set. Panel detection is a legend-text heuristic. JATS free-copy figures are not read.
+
+---
+
+## 2026-11-08 (session 9v, third pass) — L1000's only fold change, measured (`D-066`)
+
+**Measured** with `bench/calibration/l1000_level3_fold_change.py`. It made 2.31 GB of range reads of the LINCS 2020 level-3 files for NEU, NPC, SKB and SKL, and streamed `instinfo_beta.txt`, keeping those tissues' rows.
+- In NEU, NPC and SKB, two halves of one experiment on an approved drug disagree on a 2-fold move by a median 2.4-fold, and agree on its sign 63–65% of the time against 52–56% for a different compound.
+- SKL replicates well only because its multi-plate conditions are potent anticancer drugs.
+- Neither anchor drug is profiled in usable wells.
+- The recommendation is not to build a Slot 2 route on level 3. The human agreed on 2026-11-13, which closes `OQ-16`.
+
+**Verified:** the consolidated script reproduces every figure from the three exploratory scripts it replaced, over the same plate files.
+
+**Not verified:**
+- other baselines than the plates' vehicle median;
+- more than one seed;
+- whether replicate plates share a batch;
+- whether neurons express enough glucocorticoid receptor for the dexamethasone control to be fair.
+
+The 2.31 GB of plate files sit in `target/l1000-probe/`, outside the repository and `.dr-cache`.
 
 ---
 
