@@ -12,7 +12,7 @@
 //! rather than assumed, the weight order and the dimension order are the same
 //! order, and no second copy of the numbers survives in Layer 1.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dr_layer1::paralog::{DimensionStatus, ParalogDimensions};
 use dr_layer1::{Layer1Inputs, Layer1Report};
@@ -104,18 +104,47 @@ fn a_report_written_before_this_vector_existed_is_refused_not_assumed() {
     assert!(err.to_string().contains("weights"), "{err}");
 }
 
+/// Every `.rs` file under a directory, recursively.
+///
+/// Recursive and asserted non-empty because a flat `read_dir` guard is
+/// vacuous the day `paralog.rs` becomes `paralog/mod.rs`: it would pass having
+/// read nothing, and `the_curated_flag_does_not_reach_layer_one` is the test
+/// `crates/bench/src/rank_support.rs`'s `Arm::NotRecorded` rests on.
+/// `crates/layer2/tests/layer1_inputs_are_threaded.rs` carries the equivalent
+/// guard and these two did not.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+    {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            out.extend(rust_files(&path));
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+fn layer1_sources() -> Vec<PathBuf> {
+    let files = rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    assert!(
+        files.len() >= 3 && files.iter().any(|f| f.ends_with("lib.rs")),
+        "expected several Layer 1 sources including lib.rs, found {}; a scan that \
+         reads nothing passes without checking anything",
+        files.len()
+    );
+    files
+}
+
 #[test]
 fn layer_one_keeps_no_second_copy_of_the_weights() {
     // `D-038`'s habit: naming an invariant does not find its violations, so
     // grep for the pattern. A seven-element `f64` array literal in Layer 1 is
     // almost certainly a weight vector that will drift from `dr_rank`'s.
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut offenders = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in layer1_sources() {
         let text = std::fs::read_to_string(&path).unwrap();
         for (n, line) in text.lines().enumerate() {
             let t = line.trim_start();
@@ -146,12 +175,7 @@ fn the_curated_flag_does_not_reach_layer_one() {
     // If this ever fails, the flag has started reaching Layer 1 and
     // `crates/bench/src/rank_support.rs` must stop claiming the arm is not a
     // property of a ranking.
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in layer1_sources() {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             !text.contains("CuratedEvidence"),

@@ -250,7 +250,7 @@ pub async fn run_for_target(
 /// a Layer 1 input cannot silently stop reaching Layer 1 again: that is
 /// exactly how dimensions 2 and 7 came to be `Unscored` in every end-to-end
 /// run while `dr layer1 run` scored them (`D-028`). Pass
-/// [`Layer1Inputs::default()`] for the API-only path.
+/// [`Layer1Inputs::api_only`] for the API-only path.
 ///
 /// `route` is a required argument for the same reason (`D-048`): whether Engine
 /// L reads the papers it retrieves decides whether Slot 2 can be filled at all,

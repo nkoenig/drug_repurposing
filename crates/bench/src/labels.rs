@@ -278,8 +278,15 @@ pub struct BenchmarkEntry {
 /// Carries its source for the same reason every other claim in this repository
 /// does: an answer with no citation is the fabrication `CLAUDE.md` forbids, and
 /// an answer whose source is also one of the dimensions being ranked is
-/// circular in a way a reader has to be able to see. Both anchors are in the
-/// second category -- see the note in `bench/labeled_set.yaml`.
+/// circular in a way a reader has to be able to see.
+///
+/// There is deliberately no `shares_a_source_with_a_dimension` flag here. There
+/// was one, set by hand in the YAML, read straight through by
+/// `dr rank support` and printed as a measurement -- and it was wrong on one of
+/// the two answers in the file, because nothing compared it against the report
+/// whose dimension provenances would have falsified it.
+/// `crate::rank_support::measure` now derives it from
+/// [`provenance`](Self::provenance) and the answer candidate's own dimensions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParalogAnswer {
     /// HGNC symbol. A symbol is input only; Layer 1 resolves it (invariant 3),
@@ -289,12 +296,6 @@ pub struct ParalogAnswer {
     /// Why this is the answer, in prose, naming what it was read from.
     pub basis: String,
     pub provenance: dr_core::Provenance,
-    /// Whether the source of this answer also feeds one of the seven
-    /// dimensions being ranked. `true` means a fit on this entry is partly
-    /// fitting to its own label, and it is recorded rather than corrected
-    /// because correcting it would mean dropping the only answers that exist.
-    #[serde(default)]
-    pub shares_a_source_with_a_dimension: bool,
 }
 
 impl BenchmarkEntry {

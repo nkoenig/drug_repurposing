@@ -115,6 +115,12 @@ def _use_weights(doc):
     ALL_WEIGHT = sum(WEIGHTS.values())
     if abs(ALL_WEIGHT - 1.0) > 1e-9:
         return f"report's weight vector sums to {ALL_WEIGHT!r}, not 1.0"
+    zeroed = [d for d, w in WEIGHTS.items() if w < 1e-4]
+    if zeroed:
+        # `dr_rank::MIN_WEIGHT`. A dimension that cannot move a composite is an
+        # unscored dimension wearing a score, and `interval()` below would
+        # report "nothing scored" for a candidate that measured one.
+        return f"report's weight vector switches a dimension off: {zeroed}"
     return None
 
 
@@ -123,7 +129,7 @@ def _weights_basis(doc):
     vec = doc.get("weights") or {}
     basis = vec.get("basis")
     if basis == "designed":
-        return "designed (ARCHITECTURE.md §3.1b)"
+        return "designed (hand-set; `D-072`, `OQ-33`)"
     fit = {k: v for k, v in vec.items() if k not in ("weights", "basis")}
     return f"{basis}: {fit}"
 

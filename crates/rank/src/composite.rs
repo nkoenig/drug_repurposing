@@ -52,6 +52,12 @@ impl DimensionScores {
                 scored += w;
             }
         }
+        // `scored` is zero only when no dimension carries a score: every
+        // weight is at least `MIN_WEIGHT`, so a scored dimension always adds
+        // to it. Without that floor a vector with a 0.0 weight made this
+        // branch mean "no scored dimension can move this composite" while
+        // reading as "nothing was measured", and Layer 1 dropped the candidate
+        // with the second sentence.
         if scored == 0.0 {
             return CompositeScore::NothingMeasured;
         }
@@ -262,6 +268,10 @@ mod tests {
                 held_out_rankings: 0,
                 train_loss: 0.0,
                 held_out_loss: 0.0,
+                designed_train_loss: 0.0,
+                designed_held_out_loss: 0.0,
+                train_pairs: 0,
+                held_out_pairs: 0,
                 coverage_fitting: 0.0,
             })),
         )
@@ -334,30 +344,102 @@ mod tests {
     }
 
     #[test]
-    fn decidability_is_bought_only_on_a_dimension_both_candidates_scored() {
-        // A dimension only the leader has scored cannot decide an order: the
-        // weight put on it leaves the rival's ceiling exactly where it was,
-        // because unscored weight sits in that ceiling by construction.
-        let leader = DimensionScores([Some(1.0), None, None, None, None, None, None]);
-        let blind = DimensionScores([None, None, None, None, None, None, Some(0.0)]);
-        let skewed = fitted([0.94, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01]);
-        assert!(
-            !leader
-                .composite_under(&skewed)
-                .outranks(&blind.composite_under(&skewed))
-                .is_decided()
-        );
+    fn one_sided_coverage_can_buy_a_decided_verdict() {
+        // `D-072` first claimed the reassuring converse: that weight put on a
+        // dimension only the *leader* scored can never decide an order,
+        // "because unscored weight sits in the rival's ceiling by construction
+        // and the move leaves that ceiling exactly where it was". The premise
+        // is true and the conclusion does not follow from it -- the rival's
+        // ceiling stays put and the *leader's floor* rises past it.
+        let leader = DimensionScores([Some(0.9), Some(1.0), None, None, None, None, None]);
+        let rival = DimensionScores([Some(0.1), None, None, None, None, None, None]);
 
-        // The same weight on a dimension the rival scored low does decide it,
-        // and that is a measurement having been taken rather than a weight
+        // Dimension 2, which only the leader scored, carries almost nothing.
+        let spread = fitted([0.40, 0.01, 0.118, 0.118, 0.118, 0.118, 0.118]);
+        let (l, r) = (
+            leader.composite_under(&spread),
+            rival.composite_under(&spread),
+        );
+        assert!((r.ceiling() - 0.64).abs() < 1e-12);
+        assert!(!l.outranks(&r).is_decided());
+
+        // Move weight onto dimension 2 from the five dimensions *neither*
+        // candidate scored. Nothing was measured in between.
+        let one_sided = fitted([0.40, 0.59, 0.002, 0.002, 0.002, 0.002, 0.002]);
+        let (l, r) = (
+            leader.composite_under(&one_sided),
+            rival.composite_under(&one_sided),
+        );
+        // The rival's ceiling is untouched, exactly as the withdrawn claim said.
+        assert!((r.ceiling() - 0.64).abs() < 1e-12);
+        // And the order is now decided anyway.
+        assert!(l.outranks(&r).is_decided());
+    }
+
+    #[test]
+    fn a_decided_verdict_always_requires_a_shared_dimension_surplus() {
+        // The half of the claim that does hold, and the reason: in
+        //   floor(A) - ceiling(B)
+        //     = sum_shared (s_A - s_B) w
+        //     + sum_{A only} (s_A - 1) w
+        //     - sum_{B only} s_B w
+        //     - sum_{neither} w
+        // only a shared dimension's coefficient can be positive. So with no
+        // shared dimension at all, no weight vector decides the order -- which
+        // is the case the withdrawn test pinned, and the only case it covered.
+        let leader = DimensionScores([Some(1.0), None, None, None, None, None, None]);
+        let disjoint = DimensionScores([None, None, None, None, None, None, Some(0.0)]);
+        for w in [
+            fitted([0.94, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01]),
+            fitted([0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.94]),
+            fitted([0.145, 0.145, 0.145, 0.145, 0.14, 0.14, 0.14]),
+            WeightVector::designed(),
+        ] {
+            let (l, d) = (leader.composite_under(&w), disjoint.composite_under(&w));
+            assert!(!l.outranks(&d).is_decided(), "{}", w.label());
+            assert!(!d.outranks(&l).is_decided(), "{}", w.label());
+        }
+
+        // With a shared dimension the leader wins on, the same scale decides it
+        // -- and that surplus is a measurement having been taken, not a weight
         // having been chosen.
-        let measured_low = DimensionScores([Some(0.0), None, None, None, None, None, Some(0.0)]);
+        let shares = DimensionScores([Some(0.0), None, None, None, None, None, Some(0.0)]);
+        let skewed = fitted([0.94, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01]);
         assert!(
             leader
                 .composite_under(&skewed)
-                .outranks(&measured_low.composite_under(&skewed))
+                .outranks(&shares.composite_under(&skewed))
                 .is_decided()
         );
+    }
+
+    #[test]
+    fn a_weight_of_zero_is_not_a_legal_vector() {
+        // A scored dimension carrying zero weight adds nothing to `scored`, so
+        // `composite_under` would return `NothingMeasured` for a candidate that
+        // measured something, and Layer 1 would drop it saying "no dimension
+        // scored". The vector refuses the state instead.
+        let err = WeightVector::try_new(
+            [0.0, 0.2, 0.2, 0.2, 0.2, 0.1, 0.1],
+            WeightBasis::Fitted(Box::new(FitProvenance {
+                fitted_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+                labeled_set: "test".into(),
+                arm: Arm::Blinded,
+                train_rankings: 0,
+                held_out_rankings: 0,
+                train_loss: 0.0,
+                held_out_loss: 0.0,
+                designed_train_loss: 0.0,
+                designed_held_out_loss: 0.0,
+                train_pairs: 0,
+                held_out_pairs: 0,
+                coverage_fitting: 0.0,
+            })),
+        );
+        assert!(matches!(
+            err,
+            Err(crate::weights::WeightError::WeightIsZero { index: 0, .. })
+        ));
     }
 
     #[test]

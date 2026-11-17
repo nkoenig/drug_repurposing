@@ -17,7 +17,10 @@ fn env() -> Offline {
 #[tokio::test]
 async fn weights_prints_the_vector_every_composite_is_a_share_of() {
     let out = env().ok(&["rank", "weights"]).await;
-    assert!(out.contains("designed (ARCHITECTURE.md §3.1b)"), "{out}");
+    assert!(
+        out.contains("designed (hand-set; `D-072`, `OQ-33`)"),
+        "{out}"
+    );
     assert!(out.contains("0.200  sequence_similarity"), "{out}");
     assert!(out.contains("1.000  total"), "{out}");
 
@@ -32,7 +35,7 @@ async fn a_hand_written_reweighting_cannot_borrow_the_designed_label() {
     let path = e.root.join("forged.json");
     std::fs::write(
         &path,
-        r#"{"weights":[0.9,0.0,0.0,0.1,0.0,0.0,0.0],"basis":"designed"}"#,
+        r#"{"weights":[0.7,0.05,0.05,0.05,0.05,0.05,0.05],"basis":"designed"}"#,
     )
     .unwrap();
     let err = e
@@ -40,15 +43,37 @@ async fn a_hand_written_reweighting_cannot_borrow_the_designed_label() {
         .await;
     assert!(err.contains("not the designed ones"), "{err}");
 
-    // The same numbers, declaring where they came from, load -- and every
-    // report then prints that declaration.
+    // And a file cannot switch a dimension off: a scored dimension under zero
+    // weight makes `composite_under` report `NothingMeasured`, which Layer 1
+    // renders as "no dimension scored" for a candidate that measured one.
+    let zeroed = e.root.join("zeroed.json");
+    std::fs::write(
+        &zeroed,
+        r#"{"weights":[0.9,0.0,0.0,0.1,0.0,0.0,0.0],"basis":"fitted",
+            "fitted_on":"2026-11-16","labeled_set":"x","arm":"blinded",
+            "train_rankings":6,"held_out_rankings":6,"train_loss":0.1,
+            "held_out_loss":0.2,"designed_train_loss":0.3,
+            "designed_held_out_loss":0.4,"train_pairs":30,"held_out_pairs":28,
+            "coverage_fitting":0.0}"#,
+    )
+    .unwrap();
+    let err = e
+        .err(&["--weights", zeroed.to_str().unwrap(), "rank", "weights"])
+        .await;
+    assert!(err.contains("under the"), "{err}");
+
+    // A legal reweighting, declaring where it came from, loads -- and every
+    // machine-readable report then prints that declaration, including the
+    // designed baseline the fit has to beat and the pairs it was scored over.
     let honest = e.root.join("fitted.json");
     std::fs::write(
         &honest,
-        r#"{"weights":[0.9,0.0,0.0,0.1,0.0,0.0,0.0],"basis":"fitted",
+        r#"{"weights":[0.50,0.08,0.08,0.10,0.08,0.08,0.08],"basis":"fitted",
             "fitted_on":"2026-11-16","labeled_set":"fixture","arm":"blinded",
             "train_rankings":6,"held_out_rankings":6,"train_loss":0.1,
-            "held_out_loss":0.2,"coverage_fitting":0.0}"#,
+            "held_out_loss":0.2,"designed_train_loss":0.3,
+            "designed_held_out_loss":0.4,"train_pairs":30,"held_out_pairs":28,
+            "coverage_fitting":0.0}"#,
     )
     .unwrap();
     let out = e
@@ -56,6 +81,11 @@ async fn a_hand_written_reweighting_cannot_borrow_the_designed_label() {
         .await;
     assert!(out.contains("fitted 2026-11-16 on fixture"), "{out}");
     assert!(out.contains("blinded arm"), "{out}");
+    assert!(
+        out.contains("held-out loss 0.2000 over 28 pair(s) against designed 0.4000"),
+        "a loss with no baseline and no pair count is not a figure: {out}"
+    );
+    assert!(out.contains("coverage fitting +0.0000"), "{out}");
 }
 
 #[tokio::test]
@@ -113,10 +143,11 @@ async fn support_names_each_entry_and_the_circular_answers() {
         .await;
     assert!(out.contains("BM-001     ADSS2: no ranking run"), "{out}");
     assert!(out.contains("BM-002     CDKL2: no ranking run"), "{out}");
-    assert!(
-        out.contains("circular: 2 answer(s)"),
-        "the answers rest on a paper that also feeds a scored dimension: {out}"
-    );
+    // Circularity is measured against the report, so with no ranking run
+    // nothing is claimed either way (`D-023`). It used to print "circular: 2"
+    // off a hand-set YAML boolean that nothing checked -- and that boolean was
+    // wrong on BM-001.
+    assert!(!out.contains("circular:"), "{out}");
 }
 
 #[tokio::test]
@@ -255,6 +286,93 @@ fn synthetic_report(gene: &str, answer: &str, rival: &str) -> dr_layer1::Layer1R
             dropped: vec![],
         },
     }
+}
+
+/// A labeled set naming `genes`, each with the same paralog answer, so a
+/// repeated gene symbol is what differs between fixtures.
+fn set_naming(genes: &[&str], answer: &str) -> String {
+    let mut y = String::from("description: fixture\nentries:\n");
+    for (i, g) in genes.iter().enumerate() {
+        y.push_str(&format!(
+            "  - entry_id: BM-{i}\n    \
+             disease: {{ mondo_id: \"MONDO:{i}\", name: D{i} }}\n    \
+             causal_gene_symbol: {g}\n    \
+             case: {{ case: unavailable, reason: fixture }}\n    \
+             labels: []\n    unscorable_reason: fixture\n    \
+             paralog_answer:\n      symbol: {answer}\n      basis: fixture\n      \
+             provenance:\n        kind: database\n        source: hgnc\n        \
+             accession: \"HGNC:1\"\n        queried: \"2026-11-16T00:00:00Z\"\n"
+        ));
+    }
+    y
+}
+
+#[test]
+fn one_run_of_one_gene_is_one_informative_ranking_however_many_entries_name_it() {
+    // `bench/labeled_set_matrix.yaml` carries IDUA three times and MECP2
+    // twice, and reports are matched to entries by gene symbol, so one Layer 1
+    // run arrived as three independent constraints toward the bar of twelve.
+    // The bar exists to require curated answers; duplicating a gene must not
+    // clear it.
+    let set =
+        dr_bench::labels::LabeledSet::from_yaml_str(&set_naming(&["IDUA", "idua", "IDUA"], "GOOD"))
+            .unwrap();
+    let report = synthetic_report("IDUA", "GOOD", "BAD");
+    let s = dr_bench::rank_support::measure(
+        &set,
+        "fixture.yaml",
+        dr_rank::Arm::NotRecorded,
+        std::slice::from_ref(&report),
+    );
+
+    assert_eq!(s.reports_supplied, 1);
+    // Counts reports, not entries that found one. This read 3.
+    assert_eq!(s.reports_matched, 1);
+    assert_eq!(s.support.entries, 3);
+    assert_eq!(s.support.informative, 1, "{:?}", s.labels);
+    assert_eq!(s.support.shares_a_causal_gene, 2);
+    assert_eq!(s.rankings().len(), 1);
+    assert!(!s.sufficiency.is_sufficient());
+}
+
+#[test]
+fn a_supplied_report_no_entry_asked_for_is_named_rather_than_dropped() {
+    let set =
+        dr_bench::labels::LabeledSet::from_yaml_str(&set_naming(&["CDKL5"], "CDKL2")).unwrap();
+    let report = synthetic_report("IDUA", "GOOD", "BAD");
+    let s = dr_bench::rank_support::measure(
+        &set,
+        "fixture.yaml",
+        dr_rank::Arm::NotRecorded,
+        std::slice::from_ref(&report),
+    );
+    assert_eq!(s.reports_matched, 0);
+    assert_eq!(s.reports_unmatched, vec!["IDUA".to_string()]);
+}
+
+#[test]
+fn circularity_is_measured_against_the_report_and_not_read_from_the_labeled_set() {
+    // The flag this replaced was hand-set in the YAML and read straight
+    // through, so it could not disagree with the dimensions it was about --
+    // and on one of the two real answers it did.
+    let set = dr_bench::labels::LabeledSet::from_yaml_str(&set_naming(&["CDKL5"], "GOOD")).unwrap();
+    let report = synthetic_report("CDKL5", "GOOD", "BAD");
+    let s = dr_bench::rank_support::measure(
+        &set,
+        "fixture.yaml",
+        dr_rank::Arm::NotRecorded,
+        std::slice::from_ref(&report),
+    );
+    // `set_naming` cites the answer to HGNC, and every dimension in
+    // `synthetic_report` is cited to HGNC too -- but a database citation is not
+    // a shared *paper*, so nothing is circular and the answer is measured
+    // independent rather than left unexamined.
+    assert_eq!(s.support.informative, 1);
+    assert!(s.answers_sharing_a_source.is_empty());
+    assert!(
+        s.answers_with_an_independent_source.is_empty(),
+        "a database-cited answer carries no PMID to compare"
+    );
 }
 
 #[tokio::test]

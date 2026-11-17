@@ -21,6 +21,20 @@ fn report(name: &str) -> Layer3Report {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// The same fixture with one withheld candidate's target renamed.
+///
+/// `record_case` indexes `gene_names` from candidate target symbols, so this
+/// is how a hostile string gets into the table that `by_gene` resolves
+/// against -- and therefore how the one constructed query whose interpolated
+/// text is not a `const` of `crates/store/src/lib.rs` is reached at all.
+fn report_with_target_named(name: &str, symbol: &str) -> Layer3Report {
+    let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["withheld_candidates"][0]["target"]["symbol"] = serde_json::json!(symbol);
+    serde_json::from_value(v).unwrap()
+}
+
 fn meta(command: &str, arm: Arm) -> RunMeta {
     RunMeta {
         started_at: "2026-11-16T05:29:00Z".parse().unwrap(),
@@ -144,7 +158,13 @@ async fn disclosure_says_what_the_file_holds_about_a_patient() {
     assert_eq!(r.prior_treatments, cdkl5.case.prior_treatments.len());
     assert!(r.hpo_terms > 0 && r.prior_treatments > 0);
     for f in ["sex", "age_at_onset", "variant_hgvs"] {
-        assert!(r.fields.iter().any(|x| x == f), "{f} missing from {r:?}");
+        assert!(
+            r.personal_fields
+                .iter()
+                .chain(r.diagnosis_fields.iter())
+                .any(|x| x == f),
+            "{f} missing from {r:?}"
+        );
     }
 }
 
@@ -193,8 +213,52 @@ async fn a_query_value_is_bound_and_never_interpolated() {
         "x\" UNION SELECT * FROM runs --",
     ] {
         assert!(store.by_compound(hostile).await.unwrap().is_empty());
+        // Resolves to nothing, so this returns before the constructed query is
+        // built -- which is why it is not on its own a test of that query.
         assert!(store.by_gene(hostile).await.unwrap().candidates.is_empty());
     }
     // Still here, still answering.
     assert!(!store.by_gene("CDKL2").await.unwrap().candidates.is_empty());
+}
+
+#[tokio::test]
+async fn a_hostile_gene_name_that_resolves_still_only_ever_binds() {
+    // `by_gene` builds its candidate query with `format!`, interpolating a
+    // generated `?, ?, ...` placeholder list -- the one `AssertSqlSafe` site in
+    // this crate whose interpolated text is not a `const` of its own file. The
+    // test above cannot reach it: a hostile string resolves to no accession and
+    // the function returns early, so the assertion passed without the query
+    // ever being constructed.
+    //
+    // Recording a candidate whose target symbol IS the hostile string puts it
+    // in `gene_names`, so the lookup resolves, the placeholder list is built,
+    // and the hostile value travels as a bound parameter.
+    let hostile = "CDKL2'); DROP TABLE candidates; --";
+    let (_dir, store) = store().await;
+    let run = store
+        .begin_run(&meta("dr layer3 run cases/cdkl5_n1.yaml", Arm::Curated))
+        .await
+        .unwrap();
+    store
+        .record_case(
+            run,
+            Some("BM-002"),
+            &report_with_target_named("cdkl5_n1", hostile),
+        )
+        .await
+        .unwrap();
+
+    let answer = store.by_gene(hostile).await.unwrap();
+    assert_eq!(
+        answer.matches.len(),
+        1,
+        "the hostile name must resolve, or this test is the vacuous one again: {answer:?}"
+    );
+    assert!(
+        !answer.candidates.is_empty(),
+        "the constructed query must have run: {answer:?}"
+    );
+    // The table the payload tried to drop is still there and still answers.
+    assert!(!store.by_gene("CDKL5").await.unwrap().matches.is_empty());
+    assert!(!store.runs().await.unwrap().is_empty());
 }

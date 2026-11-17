@@ -11,15 +11,20 @@
 #   * `paralog_answer` is a RANKING label and the rules above do not carry over
 #     to it unchanged (`D-072`). A `labels` entry names a drug; it says nothing
 #     about which target that drug should have been reached through, so it
-#     cannot constrain one of the seven dimension weights. The two answers here
-#     are the only ones that exist anywhere in this repository, and both carry a
-#     caveat a reader must see: the paper that establishes each answer is also a
-#     source for one of the dimensions being ranked (`published_compensation`
-#     scores CDKL2 from the very co-citations that make CDKL2 the answer). That
-#     is recorded as `shares_a_source_with_a_dimension: true` rather than
-#     corrected, because correcting it would mean having no answers at all.
-#     `dr rank support` counts what this buys: one informative ranking, against
-#     the twelve a seven-weight fit needs.
+#     cannot constrain one of the seven dimension weights. These two are the
+#     only paralog answers recorded with a source anywhere in this repository
+#     -- others are asserted without one, e.g. `CLAUDE.md` calls UTRN the
+#     textbook paralog for dystrophin, which is BM-M001 in a field of 36, so
+#     part of the gap is curating answers we already believe.
+#     `dr rank support` counts what these two buy: one informative ranking,
+#     against the twelve a seven-weight fit needs.
+#
+#     Circularity -- an answer cited to a paper that also scores one of the
+#     seven dimensions -- is **measured** from the Layer 1 report and named
+#     dimension by dimension. It used to be a hand-set
+#     `shares_a_source_with_a_dimension` boolean here, which nothing checked
+#     and which was wrong on BM-001. Do not re-add it; see
+#     `crates/bench/src/rank_support.rs`.
 #
 #   * It does not label this project's own hypotheses as positives. Metformin
 #     for ADSS1 myopathy is the lead the pipeline exists to find; calling it a
@@ -66,14 +71,22 @@ entries:
     paralog_answer:
       symbol: ADSS2
       basis: >-
-        The ADSS isoform pair. HGNC renamed ADSS->ADSS2 and ADSSL1->ADSS1 in
-        2021 (invariant 3); Cheng 2022 reports metformin raising ADSS2 in an
-        ADSS1-deficient context, which is the compensation claim.
-      shares_a_source_with_a_dimension: true
+        The ADSS isoform pair, and nothing stronger. HGNC renamed ADSS->ADSS2
+        and ADSSL1->ADSS1 in 2021 (invariant 3) and Ensembl Compara returns
+        ADSS2 as the single human paralog of ADSS1, which is what makes it the
+        answer -- the same source as dimension 1. NO source in this repository
+        reports ADSS2 compensating for ADSS1 loss: Cheng 2022 (PMID:36058289)
+        measures metformin raising rat Adss in fructose-fed rat skeletal
+        muscle, not in an ADSS1-deficient model, and the ADSS1 summary in
+        `data/` records Kim 2026 finding Adss2 NOT upregulated in Adss1-KO
+        tissue and calls ADSS2 compensation a proposed hypothesis. An earlier
+        version of this entry cited that PMID at `primary` tier for the
+        compensation claim, which is `D-057`'s rule broken.
       provenance:
-        kind: primary
-        pmid: 36058289
-        locus: null
+        kind: database
+        source: hgnc
+        accession: "HGNC:20093"
+        queried: "2026-10-18T00:00:00Z"
     notes: >-
       Metformin is deliberately NOT labeled a positive here. The supporting
       evidence (Cheng 2022, PMID:36058289) is a mechanistic cell/animal
@@ -129,14 +142,17 @@ entries:
     # The one informative ranking that exists. CDKL5 has 25 other human
     # paralogs in Compara, so this answer does constrain a weight vector -- and
     # it constrains it circularly, because Silvestre 2024 is also what Layer 1
-    # scores `published_compensation` from.
+    # scores TWO of CDKL2's dimensions from. `dr rank support` names them.
     paralog_answer:
       symbol: CDKL2
       basis: >-
-        Silvestre 2024 reports CDKL2 compensating for CDKL5 loss in mouse
-        brain. This is the paper Layer 1's dimension 6 co-citation search finds
-        for the pair, which is why the circularity flag is set.
-      shares_a_source_with_a_dimension: true
+        Silvestre 2024 reports CDKL2 phosphorylating CDKL5 substrates in mouse
+        brain, which is the compensation claim. It is also the provenance of
+        two of CDKL2's seven dimensions -- `substrate_overlap` 0.900 and
+        `published_compensation` 0.850, together 0.30 of the designed scale, of
+        which `D-047` records `substrate_overlap` as the load-bearing one. So a
+        fit on this entry is partly fitting to its own label through the
+        heavier of the two, not through dimension 6 alone.
       provenance:
         kind: primary
         pmid: 38326557

@@ -53,7 +53,7 @@ fn the_generated_set_labels_drugs_and_therefore_constrains_no_weight() {
 }
 
 #[test]
-fn the_anchor_set_carries_the_only_two_answers_and_both_are_circular() {
+fn the_anchor_set_carries_the_only_two_recorded_answers() {
     let s = measure(
         &set("bench/labeled_set.yaml"),
         "bench/labeled_set.yaml",
@@ -67,11 +67,36 @@ fn the_anchor_set_carries_the_only_two_answers_and_both_are_circular() {
     // not an answer that failed.
     assert_eq!(s.support.field_not_measured, 2);
     assert_eq!(s.support.informative, 0);
-    assert_eq!(
-        s.answers_sharing_a_source,
-        vec!["BM-001".to_string(), "BM-002".to_string()],
-        "both answers rest on the paper that also feeds `published_compensation`"
-    );
+    // Circularity is measured against a Layer 1 report, so with none supplied
+    // neither answer is claimed circular and neither is claimed independent
+    // (`D-023`). This assertion used to read "both answers are circular", off
+    // a hand-set YAML boolean that nothing checked -- and it was wrong on
+    // BM-001, whose citation feeds `CURATED_LITERATURE_MEASUREMENTS` (Layer
+    // 2's Slot 2) and none of the seven ranked dimensions.
+    assert!(s.answers_sharing_a_source.is_empty());
+    assert!(s.answers_with_an_independent_source.is_empty());
+    assert_eq!(s.support.shares_a_causal_gene, 0);
+}
+
+#[test]
+fn the_generated_set_repeats_disease_genes_so_a_gene_cannot_be_counted_twice() {
+    // IDUA appears three times and MECP2 twice in the generated set, and a
+    // Layer 1 report is matched to an entry by gene symbol. Pinned here
+    // because `D-019`'s population rule is the whole point of this module:
+    // one run of one gene is one informative ranking, and the bar of twelve
+    // must not be reachable by duplicating a gene instead of curating an
+    // answer. If these counts change, the generator changed.
+    let set = set("bench/labeled_set_matrix.yaml");
+    let mut genes: Vec<String> = set
+        .entries
+        .iter()
+        .map(|e| e.causal_gene_symbol.to_ascii_uppercase())
+        .collect();
+    genes.sort();
+    let total = genes.len();
+    genes.dedup();
+    assert_eq!(total, 32);
+    assert_eq!(genes.len(), 29, "32 entries over 29 distinct disease genes");
 }
 
 #[test]

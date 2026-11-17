@@ -392,11 +392,18 @@ pub fn evaluate_case(
 
             let composite = dims.composite_under(weights);
             let scored_count = dims.scored_count();
-            // `score_paralog` scores dimension 1 unconditionally from the
-            // Compara homology it takes as an argument, so a paralog with
-            // nothing measured cannot arrive here. If one ever did it would
-            // have no Slot 1 claim to make, and a composite of `0.0` would
-            // state a floor measurement nobody took.
+            // Two things have to hold for this reason to be true, and only
+            // one of them used to. `score_paralog` scores dimension 1
+            // unconditionally from the Compara homology it takes as an
+            // argument -- and that is not enough, because `composite_under`
+            // accumulates scored *weight*: under a vector that put 0.0 on
+            // dimension 1, a candidate that measured it reported
+            // `NothingMeasured` and was dropped here saying "no dimension
+            // scored", which is the opposite of what happened.
+            // `dr_rank::MIN_WEIGHT` now makes such a vector unconstructible,
+            // so this branch means what it says. If one ever did arrive it
+            // would have no Slot 1 claim to make, and a composite of `0.0`
+            // would state a floor measurement nobody took.
             let Some(score) = composite.point_estimate() else {
                 dropped.push(DroppedParalog {
                     target: b.gene,

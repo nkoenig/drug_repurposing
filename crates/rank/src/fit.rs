@@ -30,7 +30,7 @@
 
 use crate::composite::DimensionScores;
 use crate::support::{LabelSupport, RankingLabel, Sufficiency};
-use crate::weights::{Arm, DIMENSIONS, FitProvenance, WeightBasis, WeightVector};
+use crate::weights::{Arm, DIMENSIONS, FitProvenance, MIN_WEIGHT, WeightBasis, WeightVector};
 
 /// One disease gene's candidate ranking with the correct answer marked.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,10 +57,15 @@ impl LabeledRanking {
             .map(|(_, c)| c)
     }
 
-    /// How this ranking counts toward [`LabelSupport`]. An answer index is
-    /// always in range and always retrieved by construction, so only the two
+    /// How this ranking counts toward [`LabelSupport`]. Only the two
     /// field-size states are reachable from here; the other three are reached
     /// when a labeled set is read, before a ranking exists.
+    ///
+    /// This does not index `candidates`, so it cannot speak for
+    /// [`answer`](Self::answer) being in range. The fields are public and
+    /// nothing enforces that, so [`split`] checks it and refuses -- it used to
+    /// be asserted in this comment and then indexed unchecked in [`fit`],
+    /// which panicked.
     fn label(&self) -> RankingLabel {
         if self.candidates.len() < 2 {
             RankingLabel::Degenerate {
@@ -105,24 +110,57 @@ impl HeldOut {
 }
 
 /// A train/held-out pair, which is the only way to obtain either half.
+///
+/// The fields are private and there is no constructor but [`split`]. Distinct
+/// `TrainSplit` and `HeldOut` types with no conversion between them stop a
+/// caller *converting* one half into the other, and stopped nothing else: with
+/// public fields, `Splits { held_out: b.held_out, ..a }` crosses one split's
+/// training half with a different split's held-out half, about half of which
+/// it trained on, and `fit` then reports a clean held-out loss over it. It also
+/// read `arm` and `labeled_set` from the `..a` side only, so the same
+/// expression walked past [`FitRefusal::MixedArms`] and
+/// [`FitRefusal::MixedLabeledSets`]. Disjointness is a property of how the two
+/// halves were produced together, so it has to be the constructor that owns it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Splits {
-    pub train: TrainSplit,
-    pub held_out: HeldOut,
+    train: TrainSplit,
+    held_out: HeldOut,
+    labeled_set: String,
+    arm: Arm,
+    support: LabelSupport,
+}
+
+impl Splits {
+    pub fn train(&self) -> &TrainSplit {
+        &self.train
+    }
+    pub fn held_out(&self) -> &HeldOut {
+        &self.held_out
+    }
     /// The labeled set both halves came from.
-    pub labeled_set: String,
-    pub arm: Arm,
-    pub support: LabelSupport,
+    pub fn labeled_set(&self) -> &str {
+        &self.labeled_set
+    }
+    pub fn arm(&self) -> Arm {
+        self.arm
+    }
+    pub fn support(&self) -> &LabelSupport {
+        &self.support
+    }
 }
 
 /// Why no fit was produced.
 ///
-/// Four and not five: "the held-out half is empty" is not among them, because
-/// it cannot happen. [`Splits`] is obtainable only from [`split`], whose
-/// sufficiency bar is twice the free-parameter count and whose alternating
-/// assignment therefore leaves at least six rankings on each side. A refusal
-/// for a state the types rule out would be the dead defensive branch this
-/// repository prefers not to carry.
+/// "The held-out half is empty" is not among them, because it cannot happen:
+/// [`Splits`] is obtainable only from [`split`], whose sufficiency bar is twice
+/// the free-parameter count and whose alternating assignment therefore leaves
+/// at least six rankings on each side. A refusal for a state the types rule out
+/// would be the dead defensive branch this repository prefers not to carry.
+///
+/// The last three exist because each was reachable and each produced a vector
+/// that read like a fit and was not one. There is no `--force` past any of
+/// them, for the reason in this module's header: a warning leaves a fitted
+/// vector on disk that nothing downstream can tell from a designed one.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FitRefusal {
     #[error(
@@ -156,6 +194,31 @@ pub enum FitRefusal {
          fitted to the measurements the pipeline is supposed to find"
     )]
     CuratedArm,
+    #[error(
+        "ranking {entry_id} marks candidate {answer} as the answer, but it has only \
+         {candidates} candidate(s)"
+    )]
+    AnswerOutOfRange {
+        entry_id: String,
+        answer: usize,
+        candidates: usize,
+    },
+    #[error(
+        "{half} rankings yield 0 comparable (answer, rival) pairs under the designed \
+         vector: a pair counts only when both candidates have a point estimate, so a \
+         loss over them would be a figure about nothing (`D-023`)"
+    )]
+    NoComparablePairs { half: &'static str },
+    #[error(
+        "the fitted vector moved {moved:.3} of the scale and scores {held_out_loss:.4} \
+         on the held-out half against the designed vector's {designed_held_out_loss:.4}, \
+         so it is not better than the weights it would replace"
+    )]
+    NoImprovement {
+        moved: f64,
+        held_out_loss: f64,
+        designed_held_out_loss: f64,
+    },
 }
 
 impl FitRefusal {
@@ -167,6 +230,9 @@ impl FitRefusal {
             Self::MixedLabeledSets { .. } => "mixed_labeled_sets",
             Self::MixedArms => "mixed_arms",
             Self::CuratedArm => "curated_arm",
+            Self::AnswerOutOfRange { .. } => "answer_out_of_range",
+            Self::NoComparablePairs { .. } => "no_comparable_pairs",
+            Self::NoImprovement { .. } => "no_improvement",
         }
     }
 }
@@ -178,6 +244,16 @@ impl FitRefusal {
 /// 4). Non-informative rankings are dropped here rather than in the fitter,
 /// and the dropped population is reported in [`Splits::support`].
 pub fn split(rankings: Vec<LabeledRanking>, seed: u64) -> Result<Splits, FitRefusal> {
+    for r in &rankings {
+        if r.answer >= r.candidates.len() {
+            return Err(FitRefusal::AnswerOutOfRange {
+                entry_id: r.entry_id.clone(),
+                answer: r.answer,
+                candidates: r.candidates.len(),
+            });
+        }
+    }
+
     let support = LabelSupport::over(&rankings.iter().map(|r| r.label()).collect::<Vec<_>>());
 
     let mut sets: Vec<String> = rankings.iter().map(|r| r.labeled_set.clone()).collect();
@@ -268,6 +344,11 @@ pub struct Fit {
     /// Per dimension, how much more often the correct answers carry a score on
     /// it than the rivals do, in `[-1, 1]`.
     pub coverage_gap: [f64; DIMENSIONS],
+    /// How many (answer, rival) pairs each loss above is over. Quoted with the
+    /// loss, always: the ranking counts say how much labelled data there is and
+    /// these say how much of it the vector could actually compare.
+    pub train_pairs: usize,
+    pub held_out_pairs: usize,
     /// `sum((fitted - designed) * coverage_gap)`. Positive means the fit moved
     /// the scale toward dimensions the answers were more likely to have
     /// measured — which lowers rank loss by exploiting who was looked at
@@ -295,12 +376,38 @@ pub fn fit(splits: &Splits, today: chrono::NaiveDate) -> Result<Fit, FitRefusal>
 
     let designed = WeightVector::designed();
     let start = *designed.weights();
-    let best = descend(&splits.train.0, start);
 
-    let train_loss = loss(&splits.train.0, &best);
-    let held_out_loss = loss(&splits.held_out.0, &best);
-    let designed_train_loss = loss(&splits.train.0, &start);
-    let designed_held_out_loss = loss(&splits.held_out.0, &start);
+    // Under the designed vector, before anything is fitted: if nothing is
+    // comparable then every loss below would be a figure about no comparison.
+    let (_, designed_train_pairs) = loss(&splits.train.0, &designed);
+    let (_, designed_held_out_pairs) = loss(&splits.held_out.0, &designed);
+    if designed_train_pairs == 0 {
+        return Err(FitRefusal::NoComparablePairs { half: "training" });
+    }
+    if designed_held_out_pairs == 0 {
+        return Err(FitRefusal::NoComparablePairs { half: "held-out" });
+    }
+
+    let best = descend(&splits.train.0, start);
+    let best_vector = vector_of(best).ok_or(FitRefusal::NoComparablePairs { half: "training" })?;
+
+    let (train_loss, train_pairs) = loss(&splits.train.0, &best_vector);
+    let (held_out_loss, held_out_pairs) = loss(&splits.held_out.0, &best_vector);
+    let (designed_train_loss, _) = loss(&splits.train.0, &designed);
+    let (designed_held_out_loss, _) = loss(&splits.held_out.0, &designed);
+
+    // A vector that moved weight and did not beat the weights it would replace
+    // is not a fit. Printing both losses side by side is not enough: `--out`
+    // writes the vector either way and a `--weights` run a week later has only
+    // the file, so the refusal has to be the type.
+    let moved = best_vector.weight_moved();
+    if moved > 0.0 && held_out_loss >= designed_held_out_loss {
+        return Err(FitRefusal::NoImprovement {
+            moved,
+            held_out_loss,
+            designed_held_out_loss,
+        });
+    }
 
     let coverage_gap = coverage_gap(&splits.train.0);
     let coverage_fitting = best
@@ -320,6 +427,10 @@ pub fn fit(splits: &Splits, today: chrono::NaiveDate) -> Result<Fit, FitRefusal>
             held_out_rankings: splits.held_out.len(),
             train_loss,
             held_out_loss,
+            designed_train_loss,
+            designed_held_out_loss,
+            train_pairs,
+            held_out_pairs,
             coverage_fitting,
         })),
     )
@@ -332,27 +443,38 @@ pub fn fit(splits: &Splits, today: chrono::NaiveDate) -> Result<Fit, FitRefusal>
         designed_train_loss,
         designed_held_out_loss,
         coverage_gap,
+        train_pairs,
+        held_out_pairs,
         coverage_fitting,
     })
 }
 
-/// Fraction of (answer, rival) pairs the vector gets wrong. A rival tying the
-/// answer counts as wrong: an order that is not a strict preference is not a
-/// ranking, which is `D-047`'s rule for [`crate::RankDecision`] applied to the
-/// sort key.
-fn loss(rankings: &[LabeledRanking], w: &[f64; DIMENSIONS]) -> f64 {
-    let vector = unchecked(*w);
+/// Fraction of (answer, rival) pairs the vector gets wrong, **and how many
+/// pairs that is over**. A rival tying the answer counts as wrong: an order
+/// that is not a strict preference is not a ranking, which is `D-047`'s rule
+/// for [`crate::RankDecision`] applied to the sort key.
+///
+/// A pair is skipped when either candidate has no point estimate under this
+/// vector, so the pair count is not derivable from the ranking count and the
+/// two are different populations (`D-019`). This returned a bare `0.0` when
+/// nothing was comparable -- a perfect score over zero comparisons, which is
+/// `D-023`'s rule inside the module that cites it, and which
+/// [`crate::WeightVector::label`] then published as "the figure to quote". The
+/// count is returned so no caller can quote the fraction without it, and
+/// `NaN` rather than `0.0` so an arithmetic use fails loudly;
+/// [`fit`] refuses before it can reach a report.
+fn loss(rankings: &[LabeledRanking], vector: &WeightVector) -> (f64, usize) {
     let mut wrong = 0usize;
     let mut total = 0usize;
     for r in rankings {
         let Some(answer) = r.candidates[r.answer]
-            .composite_under(&vector)
+            .composite_under(vector)
             .point_estimate()
         else {
             continue;
         };
         for rival in r.rivals() {
-            let Some(p) = rival.composite_under(&vector).point_estimate() else {
+            let Some(p) = rival.composite_under(vector).point_estimate() else {
                 continue;
             };
             total += 1;
@@ -362,9 +484,9 @@ fn loss(rankings: &[LabeledRanking], w: &[f64; DIMENSIONS]) -> f64 {
         }
     }
     if total == 0 {
-        return 0.0;
+        return (f64::NAN, 0);
     }
-    wrong as f64 / total as f64
+    (wrong as f64 / total as f64, total)
 }
 
 /// Per dimension, `P(scored | answer) - P(scored | rival)`.
@@ -417,19 +539,18 @@ fn coverage_gap(rankings: &[LabeledRanking]) -> [f64; DIMENSIONS] {
 /// cross a plateau that the reported figure is blind to — and a fit whose
 /// hinge improved while its 0/1 loss did not is a fit that changed nothing,
 /// which is exactly what the reported figure should say.
-fn hinge(rankings: &[LabeledRanking], w: &[f64; DIMENSIONS]) -> f64 {
-    let vector = unchecked(*w);
+fn hinge(rankings: &[LabeledRanking], vector: &WeightVector) -> f64 {
     let mut total = 0.0;
     let mut pairs = 0usize;
     for r in rankings {
         let Some(answer) = r.candidates[r.answer]
-            .composite_under(&vector)
+            .composite_under(vector)
             .point_estimate()
         else {
             continue;
         };
         for rival in r.rivals() {
-            let Some(p) = rival.composite_under(&vector).point_estimate() else {
+            let Some(p) = rival.composite_under(vector).point_estimate() else {
                 continue;
             };
             pairs += 1;
@@ -456,21 +577,31 @@ fn descend(rankings: &[LabeledRanking], start: [f64; DIMENSIONS]) -> [f64; DIMEN
     const MAX_MOVES: usize = 10_000;
 
     let mut current = start;
-    let mut current_loss = hinge(rankings, &current);
+    let mut current_loss = hinge(
+        rankings,
+        &vector_of(current).expect("the designed vector is valid"),
+    );
     let mut moves = 0usize;
     for step in STEPS {
         loop {
             let mut improved = false;
             for to in 0..DIMENSIONS {
                 for from in 0..DIMENSIONS {
-                    if to == from || current[from] < step {
+                    // Leaving the source dimension on or under the floor would
+                    // make a scored dimension unable to move a composite; see
+                    // `MIN_WEIGHT`. The margin is slack against the rounding
+                    // `renormalise` then does.
+                    if to == from || current[from] - step < MIN_WEIGHT * 2.0 {
                         continue;
                     }
                     let mut trial = current;
                     trial[from] -= step;
                     trial[to] += step;
                     renormalise(&mut trial);
-                    let l = hinge(rankings, &trial);
+                    let Some(trial_vector) = vector_of(trial) else {
+                        continue;
+                    };
+                    let l = hinge(rankings, &trial_vector);
                     if l < current_loss - 1e-12 {
                         current = trial;
                         current_loss = l;
@@ -501,8 +632,13 @@ fn renormalise(w: &mut [f64; DIMENSIONS]) {
 }
 
 /// A vector for loss evaluation only, inside the descent, where the basis is
-/// meaningless and the weights are known valid by construction.
-fn unchecked(w: [f64; DIMENSIONS]) -> WeightVector {
+/// meaningless.
+///
+/// `None` when the candidate weights are not a legal vector -- which the
+/// descent treats as "do not take this step" rather than panicking, because
+/// `MIN_WEIGHT` makes some transfers illegal and the alternative is an
+/// `expect` that holds only as long as the guard above it is exactly right.
+fn vector_of(w: [f64; DIMENSIONS]) -> Option<WeightVector> {
     WeightVector::try_new(
         w,
         WeightBasis::Fitted(Box::new(FitProvenance {
@@ -513,10 +649,14 @@ fn unchecked(w: [f64; DIMENSIONS]) -> WeightVector {
             held_out_rankings: 0,
             train_loss: f64::NAN,
             held_out_loss: f64::NAN,
+            designed_train_loss: f64::NAN,
+            designed_held_out_loss: f64::NAN,
+            train_pairs: 0,
+            held_out_pairs: 0,
             coverage_fitting: f64::NAN,
         })),
     )
-    .expect("the descent renormalises every trial vector before it is scored")
+    .ok()
 }
 
 /// SplitMix64. Three lines, no dependency, and the same sequence on every
@@ -704,7 +844,69 @@ mod tests {
     fn a_tie_counts_against_the_answer() {
         let same = DimensionScores([Some(0.5); DIMENSIONS]);
         let rs = vec![ranking("e", 0, vec![same, same])];
-        assert_eq!(loss(&rs, WeightVector::designed().weights()), 1.0);
+        assert_eq!(loss(&rs, &WeightVector::designed()), (1.0, 1));
+    }
+
+    #[test]
+    fn a_loss_over_no_comparable_pair_is_refused_and_never_reported_as_zero() {
+        // Twelve rankings of entirely unscored candidates clear the
+        // sufficiency bar: twelve informative rankings, each with a rival.
+        // Nothing in them is comparable, so `loss` has no pair to score and
+        // used to return a flat 0.0 -- a perfect held-out figure over zero
+        // comparisons, published by `WeightVector::label` as "the figure to
+        // quote" (`D-023`).
+        let blind: Vec<LabeledRanking> = (0..12)
+            .map(|i| {
+                ranking(
+                    &format!("e{i}"),
+                    0,
+                    vec![DimensionScores::none(), DimensionScores::none()],
+                )
+            })
+            .collect();
+        let (l, pairs) = loss(&blind, &WeightVector::designed());
+        assert_eq!(pairs, 0);
+        assert!(l.is_nan(), "{l}");
+
+        let splits = split(blind, 7).expect("twelve informative rankings clear the bar");
+        let err = fit(&splits, today()).expect_err("a fit over no comparison is not a fit");
+        assert_eq!(err.kind(), "no_comparable_pairs");
+    }
+
+    #[test]
+    fn a_fit_that_loses_to_the_designed_vector_is_refused_rather_than_written() {
+        // Rankings whose answer cannot win: it ties or trails every rival on
+        // every dimension, so no reweighting beats the designed vector on the
+        // reported 0/1 loss, while the hinge still shrinks as weight moves.
+        // The descent therefore returns a moved vector that is no better, and
+        // `--out` used to write it with no designed baseline recorded.
+        let answer = DimensionScores([Some(0.2); DIMENSIONS]);
+        let rival = DimensionScores([Some(0.9); DIMENSIONS]);
+        let rs: Vec<LabeledRanking> = (0..12)
+            .map(|i| ranking(&format!("e{i}"), 0, vec![answer, rival]))
+            .collect();
+        let splits = split(rs, 3).unwrap();
+        let (designed_held, _) = loss(&splits.held_out().0, &WeightVector::designed());
+        assert_eq!(designed_held, 1.0);
+        match fit(&splits, today()) {
+            Err(FitRefusal::NoImprovement {
+                held_out_loss,
+                designed_held_out_loss,
+                ..
+            }) => assert!(held_out_loss >= designed_held_out_loss),
+            // Nothing can improve on these rankings, so the only honest
+            // outcomes are this refusal or a vector that did not move.
+            Ok(f) => assert_eq!(f.vector.weight_moved(), 0.0),
+            Err(other) => panic!("unexpected refusal: {other}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_index_out_of_range_is_refused_and_does_not_panic() {
+        let mut rs = recoverable(12);
+        rs[0].answer = 99;
+        let err = split(rs, 1).expect_err("an out-of-range answer is not a ranking");
+        assert_eq!(err.kind(), "answer_out_of_range");
     }
 
     #[test]

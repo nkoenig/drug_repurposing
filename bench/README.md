@@ -167,10 +167,15 @@ Three things in the report are easy to misread, and are deliberate:
   in a field of one and every weight vector ranks it the same way. **One
   informative ranking, against a bar of 12** — `dr rank support` counts it, and
   `dr rank fit` refuses rather than fitting seven weights to one example.
-- **Both answers are circular**, flagged in the file as
-  `shares_a_source_with_a_dimension`: Silvestre 2024 makes CDKL2 the answer and
-  also feeds Layer 1's `published_compensation`. Recorded rather than corrected,
-  because correcting it would leave no answers at all.
+- **The one informative answer is circular, and through two dimensions.**
+  Silvestre 2024 (PMID:38326557) makes CDKL2 the answer and is also the
+  provenance of `substrate_overlap` 0.900 **and** `published_compensation`
+  0.850 — 0.30 of the designed scale. Recorded rather than corrected, because
+  correcting it would leave no answers at all. `dr rank support` **measures**
+  this against the Layer 1 report and names the dimensions; it used to read a
+  hand-set `shares_a_source_with_a_dimension` boolean that nothing checked, and
+  that boolean claimed ADSS1 was circular too, which it is not — its citation
+  feeds Layer 2's Slot 2 and no ranked dimension.
 - Adding a `paralog_answer` is hand-curation with no upstream source — nothing
   publishes "the paralog that compensates for gene X" the way ClinVar publishes
   a variant. A test pins the current counts, so one appearing without that test

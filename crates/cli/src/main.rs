@@ -4266,18 +4266,19 @@ async fn render_store_query(
                 Format::Csv => {
                     writeln!(
                         out,
-                        "case_report_id,run_id,case_id,entry_id,case_recorded,fields,hpo_terms,prior_treatments,current_medications"
+                        "case_report_id,run_id,case_id,entry_id,case_recorded,personal_fields,diagnosis_fields,hpo_terms,prior_treatments,current_medications"
                     )?;
                     for r in &rows {
                         writeln!(
                             out,
-                            "{},{},{},{},{},{},{},{},{}",
+                            "{},{},{},{},{},{},{},{},{},{}",
                             r.case_report_id,
                             r.run_id,
                             csv_escape(&r.case_id),
                             csv_escape(r.entry_id.as_deref().unwrap_or("")),
                             r.case_recorded,
-                            csv_escape(&r.fields.join(" ")),
+                            csv_escape(&r.personal_fields.join(" ")),
+                            csv_escape(&r.diagnosis_fields.join(" ")),
                             r.hpo_terms,
                             r.prior_treatments,
                             r.current_medications
@@ -4317,18 +4318,33 @@ async fn render_store_query(
                             r.hpo_terms,
                             r.prior_treatments,
                             r.current_medications,
-                            if r.fields.is_empty() {
+                            if r.personal_fields.is_empty() {
                                 ""
                             } else {
                                 "  fields: "
                             },
-                            r.fields.join(", ")
+                            r.personal_fields.join(", ")
                         )?;
+                        if !r.diagnosis_fields.is_empty() {
+                            writeln!(
+                                out,
+                                "      diagnosis (present on every readable report): {}",
+                                r.diagnosis_fields.join(", ")
+                            )?;
+                        }
                     }
+                    let diagnosed = rows.iter().filter(|r| r.identifies_a_diagnosis()).count();
                     writeln!(
                         out,
-                        "  {} of {} case report(s) hold personal detail about a patient.",
+                        "  {} of {} case report(s) hold personal detail beyond the diagnosis.",
                         carrying,
+                        rows.len()
+                    )?;
+                    writeln!(
+                        out,
+                        "  {} of {} name a gene and a disease, which for a single rare-disease \
+                         case is identifying on its own.",
+                        diagnosed,
                         rows.len()
                     )?;
                 }
@@ -4683,9 +4699,41 @@ fn render_rank_support(
     if !s.answers_sharing_a_source.is_empty() {
         writeln!(
             out,
-            "  circular: {} answer(s) come from a source that also feeds a scored dimension: {}",
+            "  circular: {} of {} checked answer(s) are cited to a source that also scores one \
+             of the ranked dimensions",
             s.answers_sharing_a_source.len(),
-            s.answers_sharing_a_source.join(", ")
+            s.answers_sharing_a_source.len() + s.answers_with_an_independent_source.len()
+        )?;
+        for c in &s.answers_sharing_a_source {
+            writeln!(
+                out,
+                "    {:<10} {} also scores {}",
+                c.entry_id,
+                c.answer_source,
+                c.dimensions.join(", ")
+            )?;
+        }
+    }
+    for id in &s.answers_with_an_independent_source {
+        writeln!(
+            out,
+            "  independent: {id}'s answer citation scores none of the ranked dimensions"
+        )?;
+    }
+    if !s.reports_unmatched.is_empty() {
+        writeln!(
+            out,
+            "  unmatched: {} supplied report(s) no entry asked for: {}",
+            s.reports_unmatched.len(),
+            s.reports_unmatched.join(", ")
+        )?;
+    }
+    if s.support.shares_a_causal_gene > 0 {
+        writeln!(
+            out,
+            "  {} entry(s) repeat a disease gene an earlier entry already claimed, so their \
+             ranking would be the same Layer 1 run counted again",
+            s.support.shares_a_causal_gene
         )?;
     }
     let suf = s.sufficiency;
@@ -4724,6 +4772,12 @@ fn rank_label_summary(l: &dr_rank::RankingLabel) -> String {
         R::Informative {
             answer, candidates, ..
         } => format!("{answer}: informative, {candidates} candidates"),
+        R::SharesACausalGene {
+            answer,
+            gene,
+            first_entry_id,
+            ..
+        } => format!("{answer}: {gene} already claimed by {first_entry_id}"),
     }
 }
 

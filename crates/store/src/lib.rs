@@ -626,20 +626,36 @@ impl EvidenceStore {
                     .as_deref()
                     .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
                     .and_then(|v| v.get("case").cloned());
-                let mut fields = Vec::new();
+                let mut personal_fields = Vec::new();
+                let mut diagnosis_fields = Vec::new();
                 let mut hpo = 0usize;
                 let mut treatments = 0usize;
                 let mut medications = 0usize;
                 if let Some(c) = case.as_ref() {
+                    // Optional on `CaseInput`, so presence is a fact about
+                    // this case rather than about the schema.
+                    for name in ["sex", "age_at_onset", "variant_hgvs"] {
+                        if c.get(name).is_some_and(|v| !v.is_null()) {
+                            personal_fields.push(name.to_string());
+                        }
+                    }
+                    // `gene_symbol`, `disease_name`, `consequence` and
+                    // `zygosity` are NOT `Option` on `CaseInput`, so they are
+                    // present on every readable report by construction and
+                    // cannot discriminate between rows. Reported separately
+                    // for exactly that reason -- mixed in with the optional
+                    // fields they made `holds_personal_detail` identically
+                    // true, so the line a person reads before sharing the file
+                    // counted readable reports.
                     for name in [
-                        "sex",
-                        "age_at_onset",
-                        "variant_hgvs",
-                        "zygosity",
+                        "gene_symbol",
+                        "disease_name",
+                        "disease_id",
                         "consequence",
+                        "zygosity",
                     ] {
                         if c.get(name).is_some_and(|v| !v.is_null()) {
-                            fields.push(name.to_string());
+                            diagnosis_fields.push(name.to_string());
                         }
                     }
                     hpo = array_len(c, "phenotypes_hpo");
@@ -655,7 +671,8 @@ impl EvidenceStore {
                     // unreadable, never as empty: "we did not look" and "there
                     // is nothing there" are different claims (`D-023`).
                     case_recorded: case.is_some(),
-                    fields,
+                    personal_fields,
+                    diagnosis_fields,
                     hpo_terms: hpo,
                     prior_treatments: treatments,
                     current_medications: medications,
@@ -689,20 +706,48 @@ pub struct CaseDisclosure {
     /// False when the row has no readable report, so a row of zeroes below is
     /// never mistaken for a case with nothing in it.
     pub case_recorded: bool,
-    /// Which single-valued case fields are present.
-    pub fields: Vec<String>,
+    /// Optional person-describing fields this case actually carries.
+    ///
+    /// Only fields that are `Option` on `CaseInput`, so an absence here is a
+    /// fact about the case. This is what
+    /// [`holds_personal_detail`](Self::holds_personal_detail) keys on.
+    pub personal_fields: Vec<String>,
+    /// The diagnosis fields, which every readable report carries.
+    ///
+    /// Reported and never counted toward
+    /// [`holds_personal_detail`](Self::holds_personal_detail), because
+    /// `gene_symbol`, `disease_name`, `consequence` and `zygosity` are required
+    /// on `CaseInput` and so are present on every row by construction -- a
+    /// predicate including them answers "is this report readable". For an N=1
+    /// rare monogenic case the diagnosis is identifying on its own, which is
+    /// why it is printed rather than dropped; it just cannot tell two rows
+    /// apart. See [`identifies_a_diagnosis`](Self::identifies_a_diagnosis).
+    pub diagnosis_fields: Vec<String>,
     pub hpo_terms: usize,
     pub prior_treatments: usize,
     pub current_medications: usize,
 }
 
 impl CaseDisclosure {
-    /// Does this row hold anything about a person?
+    /// Does this row hold person-describing detail beyond the diagnosis?
+    ///
+    /// Sex, age at onset, a variant, clinical findings, treatment history.
+    /// Deliberately not the diagnosis fields: see
+    /// [`diagnosis_fields`](Self::diagnosis_fields).
     pub fn holds_personal_detail(&self) -> bool {
-        !self.fields.is_empty()
+        !self.personal_fields.is_empty()
             || self.hpo_terms > 0
             || self.prior_treatments > 0
             || self.current_medications > 0
+    }
+
+    /// Does this row name a gene and a disease?
+    ///
+    /// True of every readable report. Worth printing next to the count above,
+    /// because "no personal detail" must not be read as "safe to share": a
+    /// gene plus a rare disease plus one case is a person.
+    pub fn identifies_a_diagnosis(&self) -> bool {
+        self.case_recorded && !self.diagnosis_fields.is_empty()
     }
 }
 

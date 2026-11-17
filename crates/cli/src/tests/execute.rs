@@ -1318,7 +1318,7 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
     // The arm and the scale, as values rather than as substrings of the
     // command line (`D-072`).
     assert!(
-        runs.contains("weights: designed (ARCHITECTURE.md §3.1b)"),
+        runs.contains("weights: designed (hand-set; `D-072`, `OQ-33`)"),
         "{runs}"
     );
 
@@ -1326,10 +1326,23 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
     let disclosure = env.ok(&["--store", p, "store", "disclosure"]).await;
     assert!(disclosure.contains("1 case report(s)"), "{disclosure}");
     assert!(
-        disclosure.contains("1 of 1 case report(s) hold personal detail"),
+        disclosure.contains("1 of 1 case report(s) hold personal detail beyond the diagnosis."),
         "the ADSS1 anchor case carries three phenotype accessions and a \
          variant, and all of it travels into the store inside the report: \
          {disclosure}"
+    );
+    // And the diagnosis is reported separately, because `gene_symbol`,
+    // `disease_name`, `consequence` and `zygosity` are required on `CaseInput`
+    // and so are present on every readable report -- counting them as personal
+    // detail made the headline count identical to "is this report readable".
+    assert!(
+        disclosure
+            .contains("diagnosis (present on every readable report): gene_symbol, disease_name"),
+        "{disclosure}"
+    );
+    assert!(
+        disclosure.contains("1 of 1 name a gene and a disease"),
+        "{disclosure}"
     );
     assert!(
         disclosure.contains("3 HPO, 0 prior treatment(s)"),

@@ -34,7 +34,15 @@ pub const DIMENSION_NAMES: [&str; DIMENSIONS] = [
     "functional_redundancy",
 ];
 
-/// The hand-set weights, unchanged since `ARCHITECTURE.md` §3.1b was written.
+/// The hand-set weights every composite figure in this repository is a share of.
+///
+/// **This file is their only source.** `ARCHITECTURE.md` §3.1b argues for the
+/// seven *dimensions* and states no weight at all; no decision record derives
+/// these seven values. So "designed" means hand-set and never re-derived, not
+/// "argued for in the design doc" -- an earlier version of this comment and of
+/// [`WeightVector::label`] claimed the latter, which is `D-057`'s rule (a
+/// constant is sourced only if you can name the file it came from) broken by
+/// the module built to enforce it. Writing the derivation down is `OQ-33`.
 ///
 /// Every composite figure in `CLAUDE.md`, `D-030`, `D-044` and `D-047` is a
 /// share of this vector. Changing a number here invalidates all of them, which
@@ -53,6 +61,22 @@ const DESIGNED: [f64; DIMENSIONS] = [
 /// hand-written vector drifts through, loose enough that a fitted vector's
 /// floating-point residue does not have to be renormalised into a lie.
 const SUM_TOLERANCE: f64 = 1e-9;
+
+/// The least weight a dimension may carry.
+///
+/// A weight of `0.0` says no measurement on that dimension can ever change any
+/// composite, which silently turns a *scored* dimension into an unscored one:
+/// `DimensionScores::composite_under` accumulates scored weight, so a candidate
+/// whose only scored dimension carries zero weight reports `NothingMeasured`
+/// and Layer 1 drops it with the reason "no dimension scored" -- a sentence
+/// that is the opposite of what happened. That is `D-023`'s rule (an unmeasured
+/// thing is not a zero) with the sign reversed, so the vector refuses the state
+/// instead of the composite having to carry a fourth way of having no value.
+/// The descent in [`crate::fit`] respects the same floor.
+///
+/// Seven dimensions means seven; a vector that wants six is a different
+/// composite and `D-047`'s figures would all need re-deriving.
+pub const MIN_WEIGHT: f64 = 1e-4;
 
 /// Which labeled-set arm a fit ran against (`D-044`).
 ///
@@ -112,8 +136,27 @@ pub struct FitProvenance {
     pub held_out_rankings: usize,
     /// Pairwise rank loss on the training rankings.
     pub train_loss: f64,
-    /// Pairwise rank loss on the held-out rankings. The figure to quote.
+    /// Pairwise rank loss on the held-out rankings. The figure to quote --
+    /// next to [`designed_held_out_loss`](Self::designed_held_out_loss), which
+    /// is what it has to beat, and
+    /// [`held_out_pairs`](Self::held_out_pairs), which is what it is over.
     pub held_out_loss: f64,
+    /// The same two losses under the designed vector, carried here and not only
+    /// printed, so the file a `--weights` run loads months later still states
+    /// what the fit was worth. Without them the written vector is the printed
+    /// line minus its comparison.
+    pub designed_train_loss: f64,
+    pub designed_held_out_loss: f64,
+    /// How many (answer, rival) pairs each loss was actually computed over.
+    ///
+    /// Not the ranking counts: a pair is comparable only when both candidates
+    /// have a point estimate under this vector, so a ranking of entirely
+    /// unscored candidates contributes a ranking and no pair. A loss of 0.0000
+    /// over 0 pairs is not a perfect fit (`D-023`), and `train_rankings`
+    /// without this is `D-019`'s population error -- the population the label
+    /// names is not the population the figure is over.
+    pub train_pairs: usize,
+    pub held_out_pairs: usize,
     /// How much of the fit is explained by moving weight onto dimensions the
     /// answers happen to have scored and the rivals do not. See
     /// [`crate::fit::Fit::coverage_fitting`].
@@ -129,8 +172,9 @@ pub struct FitProvenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum WeightBasis {
-    /// Hand-set and argued for in the decision record. Valid only for exactly
-    /// the weights in [`WeightVector::designed`].
+    /// Hand-set, and valid only for exactly the weights in
+    /// [`WeightVector::designed`]. Their derivation is not written down
+    /// anywhere (`OQ-33`); see [`DESIGNED`].
     Designed,
     /// Produced by a recorded fit over named labels.
     Fitted(Box<FitProvenance>),
@@ -147,6 +191,16 @@ pub enum WeightError {
     },
     #[error("weights sum to {sum}, not 1.0; every composite figure is a share of that scale")]
     DoesNotSumToOne { sum: f64 },
+    #[error(
+        "weight {index} ({name}) is {value}, under the {minimum} floor; a dimension \
+         that cannot move a composite is an unscored dimension wearing a score"
+    )]
+    WeightIsZero {
+        index: usize,
+        name: &'static str,
+        value: f64,
+        minimum: f64,
+    },
     #[error(
         "basis says `designed`, but the weights are not the designed ones \
          (differs at {index}, {name}: {value} vs {designed})"
@@ -191,6 +245,14 @@ impl WeightVector {
         for (index, (&value, &name)) in weights.iter().zip(DIMENSION_NAMES.iter()).enumerate() {
             if !value.is_finite() || !(0.0..=1.0).contains(&value) {
                 return Err(WeightError::OutOfRange { index, name, value });
+            }
+            if value < MIN_WEIGHT {
+                return Err(WeightError::WeightIsZero {
+                    index,
+                    name,
+                    value,
+                    minimum: MIN_WEIGHT,
+                });
             }
         }
         let sum: f64 = weights.iter().sum();
@@ -246,16 +308,20 @@ impl WeightVector {
     /// a share of is not stated.
     pub fn label(&self) -> String {
         match &self.basis {
-            WeightBasis::Designed => "designed (ARCHITECTURE.md §3.1b)".to_string(),
+            WeightBasis::Designed => "designed (hand-set; `D-072`, `OQ-33`)".to_string(),
             WeightBasis::Fitted(p) => format!(
                 "fitted {} on {} ({} arm, {} train / {} held-out rankings, \
-                 held-out loss {:.4}, {:.3} of the scale moved)",
+                 held-out loss {:.4} over {} pair(s) against designed {:.4}, \
+                 coverage fitting {:+.4}, {:.3} of the scale moved)",
                 p.fitted_on,
                 p.labeled_set,
                 p.arm.as_str(),
                 p.train_rankings,
                 p.held_out_rankings,
                 p.held_out_loss,
+                p.held_out_pairs,
+                p.designed_held_out_loss,
+                p.coverage_fitting,
                 self.weight_moved(),
             ),
         }
@@ -300,6 +366,10 @@ mod tests {
             held_out_rankings: 6,
             train_loss: 0.1,
             held_out_loss: 0.2,
+            designed_train_loss: 0.3,
+            designed_held_out_loss: 0.4,
+            train_pairs: 30,
+            held_out_pairs: 28,
             coverage_fitting: 0.0,
         }
     }
@@ -342,11 +412,19 @@ mod tests {
         // earned. Deserialization must refuse it rather than hand Layer 1 a
         // scale no decision record defends.
         let forged = serde_json::json!({
-            "weights": [0.90, 0.0, 0.0, 0.10, 0.0, 0.0, 0.0],
+            "weights": [0.70, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
             "basis": "designed",
         });
         let err = serde_json::from_value::<WeightVector>(forged).unwrap_err();
         assert!(err.to_string().contains("not the designed ones"), "{err}");
+
+        // And a file cannot switch a dimension off, whatever basis it claims.
+        let zeroed = serde_json::json!({
+            "weights": [0.90, 0.0, 0.0, 0.10, 0.0, 0.0, 0.0],
+            "basis": "designed",
+        });
+        let err = serde_json::from_value::<WeightVector>(zeroed).unwrap_err();
+        assert!(err.to_string().contains("under the"), "{err}");
 
         let round = serde_json::to_string(&WeightVector::designed()).unwrap();
         let back: WeightVector = serde_json::from_str(&round).unwrap();

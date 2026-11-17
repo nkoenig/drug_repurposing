@@ -1,7 +1,9 @@
 # Phase 3 status, explained like you're five
 
-*Written 2026-11-16. What Phase 3 asked for, what exists, and what is honestly
-still open. The technical version is `D-072`; the plan is `ARCHITECTURE.md` §9.*
+*Written 2026-11-16, corrected 2026-11-17 after two adversarial reviews of the
+work found real problems in it. What Phase 3 asked for, what exists, and what is
+honestly still open. The technical version is `D-072`; the plan is
+`ARCHITECTURE.md` §9.*
 
 ## The short version
 
@@ -54,6 +56,10 @@ we set is: at least six examples to learn from, and six more held back to check
 the result on, because a number you have not tested on fresh data is not a
 result. **Twelve. We have one.**
 
+Twelve is the point below which learning is *impossible*, not the point above
+which it is *reliable*. Getting to twelve would make a fit arithmetically
+possible; whether to trust one is a separate question and a later one.
+
 There is a second problem with that one. The paper that tells us CDKL2 is the
 right answer is also one of the things the system reads when scoring CDKL2. So
 learning from it would partly be learning its own answer. We have written that
@@ -86,23 +92,45 @@ no amount of missing information could change that". We had been treating
 It is partly a fact about the weights. If you pile most of the weight onto the
 scores that *everyone* happens to have measured, the uncertainty shrinks and an
 undecided ranking becomes decided — without anyone having measured anything
-new. (The reassuring half: piling weight onto a score only the *leader* has
-cannot do this. That part is safe.)
+new.
+
+**The first version of this page said there was a reassuring half — that piling
+weight onto a score only the *leader* has cannot do this, and "that part is
+safe". That was wrong, and the review caught it.** It can. The reasoning behind
+the claim was that the loser's best case stays exactly where it is, which is
+true — and the *winner's worst case* climbs past it. Moving weight off the
+scores nobody measured, where it counted for neither side, and onto one only the
+winner measured, hands the winner credit the loser still carries as unknown. We
+measured it flipping an undecided ranking to decided with nothing new measured.
+
+What is actually true is narrower: to be decided at all, a winner has to be
+ahead on a score *both* sides have. That much holds, and it is now tested both
+ways round.
 
 So from now on, any "decided" claim has to say which weights it was decided
-under, exactly as every score already has to. The system now records that
-automatically on every report.
+under, exactly as every score already has to. **Partly done.** Every
+machine-readable report and the results database now carry the weights; the
+human-readable table does not yet, and that is the one people actually read. The
+older write-ups that say "decided against 24 of 25" have been annotated, but the
+table itself still prints a verdict without naming its scale. That is a gap, not
+a finished job.
 
 ## The other three things
 
 **Testing on held-back data: built.** When learning does become possible, the
-system physically cannot test itself on the same examples it learned from — the
-two piles are different kinds of thing in the code, and there is no way to turn
-one into the other.
+system cannot test itself on the same examples it learned from. The first
+version of this claimed more than it had: the two piles are different kinds of
+thing in the code and there is no way to *convert* one into the other, which the
+review showed was not the same as keeping them apart — a caller could take one
+pile's training half and another pile's held-back half and get a clean-looking
+score over examples it had trained on. The two halves can now only be obtained
+together, from the one function that splits them.
 
-**Tracing where a number came from: built.** Three gaps closed. Every report
-now carries the seven weights it was scored with, instead of leaving them as a
-constant buried in the code that no output mentioned. The results database now
+**Tracing where a number came from: built, with one gap.** Three gaps closed.
+Every machine-readable report now carries the seven weights it was scored with,
+instead of leaving them as a constant buried in the code that no output
+mentioned — but the human-readable table still does not print them, which is the
+gap named above. The results database now
 records, as proper fields, whether a run was the honest "blinded" kind and
 which weights it used — before, both were only findable by reading back the
 command someone typed. And the throwaway analysis script that checks our
@@ -120,13 +148,26 @@ file is exactly the kind of thing someone would hand to a collaborator.
 Nothing had ever said so out loud. There is now a command that does:
 
 ```
-case report 1   cdkl5_n1   9 HPO, 7 prior treatment(s), 0 medication(s)
-                fields: sex, age_at_onset, variant_hgvs, zygosity, consequence
-1 of 1 case report(s) hold personal detail about a patient.
+case report 1    run 1   adss1    3 HPO, 0 prior treatment(s), 0 medication(s)  fields: variant_hgvs
+    diagnosis (present on every readable report): gene_symbol, disease_name, disease_id, consequence, zygosity
+1 of 1 case report(s) hold personal detail beyond the diagnosis.
+1 of 1 name a gene and a disease, which for a single rare-disease case is identifying on its own.
 ```
 
 It reports counts and field names and never the values themselves. It does
 **not** block anything or remove anything.
+
+**The first version of this instrument did not work, and this was the worst
+problem either review found** — because this is the line a person reads in the
+moment before they send the file. It said "holds personal detail about a
+patient" for *every* report it could read, whatever was in it. Two of the five
+things it looked for are fields the system always fills in, so the answer was
+always yes, and on a benchmark run it would have warned about sixteen patients
+where there are none. It also left out the gene and the disease, which for one
+patient with one rare disease are the most identifying things in the file.
+
+It now separates what varies between cases from what every case has, and says
+both — because "no personal detail" must not be read as "safe to send".
 
 That is on purpose. Deciding what may be shared, with whom, and in what form is
 a question for the Foundation and for us, not a guess for the code to make —
@@ -141,13 +182,30 @@ will actually be sent to the Foundation, and what must not travel with it.
 - The system cannot learn its weights yet, and now says so with the arithmetic
   rather than just not doing it. Eleven more hand-curated cousin-gene answers
   unblocks it.
-- Every number the system prints can now be traced to the scale it was measured
-  on and the run that produced it.
+- Every number the system prints *in machine-readable form* can now be traced to
+  the scale it was measured on and the run that produced it. The table a person
+  reads cannot yet, and that is open.
 - Who may see patient data is an open question with a name (`OQ-32`) and a
-  measurement attached, waiting on the Foundation.
+  working measurement attached, waiting on the Foundation.
+- Where the seven hand-set weights themselves came from is a new open question
+  (`OQ-33`), and the honest answer today is: nowhere written down. The design
+  document argues for the seven *things to measure* and never states how much
+  each should count. That is not a reason to change them — changing one
+  invalidates every published figure at once — it is a reason to write down the
+  argument, or to record that there is none.
 
 One temptation worth naming again, because this phase is where it would have
 been easiest: it would have been trivial to let the system learn weights from
 the one example it has, print a plausible-looking seven numbers, and call Phase
 3 done. Every later number in this project would have been a share of a scale
 fitted to a single data point, and nothing in the output would have shown it.
+
+And a note on this page's own history, since the point of it is honesty. Two
+reviews were run against this work specifically looking for things wrong with
+it, and they found four that mattered: a claim about the maths that was simply
+false, a paper cited for something it does not say, a patient-data warning that
+warned about everything and so about nothing, and a count that could be inflated
+by listing the same gene twice. All four are fixed and all four are written down
+where they happened. The reviews cost real money and were worth it; a version of
+this page that did not mention them would be the same kind of mistake it is
+describing.

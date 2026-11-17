@@ -21,7 +21,7 @@ use crate::weights::DIMENSIONS;
 
 /// What one labeled-set entry contributes to fitting a weight vector.
 ///
-/// Four states and not an `Option`, for `D-023`'s reason: "no answer was ever
+/// Six states and not an `Option`, for `D-023`'s reason: "no answer was ever
 /// named for this disease" and "an answer was named and the ranking it was
 /// supposed to appear in was never run" are different claims, and only the
 /// first is about the labeled set. Collapsing them would report a labeled set
@@ -60,6 +60,25 @@ pub enum RankingLabel {
     },
     /// An answer is named, it is in the ranking, and nothing else is.
     Degenerate { entry_id: String, answer: String },
+    /// An earlier entry already claimed this disease gene, so the ranking
+    /// measured here is the same Layer 1 run counted twice.
+    ///
+    /// A labeled set is deduplicated by `entry_id` and not by causal gene --
+    /// `bench/labeled_set_matrix.yaml` carries IDUA three times and MECP2
+    /// twice -- and reports are matched to entries by gene symbol. So one run
+    /// of one gene satisfied three entries and arrived as three "informative
+    /// rankings", i.e. three independent constraints toward the bar, which
+    /// would make the bar reachable by duplicating a gene instead of curating
+    /// an answer. That is `D-019`'s population error on the one population
+    /// this module exists to count. Kept as its own state rather than dropped,
+    /// because the entry and its answer are real and only the second count is
+    /// not.
+    SharesACausalGene {
+        entry_id: String,
+        answer: String,
+        gene: String,
+        first_entry_id: String,
+    },
 }
 
 impl RankingLabel {
@@ -105,7 +124,8 @@ impl RankingLabel {
             | Self::FieldNotMeasured { entry_id, .. }
             | Self::AnswerNotRetrieved { entry_id, .. }
             | Self::Informative { entry_id, .. }
-            | Self::Degenerate { entry_id, .. } => entry_id,
+            | Self::Degenerate { entry_id, .. }
+            | Self::SharesACausalGene { entry_id, .. } => entry_id,
         }
     }
 }
@@ -123,6 +143,9 @@ pub struct LabelSupport {
     pub answer_not_retrieved: usize,
     /// Answers first in a field of one.
     pub degenerate: usize,
+    /// Answers for a disease gene an earlier entry already claimed, whose
+    /// ranking would be the same Layer 1 run counted again.
+    pub shares_a_causal_gene: usize,
     /// Answers in a field of two or more. The only population that can move a
     /// weight.
     pub informative: usize,
@@ -144,6 +167,7 @@ impl LabelSupport {
                 RankingLabel::FieldNotMeasured { .. } => s.field_not_measured += 1,
                 RankingLabel::AnswerNotRetrieved { .. } => s.answer_not_retrieved += 1,
                 RankingLabel::Degenerate { .. } => s.degenerate += 1,
+                RankingLabel::SharesACausalGene { .. } => s.shares_a_causal_gene += 1,
                 RankingLabel::Informative { candidates, .. } => {
                     s.informative += 1;
                     s.pairwise_constraints += candidates.saturating_sub(1);
