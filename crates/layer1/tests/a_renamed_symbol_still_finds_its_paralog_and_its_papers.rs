@@ -9,6 +9,7 @@ use dr_layer1::{
     BiologicalSex, CaseInput, Layer1Error, Layer1Inputs, Layer1Verdict, MolecularConsequence,
     TopRank, Zygosity, run_live_full,
 };
+use dr_rank::WeightVector;
 use dr_sources::pubtator::{self, EntityId};
 use dr_sources::{Cache, CacheKey, Fetcher, ensembl, gtex, hgnc, opentargets};
 
@@ -152,6 +153,7 @@ async fn old_spellings_are_tried_for_the_gene_its_relations_and_its_co_citations
         &fetcher,
         &adss_case(),
         Layer1Inputs {
+            weights: &WeightVector::designed(),
             redundancy: None,
             structure_dir: Some(&structures),
         },
@@ -182,7 +184,12 @@ async fn old_spellings_are_tried_for_the_gene_its_relations_and_its_co_citations
     let mut case = adss_case();
     case.gene_symbol = "NOT_A_GENE".into();
     assert!(matches!(
-        run_live_full(&fetcher, &case, Layer1Inputs::default()).await,
+        run_live_full(
+            &fetcher,
+            &case,
+            Layer1Inputs::api_only(&WeightVector::designed())
+        )
+        .await,
         Err(Layer1Error::UnresolvedDiseaseGene { .. })
     ));
     assert_eq!(

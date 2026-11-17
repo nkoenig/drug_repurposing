@@ -23,6 +23,7 @@ use dr_layer1::{
     CeilingAssessment, CompositeScore, DimensionStatus, Layer1Verdict, ParalogAbundance,
     ParalogDimensions, RankDecision, TargetCandidate, TargetRole, TopRank,
 };
+use dr_rank::WeightVector;
 
 /// The weight vector from `ARCHITECTURE.md` §3.1b, in `as_array` order.
 const WEIGHTS: [f64; 7] = [0.20, 0.10, 0.15, 0.20, 0.10, 0.15, 0.10];
@@ -66,14 +67,14 @@ fn measuring_a_dimension_can_only_narrow_the_interval_whatever_the_value_turns_o
     // punished for having been investigated: there is no value of a new
     // measurement that widens its interval or lowers its floor.
     let base = [Some(0.6), None, Some(0.5), Some(0.4), None, Some(0.7), None];
-    let before = build(base).composite();
+    let before = build(base).composite_under(&WeightVector::designed());
 
     for slot in [1usize, 4, 6] {
         for step in 0..=20 {
             let v = step as f64 / 20.0;
             let mut after_dims = base;
             after_dims[slot] = Some(v);
-            let after = build(after_dims).composite();
+            let after = build(after_dims).composite_under(&WeightVector::designed());
 
             assert!(
                 after.floor() >= before.floor() - 1e-12,
@@ -127,8 +128,8 @@ fn the_point_estimate_still_punishes_the_investigated_candidate_which_is_why_it_
         None,
     ]);
 
-    let a = investigated.composite();
-    let b = unexamined.composite();
+    let a = investigated.composite_under(&WeightVector::designed());
+    let b = unexamined.composite_under(&WeightVector::designed());
 
     let pa = a.point_estimate().unwrap();
     let pb = b.point_estimate().unwrap();
@@ -172,8 +173,8 @@ fn an_order_is_decided_only_when_no_unscored_dimension_could_reverse_it() {
         Some(0.1),
         None,
     ]);
-    let s = strong.composite();
-    let w = weak.composite();
+    let s = strong.composite_under(&WeightVector::designed());
+    let w = weak.composite_under(&WeightVector::designed());
 
     // 0.9 over 90% of the weight floors at 0.81; 0.1 over the same ceilings at
     // 0.19. Disjoint, so the order holds however dimension 7 turns out.
@@ -187,7 +188,8 @@ fn an_order_is_decided_only_when_no_unscored_dimension_could_reverse_it() {
     // A candidate with one dimension of seven scored, even at 1.0, cannot be
     // ordered against a well-measured one in *either* direction: 20% of the
     // weight leaves an interval 0.80 wide, which swallows the other's.
-    let thin = build([Some(1.0), None, None, None, None, None, None]).composite();
+    let thin = build([Some(1.0), None, None, None, None, None, None])
+        .composite_under(&WeightVector::designed());
     assert!((thin.unknown_weight() - 0.80).abs() < 1e-9);
     assert!(matches!(thin.outranks(&s), RankDecision::Undecided { .. }));
     assert!(matches!(s.outranks(&thin), RankDecision::Undecided { .. }));
@@ -207,8 +209,8 @@ fn a_tie_is_undecided_rather_than_decided_both_ways() {
     // be a contradiction a report could print, so the strict comparison makes
     // an exact tie `Undecided` with zero overlap.
     let all = [Some(0.5); 7];
-    let a = build(all).composite();
-    let b = build(all).composite();
+    let a = build(all).composite_under(&WeightVector::designed());
+    let b = build(all).composite_under(&WeightVector::designed());
     assert!(matches!(
         a.outranks(&b),
         RankDecision::Undecided { overlap } if overlap == 0.0
@@ -218,14 +220,14 @@ fn a_tie_is_undecided_rather_than_decided_both_ways() {
 
 #[test]
 fn a_fully_scored_composite_is_a_point_and_an_unscored_one_is_not_a_zero() {
-    let full = build([Some(0.4); 7]).composite();
+    let full = build([Some(0.4); 7]).composite_under(&WeightVector::designed());
     assert_eq!(full.unknown_weight(), 0.0);
     assert_eq!(full.floor(), full.ceiling());
     assert!((full.point_estimate().unwrap() - 0.4).abs() < 1e-12);
 
     // `D-023` one layer up: the arithmetic this replaced returned 0.0 here,
     // which reads as a paralog measured at the floor on all seven dimensions.
-    let nothing = build([None; 7]).composite();
+    let nothing = build([None; 7]).composite_under(&WeightVector::designed());
     assert_eq!(nothing, CompositeScore::NothingMeasured);
     assert_eq!(nothing.point_estimate(), None);
     assert_eq!(nothing.floor(), 0.0);
@@ -239,7 +241,7 @@ fn a_route_prior_is_never_decided_against_a_paralog_because_it_is_not_the_same_q
     // mean. It is not a mean of anything, so the instrument must not claim an
     // order either way.
     let route = CompositeScore::NotApplicable;
-    let paralog = build([Some(0.95); 7]).composite();
+    let paralog = build([Some(0.95); 7]).composite_under(&WeightVector::designed());
     assert_eq!(route.point_estimate(), None);
     assert!(matches!(
         route.outranks(&paralog),
@@ -284,7 +286,7 @@ fn the_weight_vector_sums_to_one_so_a_bound_is_a_share_of_the_whole() {
     // sibling fixtures — and every figure in `D-047` — are written as
     // percentages of the scale, so a change here needs that record revisited.
     assert!((WEIGHTS.iter().sum::<f64>() - 1.0).abs() < 1e-12);
-    let one_each = build([Some(1.0); 7]).composite();
+    let one_each = build([Some(1.0); 7]).composite_under(&WeightVector::designed());
     assert!((one_each.point_estimate().unwrap() - 1.0).abs() < 1e-12);
     assert!((one_each.floor() - 1.0).abs() < 1e-12);
 }

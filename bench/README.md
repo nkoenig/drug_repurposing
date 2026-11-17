@@ -15,6 +15,7 @@ a number. Design and the findings that shaped it are in `docs/decisions.md`
 | `bench/extract/matrix_extract.py` | one-off Parquet→CSV extract of the MATRIX baseline arm |
 | `bench/extract/benchmark_entries.py` | one-off generator for the MATRIX-derived set and its cases |
 | `bench/extract/paralog_redundancy_flister2024.py` | one-off extract of the AbbVie 36K paralog screen into the TSV Layer 1 reads (`D-023`) |
+| `bench/ablation/dimension_ablation.py` | throwaway probe over an emitted Layer 1 JSON: what the ranking would be on computed evidence alone, and what would settle a contested order (`D-030`, `D-047`, `D-071`). Reads the report's own weight vector since `D-072` |
 | `crates/bench/` | `dr-bench` — scoring, metrics, baseline arms |
 | `data/benchmark/` | bulk downloads and extracts (gitignored, ~4.1 GB) |
 
@@ -154,6 +155,26 @@ Three things in the report are easy to misread, and are deliberate:
 - **ADSS1 myopathy carries no labels at all** (one curated indication exists
   across all three anchor terms). It runs to measure abstention and emission
   behaviour only, and says so via `unscorable_reason`.
+
+**Of both sets, for fitting the dimension weights** (`D-072`):
+
+- **Neither set labels a paralog.** `labels` names a *drug*, which says nothing
+  about which target the drug should have been reached through, so no number of
+  drug labels can constrain one of Layer 1's seven dimension weights. The
+  generated set carries **0** `paralog_answer` entries across 32.
+- **The anchor set carries the only two that exist**, and one of them is
+  degenerate: ADSS1 has exactly one human paralog in Compara, so ADSS2 is first
+  in a field of one and every weight vector ranks it the same way. **One
+  informative ranking, against a bar of 12** — `dr rank support` counts it, and
+  `dr rank fit` refuses rather than fitting seven weights to one example.
+- **Both answers are circular**, flagged in the file as
+  `shares_a_source_with_a_dimension`: Silvestre 2024 makes CDKL2 the answer and
+  also feeds Layer 1's `published_compensation`. Recorded rather than corrected,
+  because correcting it would leave no answers at all.
+- Adding a `paralog_answer` is hand-curation with no upstream source — nothing
+  publishes "the paralog that compensates for gene X" the way ClinVar publishes
+  a variant. A test pins the current counts, so one appearing without that test
+  changing is a label someone added without saying where it came from.
 
 **Of the generated set:**
 

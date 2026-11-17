@@ -8,6 +8,19 @@
 #     product6) plus a curated variant per disease, because Layer 1a gates on
 #     molecular consequence and MATRIX is disease-level. That work is open.
 #
+#   * `paralog_answer` is a RANKING label and the rules above do not carry over
+#     to it unchanged (`D-072`). A `labels` entry names a drug; it says nothing
+#     about which target that drug should have been reached through, so it
+#     cannot constrain one of the seven dimension weights. The two answers here
+#     are the only ones that exist anywhere in this repository, and both carry a
+#     caveat a reader must see: the paper that establishes each answer is also a
+#     source for one of the dimensions being ranked (`published_compensation`
+#     scores CDKL2 from the very co-citations that make CDKL2 the answer). That
+#     is recorded as `shares_a_source_with_a_dimension: true` rather than
+#     corrected, because correcting it would mean having no answers at all.
+#     `dr rank support` counts what this buys: one informative ranking, against
+#     the twelve a seven-weight fit needs.
+#
 #   * It does not label this project's own hypotheses as positives. Metformin
 #     for ADSS1 myopathy is the lead the pipeline exists to find; calling it a
 #     labeled positive would make the benchmark validate its own premise. It is
@@ -46,6 +59,21 @@ entries:
       MONDO:0014877 in everycure/indications-list or everycure/matrix-scores as
       of 2026-10-22. The entry runs so abstention and emission behaviour are
       measured, but it contributes nothing to recall or specificity.
+    # Correct, and worth nothing to a fit: Ensembl Compara returns exactly one
+    # human paralog for ADSS1, so ADSS2 is first in a field of one and every
+    # weight vector ranks it the same way. `dr rank support` counts it
+    # `Degenerate` for that reason.
+    paralog_answer:
+      symbol: ADSS2
+      basis: >-
+        The ADSS isoform pair. HGNC renamed ADSS->ADSS2 and ADSSL1->ADSS1 in
+        2021 (invariant 3); Cheng 2022 reports metformin raising ADSS2 in an
+        ADSS1-deficient context, which is the compensation claim.
+      shares_a_source_with_a_dimension: true
+      provenance:
+        kind: primary
+        pmid: 36058289
+        locus: null
     notes: >-
       Metformin is deliberately NOT labeled a positive here. The supporting
       evidence (Cheng 2022, PMID:36058289) is a mechanistic cell/animal
@@ -98,6 +126,21 @@ entries:
             caregiver-reported seizure diaries; not comparable to ganaxolone's
             blinded RCT ~38%
           evaluable_n: 8
+    # The one informative ranking that exists. CDKL5 has 25 other human
+    # paralogs in Compara, so this answer does constrain a weight vector -- and
+    # it constrains it circularly, because Silvestre 2024 is also what Layer 1
+    # scores `published_compensation` from.
+    paralog_answer:
+      symbol: CDKL2
+      basis: >-
+        Silvestre 2024 reports CDKL2 compensating for CDKL5 loss in mouse
+        brain. This is the paper Layer 1's dimension 6 co-citation search finds
+        for the pair, which is why the circularity flag is set.
+      shares_a_source_with_a_dimension: true
+      provenance:
+        kind: primary
+        pmid: 38326557
+        locus: null
     txgnn_files:
       - arm: "txgnn:indication"
         path: txgnn/results-initial/cdkl5_node1_idx35_indication.csv

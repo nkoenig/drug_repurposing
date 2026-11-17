@@ -60,6 +60,7 @@ fn case() -> CaseInput {
 
 fn layer1(c: &CaseInput) -> Layer1Report {
     Layer1Report {
+        weights: dr_rank::WeightVector::designed(),
         case: c.clone(),
         disease_gene: known::cdkl5().unwrap(),
         variant_assessment: VariantAssessment::evaluate(c, true),

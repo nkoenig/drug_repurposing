@@ -11,12 +11,18 @@
 //! supplement file was not provided.
 
 use dr_core::{Confidence, Provenance};
+use dr_rank::{DimensionScores, WeightVector};
 use dr_sources::ensembl::ParalogHomology;
 use dr_sources::gtex::{TissueExpression, log_tpm_cosine_similarity, max_target_tissue_tpm};
 use dr_sources::hgnc::HgncDoc;
 use dr_sources::opentargets::{TargetProfile, mouse_phenotype_class_jaccard};
 use dr_sources::pubtator::SearchHit;
 use serde::{Deserialize, Serialize};
+
+/// Re-exported from `dr_rank`, where `D-072` moved them so the interval and
+/// the weight vector it is a share of live together. Every path that resolved
+/// `dr_layer1::paralog::CompositeScore` before still does.
+pub use dr_rank::{CompositeScore, RankDecision};
 
 /// Status of a single paralog-evaluation dimension.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,19 +70,6 @@ pub struct ParalogDimensions {
     pub functional_redundancy: DimensionStatus,
 }
 
-/// Relative weights for the seven dimensions when computing the composite rank score.
-/// Unscored dimensions are excluded from the denominator rather than treated as zero,
-/// while `scored_count()` reports how many of the 7 were actually measured.
-const WEIGHTS: [f64; 7] = [
-    0.20, // 1. Sequence similarity
-    0.10, // 2. Structural similarity
-    0.15, // 3. Substrate overlap
-    0.20, // 4. Expression overlap (GTEx TPM in target tissue)
-    0.10, // 5. Knockout phenotype overlap
-    0.15, // 6. Published compensation evidence
-    0.10, // 7. Functional redundancy (CRISPR double-KO)
-];
-
 impl ParalogDimensions {
     pub fn as_array(&self) -> [(&'static str, &DimensionStatus); 7] {
         [
@@ -100,210 +93,30 @@ impl ParalogDimensions {
             .count()
     }
 
-    /// The composite over all seven dimensions, as the interval the evidence
-    /// pins it to (`D-047`). This is the comparison; [`CompositeScore`] says
-    /// why a single number is not one.
-    pub fn composite(&self) -> CompositeScore {
-        let all: f64 = WEIGHTS.iter().sum();
-        let mut contribution = 0.0;
-        let mut scored = 0.0;
-        for ((_, dim), &w) in self.as_array().iter().zip(WEIGHTS.iter()) {
-            if let Some(s) = dim.score() {
-                contribution += s.clamp(0.0, 1.0) * w;
-                scored += w;
-            }
-        }
-        if scored == 0.0 {
-            return CompositeScore::NothingMeasured;
-        }
-        CompositeScore::Measured {
-            weighted_contribution: contribution / all,
-            scored_weight: scored / all,
-        }
-    }
-}
-
-/// The seven-dimension composite as the interval the evidence pins it to,
-/// rather than a single number (`D-047`, resolving `OQ-12`).
-///
-/// The quantity a reader wants is the weighted mean over all seven dimensions.
-/// When a dimension is unscored that quantity is unknown, and what is knowable
-/// is the interval it must lie in: the unscored weight contributes `0.0` at the
-/// [`floor`](Self::floor) and `1.0` at the [`ceiling`](Self::ceiling), so the
-/// interval's width **is** the unscored weight. Both bounds divide by the whole
-/// weight vector, and that is what makes two candidates with different
-/// dimensions measured comparable at all.
-///
-/// [`point_estimate`](Self::point_estimate) is the mean over the scored subset
-/// alone -- where the composite lands if the unscored dimensions resemble the
-/// scored ones. It is an assumption rather than a measurement, it is the figure
-/// every report in this repo has quoted, and it is what Slot 1's confidence
-/// carries. Ranking on it is what `OQ-12` was about: measuring a dimension and
-/// getting a low number lowers the point estimate, so the candidate that was
-/// investigated hardest loses to one nobody looked at, on a figure that is not
-/// a comparison between them. [`outranks`](Self::outranks) is the comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "composite", rename_all = "snake_case")]
-pub enum CompositeScore {
-    /// Not one of the seven dimensions carries a score, so there is no mean to
-    /// take and the interval is the whole range.
+    /// The composite over all seven dimensions under `weights`, as the
+    /// interval the evidence pins it to (`D-047`). This is the comparison;
+    /// [`CompositeScore`] says why a single number is not one.
     ///
-    /// A separate state because the arithmetic this replaced returned `0.0`
-    /// here, which reads as a paralog measured at the floor on all seven --
-    /// `D-023`'s rule one layer up, that a zero from a measurement never taken
-    /// is indistinguishable from a zero about the world. Unreachable through
-    /// [`score_paralog`], which scores dimension 1 unconditionally from the
-    /// Compara homology it requires as an argument; reachable by building a
-    /// [`ParalogDimensions`] directly, which the tests do.
-    NothingMeasured,
-    /// The seven dimensions do not describe this candidate, so there is no
-    /// composite of them to bound.
-    ///
-    /// Layer 1's residual-allele route is the case: it is not a paralog, and
-    /// its `composite_score` is a route prior (`0.75` for a hypomorphic
-    /// missense, `0.55` otherwise) that lands on the same `[0, 1]` scale by
-    /// coincidence rather than by measuring anything. Distinct from
-    /// [`NothingMeasured`](Self::NothingMeasured) because the two say different
-    /// things to a reader deciding what to go and measure: that one wants a
-    /// dimension scored, this one cannot use one. Both bound to the whole
-    /// range, so neither is ever
-    /// [`Decided`](RankDecision::Decided) against a paralog -- which is the
-    /// point, because a route prior and a dimension mean are not comparable.
-    NotApplicable,
-    /// At least one dimension carries a score.
-    ///
-    /// Two numbers rather than three because the bounds are derived from them:
-    /// a stored `floor` and `ceiling` alongside a stored mean are three fields
-    /// that can disagree.
-    Measured {
-        /// `sum(score * weight)` over the scored dimensions, divided by the
-        /// whole weight vector. Also the [`floor`](CompositeScore::floor).
-        weighted_contribution: f64,
-        /// Share of the whole weight vector that was scored, in `(0, 1]`.
-        scored_weight: f64,
-    },
-}
-
-impl CompositeScore {
-    /// Build a composite from a point estimate and the share of the weight
-    /// vector that produced it.
-    ///
-    /// [`ParalogDimensions::composite`] is the pipeline's only source of a
-    /// composite; this exists for fixtures in other crates, which would
-    /// otherwise carry a struct-literal interval that cannot disagree with the
-    /// `composite_score` it sits beside (`D-038`). Taking the point estimate
-    /// rather than the weighted contribution is what makes that disagreement
-    /// visible: the argument is the number the fixture already states.
-    ///
-    /// `None` unless `point_estimate` is in `[0, 1]` and `scored_weight` is in
-    /// `(0, 1]`, so no caller can state an interval the arithmetic cannot
-    /// produce.
-    pub fn measured(point_estimate: f64, scored_weight: f64) -> Option<Self> {
-        if !(0.0..=1.0).contains(&point_estimate)
-            || scored_weight <= 0.0
-            || scored_weight > 1.0
-            || !point_estimate.is_finite()
-            || !scored_weight.is_finite()
-        {
-            return None;
-        }
-        Some(Self::Measured {
-            weighted_contribution: point_estimate * scored_weight,
-            scored_weight,
-        })
+    /// The weight vector is an argument because there is now more than one
+    /// (`D-072`): a composite is a share of a scale, and a report that does not
+    /// name the scale its figures are shares of cannot be reproduced. There is
+    /// deliberately no `composite()` that reaches for the designed vector on a
+    /// caller's behalf -- that is `D-028`'s shape, where an inner layer applied
+    /// a default and every figure the run produced was wrong about its own
+    /// support with no error either way.
+    pub fn composite_under(&self, weights: &WeightVector) -> CompositeScore {
+        self.scores().composite_under(weights)
     }
 
-    /// The lowest value the seven-dimension mean can take: every unscored
-    /// dimension turns out to be `0.0`.
-    pub fn floor(&self) -> f64 {
-        match self {
-            Self::NothingMeasured | Self::NotApplicable => 0.0,
-            Self::Measured {
-                weighted_contribution,
-                ..
-            } => *weighted_contribution,
-        }
-    }
-
-    /// The highest value the seven-dimension mean can take: every unscored
-    /// dimension turns out to be `1.0`.
-    pub fn ceiling(&self) -> f64 {
-        match self {
-            Self::NothingMeasured | Self::NotApplicable => 1.0,
-            Self::Measured {
-                weighted_contribution,
-                scored_weight,
-            } => weighted_contribution + (1.0 - scored_weight),
-        }
-    }
-
-    /// How much of the composite is unknown: the width of the interval, which
-    /// is the share of the weight vector that was never measured.
-    pub fn unknown_weight(&self) -> f64 {
-        self.ceiling() - self.floor()
-    }
-
-    /// The weighted mean over the scored dimensions alone -- the composite
-    /// under the assumption that the unscored dimensions resemble them.
+    /// The seven dimensions as the plain optional scores `dr_rank` ranks on.
     ///
-    /// `None` when nothing was measured, because the mean of no values is not
-    /// `0.0`.
-    pub fn point_estimate(&self) -> Option<f64> {
-        match self {
-            Self::NothingMeasured | Self::NotApplicable => None,
-            Self::Measured {
-                weighted_contribution,
-                scored_weight,
-            } => Some((weighted_contribution / scored_weight).clamp(0.0, 1.0)),
+    /// `None` is "not measured" and never "measured at zero" (`D-023`).
+    pub fn scores(&self) -> DimensionScores {
+        let mut out = [None; dr_rank::DIMENSIONS];
+        for (slot, (_, dim)) in out.iter_mut().zip(self.as_array().iter()) {
+            *slot = dim.score();
         }
-    }
-
-    /// Does the evidence put `self` above `other`?
-    ///
-    /// [`RankDecision::Decided`] only when `self`'s floor clears `other`'s
-    /// ceiling, which is to say no values the unscored dimensions could take
-    /// would bring `other` level. Anything else is
-    /// [`RankDecision::Undecided`], including an exact tie.
-    pub fn outranks(&self, other: &Self) -> RankDecision {
-        let margin = self.floor() - other.ceiling();
-        if margin > 0.0 {
-            RankDecision::Decided { margin }
-        } else {
-            let overlap =
-                (self.ceiling().min(other.ceiling()) - self.floor().max(other.floor())).max(0.0);
-            RankDecision::Undecided { overlap }
-        }
-    }
-}
-
-/// Whether the seven-dimension evidence decides an order between two
-/// candidates (`D-047`).
-///
-/// Two states and not three: a candidate with nothing measured has the interval
-/// `[0, 1]`, which overlaps everything, so "not comparable" is already
-/// [`Undecided`](RankDecision::Undecided) with the widest possible overlap and
-/// does not need a state of its own.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RankDecision {
-    /// The order is a finding: it holds whatever the unscored dimensions turn
-    /// out to be.
-    Decided {
-        /// How far the winner's floor clears the loser's ceiling.
-        margin: f64,
-    },
-    /// The intervals overlap, so the order is not a finding. The point
-    /// estimates may still differ by a lot, and that difference is partly a
-    /// statement about which dimensions each candidate had measured rather than
-    /// about the genes.
-    Undecided {
-        /// How much of the two intervals is shared.
-        overlap: f64,
-    },
-}
-
-impl RankDecision {
-    pub fn is_decided(&self) -> bool {
-        matches!(self, Self::Decided { .. })
+        DimensionScores(out)
     }
 }
 
@@ -934,7 +747,7 @@ mod tests {
         // and it is a statement about sequence similarity wearing the
         // composite's clothes: the interval the evidence actually pins the
         // seven-dimension mean to is 0.80 wide, four fifths of the scale.
-        let c = dims.composite();
+        let c = dims.composite_under(&WeightVector::designed());
         assert!((c.point_estimate().unwrap() - 0.7544).abs() < 1e-4);
         assert!((c.floor() - 0.1509).abs() < 1e-4);
         assert!((c.ceiling() - 0.9509).abs() < 1e-4);
@@ -1019,7 +832,7 @@ mod tests {
         });
         assert_eq!(dims.scored_count(), 7);
         // All seven scored, so nothing is unknown and the interval is a point.
-        let c = dims.composite();
+        let c = dims.composite_under(&WeightVector::designed());
         assert!(c.point_estimate().unwrap() > 0.8);
         assert_eq!(c.unknown_weight(), 0.0);
         assert_eq!(c.floor(), c.ceiling());

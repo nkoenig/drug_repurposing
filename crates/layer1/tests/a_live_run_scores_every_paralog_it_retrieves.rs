@@ -19,6 +19,7 @@ use dr_layer1::{
     BiologicalSex, CaseInput, DimensionStatus, Layer1Inputs, Layer1Report, Layer1Verdict,
     MolecularConsequence, TargetCandidate, TargetRole, Zygosity, run_live, run_live_full,
 };
+use dr_rank::WeightVector;
 use dr_sources::paralog_redundancy::ParalogRedundancyLibrary;
 use dr_sources::pubtator::{self, EntityId};
 use dr_sources::{Cache, CacheKey, Fetcher, ensembl, gtex, hgnc, opentargets};
@@ -268,6 +269,7 @@ async fn every_retrieved_paralog_is_scored_and_a_null_fitness_screen_never_count
         &fetcher,
         &cdkl5_case(&["Brain_Cortex"]),
         Layer1Inputs {
+            weights: &WeightVector::designed(),
             redundancy: Some(&lib),
             structure_dir: None,
         },
@@ -347,6 +349,7 @@ async fn the_same_null_counts_where_the_target_tissue_is_proliferative() {
         &fetcher,
         &cdkl5_case(&["Lung"]),
         Layer1Inputs {
+            weights: &WeightVector::designed(),
             redundancy: Some(&lib),
             structure_dir: None,
         },
@@ -366,9 +369,20 @@ async fn measuring_dimension_seven_narrows_the_interval_and_never_moves_a_bound_
     let case = cdkl5_case(&["Brain_Cortex"]);
 
     // `run_live` is the no-local-inputs path and must score like it.
-    let without = run_live(&fetcher, &case).await.unwrap();
-    assert_eq!(without, run(&fetcher, &case, Layer1Inputs::default()).await);
+    let without = run_live(&fetcher, &case, &WeightVector::designed())
+        .await
+        .unwrap();
+    assert_eq!(
+        without,
+        run(
+            &fetcher,
+            &case,
+            Layer1Inputs::api_only(&WeightVector::designed())
+        )
+        .await
+    );
     let inputs = Layer1Inputs {
+        weights: &WeightVector::designed(),
         redundancy: Some(&lib),
         structure_dir: None,
     };
@@ -413,7 +427,7 @@ async fn a_disease_gene_with_no_ensembl_id_has_no_paralogs_to_score() {
     let report = run(
         &fetcher,
         &cdkl5_case(&["Brain_Cortex"]),
-        Layer1Inputs::default(),
+        Layer1Inputs::api_only(&WeightVector::designed()),
     )
     .await;
     match &report.verdict {
@@ -432,7 +446,12 @@ async fn a_disease_gene_with_no_ensembl_id_has_no_paralogs_to_score() {
     // A hypomorphic allele still leaves the disease gene's own route open.
     let mut case = cdkl5_case(&["Brain_Cortex"]);
     case.consequence = MolecularConsequence::HypomorphicMissense;
-    let report = run(&fetcher, &case, Layer1Inputs::default()).await;
+    let report = run(
+        &fetcher,
+        &case,
+        Layer1Inputs::api_only(&WeightVector::designed()),
+    )
+    .await;
     let cands = candidates(&report);
     assert_eq!(cands.len(), 1);
     assert_eq!(cands[0].role, TargetRole::DiseaseGeneResidualAllele);

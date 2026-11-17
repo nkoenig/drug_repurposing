@@ -22,6 +22,7 @@ pub mod extract_gold;
 pub mod figure_gold;
 pub mod labels;
 pub mod metrics;
+pub mod rank_support;
 
 use baseline::{BaselineRank, MatrixArm, TxgnnArm};
 use chrono::{DateTime, Utc};
@@ -397,6 +398,7 @@ mod tests {
             txgnn_files: vec![],
             unscorable_reason: None,
             notes: None,
+            paralog_answer: None,
         }
     }
 

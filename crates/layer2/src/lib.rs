@@ -642,7 +642,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &root,
             &case,
             &Layer2Config::default(),
-            Layer1Inputs::default(),
+            Layer1Inputs::api_only(&dr_rank::WeightVector::designed()),
             &ExtractionRoute::Off,
             dr_sources::l1000_cells::CellLines::NotLoaded,
         )

@@ -1,5 +1,6 @@
 mod execute;
 mod harness;
+mod rank;
 mod render;
 
 use super::*;
@@ -219,6 +220,7 @@ fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
     let va = VariantAssessment::evaluate(&case, true);
     let g_cdkl2 = GeneRef::new(Accession::ncbi_gene(8999).unwrap(), "CDKL2");
     let report = Layer1Report {
+        weights: dr_rank::WeightVector::designed(),
         case: case.clone(),
         disease_gene: GeneRef::new(Accession::ncbi_gene(6792).unwrap(), "CDKL5"),
         variant_assessment: va.clone(),
@@ -280,6 +282,7 @@ fn render_layer1_handles_targets_and_abstentions_across_all_formats() {
     }
 
     let abstained = Layer1Report {
+        weights: dr_rank::WeightVector::designed(),
         case,
         disease_gene: g_cdkl2.clone(),
         variant_assessment: va,

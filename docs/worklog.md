@@ -6,6 +6,33 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-16 (latest) — Phase 3 built; the trainable-weights precondition measured and NOT met (`D-072`)
+
+All figures from one run on cache date **2026-11-16**, branched from `main` at `c63f697`, both `--structures` and `--redundancy` passed (`D-028`).
+
+**Found before anything else: `main` did not compile.** Dependabot `#40` bumped `sqlx` 0.8.6 → 0.9.0, which requires every constructed query to be audited (`SqlSafeStr`), and `dr-store` has four. Fixed with the audit wrapper the API asks for — all four interpolate only this crate's own `const` fragments and a `?, ?, ?` placeholder list, and every caller value was already bound — plus a test that sends hostile accession and compound strings through both query paths.
+
+**Built:** `crates/rank` (`ARCHITECTURE.md` §8's `rank/`, never built until now). `WeightVector` is the one weight vector, carrying whether its seven numbers were **designed** or **fitted**; the two bases do not convert, and `Designed` is valid only for exactly §3.1b's numbers, so a file cannot claim the label without the numbers. `CompositeScore` and `RankDecision` moved here from `dr_layer1::paralog`, which re-exports them; `composite()` became `composite_under(&WeightVector)` at all 22 call sites, with no defaulting overload and no `Default` on `Layer1Inputs`, for `D-028`'s reason. `Layer1Report`, `dr layer1 run --format json`, `bench/ablation/dimension_ablation.py` and the evidence store (schema 1 → 2, with typed `arm` and `weights` columns) all now name the vector a figure is a share of.
+
+**Measured — the Phase 3 precondition §9 never evaluated.** The unit that can move a weight is an *informative ranking*: a named correct paralog with at least one rival. `bench/labeled_set_matrix.yaml` names **0** paralog answers across 32 entries (its labels are drugs); `bench/labeled_set.yaml` names **2**, of which ADSS1 → ADSS2 is first in a field of one and constrains nothing. **1 informative ranking against a bar of 12** — one per free parameter to fit, one per free parameter held out. `dr rank fit` refuses, with the arithmetic printed, through one of four typed refusals and with no `--force`.
+
+**Measured — a `Decided` verdict is a share of the weight vector, which `D-047` did not say.** Two candidates measured on the same two of seven dimensions are `Undecided` under the designed vector and `Decided` once the scale is concentrated on the two they both scored, with nothing new measured. Weight on a dimension only the leader scored never decides an order, because unscored weight sits in the rival's ceiling by construction. Both directions are pinned by tests.
+
+**Measured — `--no-curated` does not reach Layer 1.** No file under `crates/layer1/src` mentions `CuratedEvidence`, so the seven dimensions score identically in both arms and a Layer 1 report cannot state an arm. `dr rank support` records `Arm::NotRecorded`; the evidence store refuses that state, because there the flag *is* known. A source-scanning test holds this, and names what to change if it stops being true.
+
+**Built:** `dr store disclosure` — what a recorded run holds about a patient, in field names and counts and never values, before the file is shared. Measured on the CDKL5 anchor: 9 HPO accessions, 7 prior treatments, sex, age at onset, variant, zygosity, consequence; on the ADSS1 anchor, 3 HPO accessions and a variant.
+
+**Deliberately not built:** access control itself. Opened as `OQ-32`. `D-001` scopes this to an internal tool with no access control and says that reverses when the Foundation work needs one; the next move is a question to them about what will be sent, not a commit. A redaction nobody specified would read as a guarantee.
+
+**Not verified:**
+- whether the fitter's descent finds a *good* vector on a real labeled set. It recovers a known vector from synthetic rankings and is reproducible; nothing larger has ever run through it, and nothing can until the eleven missing answers exist. If the gate ever clears, read `coverage_fitting` before reading the loss;
+- the bar of 12 is a parameter count, not a statistical one. It is the point below which a fit is underdetermined by counting alone. Clearing it would make a fit possible, not trustworthy, and this entry does not claim otherwise;
+- both paralog answers rest on a paper that also feeds `published_compensation`, so a fit on either is partly circular. Recorded in the labeled set as `shares_a_source_with_a_dimension` and reported by `dr rank support`; **not** corrected, because correcting it leaves no answers at all.
+
+**Unchanged by all of this:** every existing figure. Same cache date, same arm — CDKL5 still ranks CDKL2 #1 at 0.653 contested by CDKL1 alone, and run B of the ablation still puts CDKL1 0.584 over CDKL2 0.542 with a 0.346 overlap. 1,008 tests pass, 7 ignored, lint clean.
+
+---
+
 ## 2026-11-16 (later) — Phase 2 audited and its criterion measured in both halves (`D-071`)
 
 All figures from one run on cache date **2026-11-16**, `main` at `4332d1d`, both `--structures` and `--redundancy` passed (`D-028`).

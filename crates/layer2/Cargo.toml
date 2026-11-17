@@ -8,6 +8,7 @@ description = "Layer 2 — Compound Selection: Engine L (Literature), Engine S (
 
 [dependencies]
 dr-core = { path = "../core" }
+dr-rank = { path = "../rank" }
 dr-sources = { path = "../sources" }
 dr-layer1 = { path = "../layer1" }
 chrono.workspace = true

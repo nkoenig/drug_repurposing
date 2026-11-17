@@ -28,6 +28,7 @@ use chrono::Utc;
 use dr_core::ids::EvidenceId;
 use dr_core::provenance::DbSource;
 use dr_core::{ClaimType, Confidence, Direction, Evidence, GeneClass, GeneRef, Provenance};
+use dr_rank::WeightVector;
 use dr_sources::cache::CacheKey;
 use dr_sources::ensembl::{self, ParalogHomology};
 use dr_sources::gtex::{self, TissueExpression};
@@ -205,6 +206,18 @@ pub struct Layer1Report {
     pub disease_gene: GeneRef,
     pub variant_assessment: VariantAssessment,
     pub verdict: Layer1Verdict,
+    /// The weight vector every composite in this report is a share of
+    /// (`D-072`).
+    ///
+    /// A composite is a weighted mean, so a figure quoted without its weights
+    /// cannot be reproduced and two reports' figures cannot be compared. It
+    /// rides on the report rather than being looked up, for the reason
+    /// `D-051` gives for diagnostics generally: a reader audits what the
+    /// report carries, not what a global happened to hold at the time. It is
+    /// also what `bench/ablation/dimension_ablation.py` reads, so the probe no
+    /// longer keeps its own copy of seven numbers that can silently disagree
+    /// with the run it is measuring.
+    pub weights: dr_rank::WeightVector,
 }
 
 /// Pre-fetched bundle for one candidate paralog, used by [`evaluate_case`] so
@@ -249,16 +262,37 @@ fn fitness_readout_is_relevant(target_tissues: &[String]) -> bool {
     dr_core::tissue::fitness_readout_is_relevant(target_tissues)
 }
 
+/// Everything already resolved about the disease gene itself, as one
+/// argument.
+///
+/// The same reason [`Layer1Inputs`] is one struct: five positional arguments
+/// of which three are borrowed and two are optional is a call nobody reads,
+/// and the first thing that goes wrong in one is an argument landing in the
+/// wrong slot.
+#[derive(Debug, Clone, Copy)]
+pub struct DiseaseContext<'a> {
+    pub hgnc: &'a HgncDoc,
+    pub hgnc_provenance: &'a Provenance,
+    pub gtex: &'a [TissueExpression],
+    /// `None` when Open Targets was not consulted, which leaves dimension 5
+    /// `Unscored` rather than scoring it at the floor (`D-023`).
+    pub opentargets: Option<&'a TargetProfile>,
+}
+
 /// Pure, deterministic Layer 1 evaluation over pre-fetched inputs.
 pub fn evaluate_case(
     case: &CaseInput,
     disease_gene: GeneRef,
-    disease_hgnc: &HgncDoc,
-    disease_hgnc_provenance: &Provenance,
-    disease_gtex: &[TissueExpression],
-    disease_ot: Option<&TargetProfile>,
+    disease: DiseaseContext<'_>,
     paralogs: Vec<ParalogBundle>,
+    weights: &WeightVector,
 ) -> Layer1Report {
+    let DiseaseContext {
+        hgnc: disease_hgnc,
+        hgnc_provenance: disease_hgnc_provenance,
+        gtex: disease_gtex,
+        opentargets: disease_ot,
+    } = disease;
     let variant_assessment = VariantAssessment::evaluate(case, disease_hgnc.is_x_linked());
     let mut candidates = Vec::new();
     let mut dropped = Vec::new();
@@ -356,7 +390,7 @@ pub fn evaluate_case(
             let dims = score_paralog(&scoring_input);
             let abundance = score_paralog_abundance(&scoring_input);
 
-            let composite = dims.composite();
+            let composite = dims.composite_under(weights);
             let scored_count = dims.scored_count();
             // `score_paralog` scores dimension 1 unconditionally from the
             // Compara homology it takes as an argument, so a paralog with
@@ -472,6 +506,7 @@ pub fn evaluate_case(
         disease_gene,
         variant_assessment,
         verdict,
+        weights: weights.clone(),
     }
 }
 
@@ -488,9 +523,18 @@ pub fn evaluate_case(
 /// same case at 6/7 — two entry points, two composites, no error (`D-028`).
 ///
 /// Bundling them means a caller that wants the cheap path says so explicitly
-/// with [`Layer1Inputs::default()`], rather than getting it by picking the
+/// with [`Layer1Inputs::api_only`], rather than getting it by picking the
 /// shorter function name.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// # Why there is no `Default`
+///
+/// There was, until `D-072` added [`weights`](Self::weights). A composite is a
+/// share of a weight vector, and a `Default` would let an inner layer pick
+/// that scale on a caller's behalf -- which is `D-028`'s defect exactly, one
+/// field over. [`api_only`](Self::api_only) is the replacement and it takes
+/// the vector, so the cheap path is still one call and still cannot be reached
+/// without naming the scale.
+#[derive(Debug, Clone, Copy)]
 pub struct Layer1Inputs<'a> {
     /// Functional-redundancy table supplying dimension 7 (a CRISPR
     /// double-knockout screen; see `dr_sources::paralog_redundancy`).
@@ -505,6 +549,27 @@ pub struct Layer1Inputs<'a> {
     /// Foldseek is run over them. Absent leaves structural similarity
     /// `Unscored` — it is never estimated from sequence identity (`D-025`).
     pub structure_dir: Option<&'a Path>,
+    /// The weight vector the seven dimensions are combined under (`D-072`).
+    ///
+    /// A reference and not an owned value so the same vector is demonstrably
+    /// the one every layer of a run used: Layer 2 and Layer 3 pass their
+    /// `Layer1Inputs` straight through, so there is one vector per run by
+    /// construction rather than by convention.
+    pub weights: &'a dr_rank::WeightVector,
+}
+
+impl<'a> Layer1Inputs<'a> {
+    /// Layer 1 with no local inputs: dimensions 2 and 7 report `Unscored`.
+    ///
+    /// Replaces the old `Default`, which could not carry a weight vector. The
+    /// name says what it gives up, which `default()` did not.
+    pub fn api_only(weights: &'a dr_rank::WeightVector) -> Self {
+        Self {
+            redundancy: None,
+            structure_dir: None,
+            weights,
+        }
+    }
 }
 
 impl Layer1Inputs<'_> {
@@ -526,12 +591,16 @@ impl Layer1Inputs<'_> {
 /// Execute the full Layer 1 pipeline against live external APIs (cached via
 /// `fetcher`), without the local inputs for dimensions 2 and 7.
 ///
-/// Equivalent to [`run_live_full`] with [`Layer1Inputs::default()`], and named
+/// Equivalent to [`run_live_full`] with [`Layer1Inputs::api_only`], and named
 /// separately only for the callers that genuinely have neither — chiefly
 /// tests. Pipeline code should call [`run_live_full`] and pass through
 /// whatever inputs it was given.
-pub async fn run_live(fetcher: &Fetcher, case: &CaseInput) -> Result<Layer1Report, Layer1Error> {
-    run_live_full(fetcher, case, Layer1Inputs::default()).await
+pub async fn run_live(
+    fetcher: &Fetcher,
+    case: &CaseInput,
+    weights: &dr_rank::WeightVector,
+) -> Result<Layer1Report, Layer1Error> {
+    run_live_full(fetcher, case, Layer1Inputs::api_only(weights)).await
 }
 
 /// Compute dimension 2 for one pair: fetch both AlphaFold models, write them
@@ -700,11 +769,14 @@ pub async fn run_live_full(
         return Ok(evaluate_case(
             case,
             disease_gene,
-            &disease_hgnc,
-            &disease_hgnc_prov,
-            &[],
-            None,
+            DiseaseContext {
+                hgnc: &disease_hgnc,
+                hgnc_provenance: &disease_hgnc_prov,
+                gtex: &[],
+                opentargets: None,
+            },
             vec![],
+            inputs.weights,
         ));
     };
 
@@ -911,11 +983,14 @@ pub async fn run_live_full(
     Ok(evaluate_case(
         case,
         disease_gene,
-        &disease_hgnc,
-        &disease_hgnc_prov,
-        &disease_gtex,
-        disease_ot.as_ref(),
+        DiseaseContext {
+            hgnc: &disease_hgnc,
+            hgnc_provenance: &disease_hgnc_prov,
+            gtex: &disease_gtex,
+            opentargets: disease_ot.as_ref(),
+        },
         bundles,
+        inputs.weights,
     ))
 }
 
@@ -995,6 +1070,17 @@ async fn fetch_opentargets(
 
 #[cfg(test)]
 mod tests {
+    /// The disease side of a fixture case: an HGNC record and its provenance,
+    /// with no GTEx profile and no Open Targets record, so dimensions 4 and 5
+    /// report `Unscored` rather than a floor.
+    fn fixture_context<'a>(hgnc: &'a HgncDoc, prov: &'a Provenance) -> DiseaseContext<'a> {
+        DiseaseContext {
+            hgnc,
+            hgnc_provenance: prov,
+            gtex: &[],
+            opentargets: None,
+        }
+    }
     use super::*;
     use chrono::Utc;
     use dr_core::ids::{Accession, Pmid};
@@ -1137,11 +1223,9 @@ mod tests {
         let report = evaluate_case(
             &case,
             d_gene,
-            &d_hgnc,
-            &p,
-            &[],
-            None,
+            fixture_context(&d_hgnc, &p),
             vec![weaker, cdkl2_bundle()],
+            &WeightVector::designed(),
         );
 
         match &report.verdict {
@@ -1189,7 +1273,13 @@ mod tests {
             sample_prov(DbSource::OpenTargets),
         ));
 
-        let report = evaluate_case(&case, d_gene, &d_hgnc, &p, &[], None, vec![blocked]);
+        let report = evaluate_case(
+            &case,
+            d_gene,
+            fixture_context(&d_hgnc, &p),
+            vec![blocked],
+            &WeightVector::designed(),
+        );
         match report.verdict {
             Layer1Verdict::Abstained { dropped, .. } => {
                 assert_eq!(dropped.len(), 1);
@@ -1208,7 +1298,13 @@ mod tests {
         let d_gene = d_hgnc.to_gene_ref().unwrap();
         let p = sample_prov(DbSource::Hgnc);
 
-        let report = evaluate_case(&case, d_gene.clone(), &d_hgnc, &p, &[], None, vec![]);
+        let report = evaluate_case(
+            &case,
+            d_gene.clone(),
+            fixture_context(&d_hgnc, &p),
+            vec![],
+            &WeightVector::designed(),
+        );
         match report.verdict {
             Layer1Verdict::Targets { candidates, .. } => {
                 assert_eq!(candidates.len(), 1);
@@ -1218,7 +1314,13 @@ mod tests {
         }
 
         case.consequence = MolecularConsequence::DominantNegative;
-        let dn_report = evaluate_case(&case, d_gene, &d_hgnc, &p, &[], None, vec![cdkl2_bundle()]);
+        let dn_report = evaluate_case(
+            &case,
+            d_gene,
+            fixture_context(&d_hgnc, &p),
+            vec![cdkl2_bundle()],
+            &WeightVector::designed(),
+        );
         assert!(matches!(dn_report.verdict, Layer1Verdict::Abstained { .. }));
     }
 
@@ -1365,7 +1467,9 @@ mod tests {
         case.zygosity = Zygosity::Homozygous;
         case.target_tissues = vec!["Muscle_Skeletal".into()];
 
-        let report = run_live(&fetcher, &case).await.unwrap();
+        let report = run_live(&fetcher, &case, &WeightVector::designed())
+            .await
+            .unwrap();
         assert_eq!(report.disease_gene.symbol(), "ADSS2");
         match report.verdict {
             Layer1Verdict::Targets { candidates, .. } => {
@@ -1384,6 +1488,7 @@ mod tests {
             &fetcher,
             &case,
             Layer1Inputs {
+                weights: &WeightVector::designed(),
                 redundancy: None,
                 structure_dir: Some(&structures),
             },
@@ -1401,7 +1506,7 @@ mod tests {
         cache_empty_symbol(&fetcher, "NOT_A_GENE");
         case.gene_symbol = "NOT_A_GENE".into();
         assert!(matches!(
-            run_live(&fetcher, &case).await,
+            run_live(&fetcher, &case, &WeightVector::designed()).await,
             Err(Layer1Error::UnresolvedDiseaseGene { .. })
         ));
     }
@@ -1443,11 +1548,9 @@ mod tests {
         let report = evaluate_case(
             &case,
             d_hgnc.to_gene_ref().unwrap(),
-            &d_hgnc,
-            &sample_prov(DbSource::Hgnc),
-            &[],
-            None,
+            fixture_context(&d_hgnc, &sample_prov(DbSource::Hgnc)),
             vec![],
+            &WeightVector::designed(),
         );
         assert_eq!(
             report.verdict.top_rank(),
@@ -1470,11 +1573,9 @@ mod tests {
         let report = evaluate_case(
             &case,
             d_hgnc.to_gene_ref().unwrap(),
-            &d_hgnc,
-            &sample_prov(DbSource::Hgnc),
-            &[],
-            None,
+            fixture_context(&d_hgnc, &sample_prov(DbSource::Hgnc)),
             vec![cdkl2_bundle()],
+            &WeightVector::designed(),
         );
         let Layer1Verdict::Targets { candidates, .. } = &report.verdict else {
             panic!("expected Targets");
@@ -1497,10 +1598,15 @@ mod tests {
 
     #[test]
     fn computable_dimensions_names_only_the_inputs_supplied() {
-        assert!(Layer1Inputs::default().computable_dimensions().is_empty());
+        assert!(
+            Layer1Inputs::api_only(&WeightVector::designed())
+                .computable_dimensions()
+                .is_empty()
+        );
         let lib = dr_sources::paralog_redundancy::ParalogRedundancyLibrary::default();
         let dir = std::env::temp_dir();
         let both = Layer1Inputs {
+            weights: &WeightVector::designed(),
             redundancy: Some(&lib),
             structure_dir: Some(&dir),
         };

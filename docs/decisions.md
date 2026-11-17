@@ -1022,6 +1022,113 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-072 — Phase 3: a weight is a claim with a provenance, and the labeled set cannot fit one
+
+**2026-11-16 · Status: built; the trainable-weights precondition is measured and NOT met · Builds `ARCHITECTURE.md` §8's `rank/` and §9's Phase 3 · Evidence-store schema 1 → 2 · Opens `OQ-32`; closes nothing**
+
+§9's Phase 3 is "trainable weights **once the labeled set supports it**, held-out validation, provenance hardening, and whatever access control the foundation-facing use case will need." Three of those four are built here. The first is built *and refused*, which is the result.
+
+### The seven weights were a private constant, and that was fine for exactly one of them
+
+`crates/layer1/src/paralog.rs` held `const WEIGHTS: [f64; 7]`. Every composite figure in `CLAUDE.md`, `D-030`, `D-044` and `D-047` — 0.653, 0.584, 0.542, the 0.346 overlap, the 0.034 assay bound — is a share of that constant, and no report has ever printed it. One vector makes that survivable. A second does not: a fitted vector and a designed one produce different numbers from identical evidence, and before this change they would have been the same type, the same JSON and the same report line.
+
+So `crates/rank` is now a crate, and a `WeightVector` carries a `WeightBasis`:
+
+- `Designed` — hand-set and argued for in `ARCHITECTURE.md` §3.1b. **Valid only for exactly those seven numbers**: a file claiming `designed` with different weights is refused by the constructor, so "these are the designed weights" is checkable rather than assertable.
+- `Fitted(FitProvenance)` — the date, the labeled set, the arm, the train and held-out ranking counts, both losses, and the coverage diagnostic below.
+
+Neither converts into the other. That is invariant 2's shape applied to a weight: a number measured on one label must not become indistinguishable from one a person defended.
+
+`CompositeScore` and `RankDecision` moved to `dr_rank` unchanged, `dr_layer1::paralog` re-exports them, and `composite()` became `composite_under(&WeightVector)` at every one of its call sites. There is deliberately **no** `composite()` that reaches for the designed vector on a caller's behalf, and `Layer1Inputs` lost its `Default` for the same reason — that is `D-028` exactly, where an inner layer applied a default and every figure the run produced was wrong about its own support with no error either way. `Layer1Inputs::api_only(&weights)` replaces it and still takes one call.
+
+`Layer1Report` now carries the vector it was scored under, and so does every `dr layer1 run --format json`. `bench/ablation/dimension_ablation.py` reads it instead of keeping the hand-copied duplicate it had been carrying since `D-047`.
+
+### A `Decided` verdict is a share of the weight vector too, and `D-047` did not say so
+
+Measured, with a test: two candidates each measured on the same two of seven dimensions, 0.70 of the scale unmeasured on both, are `Undecided` under the designed vector. Concentrating the scale onto the two dimensions they *both* scored narrows both intervals and makes the order `Decided` — with nothing new measured.
+
+The converse also holds and is the reassuring half: weight put on a dimension only the **leader** scored can never decide an order, because unscored weight sits in the rival's ceiling by construction and the move leaves that ceiling exactly where it was.
+
+So one-sided coverage cannot buy a finding, and *choosing to care only about what everyone happened to measure* can. `D-047`'s partial order is a statement about the evidence **and** the scale, and "decided against 24 of 25" must be quoted with its vector exactly as 0.653 must.
+
+### What the labeled set supports, counted the way `D-019` says to count
+
+The unit that can move a weight is not an entry and not a label. It is an **informative ranking**: a named correct paralog with at least one rival. `labels` names a *drug*, and a drug label says nothing about which target the drug should have been reached through, so it cannot constrain a dimension weight at all.
+
+`bench/labeled_set.yaml` gains a `paralog_answer` field. Two answers exist anywhere in this repository and both are now in it. `dr rank support`, over Layer 1 reports run on cache date 2026-11-16 with `--structures` and `--redundancy`:
+
+| | `labeled_set.yaml` | `labeled_set_matrix.yaml` |
+|---|---|---|
+| entries | 2 | 32 |
+| no paralog answer | 0 | **32** |
+| answer, field of one | **1** (ADSS1 → ADSS2) | 0 |
+| **informative** | **1** (CDKL5 → CDKL2, 25 rivals) | **0** |
+| pairwise constraints | 25 | 0 |
+
+ADSS1 is counted apart rather than counted: Ensembl Compara returns exactly one human paralog, so ADSS2 is first in a field of one and every weight vector ranks it the same way. Counting it would overstate support by 100%, which is `D-019` in miniature.
+
+**The bar is 12** — one informative ranking per free parameter (seven weights minus the sum-to-one constraint, so six) to fit, and a disjoint held-out set of the same size, because `ARCHITECTURE.md` §7's rule that a figure with no held-out measurement is not a result applies to a fitted weight as much as to a recall figure. That bar is a floor and not a sufficiency guarantee: clearing it would not make a fit over twelve rankings trustworthy, it would make one arithmetically possible. **We have one.**
+
+Both answers also carry `shares_a_source_with_a_dimension: true`, and that is not a formality. Silvestre 2024 is what makes CDKL2 the answer *and* what Layer 1's dimension 6 co-citation search scores `published_compensation` from. A fit on that entry would be partly fitting to its own label. It is recorded rather than corrected because correcting it means having no answers at all.
+
+### The fitter is real, and every path into it is refused
+
+`dr rank fit` exists and works — the unit tests have it recover, from synthetic rankings, a weight the designed vector gets wrong, and reproduce the same vector across runs. On this repository's labeled sets it never runs:
+
+```
+FIT REFUSED  [insufficient_labels]
+  1 informative ranking(s) for 6 free parameters; a fit needs 12 (6 to train
+  and 6 held out), so 11 more
+```
+
+Four refusals, all typed, and **no `--force`**. Insufficient labels; rankings drawn from two labeled sets (`D-019`: the two sets measure different things and are deliberately not merged); rankings mixing arms; and a fit on the curated arm (`D-044`: it would train against the measurements the pipeline exists to find). There is deliberately no fifth for "the held-out half is empty": `Splits` is obtainable only from `split`, whose bar is twice the free-parameter count, so that state cannot occur and a refusal for it would be a dead branch. A warning instead of a refusal would be the twelfth instance of `CLAUDE.md`'s own failure class — the vector would still be returned, still serialize, still load through `--weights` a week later with the warning long gone.
+
+Held-out validation is structural rather than conventional: `TrainSplit` and `HeldOut` are distinct types with no conversion between them, `fit` takes the first and scores on the second, and the split is seeded and reproducible.
+
+Two things the fitter reports that a loss alone would not. `designed_train_loss` and `designed_held_out_loss`, so a fit's value is stated as a difference rather than as a number with no comparison. And `coverage_fitting` = `sum((fitted − designed) × (P(scored | answer) − P(scored | rival)))`: positive means the fit moved the scale toward dimensions the correct answers were likelier to have measured, which lowers rank loss by exploiting who was looked at hardest rather than by learning which dimension matters.
+
+The descent minimises a hinge on the ranking margin and **reports** pairwise 0/1 rank loss. Those differ deliberately: 0/1 loss is flat until a weight transfer flips an order, so a greedy descent on it stops at the first step that flips nothing and hands back the designed vector as "the fit". A fit whose hinge improved while its reported loss did not is a fit that changed nothing, which is what the reported figure should say.
+
+### `--no-curated` does not reach Layer 1, so a paralog ranking has no arm
+
+Measured: no file under `crates/layer1/src` mentions `CuratedEvidence`, and a source-scanning test now holds that. `D-044`'s blinding withholds the hand-entered anchor measurements that Layer 2 and Layer 3 consume; the seven paralog dimensions score identically in both arms. So a Layer 1 report cannot say which arm produced it, and `dr rank support` records `Arm::NotRecorded` rather than claiming `Blinded` — `D-023`'s rule, that a property nothing measured is not a property.
+
+`Arm::NotRecorded` is honest there and dishonest in the evidence store, where `--no-curated` *is* known, so `begin_run` refuses it.
+
+### Provenance hardening: the store schema is version 2
+
+Version 1 recorded the arm and the weight vector in exactly one place — inside `command`, as free text. The question this repository asks of every figure it quotes, *which arm and on what scale*, could be answered about a stored run only by parsing a command line, and a store holding both arms answered a candidate query by silently mixing them. `runs.arm` and `runs.weights` are columns now, and `dr store runs` prints both.
+
+A version 1 store is **refused, not migrated**: filling the columns in from the command string would be inferring a provenance rather than reading one.
+
+### Access control: the instrument, not the control
+
+`cases/cdkl5_n1.yaml` is a real N=1 patient — sex, age at onset, nine HPO accessions, seven failed antiepileptics. `Layer3Report` embeds the whole `CaseInput`, the store records the report verbatim, and the store is one file: it is the artifact someone would hand to a collaborator. Nothing in this system has ever said so at the point where the file is about to be shared.
+
+`dr store disclosure` says it, in field names and counts and never values:
+
+```
+  case report 1    run 1   cdkl5_n1   9 HPO, 7 prior treatment(s), 0 medication(s)
+                                      fields: sex, age_at_onset, variant_hgvs, zygosity, consequence
+  1 of 1 case report(s) hold personal detail about a patient.
+```
+
+A case report with no readable report says "unexamined", never "empty" (`D-023` at the disclosure boundary).
+
+It deliberately does not redact, filter or gate. **Who may read a store is `OQ-32`**, and it needs the Foundation's requirement before it is built: `D-001` scopes this to an internal research tool with no review workflow and no access control, `OQ-3` already establishes that the team asks the Foundation before handling their data, and building a control to a guessed requirement is the product `CLAUDE.md` says not to build. What is built here is the half that is unambiguously right now — turning a check nobody ran into a check whose outcome reaches the reader.
+
+### Found on the way: `main` did not compile
+
+`origin/main` at `c63f697` fails `cargo build -p dr-store`. Dependabot `#40` bumped `sqlx` 0.8.6 → 0.9.0, which requires every constructed query to be audited (`SqlSafeStr` / `AssertSqlSafe`), and `dr-store` has four. All four interpolate only this crate's own `const` SQL fragments and a generated `?, ?, ?` placeholder list; every caller-supplied value was already bound. They are wrapped with the audit note the API asks for, and a test now sends hostile accession and compound strings through both query paths and checks the store still answers.
+
+### What would change this
+
+A thirteenth informative ranking. That means paralog answers for eleven more disease genes, each read from a named source, each in a field of more than one — and `D-019`'s route is not available, because no resource publishes "the paralog that compensates for gene X" the way ClinVar publishes a variant. It is hand-curation, it is the binding constraint on Phase 3's first item, and `dr rank support` is how to tell when it is done.
+
+Nothing here changes a gate, a score or an emission. Same cache date, same arm, every existing figure reproduces: the CDKL5 anchor still ranks CDKL2 #1 at 0.653, contested by CDKL1 alone, and run B of the ablation still puts CDKL1 0.584 over CDKL2 0.542 with a 0.346 overlap.
+
+---
+
 ## D-071 — Phase 2's build ships; its criterion has two halves, and neither is settled by an experiment
 
 **2026-11-16 · Status: measured; criterion not met · Audits and measures `ARCHITECTURE.md` §9's Phase 2; changes no gate · Widens `OQ-9`; opens `OQ-31`**
@@ -2984,6 +3091,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.
 - **The gold set cannot score the system axis, so extraction recall is a floor (OQ-23).** Opened 2026-11-06 by `D-053`. `D-048` made `system` a required field and the route now declines a magnitude whose article never names the system it was measured in — rows 12, 13 and 37, which is the whole of its measured cost. Those refusals are correct: `MeasuredEffect::context` is required and non-empty, so there is nothing honest to put there. But `bench/extract/effect_size_gold.yaml`'s `verdict: usable` is the **quadruple** (agent, gene, magnitude, direction) and records no system, so it counts a correct refusal as a miss and **33.3%/50.0% recall is a floor rather than a rate**. The fix is the one `D-045` already made for the condition axis: a hand-verified `system` per row, plus a scoring outcome for "declined because the article states none" that is counted apart from a miss. Needs a human to re-read 40 passages, which is why it is a question and not a commit. Until then, quote precision from this gold set and treat recall as bounded below.
 - **A hand-read figure gold set (OQ-30).** Opened 2026-11-14 by `D-068`. Figure readings fill nothing until `bench/extract/figure_gold.yaml` holds rows a person read and `dr extract figures --write-trust` scores them. Each row is one panel: PMID, BioC figure id, compound and MeSH id, gene, verdict, and for a usable row the panel, a fold band, direction and measurand, plus `read_by` and `read_on`. It needs not-usable panels as well as usable ones, because a set with none cannot catch a false positive. It also needs a team decision on the bar (`--figure-bar`, `--figure-min-proposed`), which is `D-058` step 5 and has no default.
+- **Who may read an evidence store, and what may leave this machine (OQ-32).** Opened 2026-11-16 by `D-072`, which built the instrument and deliberately not the control. `dr store disclosure` reports what a store holds about a patient -- for `cases/cdkl5_n1.yaml`, nine HPO accessions, seven failed antiepileptics, sex, age at onset and the variant, all of it inside the recorded report. What is undecided is everything after that: whether a store may be shared at all, with whom, and whether a shareable form (de-identified, or candidates-only with no `report_json`) should exist. It is not buildable from here. `D-001` scopes this to an internal tool with no review workflow and no access control and says that reverses when the Foundation work needs one; `OQ-3` already says to ask the Foundation for the gene list before any patient data. **So the next move is a question to them, not a commit**: what will they be sent, and what must not travel with it. Building to a guessed answer is the product `CLAUDE.md` forbids, and a redaction that nobody specified is worse than none, because it reads as a guarantee.
 - **Layer 3 audits Engine P comparators from a two-name allowlist (OQ-31).** Opened 2026-11-16 by `D-071`. `crates/layer3/src/lib.rs:690` runs the counter-evidence audit on an Engine P pathway compound only when its name is `OXYPURINOL` or `D-RIBOSE`. Every other Engine P candidate — including **allopurinol itself**, which the blinded run surfaces against XDH — is skipped before any evidence is read, so its absence from the withheld list is a property of the allowlist and not of the evidence. Two things are wrong with it: a compound recognised by its name is the shape invariant 7 bans, and an unrun check that leaves no trace is `D-020`'s rule. It has been harmless because the curated arm emits allopurinol through the paralog route instead, which is exactly the masking pattern this project has hit before. Options: audit every Engine P comparator; audit those whose pathway node is a case target; or keep a list and make the skip visible in the report. Any of them moves Layer 3's output, so it needs a controlled A/B on an unchanged cache (`D-032`) and a re-measurement of `D-071`'s blinded claim.
 - **What provenance tier a preprint or accepted manuscript should carry (OQ-29).** Opened 2026-11-08 by `D-064`. A free-copy reading keeps `Provenance::Primary`, with the copy's version (published, accepted manuscript, submitted preprint) in the locus, so a preprint is scored at the published paper's tier. Options: a separate tier below `Primary` for unrefereed versions; admitting only published and accepted versions; or keeping `Primary` and reporting the version. Moot while `--free-copies` is off by default and added no pair sentence on the 8 pairs measured; it binds the day a free-copy reading fills Slot 2.
 - **~~When opposing literature should count as a contradiction (OQ-28).~~ Decided 2026-11-07 by the human, implemented in `D-062`:** **majority rules.** Opposing publications block only when they outnumber supporting ones, summed per compound from PubTator's relation counts; a mixed record is reported as `WeakensMechanisticClaim` and does not block. A contradiction is Slot 2's own failure, `SlotFailure::ContradictedByLiterature`, and the tally prints the contradicted count. A relation PubTator returns under two of a gene's symbols counts once. Measured 2026-11-08: 143 of 479 eligible candidates contradicted (`D-062`). Original text: opened 2026-11-06 by `D-061`. Now that counter-evidence reads PubTator, any single opposing relation blocks Slot 2: 909 of 1,989 candidates (45.7%) and 253 of 479 eligible ones are contradicted, 908 of them Engine L candidates whose pair PubTator indexes in **both** directions, 290 on one opposing publication. Options: opposing publications must outnumber supporting ones; a minimum opposing count; contradiction only within the case's tissue; or demote a mixed-direction pair to a reported `WeakensMechanisticClaim` rather than a block. Second half: the per-slot tally reports a contradicted candidate as "Slot 2 unfilled", so a contradiction is invisible in the summary (`D-035`'s gap). Both are moot while Slot 2 is unfilled everywhere, and both bind the day it is not. **Decide the rule before `OQ-13` or `OQ-27` lets Slot 2 fill.**
