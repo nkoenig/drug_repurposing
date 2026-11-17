@@ -290,6 +290,7 @@ fn entry(id: &str, labels: Vec<PairLabel>) -> BenchmarkEntry {
         txgnn_files: vec![],
         unscorable_reason: None,
         notes: None,
+        paralog_answer: None,
     }
 }
 

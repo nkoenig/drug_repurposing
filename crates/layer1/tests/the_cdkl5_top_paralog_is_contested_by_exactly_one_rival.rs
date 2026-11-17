@@ -17,6 +17,7 @@
 
 use dr_core::{Confidence, Provenance};
 use dr_layer1::{DimensionStatus, ParalogDimensions, RankDecision};
+use dr_rank::WeightVector;
 
 fn build(dims: [Option<f64>; 7]) -> ParalogDimensions {
     let s = |i: usize| match dims[i] {
@@ -80,9 +81,9 @@ const CDK5: [Option<f64>; 7] = [
 
 #[test]
 fn the_lead_over_cdkl1_is_not_a_finding_and_the_lead_over_cdk5_is() {
-    let cdkl2 = build(CDKL2).composite();
-    let cdkl1 = build(CDKL1).composite();
-    let cdk5 = build(CDK5).composite();
+    let cdkl2 = build(CDKL2).composite_under(&WeightVector::designed());
+    let cdkl1 = build(CDKL1).composite_under(&WeightVector::designed());
+    let cdk5 = build(CDK5).composite_under(&WeightVector::designed());
 
     // The figure every report in this repo has quoted.
     assert!((cdkl2.point_estimate().unwrap() - 0.6532).abs() < 1e-4);
@@ -119,11 +120,13 @@ fn settling_the_contested_pair_takes_two_measurements_and_not_one() {
     // come back at or below 0.034 for CDKL2's floor to clear CDKL1's ceiling,
     // and 0.034 is far below every score in either candidate's vector — the
     // lowest is CDKL2's own 0.125 on that very dimension.
-    let cdkl2 = build(CDKL2).composite();
+    let cdkl2 = build(CDKL2).composite_under(&WeightVector::designed());
     let decided_at = |v: f64| {
         let mut with = CDKL1;
         with[4] = Some(v);
-        cdkl2.outranks(&build(with).composite()).is_decided()
+        cdkl2
+            .outranks(&build(with).composite_under(&WeightVector::designed()))
+            .is_decided()
     };
     assert!(
         decided_at(0.0),
@@ -152,7 +155,10 @@ fn settling_the_contested_pair_takes_two_measurements_and_not_one() {
         x[6] = Some(a);
         y[4] = Some(0.125); // give CDKL1 the same value CDKL2 measured
         y[6] = Some(b);
-        let (xc, yc) = (build(x).composite(), build(y).composite());
+        let (xc, yc) = (
+            build(x).composite_under(&WeightVector::designed()),
+            build(y).composite_under(&WeightVector::designed()),
+        );
         assert_eq!(xc.unknown_weight(), 0.0);
         assert_eq!(yc.unknown_weight(), 0.0);
         assert!(

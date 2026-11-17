@@ -10,6 +10,7 @@ dr-core = { path = "../core" }
 dr-layer1 = { path = "../layer1" }
 dr-layer2 = { path = "../layer2" }
 dr-layer3 = { path = "../layer3" }
+dr-rank = { path = "../rank" }
 dr-sources = { path = "../sources" }
 chrono.workspace = true
 serde.workspace = true

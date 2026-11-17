@@ -1,0 +1,13 @@
+[package]
+name = "dr-rank"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic ranking: the dimension weight vector, the composite interval it induces, and whether a labeled set can fit one."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

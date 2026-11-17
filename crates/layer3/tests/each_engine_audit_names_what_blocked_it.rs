@@ -137,6 +137,7 @@ fn a_mechanism_path_with_no_tissue_and_no_disease_id_says_so_rather_than_inventi
 
 fn abstained(c: &CaseInput) -> Layer1Report {
     Layer1Report {
+        weights: dr_rank::WeightVector::designed(),
         case: c.clone(),
         disease_gene: known::cdkl5().unwrap(),
         variant_assessment: VariantAssessment::evaluate(c, true),

@@ -1294,6 +1294,8 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
                 dr_version: "0.1.0".into(),
                 cache_dir: "./.dr-cache".into(),
                 cache_date: "2026-11-16".parse().unwrap(),
+                arm: dr_rank::Arm::Curated,
+                weights: dr_rank::WeightVector::designed(),
             })
             .await
             .unwrap();
@@ -1307,10 +1309,61 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
 
     let runs = env.ok(&["--store", p, "store", "runs"]).await;
     assert!(
-        runs.starts_with("run 1  2026-11-16T05:29:00+00:00  cache 2026-11-16  1 case(s)"),
+        runs.starts_with(
+            "run 1  2026-11-16T05:29:00+00:00  cache 2026-11-16  curated arm  1 case(s)"
+        ),
         "{runs}"
     );
     assert!(runs.contains("dr layer3 run cases/adss1.yaml"), "{runs}");
+    // The arm and the scale, as values rather than as substrings of the
+    // command line (`D-072`).
+    assert!(
+        runs.contains("weights: designed (hand-set; `D-072`, `OQ-33`)"),
+        "{runs}"
+    );
+
+    // What the file holds about a person, before anyone shares it (`OQ-32`).
+    let disclosure = env.ok(&["--store", p, "store", "disclosure"]).await;
+    assert!(disclosure.contains("1 case report(s)"), "{disclosure}");
+    assert!(
+        disclosure.contains("1 of 1 case report(s) hold personal detail beyond the diagnosis."),
+        "the ADSS1 anchor case carries three phenotype accessions and a \
+         variant, and all of it travels into the store inside the report: \
+         {disclosure}"
+    );
+    // And the diagnosis is reported separately, because `gene_symbol`,
+    // `disease_name`, `consequence` and `zygosity` are required on `CaseInput`
+    // and so are present on every readable report -- counting them as personal
+    // detail made the headline count identical to "is this report readable".
+    assert!(
+        disclosure
+            .contains("diagnosis (present on every readable report): gene_symbol, disease_name"),
+        "{disclosure}"
+    );
+    assert!(
+        disclosure.contains("1 of 1 name a gene and a disease"),
+        "{disclosure}"
+    );
+    assert!(
+        disclosure.contains("3 HPO, 0 prior treatment(s)"),
+        "counts, never values: {disclosure}"
+    );
+    assert!(
+        !disclosure.contains("HP:"),
+        "the instrument must not print the detail it warns about: {disclosure}"
+    );
+    let disclosure_csv = env
+        .ok(&["--store", p, "--format", "csv", "store", "disclosure"])
+        .await;
+    assert!(
+        disclosure_csv.starts_with("case_report_id,run_id,case_id,entry_id,case_recorded,"),
+        "{disclosure_csv}"
+    );
+    let disclosure_json = env
+        .ok(&["--store", p, "--format", "json", "store", "disclosure"])
+        .await;
+    let rows: serde_json::Value = serde_json::from_str(&disclosure_json).unwrap();
+    assert_eq!(rows[0]["case_recorded"], true);
 
     // The retired symbol resolves to ADSS2's accession and says it is retired.
     let gene = env.ok(&["--store", p, "store", "gene", "ADSS"]).await;

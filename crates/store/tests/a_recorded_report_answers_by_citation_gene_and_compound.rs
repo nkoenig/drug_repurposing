@@ -23,6 +23,8 @@ fn meta(command: &str) -> RunMeta {
         dr_version: "0.1.0".into(),
         cache_dir: "./.dr-cache".into(),
         cache_date: "2026-11-16".parse().unwrap(),
+        arm: dr_rank::Arm::Curated,
+        weights: dr_rank::WeightVector::designed(),
     }
 }
 
@@ -226,10 +228,13 @@ async fn a_query_never_creates_a_store_and_a_newer_schema_is_refused() {
             .connect()
             .await
             .unwrap();
-        sqlx::raw_sql(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION + 1
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     }
     assert!(matches!(
         EvidenceStore::open(&path).await,

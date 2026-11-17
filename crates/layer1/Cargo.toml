@@ -8,6 +8,7 @@ description = "Layer 1: case normalization, variant consequence, 7-dimension par
 
 [dependencies]
 dr-core = { path = "../core" }
+dr-rank = { path = "../rank" }
 dr-sources = { path = "../sources" }
 chrono.workspace = true
 serde.workspace = true

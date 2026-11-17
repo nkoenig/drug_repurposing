@@ -53,8 +53,30 @@ import math
 import random
 import sys
 
-# crates/layer1/src/paralog.rs :: WEIGHTS, in ParalogDimensions::as_array order.
-WEIGHTS = {
+# The seven dimensions in `ParalogDimensions::as_array` order, which is also
+# `dr_rank::DIMENSION_NAMES` order and the order a report's weight vector is
+# serialized in.
+DIMENSION_ORDER = (
+    "sequence_similarity",
+    "structural_similarity",
+    "substrate_overlap",
+    "expression_overlap",
+    "knockout_phenotype_overlap",
+    "published_compensation",
+    "functional_redundancy",
+)
+
+# The designed vector, used ONLY by `_self_check`, whose cases are synthetic
+# and need some vector to draw weights from. Every figure this script prints
+# about a real report comes from that report's own `weights` field instead.
+#
+# It used to be the script's single source of weights, copied by hand from
+# `crates/layer1/src/paralog.rs`. That copy could disagree with the run it was
+# measuring and nothing would say so: the composite check below would catch a
+# disagreement that changed a composite, and miss one that did not. `D-072`
+# put the vector on the report, so the probe reads the scale the run actually
+# used.
+DESIGNED_WEIGHTS = {
     "sequence_similarity": 0.20,
     "structural_similarity": 0.10,
     "substrate_overlap": 0.15,
@@ -65,8 +87,51 @@ WEIGHTS = {
 }
 TOLERANCE = 1e-9
 
-
+# Rebound per report by `_use_weights`. A module global in a throwaway probe
+# that handles one file at a time; the alternative is threading one dict
+# through every function here for no gain.
+WEIGHTS = dict(DESIGNED_WEIGHTS)
 ALL_WEIGHT = sum(WEIGHTS.values())
+
+
+def _use_weights(doc):
+    """Adopt the weight vector the report was scored under.
+
+    Returns an error string, or `None` with `WEIGHTS` rebound. A report with no
+    vector is refused rather than scored under the designed one: a composite is
+    a share of a scale, and assuming which scale is how this probe would come
+    to print confident numbers about a run it did not understand.
+    """
+    global WEIGHTS, ALL_WEIGHT
+    vec = doc.get("weights")
+    values = (vec or {}).get("weights")
+    if not isinstance(values, list) or len(values) != len(DIMENSION_ORDER):
+        return (
+            "report carries no `weights` field: it was written by a build from "
+            "before D-072, so the scale its composites are shares of is not "
+            "recorded. Re-run `dr layer1 run --format json` with this build."
+        )
+    WEIGHTS = dict(zip(DIMENSION_ORDER, (float(v) for v in values)))
+    ALL_WEIGHT = sum(WEIGHTS.values())
+    if abs(ALL_WEIGHT - 1.0) > 1e-9:
+        return f"report's weight vector sums to {ALL_WEIGHT!r}, not 1.0"
+    zeroed = [d for d, w in WEIGHTS.items() if w < 1e-4]
+    if zeroed:
+        # `dr_rank::MIN_WEIGHT`. A dimension that cannot move a composite is an
+        # unscored dimension wearing a score, and `interval()` below would
+        # report "nothing scored" for a candidate that measured one.
+        return f"report's weight vector switches a dimension off: {zeroed}"
+    return None
+
+
+def _weights_basis(doc):
+    """One line naming the vector, for the report header."""
+    vec = doc.get("weights") or {}
+    basis = vec.get("basis")
+    if basis == "designed":
+        return "designed (hand-set; `D-072`, `OQ-33`)"
+    fit = {k: v for k, v in vec.items() if k not in ("weights", "basis")}
+    return f"{basis}: {fit}"
 
 
 def interval(dims, drop=()):
@@ -361,7 +426,7 @@ def _self_check(trials=400):
     grid = [i / 10.0 for i in range(11)]
     cases = []
     for _ in range(trials):
-        w = rnd.choice(list(WEIGHTS.values()))
+        w = rnd.choice(list(DESIGNED_WEIGHTS.values()))
         for on_a, on_b in ((True, True), (False, True), (True, False)):
             a_floor, b_floor = rnd.uniform(0.0, 0.5), rnd.uniform(0.0, 0.5)
             a_rem = rnd.uniform(w, w + 0.3) if on_a else rnd.uniform(0.0, 0.3)
@@ -465,6 +530,10 @@ def settlement_block(ranking, by_symbol, heading, caveat, indent="  ", limit=3):
 
 def report(path):
     doc = json.load(open(path))
+    bad = _use_weights(doc)
+    if bad:
+        print(f"{path}: {bad}")
+        return False
     verdict = doc["verdict"]
     cands = verdict.get("candidates") or []
     if not cands:
@@ -480,6 +549,7 @@ def report(path):
     routed = [c for c in cands if not c.get("dimensions")]
     cands = [c for c in cands if c.get("dimensions")]
     print(f"\n=== {gene}  ({len(cands)} paralogs scored)   {path}")
+    print(f"  weights: {_weights_basis(doc)}")
     for c in routed:
         print(
             f"  set aside: {c['target']['symbol']} has no dimensions "
@@ -500,9 +570,15 @@ def report(path):
             )
             ok = False
     if not ok:
-        print("  WEIGHTS no longer match crates/layer1/src/paralog.rs — ablation aborted")
+        print(
+            "  the report's own weight vector does not reproduce its own "
+            "composites — ablation aborted"
+        )
         return False
-    print(f"  verified: all {len(cands)} composites reproduce the Rust exactly")
+    print(
+        f"  verified: all {len(cands)} composites reproduce the Rust exactly "
+        f"under the report's own weight vector"
+    )
 
     top = cands[0]["target"]["symbol"]
     baseline = rank(cands)

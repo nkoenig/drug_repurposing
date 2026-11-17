@@ -8,6 +8,24 @@
 #     product6) plus a curated variant per disease, because Layer 1a gates on
 #     molecular consequence and MATRIX is disease-level. That work is open.
 #
+#   * `paralog_answer` is a RANKING label and the rules above do not carry over
+#     to it unchanged (`D-072`). A `labels` entry names a drug; it says nothing
+#     about which target that drug should have been reached through, so it
+#     cannot constrain one of the seven dimension weights. These two are the
+#     only paralog answers recorded with a source anywhere in this repository
+#     -- others are asserted without one, e.g. `CLAUDE.md` calls UTRN the
+#     textbook paralog for dystrophin, which is BM-M001 in a field of 36, so
+#     part of the gap is curating answers we already believe.
+#     `dr rank support` counts what these two buy: one informative ranking,
+#     against the twelve a seven-weight fit needs.
+#
+#     Circularity -- an answer cited to a paper that also scores one of the
+#     seven dimensions -- is **measured** from the Layer 1 report and named
+#     dimension by dimension. It used to be a hand-set
+#     `shares_a_source_with_a_dimension` boolean here, which nothing checked
+#     and which was wrong on BM-001. Do not re-add it; see
+#     `crates/bench/src/rank_support.rs`.
+#
 #   * It does not label this project's own hypotheses as positives. Metformin
 #     for ADSS1 myopathy is the lead the pipeline exists to find; calling it a
 #     labeled positive would make the benchmark validate its own premise. It is
@@ -46,6 +64,29 @@ entries:
       MONDO:0014877 in everycure/indications-list or everycure/matrix-scores as
       of 2026-10-22. The entry runs so abstention and emission behaviour are
       measured, but it contributes nothing to recall or specificity.
+    # Correct, and worth nothing to a fit: Ensembl Compara returns exactly one
+    # human paralog for ADSS1, so ADSS2 is first in a field of one and every
+    # weight vector ranks it the same way. `dr rank support` counts it
+    # `Degenerate` for that reason.
+    paralog_answer:
+      symbol: ADSS2
+      basis: >-
+        The ADSS isoform pair, and nothing stronger. HGNC renamed ADSS->ADSS2
+        and ADSSL1->ADSS1 in 2021 (invariant 3) and Ensembl Compara returns
+        ADSS2 as the single human paralog of ADSS1, which is what makes it the
+        answer -- the same source as dimension 1. NO source in this repository
+        reports ADSS2 compensating for ADSS1 loss: Cheng 2022 (PMID:36058289)
+        measures metformin raising rat Adss in fructose-fed rat skeletal
+        muscle, not in an ADSS1-deficient model, and the ADSS1 summary in
+        `data/` records Kim 2026 finding Adss2 NOT upregulated in Adss1-KO
+        tissue and calls ADSS2 compensation a proposed hypothesis. An earlier
+        version of this entry cited that PMID at `primary` tier for the
+        compensation claim, which is `D-057`'s rule broken.
+      provenance:
+        kind: database
+        source: hgnc
+        accession: "HGNC:20093"
+        queried: "2026-10-18T00:00:00Z"
     notes: >-
       Metformin is deliberately NOT labeled a positive here. The supporting
       evidence (Cheng 2022, PMID:36058289) is a mechanistic cell/animal
@@ -98,6 +139,24 @@ entries:
             caregiver-reported seizure diaries; not comparable to ganaxolone's
             blinded RCT ~38%
           evaluable_n: 8
+    # The one informative ranking that exists. CDKL5 has 25 other human
+    # paralogs in Compara, so this answer does constrain a weight vector -- and
+    # it constrains it circularly, because Silvestre 2024 is also what Layer 1
+    # scores TWO of CDKL2's dimensions from. `dr rank support` names them.
+    paralog_answer:
+      symbol: CDKL2
+      basis: >-
+        Silvestre 2024 reports CDKL2 phosphorylating CDKL5 substrates in mouse
+        brain, which is the compensation claim. It is also the provenance of
+        two of CDKL2's seven dimensions -- `substrate_overlap` 0.900 and
+        `published_compensation` 0.850, together 0.30 of the designed scale, of
+        which `D-047` records `substrate_overlap` as the load-bearing one. So a
+        fit on this entry is partly fitting to its own label through the
+        heavier of the two, not through dimension 6 alone.
+      provenance:
+        kind: primary
+        pmid: 38326557
+        locus: null
     txgnn_files:
       - arm: "txgnn:indication"
         path: txgnn/results-initial/cdkl5_node1_idx35_indication.csv

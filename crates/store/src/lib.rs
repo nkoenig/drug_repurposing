@@ -39,7 +39,15 @@ use sqlx::{Row, Sqlite, Transaction};
 /// The schema this build writes and reads. A store written by a later schema
 /// is refused rather than read, because a column this build does not know
 /// would be silently dropped from every answer.
-pub const SCHEMA_VERSION: i64 = 1;
+///
+/// Version 2 adds `runs.arm` and `runs.weights` (`D-072`). Version 1 recorded
+/// both only inside `command`, as free text, so the one question this
+/// repository asks of every figure it quotes -- which arm, and on what scale
+/// -- could be answered about a stored run only by parsing a command line. A
+/// store written by version 1 is refused rather than migrated: its runs do not
+/// carry the columns, and filling them in from the command string would be
+/// inferring a provenance rather than reading one.
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE runs (
@@ -49,7 +57,15 @@ CREATE TABLE runs (
     command     TEXT NOT NULL,
     dr_version  TEXT NOT NULL,
     cache_dir   TEXT NOT NULL,
-    cache_date  TEXT NOT NULL
+    cache_date  TEXT NOT NULL,
+    -- Which arm the run was in (`D-044`), as a value and not as a substring of
+    -- `command`: "quote which arm any anchor number came from" is the rule
+    -- this repository repeats most, and a store that cannot be queried by arm
+    -- cannot enforce it.
+    arm         TEXT NOT NULL CHECK (arm IN ('curated', 'blinded')),
+    -- The weight vector every composite in the run's reports is a share of,
+    -- as the JSON `dr_rank::WeightVector` serializes to, basis included.
+    weights     TEXT NOT NULL
 );
 CREATE TABLE case_reports (
     id                     INTEGER PRIMARY KEY,
@@ -119,6 +135,30 @@ pub enum StoreError {
     NoStore { path: PathBuf },
     #[error("not a PMID: {0:?}")]
     NotAPmid(String),
+    #[error("evidence store: serialising the run's weight vector: {0}")]
+    Weights(serde_json::Error),
+    #[error(
+        "a run's arm must be recorded as curated or blinded, and this one is `{0}`; \
+         a stored run is a figure someone will quote, and `D-044` makes the arm part \
+         of what it means"
+    )]
+    ArmNotRecorded(&'static str),
+}
+
+/// The `runs.arm` column value, refusing the one state a stored run may not
+/// have.
+///
+/// [`dr_rank::Arm::NotRecorded`] is honest about a Layer 1 ranking, which the
+/// flag never reaches. It is not honest about a Layer 3 run: `--no-curated`
+/// reaches Layer 2 and Layer 3, so the arm is always known there, and writing
+/// "not recorded" would turn a fact the process holds into a gap in the
+/// record.
+fn arm_column(arm: dr_rank::Arm) -> Result<&'static str> {
+    match arm {
+        dr_rank::Arm::Curated => Ok("curated"),
+        dr_rank::Arm::Blinded => Ok("blinded"),
+        dr_rank::Arm::NotRecorded => Err(StoreError::ArmNotRecorded(arm.as_str())),
+    }
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -133,6 +173,13 @@ pub struct RunMeta {
     pub cache_dir: String,
     /// The cache date the run's queries were keyed on (`CacheKey::today`, UTC).
     pub cache_date: NaiveDate,
+    /// Whether the run held this project's hand-curated anchor measurements
+    /// (`D-044`). Required, not an `Option`: "the arm was not recorded" and
+    /// "the run was curated" are different claims and the second is the
+    /// default a missing value would silently become.
+    pub arm: dr_rank::Arm,
+    /// The weight vector the run's composites are shares of (`D-072`).
+    pub weights: dr_rank::WeightVector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -154,6 +201,10 @@ pub struct RunRow {
     pub command: String,
     pub dr_version: String,
     pub cache_date: String,
+    /// `curated` or `blinded` (`D-044`).
+    pub arm: String,
+    /// The run's weight vector as stored JSON (`D-072`).
+    pub weights: String,
     pub cases: i64,
     pub failed_cases: i64,
     pub emitted: i64,
@@ -251,9 +302,16 @@ impl EvidenceStore {
             0 => {
                 let mut tx = pool.begin().await?;
                 sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-                sqlx::raw_sql(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-                    .execute(&mut *tx)
-                    .await?;
+                // Audited for injection, as `sqlx::AssertSqlSafe` requires:
+                // the only interpolated value is this crate's own
+                // `SCHEMA_VERSION` constant, an `i64` literal in this file.
+                // `PRAGMA` takes no bind parameters, so there is no safer
+                // form.
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA user_version = {SCHEMA_VERSION}"
+                )))
+                .execute(&mut *tx)
+                .await?;
                 tx.commit().await?;
             }
             SCHEMA_VERSION => {}
@@ -281,14 +339,16 @@ impl EvidenceStore {
 
     pub async fn begin_run(&self, meta: &RunMeta) -> Result<RunId> {
         let id = sqlx::query(
-            "INSERT INTO runs (started_at, command, dr_version, cache_dir, cache_date)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO runs (started_at, command, dr_version, cache_dir, cache_date, arm, weights)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(meta.started_at.to_rfc3339())
         .bind(&meta.command)
         .bind(&meta.dr_version)
         .bind(&meta.cache_dir)
         .bind(meta.cache_date.to_string())
+        .bind(arm_column(meta.arm)?)
+        .bind(serde_json::to_string(&meta.weights).map_err(StoreError::Weights)?)
         .execute(&self.pool)
         .await?
         .last_insert_rowid();
@@ -388,6 +448,7 @@ impl EvidenceStore {
     pub async fn runs(&self) -> Result<Vec<RunRow>> {
         let rows = sqlx::query(
             "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version, r.cache_date,
+                    r.arm, r.weights,
                     COUNT(c.id) AS cases,
                     COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
                     COALESCE(SUM(c.emitted), 0) AS emitted,
@@ -406,6 +467,8 @@ impl EvidenceStore {
                 command: r.get("command"),
                 dr_version: r.get("dr_version"),
                 cache_date: r.get("cache_date"),
+                arm: r.get("arm"),
+                weights: r.get("weights"),
                 cases: r.get("cases"),
                 failed_cases: r.get("failed_cases"),
                 emitted: r.get("emitted"),
@@ -422,7 +485,9 @@ impl EvidenceStore {
              WHERE ct.pmid = ?
              ORDER BY r.id DESC, k.id, ct.id"
         );
-        let rows = sqlx::query(&sql)
+        // Audited: the only interpolated values are this file's own
+        // `const` SQL fragments. Every caller-supplied value is bound.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(i64::from(pmid))
             .fetch_all(&self.pool)
             .await?;
@@ -498,7 +563,10 @@ impl EvidenceStore {
              WHERE k.target_accession IN ({holes}) OR c.disease_gene_accession IN ({holes})
              ORDER BY r.id DESC, k.id"
         );
-        let mut q = sqlx::query(&sql);
+        // Audited: the interpolated values are this file's own `const` SQL
+        // fragments and `holes`, a list of `?` placeholders whose length comes
+        // from `accessions.len()`. The accessions themselves are bound below.
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         for acc in accessions.iter().chain(accessions.iter()) {
             q = q.bind(*acc);
         }
@@ -516,11 +584,101 @@ impl EvidenceStore {
              WHERE k.compound_name = ?1 COLLATE NOCASE OR k.compound_accession = ?1
              ORDER BY r.id DESC, k.id"
         );
-        let rows = sqlx::query(&sql)
+        // Audited: the only interpolated values are this file's own
+        // `const` SQL fragments. Every caller-supplied value is bound.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(name.trim())
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.iter().map(candidate_row).collect())
+    }
+
+    /// What personal detail about a case this store holds, per case report.
+    ///
+    /// The store is the artifact someone would hand to a collaborator: one
+    /// file, every run, every report verbatim. `report_json` embeds the whole
+    /// `CaseInput`, and `cases/cdkl5_n1.yaml` is a real N=1 patient -- sex,
+    /// age at onset, nine HPO accessions, seven failed antiepileptics. Nothing
+    /// in this system has ever said so out loud at the point where the file is
+    /// about to be shared.
+    ///
+    /// This is that instrument and deliberately only that. It does not redact,
+    /// filter or gate: who may read a store is an access-control question that
+    /// needs the Foundation's requirement before it is built (`OQ-32`), and
+    /// building a control to a guessed requirement is the product this
+    /// repository is told not to build. What it does is turn "a check nobody
+    /// ran" into "a check whose outcome reaches the reader", which is the
+    /// failure class `CLAUDE.md` lists eleven instances of.
+    pub async fn disclosure(&self) -> Result<Vec<CaseDisclosure>> {
+        let rows = sqlx::query(
+            "SELECT c.id, c.run_id, c.case_id, c.entry_id, c.report_json
+             FROM case_reports c ORDER BY c.run_id DESC, c.id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let json: Option<String> = r.get("report_json");
+                // `Layer3Report.case` is the whole `CaseInput`, at the top
+                // level of the stored JSON.
+                let case = json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+                    .and_then(|v| v.get("case").cloned());
+                let mut personal_fields = Vec::new();
+                let mut diagnosis_fields = Vec::new();
+                let mut hpo = 0usize;
+                let mut treatments = 0usize;
+                let mut medications = 0usize;
+                if let Some(c) = case.as_ref() {
+                    // Optional on `CaseInput`, so presence is a fact about
+                    // this case rather than about the schema.
+                    for name in ["sex", "age_at_onset", "variant_hgvs"] {
+                        if c.get(name).is_some_and(|v| !v.is_null()) {
+                            personal_fields.push(name.to_string());
+                        }
+                    }
+                    // `gene_symbol`, `disease_name`, `consequence` and
+                    // `zygosity` are NOT `Option` on `CaseInput`, so they are
+                    // present on every readable report by construction and
+                    // cannot discriminate between rows. Reported separately
+                    // for exactly that reason -- mixed in with the optional
+                    // fields they made `holds_personal_detail` identically
+                    // true, so the line a person reads before sharing the file
+                    // counted readable reports.
+                    for name in [
+                        "gene_symbol",
+                        "disease_name",
+                        "disease_id",
+                        "consequence",
+                        "zygosity",
+                    ] {
+                        if c.get(name).is_some_and(|v| !v.is_null()) {
+                            diagnosis_fields.push(name.to_string());
+                        }
+                    }
+                    hpo = array_len(c, "phenotypes_hpo");
+                    treatments = array_len(c, "prior_treatments");
+                    medications = array_len(c, "current_medications_rxnorm");
+                }
+                CaseDisclosure {
+                    case_report_id: r.get("id"),
+                    run_id: r.get("run_id"),
+                    case_id: r.get("case_id"),
+                    entry_id: r.get("entry_id"),
+                    // A report that could not be parsed is reported as
+                    // unreadable, never as empty: "we did not look" and "there
+                    // is nothing there" are different claims (`D-023`).
+                    case_recorded: case.is_some(),
+                    personal_fields,
+                    diagnosis_fields,
+                    hpo_terms: hpo,
+                    prior_treatments: treatments,
+                    current_medications: medications,
+                }
+            })
+            .collect())
     }
 
     /// The stored report for one case report, exactly as recorded.
@@ -533,6 +691,71 @@ impl EvidenceStore {
                 .flatten(),
         )
     }
+}
+
+/// What one stored case report holds about the person it is about.
+///
+/// Counts and field names, never values: an instrument that printed the
+/// detail in order to warn about the detail would be the thing it warns about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseDisclosure {
+    pub case_report_id: i64,
+    pub run_id: i64,
+    pub case_id: String,
+    pub entry_id: Option<String>,
+    /// False when the row has no readable report, so a row of zeroes below is
+    /// never mistaken for a case with nothing in it.
+    pub case_recorded: bool,
+    /// Optional person-describing fields this case actually carries.
+    ///
+    /// Only fields that are `Option` on `CaseInput`, so an absence here is a
+    /// fact about the case. This is what
+    /// [`holds_personal_detail`](Self::holds_personal_detail) keys on.
+    pub personal_fields: Vec<String>,
+    /// The diagnosis fields, which every readable report carries.
+    ///
+    /// Reported and never counted toward
+    /// [`holds_personal_detail`](Self::holds_personal_detail), because
+    /// `gene_symbol`, `disease_name`, `consequence` and `zygosity` are required
+    /// on `CaseInput` and so are present on every row by construction -- a
+    /// predicate including them answers "is this report readable". For an N=1
+    /// rare monogenic case the diagnosis is identifying on its own, which is
+    /// why it is printed rather than dropped; it just cannot tell two rows
+    /// apart. See [`identifies_a_diagnosis`](Self::identifies_a_diagnosis).
+    pub diagnosis_fields: Vec<String>,
+    pub hpo_terms: usize,
+    pub prior_treatments: usize,
+    pub current_medications: usize,
+}
+
+impl CaseDisclosure {
+    /// Does this row hold person-describing detail beyond the diagnosis?
+    ///
+    /// Sex, age at onset, a variant, clinical findings, treatment history.
+    /// Deliberately not the diagnosis fields: see
+    /// [`diagnosis_fields`](Self::diagnosis_fields).
+    pub fn holds_personal_detail(&self) -> bool {
+        !self.personal_fields.is_empty()
+            || self.hpo_terms > 0
+            || self.prior_treatments > 0
+            || self.current_medications > 0
+    }
+
+    /// Does this row name a gene and a disease?
+    ///
+    /// True of every readable report. Worth printing next to the count above,
+    /// because "no personal detail" must not be read as "safe to share": a
+    /// gene plus a rare disease plus one case is a person.
+    pub fn identifies_a_diagnosis(&self) -> bool {
+        self.case_recorded && !self.diagnosis_fields.is_empty()
+    }
+}
+
+fn array_len(case: &serde_json::Value, field: &str) -> usize {
+    case.get(field)
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0)
 }
 
 const CANDIDATE_SELECT: &str = "SELECT r.id AS run_id, r.started_at AS run_started_at,

@@ -10,13 +10,20 @@
 //!
 //! Making `l1_inputs` a required argument stops the original mistake. It does
 //! not stop the next one: a caller inside the pipeline can satisfy the
-//! compiler with `Layer1Inputs::default()` and reintroduce the same silent
-//! drop. That is a source-level invariant, so this is a source-level test.
+//! compiler with the cheap constructor and reintroduce the same silent drop.
+//! That is a source-level invariant, so this is a source-level test.
 //!
-//! Scoped deliberately to the pipeline crates. `Layer1Inputs::default()` is
-//! the right thing to write in a test, in a diagnostic probe, or in
-//! `run_live` itself — the rule is that code on the path from a case to a
-//! candidate passes through what it was given.
+//! The constructor to watch changed name in `D-072`. `Layer1Inputs` lost its
+//! `Default` when it gained the weight vector — a default would have let an
+//! inner layer pick the scale every composite is a share of, which is this
+//! same defect one field over — and `Layer1Inputs::api_only(&weights)`
+//! replaced it. Both spellings are checked, because the old one reappearing
+//! would mean the `Default` came back.
+//!
+//! Scoped deliberately to the pipeline crates. Either constructor is the right
+//! thing to write in a test, in a diagnostic probe, or in `run_live` itself —
+//! the rule is that code on the path from a case to a candidate passes through
+//! what it was given.
 
 use std::path::{Path, PathBuf};
 
@@ -53,15 +60,15 @@ fn non_test_source(body: &str) -> &str {
     }
 }
 
-/// Prose is not a call. `run_live_case`'s own doc comment tells the caller to
-/// pass `Layer1Inputs::default()` for the API-only path, and the first version
-/// of this test failed on that sentence.
+/// Prose is not a call. `run_live_case`'s own doc comment tells the caller how
+/// to ask for the API-only path, and the first version of this test failed on
+/// that sentence.
 fn is_comment(line: &str) -> bool {
     line.trim_start().starts_with("//")
 }
 
 #[test]
-fn pipeline_crates_never_default_the_layer1_inputs() {
+fn pipeline_crates_never_reach_for_the_cheap_layer1_inputs() {
     let mut offenders = Vec::new();
 
     for krate in ["layer2", "layer3"] {
@@ -69,7 +76,9 @@ fn pipeline_crates_never_default_the_layer1_inputs() {
         for file in rust_files(&src) {
             let body = std::fs::read_to_string(&file).expect("reading source");
             for (n, line) in non_test_source(&body).lines().enumerate() {
-                if !is_comment(line) && line.contains("Layer1Inputs::default()") {
+                let reaches_for_the_cheap_path = line.contains("Layer1Inputs::default()")
+                    || line.contains("Layer1Inputs::api_only(");
+                if !is_comment(line) && reaches_for_the_cheap_path {
                     offenders.push(format!("{}:{}", file.display(), n + 1));
                 }
             }
@@ -79,8 +88,10 @@ fn pipeline_crates_never_default_the_layer1_inputs() {
     assert!(
         offenders.is_empty(),
         "pipeline code must pass through the Layer 1 inputs it was given rather \
-         than defaulting them — defaulting is how dimensions 2 and 7 silently \
-         stopped reaching Layer 1 (`D-028`). Found at: {}",
+         than building its own — building its own is how dimensions 2 and 7 \
+         silently stopped reaching Layer 1 (`D-028`), and since `D-072` it \
+         would also pick the weight vector every composite is a share of. \
+         Found at: {}",
         offenders.join(", ")
     );
 }

@@ -305,24 +305,31 @@ fn a_composite_reads_as_an_interval_and_a_missing_one_says_why() {
 
 #[test]
 fn a_top_rank_says_whether_it_is_decided_contested_or_absent() {
+    let designed = dr_rank::WeightVector::designed();
     assert_eq!(
-        top_rank_summary(&TopRank::NoCandidates),
+        top_rank_summary(&TopRank::NoCandidates, &designed),
         "TOP RANK: no candidates."
     );
-    let decided = top_rank_summary(&TopRank::Decided {
-        symbol: "ADSS2".into(),
-        margin: 0.125,
-    });
+    let decided = top_rank_summary(
+        &TopRank::Decided {
+            symbol: "ADSS2".into(),
+            margin: 0.125,
+        },
+        &designed,
+    );
     assert!(
         decided.starts_with("TOP RANK: ADSS2, decided."),
         "{decided}"
     );
     assert!(decided.contains("by 0.125"), "{decided}");
-    let contested = top_rank_summary(&TopRank::Contested {
-        symbol: "CDKL2".into(),
-        contested_by: vec!["CDKL1".into()],
-        decided_against: 24,
-    });
+    let contested = top_rank_summary(
+        &TopRank::Contested {
+            symbol: "CDKL2".into(),
+            contested_by: vec!["CDKL1".into()],
+            decided_against: 24,
+        },
+        &designed,
+    );
     assert!(
         contested.contains(
             "TOP RANK: CDKL2 leads the list and the lead is CONTESTED by 1 of 25: CDKL1."
@@ -332,6 +339,54 @@ fn a_top_rank_says_whether_it_is_decided_contested_or_absent() {
     assert!(
         contested.contains("Decided against the other 24."),
         "{contested}"
+    );
+
+    // Both verdicts name the scale they are a verdict on (`D-072`). The JSON
+    // report and the evidence store carried the vector and this line did not,
+    // which left the one a person actually reads stating a finding without
+    // naming what it is a finding on -- and a `Decided` verdict is a share of
+    // the vector exactly as a composite is.
+    for line in [&decided, &contested] {
+        assert!(
+            line.contains("Under weights: designed (hand-set; `D-072`, `OQ-33`)."),
+            "{line}"
+        );
+        assert!(line.contains("D-072"), "{line}");
+    }
+
+    // And a fitted vector says so here rather than reading as the designed one.
+    let fitted = dr_rank::WeightVector::try_new(
+        [0.50, 0.08, 0.08, 0.10, 0.08, 0.08, 0.08],
+        dr_rank::WeightBasis::Fitted(Box::new(dr_rank::FitProvenance {
+            fitted_on: chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+            labeled_set: "fixture".into(),
+            arm: dr_rank::Arm::Blinded,
+            train_rankings: 6,
+            held_out_rankings: 6,
+            train_loss: 0.1,
+            held_out_loss: 0.2,
+            designed_train_loss: 0.3,
+            designed_held_out_loss: 0.4,
+            train_pairs: 30,
+            held_out_pairs: 28,
+            coverage_fitting: 0.0,
+        })),
+    )
+    .unwrap();
+    let under_fit = top_rank_summary(
+        &TopRank::Decided {
+            symbol: "ADSS2".into(),
+            margin: 0.125,
+        },
+        &fitted,
+    );
+    assert!(
+        under_fit.contains("Under weights: fitted 2026-11-17"),
+        "{under_fit}"
+    );
+    assert!(
+        under_fit.contains("against designed 0.4000"),
+        "a fitted verdict must carry the baseline its fit had to beat: {under_fit}"
     );
 }
 

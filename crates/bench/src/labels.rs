@@ -257,6 +257,45 @@ pub struct BenchmarkEntry {
     /// positive control with a masked edge.
     #[serde(default)]
     pub notes: Option<String>,
+    /// Which paralog Layer 1 should have ranked first for this disease gene
+    /// (`D-072`).
+    ///
+    /// A **ranking** label, and deliberately not a [`PairLabel`]: those name a
+    /// drug and say nothing about which target the drug should have been found
+    /// through. The seven dimension weights are the only trainable parameters
+    /// in this system and `labels` cannot constrain one of them, which is the
+    /// measurement `dr rank support` reports.
+    ///
+    /// Optional because almost nothing has one. Supplying it is hand-curation:
+    /// unlike the drug labels, which `D-019` sourced from Every Cure at scale,
+    /// no resource publishes "the paralog that compensates for gene X".
+    #[serde(default)]
+    pub paralog_answer: Option<ParalogAnswer>,
+}
+
+/// Which paralog is the right first-ranked target for a disease gene.
+///
+/// Carries its source for the same reason every other claim in this repository
+/// does: an answer with no citation is the fabrication `CLAUDE.md` forbids, and
+/// an answer whose source is also one of the dimensions being ranked is
+/// circular in a way a reader has to be able to see.
+///
+/// There is deliberately no `shares_a_source_with_a_dimension` flag here. There
+/// was one, set by hand in the YAML, read straight through by
+/// `dr rank support` and printed as a measurement -- and it was wrong on one of
+/// the two answers in the file, because nothing compared it against the report
+/// whose dimension provenances would have falsified it.
+/// `crate::rank_support::measure` now derives it from
+/// [`provenance`](Self::provenance) and the answer candidate's own dimensions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParalogAnswer {
+    /// HGNC symbol. A symbol is input only; Layer 1 resolves it (invariant 3),
+    /// and the comparison against a ranking is case-insensitive on the symbol
+    /// because that is what a Layer 1 report prints.
+    pub symbol: String,
+    /// Why this is the answer, in prose, naming what it was read from.
+    pub basis: String,
+    pub provenance: dr_core::Provenance,
 }
 
 impl BenchmarkEntry {
@@ -466,6 +505,7 @@ mod tests {
             txgnn_files: vec![],
             unscorable_reason: None,
             notes: None,
+            paralog_answer: None,
         };
 
         let dup = LabeledSet {
@@ -525,6 +565,7 @@ mod tests {
             txgnn_files: vec![],
             unscorable_reason: None,
             notes: None,
+            paralog_answer: None,
         };
 
         // Silence is not consent: an empty label list is an error by default.

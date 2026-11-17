@@ -98,6 +98,7 @@ fn ceiling() -> CeilingAssessment {
 
 fn layer1(case: &CaseInput) -> Layer1Report {
     Layer1Report {
+        weights: dr_rank::WeightVector::designed(),
         case: case.clone(),
         disease_gene: known::cdkl5().unwrap(),
         variant_assessment: VariantAssessment::evaluate(case, true),

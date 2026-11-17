@@ -9,6 +9,7 @@ description = "Evidence store: every Layer 3 report a run produces, queryable by
 [dependencies]
 dr-core = { path = "../core" }
 dr-layer3 = { path = "../layer3" }
+dr-rank = { path = "../rank" }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

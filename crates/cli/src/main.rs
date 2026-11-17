@@ -68,6 +68,18 @@ struct Cli {
     #[arg(long, global = true)]
     no_curated: bool,
 
+    /// Rank the seven paralog dimensions under the weight vector in this JSON
+    /// file instead of the designed one (`D-072`).
+    ///
+    /// The file must state where its numbers came from. A vector whose basis
+    /// is `designed` is accepted only if its weights *are* the designed ones,
+    /// so a hand-written re-weighting has to declare itself `fitted` and carry
+    /// the labeled set, arm and held-out loss it was fitted on -- which every
+    /// report then prints. `dr rank fit` is the only thing that writes one,
+    /// and on this repository's labeled sets it refuses.
+    #[arg(long, global = true, value_name = "PATH")]
+    weights: Option<PathBuf>,
+
     /// Let Engine L read the full text of the papers it retrieves and fill
     /// Slot 2 from a verified reading (`D-048`). Off by default, because every
     /// benchmark figure in this repository was measured with it off and
@@ -259,6 +271,21 @@ fn load_ema(path: Option<&Path>) -> Result<Option<dr_sources::ema::EmaRegister>>
     Ok(Some(reg))
 }
 
+/// Load the weight vector a run ranks under, or the designed one.
+///
+/// Failing loudly on a bad path for `load_redundancy`'s reason: falling back
+/// to the designed vector would silently produce a run whose figures are
+/// shares of a different scale than the one the caller asked for, which is the
+/// whole defect `D-072` exists to close.
+fn load_weights(path: Option<&Path>) -> Result<dr_rank::WeightVector> {
+    let Some(path) = path else {
+        return Ok(dr_rank::WeightVector::designed());
+    };
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading weight vector {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing weight vector {}", path.display()))
+}
+
 /// Load the redundancy library if a path was given.
 ///
 /// Failing loudly rather than falling back to `None` on a bad path: a silent
@@ -321,6 +348,12 @@ enum Command {
     Store {
         #[command(subcommand)]
         what: StoreCmd,
+    },
+    /// The dimension weight vector: what it is, and whether the labeled set
+    /// can fit one (`D-072`).
+    Rank {
+        #[command(subcommand)]
+        what: RankCmd,
     },
     /// Benchmark harness — score the pipeline against the labeled set.
     Bench {
@@ -501,6 +534,64 @@ enum StoreCmd {
     Compound { compound: String },
     /// One case report exactly as recorded, as JSON.
     Report { case_report_id: i64 },
+    /// What personal detail about a patient this store holds, per case report
+    /// (`D-072`, `OQ-32`).
+    ///
+    /// Counts and field names, never values. Run it before handing the file to
+    /// anyone: a store is one file holding every run's reports verbatim, and
+    /// a report embeds its whole case -- for `cases/cdkl5_n1.yaml` that is a
+    /// real N=1 patient's sex, age at onset, phenotype accessions and failed
+    /// treatments. This reports the boundary; it does not police it.
+    Disclosure,
+}
+
+#[derive(Subcommand, Debug)]
+enum RankCmd {
+    /// Print the weight vector this run ranks under, and where its numbers
+    /// came from.
+    ///
+    /// Every composite figure is a share of this vector. Reads `--weights` if
+    /// given, and the designed vector otherwise.
+    Weights,
+    /// Count what a labeled set can constrain in a weight vector.
+    ///
+    /// Offline and deterministic. The unit counted is an **informative
+    /// ranking** -- a named correct paralog with at least one rival -- not an
+    /// entry and not a label, because neither of those can move a weight
+    /// (`D-019`'s population rule applied to training data).
+    Support {
+        /// Labeled set to count. One set, never two: they measure different
+        /// things and a figure over both is misleading.
+        #[arg(long, default_value = "bench/labeled_set.yaml")]
+        labeled_set: PathBuf,
+        /// A Layer 1 report, as written by `dr layer1 run --format json`.
+        /// Repeatable, matched to entries by disease gene symbol. Without one
+        /// for an entry, that entry's field size is unknown and it is counted
+        /// apart rather than as a zero (`D-046`).
+        #[arg(long = "layer1", value_name = "PATH")]
+        layer1: Vec<PathBuf>,
+        /// Print one line per entry, not just the totals.
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Fit the weight vector to a labeled set, or say why not.
+    ///
+    /// There is no `--force`. An insufficient set is a refusal and not a
+    /// warning, because a warning leaves a fitted vector behind that nothing
+    /// downstream can tell from a designed one.
+    Fit {
+        #[arg(long, default_value = "bench/labeled_set.yaml")]
+        labeled_set: PathBuf,
+        #[arg(long = "layer1", value_name = "PATH")]
+        layer1: Vec<PathBuf>,
+        /// Seed for the train/held-out split. Recorded with the fit, so the
+        /// split is reproducible (invariant 4's habit, applied to a split).
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Write the fitted vector here, for `--weights` to read back.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -757,9 +848,19 @@ async fn execute_with(
     // logged "35108 paralog pairs loaded" before being thrown away.
     let redundancy = load_redundancy(cli.redundancy.as_deref())?;
     let structures = prepare_structure_dir(cli.structures.as_deref())?;
+    // The scale every composite in this run is a share of. Resolved once and
+    // passed down with the other Layer 1 inputs, so one run cannot report
+    // figures from two vectors (`D-072`), and announced on stderr for the same
+    // reason `--ema` and `--no-curated` are: a figure whose scale is not
+    // stated cannot be reproduced.
+    let weights = load_weights(cli.weights.as_deref())?;
+    if !weights.is_designed() {
+        eprintln!("note: weights -- {}", weights.label());
+    }
     let l1_inputs = dr_layer1::Layer1Inputs {
         redundancy: redundancy.as_ref(),
         structure_dir: structures.as_deref(),
+        weights: &weights,
     };
     // Same treatment and the same reason (`D-028`). The provenance line always
     // prints, including when the file is absent: "no non-US approval found"
@@ -809,6 +910,14 @@ async fn execute_with(
             CuratedEvidence::Withheld
         );
     }
+    // The same fact as `curated`, in the vocabulary the evidence store records
+    // runs in. Derived here rather than inside the store so there is one place
+    // the flag becomes an arm (`D-072`).
+    let store_arm = if cli.no_curated {
+        dr_rank::Arm::Blinded
+    } else {
+        dr_rank::Arm::Curated
+    };
 
     // Built once, next to `curated`, and passed down every path for `D-028`'s
     // reason. `Off` costs nothing and is what the benchmarks measured.
@@ -978,7 +1087,9 @@ async fn execute_with(
                     curated,
                     ..Layer2Config::default()
                 };
-                let recording = Recording::begin(store_path.as_deref(), &cli.cache).await?;
+                let recording =
+                    Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
+                        .await?;
                 let (_l1, _l2, l3) = dr_layer3::run_live_case(
                     fetcher,
                     Path::new("."),
@@ -1124,6 +1235,8 @@ async fn execute_with(
             render_store_query(&store, what, cli.format, out).await?;
         }
 
+        Command::Rank { what } => render_rank(what, &weights, cli.format, out)?,
+
         Command::Bench { what } => match what {
             BenchCmd::Run {
                 labeled_set,
@@ -1160,7 +1273,9 @@ async fn execute_with(
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
                     let run_failed_before = fetcher.failures();
-                    let recording = Recording::begin(store_path.as_deref(), &cli.cache).await?;
+                    let recording =
+                        Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
+                            .await?;
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -2676,12 +2791,24 @@ fn composite_summary(c: &CompositeScore) -> String {
 /// Whether the first row of the ranked list is a finding, in one paragraph
 /// (`D-047`). `D-042`'s rule: a list position is not an answer, so the report
 /// says which it is.
-fn top_rank_summary(top: &TopRank) -> String {
+///
+/// Takes the weight vector because a `Decided` verdict is a share of it
+/// exactly as a composite is (`D-072`): concentrating the scale on dimensions
+/// two candidates both scored, or moving it onto one only the leader scored,
+/// turns an undecided order into a decided one with nothing new measured. The
+/// machine-readable report and the evidence store carried the vector from
+/// `D-072` and this line did not, which left the verdict a human actually
+/// reads stating a finding without naming the scale it is a finding on.
+fn top_rank_summary(top: &TopRank, weights: &dr_rank::WeightVector) -> String {
+    let under = format!("Under weights: {}.", weights.label());
     match top {
         TopRank::NoCandidates => "TOP RANK: no candidates.".to_string(),
         TopRank::Decided { symbol, margin } => format!(
             "TOP RANK: {symbol}, decided. Its composite floor clears every rival ceiling by \
-             {margin:.3}, so no values the unscored dimensions could take reorder it."
+             {margin:.3}, so no values the unscored dimensions could take reorder it. \
+             {under} Decidability is a property of the evidence AND the scale, so a \
+             different vector can withdraw this verdict without anything being remeasured \
+             (`D-072`)."
         ),
         TopRank::Contested {
             symbol,
@@ -2692,7 +2819,8 @@ fn top_rank_summary(top: &TopRank) -> String {
              Decided against the other {decided_against}. A contested pair's gap in point \
              estimates is partly a statement about which dimensions each had measured, not \
              about the genes (OQ-12); scoring the unscored dimensions on both is what settles \
-             it.",
+             it. {under} Reweighting alone can also decide it, which is not a measurement \
+             (`D-072`).",
             contested_by.len(),
             contested_by.len() + decided_against,
             contested_by.join(", ")
@@ -2763,9 +2891,13 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
             )?;
             writeln!(
                 out,
-                "Gate rationale: {}\n",
+                "Gate rationale: {}",
                 report.variant_assessment.rationale
             )?;
+            // Every SCORE below is a share of this vector (`D-072`). The JSON
+            // report and the evidence store have carried it since that record;
+            // the table is the one a person reads and it did not.
+            writeln!(out, "Weights: {}\n", report.weights.label())?;
 
             match &report.verdict {
                 Layer1Verdict::Targets {
@@ -2826,7 +2958,11 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                             writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
                         }
                     }
-                    writeln!(out, "\n{}", top_rank_summary(&report.verdict.top_rank()))?;
+                    writeln!(
+                        out,
+                        "\n{}",
+                        top_rank_summary(&report.verdict.top_rank(), &report.weights)
+                    )?;
                     if !dropped.is_empty() {
                         writeln!(out, "\nDropped by ceiling:")?;
                         for d in dropped {
@@ -4006,7 +4142,12 @@ enum Recording {
 }
 
 impl Recording {
-    async fn begin(path: Option<&Path>, cache: &Path) -> Result<Self> {
+    async fn begin(
+        path: Option<&Path>,
+        cache: &Path,
+        arm: dr_rank::Arm,
+        weights: &dr_rank::WeightVector,
+    ) -> Result<Self> {
         let Some(path) = path else {
             eprintln!("evidence store: not recording (--store)");
             return Ok(Self::Off);
@@ -4020,6 +4161,8 @@ impl Recording {
                 dr_version: env!("CARGO_PKG_VERSION").to_string(),
                 cache_dir: cache.display().to_string(),
                 cache_date: now.date_naive(),
+                arm,
+                weights: weights.clone(),
             })
             .await?;
         eprintln!(
@@ -4084,21 +4227,23 @@ async fn render_store_query(
                 Format::Csv => {
                     writeln!(
                         out,
-                        "run_id,started_at,finished_at,cache_date,cases,failed_cases,emitted,withheld,dr_version,command"
+                        "run_id,started_at,finished_at,cache_date,arm,cases,failed_cases,emitted,withheld,dr_version,weights,command"
                     )?;
                     for r in &runs {
                         writeln!(
                             out,
-                            "{},{},{},{},{},{},{},{},{},{}",
+                            "{},{},{},{},{},{},{},{},{},{},{},{}",
                             r.run_id,
                             csv_escape(&r.started_at),
                             csv_escape(r.finished_at.as_deref().unwrap_or("")),
                             csv_escape(&r.cache_date),
+                            csv_escape(&r.arm),
                             r.cases,
                             r.failed_cases,
                             r.emitted,
                             r.withheld,
                             csv_escape(&r.dr_version),
+                            csv_escape(&weights_label(&r.weights)),
                             csv_escape(&r.command)
                         )?;
                     }
@@ -4110,10 +4255,11 @@ async fn render_store_query(
                     for r in &runs {
                         writeln!(
                             out,
-                            "run {}  {}  cache {}  {} case(s){}  {} emitted, {} withheld{}",
+                            "run {}  {}  cache {}  {} arm  {} case(s){}  {} emitted, {} withheld{}",
                             r.run_id,
                             r.started_at,
                             r.cache_date,
+                            r.arm,
                             r.cases,
                             if r.failed_cases > 0 {
                                 format!(" ({} failed)", r.failed_cases)
@@ -4128,8 +4274,100 @@ async fn render_store_query(
                                 ""
                             }
                         )?;
+                        writeln!(out, "    weights: {}", weights_label(&r.weights))?;
                         writeln!(out, "    {}", r.command)?;
                     }
+                }
+            }
+        }
+        StoreCmd::Disclosure => {
+            let rows = store.disclosure().await?;
+            match format {
+                Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?,
+                Format::Csv => {
+                    writeln!(
+                        out,
+                        "case_report_id,run_id,case_id,entry_id,case_recorded,personal_fields,diagnosis_fields,hpo_terms,prior_treatments,current_medications"
+                    )?;
+                    for r in &rows {
+                        writeln!(
+                            out,
+                            "{},{},{},{},{},{},{},{},{},{}",
+                            r.case_report_id,
+                            r.run_id,
+                            csv_escape(&r.case_id),
+                            csv_escape(r.entry_id.as_deref().unwrap_or("")),
+                            r.case_recorded,
+                            csv_escape(&r.personal_fields.join(" ")),
+                            csv_escape(&r.diagnosis_fields.join(" ")),
+                            r.hpo_terms,
+                            r.prior_treatments,
+                            r.current_medications
+                        )?;
+                    }
+                }
+                Format::Table => {
+                    writeln!(
+                        out,
+                        "DISCLOSURE  {}  ({} case report(s))",
+                        store.path().display(),
+                        rows.len()
+                    )?;
+                    writeln!(
+                        out,
+                        "  Field names and counts only. This says what the file holds; \
+                         it does not decide who may read it (`OQ-32`)."
+                    )?;
+                    let carrying = rows.iter().filter(|r| r.holds_personal_detail()).count();
+                    for r in &rows {
+                        if !r.case_recorded {
+                            writeln!(
+                                out,
+                                "  case report {} ({}): no readable report stored -- \
+                                 unexamined, not empty",
+                                r.case_report_id, r.case_id
+                            )?;
+                            continue;
+                        }
+                        writeln!(
+                            out,
+                            "  case report {:<4} run {:<3} {:<22} {} HPO, {} prior treatment(s), \
+                             {} medication(s){}{}",
+                            r.case_report_id,
+                            r.run_id,
+                            r.case_id,
+                            r.hpo_terms,
+                            r.prior_treatments,
+                            r.current_medications,
+                            if r.personal_fields.is_empty() {
+                                ""
+                            } else {
+                                "  fields: "
+                            },
+                            r.personal_fields.join(", ")
+                        )?;
+                        if !r.diagnosis_fields.is_empty() {
+                            writeln!(
+                                out,
+                                "      diagnosis (present on every readable report): {}",
+                                r.diagnosis_fields.join(", ")
+                            )?;
+                        }
+                    }
+                    let diagnosed = rows.iter().filter(|r| r.identifies_a_diagnosis()).count();
+                    writeln!(
+                        out,
+                        "  {} of {} case report(s) hold personal detail beyond the diagnosis.",
+                        carrying,
+                        rows.len()
+                    )?;
+                    writeln!(
+                        out,
+                        "  {} of {} name a gene and a disease, which for a single rare-disease \
+                         case is identifying on its own.",
+                        diagnosed,
+                        rows.len()
+                    )?;
                 }
             }
         }
@@ -4300,3 +4538,279 @@ async fn fetch(fetcher: &Fetcher, url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// Load the Layer 1 reports a rank measurement is read against.
+///
+/// Failing loudly on a bad path, as everywhere else: a skipped report turns an
+/// entry's field size from measured into unknown, which silently changes the
+/// population the support figure is over.
+fn load_layer1_reports(paths: &[PathBuf]) -> Result<Vec<dr_layer1::Layer1Report>> {
+    paths
+        .iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(p)
+                .with_context(|| format!("reading Layer 1 report {}", p.display()))?;
+            serde_json::from_str(&text)
+                .with_context(|| format!("parsing Layer 1 report {}", p.display()))
+        })
+        .collect()
+}
+
+/// `dr rank ...`.
+fn render_rank(
+    what: RankCmd,
+    weights: &dr_rank::WeightVector,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match what {
+        RankCmd::Weights => {
+            if format == Format::Json {
+                writeln!(out, "{}", serde_json::to_string_pretty(weights)?)?;
+                return Ok(());
+            }
+            writeln!(out, "WEIGHT VECTOR  {}", weights.label())?;
+            writeln!(
+                out,
+                "Every composite figure this build prints is a share of these seven numbers."
+            )?;
+            writeln!(out)?;
+            for (name, w) in dr_rank::DIMENSION_NAMES
+                .iter()
+                .zip(weights.weights().iter())
+            {
+                writeln!(out, "  {w:>6.3}  {name}")?;
+            }
+            writeln!(
+                out,
+                "  {:>6.3}  total",
+                weights.weights().iter().sum::<f64>()
+            )?;
+        }
+
+        RankCmd::Support {
+            labeled_set,
+            layer1,
+            verbose,
+        } => {
+            let support = measure_rank_support(&labeled_set, &layer1)?;
+            if format == Format::Json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&support)?)?;
+                return Ok(());
+            }
+            render_rank_support(&support, verbose, out)?;
+        }
+
+        RankCmd::Fit {
+            labeled_set,
+            layer1,
+            seed,
+            out: out_path,
+        } => {
+            let support = measure_rank_support(&labeled_set, &layer1)?;
+            render_rank_support(&support, false, out)?;
+            writeln!(out)?;
+
+            let splits = match dr_rank::split(support.rankings().to_vec(), seed) {
+                Ok(s) => s,
+                Err(refusal) => {
+                    writeln!(out, "FIT REFUSED  [{}]", refusal.kind())?;
+                    writeln!(out, "  {refusal}")?;
+                    return Ok(());
+                }
+            };
+            let fit = match dr_rank::fit(&splits, Utc::now().date_naive()) {
+                Ok(f) => f,
+                Err(refusal) => {
+                    writeln!(out, "FIT REFUSED  [{}]", refusal.kind())?;
+                    writeln!(out, "  {refusal}")?;
+                    return Ok(());
+                }
+            };
+            writeln!(out, "FIT  {}", fit.vector.label())?;
+            writeln!(
+                out,
+                "  pairwise rank loss  train {:.4} (designed {:.4})  held out {:.4} (designed {:.4})",
+                fit.train_loss,
+                fit.designed_train_loss,
+                fit.held_out_loss,
+                fit.designed_held_out_loss
+            )?;
+            writeln!(
+                out,
+                "  coverage fitting    {:+.4}  -- positive means the fit leaned on dimensions the \
+                 answers were likelier to have measured",
+                fit.coverage_fitting
+            )?;
+            for ((name, w), d) in dr_rank::DIMENSION_NAMES
+                .iter()
+                .zip(fit.vector.weights().iter())
+                .zip(dr_rank::WeightVector::designed().weights().iter())
+            {
+                writeln!(out, "  {w:>6.3}  ({:+.3})  {name}", w - d)?;
+            }
+            if let Some(path) = out_path {
+                std::fs::write(&path, serde_json::to_string_pretty(&fit.vector)?)
+                    .with_context(|| format!("writing weight vector {}", path.display()))?;
+                writeln!(out, "  written to {}", path.display())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn measure_rank_support(
+    labeled_set: &Path,
+    layer1: &[PathBuf],
+) -> Result<dr_bench::rank_support::RankSupport> {
+    let set = LabeledSet::from_yaml_file(labeled_set)
+        .with_context(|| format!("loading labeled set {}", labeled_set.display()))?;
+    let reports = load_layer1_reports(layer1)?;
+    // Not this process's `--no-curated`, and not `Blinded`. A Layer 1 report
+    // cannot say which arm produced it, because the flag never reaches Layer 1
+    // (`D-072`): no file under `crates/layer1/src` mentions `CuratedEvidence`,
+    // and the seven dimensions score the same either way. Asserting an arm
+    // here would be stating a property nothing measured.
+    let arm = dr_rank::Arm::NotRecorded;
+    Ok(dr_bench::rank_support::measure(
+        &set,
+        &labeled_set.display().to_string(),
+        arm,
+        &reports,
+    ))
+}
+
+fn render_rank_support(
+    s: &dr_bench::rank_support::RankSupport,
+    verbose: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    writeln!(out, "RANK SUPPORT  {}", s.labeled_set)?;
+    writeln!(
+        out,
+        "  Layer 1 reports: {} supplied, {} matched an entry",
+        s.reports_supplied, s.reports_matched
+    )?;
+    writeln!(out, "  entries                  {:>4}", s.support.entries)?;
+    writeln!(
+        out,
+        "    no paralog answer      {:>4}   (a drug label does not name a target)",
+        s.support.no_answer
+    )?;
+    writeln!(
+        out,
+        "    answer, no ranking run {:>4}   (field size unknown, not zero)",
+        s.support.field_not_measured
+    )?;
+    writeln!(
+        out,
+        "    answer not retrieved   {:>4}   (Layer 1 never offered it)",
+        s.support.answer_not_retrieved
+    )?;
+    writeln!(
+        out,
+        "    field of one           {:>4}   (every weight vector ranks it first)",
+        s.support.degenerate
+    )?;
+    writeln!(
+        out,
+        "    INFORMATIVE            {:>4}   ({} pairwise constraints)",
+        s.support.informative, s.support.pairwise_constraints
+    )?;
+    if !s.answers_sharing_a_source.is_empty() {
+        writeln!(
+            out,
+            "  circular: {} of {} checked answer(s) are cited to a source that also scores one \
+             of the ranked dimensions",
+            s.answers_sharing_a_source.len(),
+            s.answers_sharing_a_source.len() + s.answers_with_an_independent_source.len()
+        )?;
+        for c in &s.answers_sharing_a_source {
+            writeln!(
+                out,
+                "    {:<10} {} also scores {}",
+                c.entry_id,
+                c.answer_source,
+                c.dimensions.join(", ")
+            )?;
+        }
+    }
+    for id in &s.answers_with_an_independent_source {
+        writeln!(
+            out,
+            "  independent: {id}'s answer citation scores none of the ranked dimensions"
+        )?;
+    }
+    if !s.reports_unmatched.is_empty() {
+        writeln!(
+            out,
+            "  unmatched: {} supplied report(s) no entry asked for: {}",
+            s.reports_unmatched.len(),
+            s.reports_unmatched.join(", ")
+        )?;
+    }
+    if s.support.shares_a_causal_gene > 0 {
+        writeln!(
+            out,
+            "  {} entry(s) repeat a disease gene an earlier entry already claimed, so their \
+             ranking would be the same Layer 1 run counted again",
+            s.support.shares_a_causal_gene
+        )?;
+    }
+    let suf = s.sufficiency;
+    writeln!(
+        out,
+        "  VERDICT  {} informative of {} needed for {} free parameters ({} to fit, {} held out){}",
+        suf.have,
+        suf.required,
+        suf.free_parameters,
+        suf.free_parameters,
+        suf.free_parameters,
+        if suf.is_sufficient() {
+            String::new()
+        } else {
+            format!(" -- short by {}", suf.shortfall())
+        }
+    )?;
+    if verbose {
+        writeln!(out)?;
+        for l in &s.labels {
+            writeln!(out, "  {:<10} {}", l.entry_id(), rank_label_summary(l))?;
+        }
+    }
+    Ok(())
+}
+
+fn rank_label_summary(l: &dr_rank::RankingLabel) -> String {
+    use dr_rank::RankingLabel as R;
+    match l {
+        R::NoAnswer { .. } => "no paralog answer".into(),
+        R::FieldNotMeasured { answer, .. } => format!("{answer}: no ranking run"),
+        R::AnswerNotRetrieved {
+            answer, candidates, ..
+        } => format!("{answer}: not among {candidates} candidates"),
+        R::Degenerate { answer, .. } => format!("{answer}: field of one"),
+        R::Informative {
+            answer, candidates, ..
+        } => format!("{answer}: informative, {candidates} candidates"),
+        R::SharesACausalGene {
+            answer,
+            gene,
+            first_entry_id,
+            ..
+        } => format!("{answer}: {gene} already claimed by {first_entry_id}"),
+    }
+}
+
+/// One line for a weight vector stored as JSON.
+///
+/// Reports the stored text rather than silently substituting the designed
+/// vector when it will not parse: a run recorded under weights this build
+/// cannot read is a run whose figures this build cannot reproduce, and saying
+/// so is the answer (`D-023`).
+fn weights_label(stored: &str) -> String {
+    match serde_json::from_str::<dr_rank::WeightVector>(stored) {
+        Ok(v) => v.label(),
+        Err(e) => format!("unreadable by this build ({e}): {stored}"),
+    }
+}

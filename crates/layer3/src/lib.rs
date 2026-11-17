@@ -1032,6 +1032,7 @@ mod tests {
                 }],
                 dropped: vec![],
             },
+            weights: dr_rank::WeightVector::designed(),
         };
 
         let allo_eff = MeasuredEffect::new(
@@ -1360,6 +1361,7 @@ mod tests {
                 }],
                 dropped: vec![],
             },
+            weights: dr_rank::WeightVector::designed(),
         };
         let l2_adss = Layer2Report {
             case_id: "adss1".into(),
