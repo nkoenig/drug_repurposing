@@ -1071,6 +1071,8 @@ only a **shared** dimension's coefficient can be positive, so a `Decided` verdic
 
 So one-sided coverage **can** buy a finding, and so can *choosing to care only about what everyone happened to measure*. `D-047`'s partial order is a statement about the evidence **and** the scale, and "decided against 24 of 25" must be quoted with its vector exactly as 0.653 must.
 
+That rule applies to this system's own output first, and the first version of this work did not apply it there: `Layer1Report` and the evidence store carried the vector while the `TOP RANK` line in the **table** — the report a person actually reads, and the only place the verdict is stated in words — printed `Decided` and named no scale. It does now, and says in the same sentence that a different vector can withdraw the verdict with nothing remeasured. The table header names the vector every `SCORE` column is a share of. The five pre-existing "decided against 24 of 25" sentences in `CLAUDE.md`, `D-047`, `D-071`, `OQ-12` and `ARCHITECTURE.md` §9 are annotated rather than rewritten.
+
 ### What the labeled set supports, counted the way `D-019` says to count
 
 The unit that can move a weight is not an entry and not a label. It is an **informative ranking**: a named correct paralog with at least one rival. `labels` names a *drug*, and a drug label says nothing about which target the drug should have been reached through, so it cannot constrain a dimension weight at all.

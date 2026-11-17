@@ -108,12 +108,12 @@ ahead on a score *both* sides have. That much holds, and it is now tested both
 ways round.
 
 So from now on, any "decided" claim has to say which weights it was decided
-under, exactly as every score already has to. **Partly done.** Every
-machine-readable report and the results database now carry the weights; the
-human-readable table does not yet, and that is the one people actually read. The
-older write-ups that say "decided against 24 of 25" have been annotated, but the
-table itself still prints a verdict without naming its scale. That is a gap, not
-a finished job.
+under, exactly as every score already has to. **Done.** The machine-readable
+report, the results database and — since this was caught as a gap and then
+closed — the human-readable table all name the vector, and the table's verdict
+line says in words that a different vector can withdraw the verdict without
+anything being remeasured. The older write-ups that say "decided against 24 of
+25" have been annotated to match.
 
 ## The other three things
 
@@ -126,11 +126,11 @@ pile's training half and another pile's held-back half and get a clean-looking
 score over examples it had trained on. The two halves can now only be obtained
 together, from the one function that splits them.
 
-**Tracing where a number came from: built, with one gap.** Three gaps closed.
-Every machine-readable report now carries the seven weights it was scored with,
-instead of leaving them as a constant buried in the code that no output
-mentioned — but the human-readable table still does not print them, which is the
-gap named above. The results database now
+**Tracing where a number came from: built.** Four gaps closed. Every report
+now carries the seven weights it was scored with — the machine-readable one, the
+results database, and the table a person reads, which was missed in the first
+version of this work and is the one that matters most — instead of leaving them
+as a constant buried in the code that no output mentioned. The results database now
 records, as proper fields, whether a run was the honest "blinded" kind and
 which weights it used — before, both were only findable by reading back the
 command someone typed. And the throwaway analysis script that checks our
@@ -182,9 +182,8 @@ will actually be sent to the Foundation, and what must not travel with it.
 - The system cannot learn its weights yet, and now says so with the arithmetic
   rather than just not doing it. Eleven more hand-curated cousin-gene answers
   unblocks it.
-- Every number the system prints *in machine-readable form* can now be traced to
-  the scale it was measured on and the run that produced it. The table a person
-  reads cannot yet, and that is open.
+- Every number the system prints can now be traced to the scale it was measured
+  on and the run that produced it, including in the table a person reads.
 - Who may see patient data is an open question with a name (`OQ-32`) and a
   working measurement attached, waiting on the Foundation.
 - Where the seven hand-set weights themselves came from is a new open question

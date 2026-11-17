@@ -2791,12 +2791,24 @@ fn composite_summary(c: &CompositeScore) -> String {
 /// Whether the first row of the ranked list is a finding, in one paragraph
 /// (`D-047`). `D-042`'s rule: a list position is not an answer, so the report
 /// says which it is.
-fn top_rank_summary(top: &TopRank) -> String {
+///
+/// Takes the weight vector because a `Decided` verdict is a share of it
+/// exactly as a composite is (`D-072`): concentrating the scale on dimensions
+/// two candidates both scored, or moving it onto one only the leader scored,
+/// turns an undecided order into a decided one with nothing new measured. The
+/// machine-readable report and the evidence store carried the vector from
+/// `D-072` and this line did not, which left the verdict a human actually
+/// reads stating a finding without naming the scale it is a finding on.
+fn top_rank_summary(top: &TopRank, weights: &dr_rank::WeightVector) -> String {
+    let under = format!("Under weights: {}.", weights.label());
     match top {
         TopRank::NoCandidates => "TOP RANK: no candidates.".to_string(),
         TopRank::Decided { symbol, margin } => format!(
             "TOP RANK: {symbol}, decided. Its composite floor clears every rival ceiling by \
-             {margin:.3}, so no values the unscored dimensions could take reorder it."
+             {margin:.3}, so no values the unscored dimensions could take reorder it. \
+             {under} Decidability is a property of the evidence AND the scale, so a \
+             different vector can withdraw this verdict without anything being remeasured \
+             (`D-072`)."
         ),
         TopRank::Contested {
             symbol,
@@ -2807,7 +2819,8 @@ fn top_rank_summary(top: &TopRank) -> String {
              Decided against the other {decided_against}. A contested pair's gap in point \
              estimates is partly a statement about which dimensions each had measured, not \
              about the genes (OQ-12); scoring the unscored dimensions on both is what settles \
-             it.",
+             it. {under} Reweighting alone can also decide it, which is not a measurement \
+             (`D-072`).",
             contested_by.len(),
             contested_by.len() + decided_against,
             contested_by.join(", ")
@@ -2878,9 +2891,13 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
             )?;
             writeln!(
                 out,
-                "Gate rationale: {}\n",
+                "Gate rationale: {}",
                 report.variant_assessment.rationale
             )?;
+            // Every SCORE below is a share of this vector (`D-072`). The JSON
+            // report and the evidence store have carried it since that record;
+            // the table is the one a person reads and it did not.
+            writeln!(out, "Weights: {}\n", report.weights.label())?;
 
             match &report.verdict {
                 Layer1Verdict::Targets {
@@ -2941,7 +2958,11 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
                             writeln!(out, "       ! ceiling [{:?}]: {}", flag.tier, flag.summary)?;
                         }
                     }
-                    writeln!(out, "\n{}", top_rank_summary(&report.verdict.top_rank()))?;
+                    writeln!(
+                        out,
+                        "\n{}",
+                        top_rank_summary(&report.verdict.top_rank(), &report.weights)
+                    )?;
                     if !dropped.is_empty() {
                         writeln!(out, "\nDropped by ceiling:")?;
                         for d in dropped {

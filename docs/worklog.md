@@ -22,6 +22,8 @@ Two reviews were run against `8d10850` before it was offered for merge, one over
 
 **Opened:** `OQ-33` — the seven designed weights have no derivation anywhere. `ARCHITECTURE.md` §3.1b argues for the seven *dimensions* and states no weight; no decision record states one; the constructor checks them against the constant in its own file. By `D-057`'s rule they are unsourced. Not a reason to change them, a reason to write the argument down. The printed label no longer cites §3.1b.
 
+**Also closed, after the first round of fixes:** the `TOP RANK` line in the table report stated a `Decided` verdict without naming the weight vector it is a verdict under, which was left open in the first pass and is the report a person actually reads. The table header now names the vector every `SCORE` is a share of, and the verdict line says a different vector can withdraw it with nothing remeasured. Pinned by a test that also checks a fitted vector reports its designed baseline there.
+
 **Not verified:** nothing in this round is a new measurement of the pipeline. Every prior figure was re-run and reproduces exactly — CDKL2 0.653 `[0.588, 0.688]` #1 contested by CDKL1 alone and decided against 24, run B CDKL1 0.584 over CDKL2 0.542 with a 0.346 overlap, 22 of 25 contested, the ±0.034 settlement bound, and `1 informative of 12 -- short by 11`. **1,018 tests pass, 7 ignored, lint clean.** The fitter has still never run on real data.
 
 ---
