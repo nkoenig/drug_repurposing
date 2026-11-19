@@ -109,6 +109,8 @@ PASS_AGREEMENT = 0.80
 SINGLE_SOURCE_BASELINE = 0.634   # `D-066`, L1000 NEU level-3 self-agreement
 NULL_BASELINE = 0.521            # `D-066`, its shuffled null
 BOOT = 1000
+LEVEL5_URL = ("https://s3.amazonaws.com/macchiato.clue.io/builds/"
+              "LINCS2020/level5/level5_beta_trt_cp_n720216x12328.gctx")
 
 # L1000's non-cancer neural and muscle lines (`D-059`, `D-060`). SKBR3 and
 # SKLU1 are a breast and a lung tumour line and must never be folded in by a
@@ -329,6 +331,355 @@ def bootstrap(per_compound, rng, n=BOOT):
     return draws[int(0.025 * len(draws))], draws[int(0.975 * len(draws))]
 
 
+# ---------------------------------------------------------------------------
+# Per-gene direction readers.
+#
+# Both sources are reduced to the SAME shape -- (compound, gene, context) ->
+# sign -- and reduced the same way, by majority sign across that source's own
+# claims with ties dropped. Treating them differently would make a
+# disagreement between sources indistinguishable from a difference in how we
+# collapsed them. Note that this within-source collapse is a replication step
+# in all but name, and `D-062` measured that replication is what took L1000's
+# Slot 3 fills from 8 to 0; it is used here to answer "what does this source
+# assert", not as a significance gate, and no claim is dropped for failing it.
+# ---------------------------------------------------------------------------
+
+# MEASURED, not assumed (`D-073`'s run on 2026-11-19): in a RummaGEO set named
+# `GSE-A-vs-B-human up`, `up` means higher in the SECOND group, B. Decided by
+# a positive control -- glucocorticoid comparisons scored for FKBP5, TSC22D3,
+# PER1, KLF15, DDIT4 and ZBTB16 -- which came out 645 to 34 for this reading.
+# The naive reading ("up in A") inverts every claim, turns agreement into
+# disagreement, and would have been invisible: the probe would simply have
+# reported a rate below chance and looked like a finding about the world.
+RUMMAGEO_UP_IS_SECOND_GROUP = True
+
+SET_NAME = re.compile(r"^(?P<gses>GSE[0-9,GSE]*)-(?P<a>\d+)-vs-(?P<b>\d+)-human$")
+
+
+def rummageo_directions(meta_path, gmt_path, names, keep_all, limit_to=None):
+    """(compound, gene, context) -> sign, from RummaGEO comparisons.
+
+    A comparison contributes only when exactly one of its two groups names a
+    perturbagen and the other names none. Without that contrast there is no
+    direction, only two levels, and scoring it would be `D-044`'s error: a
+    ratio read off something that was never a ratio.
+    """
+    with open(meta_path, encoding="utf-8") as fh:
+        meta = json.load(fh)
+    single = {n for n in names if " " not in n}
+    multi = sorted((n for n in names if " " in n), key=len, reverse=True)
+
+    side = {}
+    for gse, study in meta.items():
+        for idx, title in (study.get("titles") or {}).items():
+            toks = set(TOKEN.findall(title))
+            found = (toks & single) | {m for m in multi if m in title}
+            drugs = tuple(sorted(found - NOT_A_PERTURBAGEN))
+            side[(gse, idx)] = (drugs, context_of(toks))
+
+    raw = defaultdict(Counter)
+    funnel = Counter()
+    with gzip.open(gmt_path, "rt", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            tab = line.find("\t")
+            if tab < 0:
+                continue
+            name = line[:tab]
+            if not (name.endswith(" up") or name.endswith(" dn")):
+                continue
+            funnel["sets"] += 1
+            m = SET_NAME.match(name[:-3])
+            if not m:
+                funnel["unparsed_name"] += 1
+                continue
+            # A set may be keyed by several comma-joined accessions; the group
+            # indices belong to the first, which is how the metadata keys it.
+            gse = m.group("gses").split(",")[0]
+            a, b = m.group("a"), m.group("b")
+            sa, sb = side.get((gse, a)), side.get((gse, b))
+            if sa is None or sb is None:
+                funnel["group_not_in_metadata"] += 1
+                continue
+            (da, ca), (db, cb) = sa, sb
+            if bool(da) == bool(db):
+                # both treated, or neither: no clean contrast
+                funnel["no_clean_contrast"] += 1
+                continue
+            drug_is_b = bool(db)
+            drugs = db if drug_is_b else da
+            ctx = (cb if drug_is_b else ca) or (ca or cb)
+            if not keep_all and not ctx:
+                funnel["out_of_context"] += 1
+                continue
+            funnel["usable_sets"] += 1
+            # `up` is higher in the second group. The claim wanted is "higher
+            # on the DRUG side", so the sign flips when the drug is group A.
+            higher_in_set = "up" if name.endswith(" up") else "dn"
+            if RUMMAGEO_UP_IS_SECOND_GROUP:
+                set_is_drug_side = (higher_in_set == "up") == drug_is_b
+            else:
+                set_is_drug_side = (higher_in_set == "up") != drug_is_b
+            sign = 1 if set_is_drug_side else -1
+            genes = line[tab + 1:].rstrip("\n").split("\t")
+            for d in drugs:
+                if limit_to is not None and d not in limit_to:
+                    continue
+                for g in genes:
+                    if g:
+                        raw[(d, g, ctx or "any")][sign] += 1
+                        funnel["gene_claims"] += 1
+
+    out = {}
+    for key, c in raw.items():
+        up, down = c[1], c[-1]
+        if up == down:
+            funnel["collapsed_tie"] += 1
+            continue
+        out[key] = 1 if up > down else -1
+    funnel["pairs"] = len(out)
+    return out, funnel
+
+
+class Gctx:
+    """Range reads into an uncompressed, unchunked GCTX matrix on S3.
+
+    Same construction as `l1000_level3_fold_change.py`: one row is
+    `genes * itemsize` bytes at a fixed offset, so a handful of signatures
+    costs megabytes against a 35 GB file. The asserts are load-bearing -- a
+    chunked or compressed matrix makes the arithmetic silently wrong rather
+    than failing, which is `D-038`'s shape.
+    """
+
+    def __init__(self, url, scratch):
+        import fsspec
+        import h5py
+        import numpy as np
+
+        self.np = np
+        self.url = url
+        self.scratch = scratch
+        fh = fsspec.filesystem("http").open(url, mode="rb",
+                                            block_size=1 << 20,
+                                            cache_type="blockcache")
+        h = h5py.File(fh, "r")
+        m = h["0/DATA/0/matrix"]
+        if m.chunks is not None or m.compression is not None:
+            sys.exit(f"{url}: matrix is chunked or compressed; the byte "
+                     f"arithmetic below would be wrong, not merely slow")
+        self.rows, self.genes = m.shape
+        self.itemsize = m.dtype.itemsize
+        self.dtype = m.dtype
+        self.offset = m.id.get_offset()
+        self.col_ids = [x.decode() for x in h["0/META/COL/id"][:]]
+        self.row_ids = [x.decode() for x in h["0/META/ROW/id"][:]]
+
+    def read(self, index):
+        import requests
+
+        a = self.offset + index * self.genes * self.itemsize
+        b = a + self.genes * self.itemsize - 1
+        for _ in range(4):
+            r = requests.get(self.url, headers={"Range": f"bytes={a}-{b}"},
+                             timeout=600)
+            if r.status_code == 206 and len(r.content) == b - a + 1:
+                return self.np.frombuffer(r.content, dtype=self.dtype)
+        sys.exit(f"{self.url}: range {a}-{b} did not return 206 with "
+                 f"{b - a + 1} bytes after 4 attempts")
+
+
+def l1000_directions(gctx_url, compoundinfo, geneinfo, scratch, keep_all,
+                     limit_to=None, max_signatures=4000):
+    """(compound, gene, context) -> sign, from level-5 moderated z-scores.
+
+    A sign, never a magnitude. `D-033` is the standing rule: a z is not an
+    effect size and must never reach `MeasuredEffect`. Its SIGN is a direction,
+    which is all `D-073` asks of a source and all Slot 3 ever took from L1000.
+    """
+    brd_to_name = {}
+    with open(compoundinfo, encoding="utf-8", errors="replace") as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        i_id, i_name = head.index("pert_id"), head.index("cmap_name")
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > max(i_id, i_name) and f[i_name]:
+                brd_to_name[f[i_id]] = f[i_name].strip().lower()
+
+    gene_symbol = {}
+    with open(geneinfo, encoding="utf-8", errors="replace") as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        i_gid, i_sym = head.index("gene_id"), head.index("gene_symbol")
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > max(i_gid, i_sym):
+                gene_symbol[f[i_gid]] = f[i_sym]
+
+    g = Gctx(gctx_url, scratch)
+    funnel = Counter({"signatures": len(g.col_ids)})
+    symbols = [gene_symbol.get(r) for r in g.row_ids]
+    funnel["genes_without_a_symbol"] = sum(1 for s in symbols if not s)
+
+    wanted = []
+    for n, cid in enumerate(g.col_ids):
+        parts = cid.split(":")
+        if len(parts) < 2:
+            continue
+        plate = parts[0].split("_")
+        if len(plate) < 2:
+            continue
+        ctx = L1000_TISSUE_LINES.get(plate[1])
+        if not keep_all and ctx is None:
+            continue
+        funnel["in_scope_line"] += 1
+        # Level-5 column ids carry the full batch id, `BRD-A01960364-001-01-9`,
+        # while `compoundinfo_beta.txt` keys on the trimmed `BRD-A01960364`.
+        # Joining on the untrimmed form resolves almost nothing and looks
+        # exactly like a tissue L1000 never profiled -- it cost this probe one
+        # run that reported 1 usable signature out of 13,875.
+        pert = "-".join(parts[1].split("-")[:2])
+        name = brd_to_name.get(pert) or brd_to_name.get(parts[1])
+        if not name:
+            funnel["pert_without_a_name"] += 1
+            continue
+        funnel["pert_named"] += 1
+        if limit_to is not None and name not in limit_to:
+            funnel["named_but_not_shared"] += 1
+            continue
+        wanted.append((n, name, ctx or "any"))
+    funnel["signatures_wanted"] = len(wanted)
+    if len(wanted) > max_signatures:
+        sys.exit(f"{len(wanted)} signatures exceeds --max-signatures "
+                 f"{max_signatures}; raise it deliberately rather than "
+                 f"silently sampling, which would make the run unreproducible")
+
+    raw = defaultdict(Counter)
+    cache = os.path.join(scratch, "l1000_rows")
+    os.makedirs(cache, exist_ok=True)
+    for i, (n, name, ctx) in enumerate(wanted, 1):
+        path = os.path.join(cache, f"{n}.npy")
+        if os.path.exists(path):
+            row = g.np.load(path)
+        else:
+            row = g.read(n)
+            g.np.save(path, row)
+        funnel["rows_read"] += 1
+        for sym, z in zip(symbols, row):
+            if not sym or z == 0.0:
+                continue
+            raw[(name, sym, ctx)][1 if z > 0 else -1] += 1
+            funnel["gene_claims"] += 1
+        if i % 50 == 0:
+            print(f"    ... {i}/{len(wanted)} signatures", file=sys.stderr)
+
+    out = {}
+    for key, c in raw.items():
+        up, down = c[1], c[-1]
+        if up == down:
+            funnel["collapsed_tie"] += 1
+            continue
+        out[key] = 1 if up > down else -1
+    funnel["pairs"] = len(out)
+    return out, funnel
+
+
+def l1000_split_control(gctx_url, compoundinfo, geneinfo, scratch, keep_all,
+                        limit_to, max_signatures):
+    """POSITIVE CONTROL: L1000 against itself, on this file's own scoring path.
+
+    `CLAUDE.md`: a zero from an untested retrieval is indistinguishable from a
+    zero about the world, so run a positive control on the same code path
+    before believing one. A cross-source rate near chance has two possible
+    causes -- the sources really disagree, or this scoring loop is broken --
+    and the negative-control arm cannot separate them, because if everything
+    fails then a failing control says nothing.
+
+    This splits each compound's signatures in one tissue into two halves by
+    index parity and treats them as two sources. `D-066` measured exactly this
+    quantity, L1000 NEU level-3 self-agreement, at 0.634 against a 0.521 null.
+    Landing near 0.634 means the loop is sound and a low cross-source figure is
+    about the sources. Landing near 0.50 means the loop is the problem and NO
+    figure from this file may be quoted.
+
+    It is a control and not an arm: it enters no verdict and changes no
+    threshold.
+    """
+    import collections
+
+    brd_to_name = {}
+    with open(compoundinfo, encoding="utf-8", errors="replace") as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        i_id, i_name = head.index("pert_id"), head.index("cmap_name")
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > max(i_id, i_name) and f[i_name]:
+                brd_to_name[f[i_id]] = f[i_name].strip().lower()
+    gene_symbol = {}
+    with open(geneinfo, encoding="utf-8", errors="replace") as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        i_gid, i_sym = head.index("gene_id"), head.index("gene_symbol")
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) > max(i_gid, i_sym):
+                gene_symbol[f[i_gid]] = f[i_sym]
+
+    g = Gctx(gctx_url, scratch)
+    symbols = [gene_symbol.get(r) for r in g.row_ids]
+    wanted = []
+    for n, cid in enumerate(g.col_ids):
+        parts = cid.split(":")
+        if len(parts) < 2:
+            continue
+        plate = parts[0].split("_")
+        if len(plate) < 2:
+            continue
+        ctx = L1000_TISSUE_LINES.get(plate[1])
+        if not keep_all and ctx is None:
+            continue
+        pert = "-".join(parts[1].split("-")[:2])
+        name = brd_to_name.get(pert) or brd_to_name.get(parts[1])
+        if not name or (limit_to is not None and name not in limit_to):
+            continue
+        wanted.append((n, name, ctx or "any"))
+    if len(wanted) > max_signatures:
+        sys.exit(f"{len(wanted)} signatures exceeds --max-signatures")
+
+    # Group by (compound, context) so the split is within a comparable set.
+    groups = collections.defaultdict(list)
+    for n, name, ctx in wanted:
+        groups[(name, ctx)].append(n)
+
+    cache = os.path.join(scratch, "l1000_rows")
+    os.makedirs(cache, exist_ok=True)
+    halves = {"a": defaultdict(Counter), "b": defaultdict(Counter)}
+    usable_groups = 0
+    for (name, ctx), idxs in groups.items():
+        if len(idxs) < 2:
+            continue
+        usable_groups += 1
+        for k, n in enumerate(sorted(idxs)):
+            path = os.path.join(cache, f"{n}.npy")
+            if os.path.exists(path):
+                row = g.np.load(path)
+            else:
+                row = g.read(n)
+                g.np.save(path, row)
+            which = "a" if k % 2 == 0 else "b"
+            for sym, z in zip(symbols, row):
+                if not sym or z == 0.0:
+                    continue
+                halves[which][(name, sym, ctx)][1 if z > 0 else -1] += 1
+
+    def collapse(d):
+        out = {}
+        for key, c in d.items():
+            if c[1] != c[-1]:
+                out[key] = 1 if c[1] > c[-1] else -1
+        return out
+
+    A, B = collapse(halves["a"]), collapse(halves["b"])
+    claims = {k: {"l1000_a": A[k], "l1000_b": B[k]} for k in set(A) & set(B)}
+    return claims, usable_groups, len(groups)
+
+
 def self_test(rng):
     """Plant a known agreement rate and check the statistic recovers it.
 
@@ -446,6 +797,14 @@ def main():
                     help="PharmOmics tissue signature export. Pre-registered "
                          "by `D-073`; without it there is NO VERDICT.")
     ap.add_argument("--tahoe", help="negative control, expected to FAIL")
+    ap.add_argument("--l1000-gctx", default=LEVEL5_URL,
+                    help="level-5 GCTX; range-read, never downloaded whole")
+    ap.add_argument("--compoundinfo", help="LINCS compoundinfo_beta.txt")
+    ap.add_argument("--geneinfo", help="LINCS geneinfo_beta.txt")
+    ap.add_argument("--max-signatures", type=int, default=4000)
+    ap.add_argument("--positive-control", action="store_true",
+                    help="split L1000 against itself on the same "
+                         "scoring path; `D-066` puts it at 0.634")
     ap.add_argument("--drug-list")
     ap.add_argument("--arm", choices=["tissue-matched", "any-tissue"],
                     default="tissue-matched")
@@ -515,38 +874,173 @@ def main():
         print("  " + ", ".join(shared[:12])
               + (f", ... (+{len(shared)-12})" if len(shared) > 12 else ""))
 
-    # `D-073` pre-registered three sources. Two is a different design, and it
-    # is the design the human was offered and declined.
+    # `D-073` was amended on 2026-11-19, in writing and before any scored
+    # run, from three sources to two, after four candidate third sources were
+    # retrieved and each failed on a different axis. The amendment is in the
+    # record; it is NOT this file's to make, and the only reason two sources
+    # are accepted here is that it was already made.
+    if a.pharmomics:
+        sys.exit("--pharmomics: `D-073` was amended to a two-source design. "
+                 "Adding a third source back is a pre-registration change and "
+                 "belongs in `docs/decisions.md` before it belongs here.")
+
     missing = []
-    if not a.pharmomics:
-        missing.append("PharmOmics (--pharmomics)")
     if not a.rummageo_gmt:
         missing.append("RummaGEO per-gene directions (--rummageo-gmt)")
-    if not a.l1000_level3:
-        missing.append("L1000 per-gene fold change (--l1000-level3)")
-    if not a.tahoe:
-        missing.append("Tahoe-100M negative control (--tahoe)")
-
-    print()
+    if not a.compoundinfo:
+        missing.append("L1000 BRD-to-name map (--compoundinfo)")
+    if not a.geneinfo:
+        missing.append("L1000 gene ids (--geneinfo)")
     if missing:
-        print("NO VERDICT -- pre-registered input(s) absent:")
+        print("\nNO VERDICT -- input(s) absent:")
         for m in missing:
             print(f"  - {m}")
         print("\nThe compound overlap above is a real measurement and is the")
-        print("ceiling on this probe's denominator: no (compound, gene) pair")
-        print("can exist for a compound no two sources share. Everything")
-        print("below the overlap line needs the inputs named above.")
-        print(f"\nThe bar is {MIN_PAIRS} held-out pairs. Read the overlap as")
-        print("compounds, not pairs -- one compound contributes many genes,")
-        print("but genes inside a signature are correlated, so the bootstrap")
-        print("resamples compounds and the compound count is what binds.")
-        print("\nThis probe does NOT fall back to the sources it has. `D-073`")
-        print("offered a two-source design and it was declined; substituting")
-        print("one here would be choosing a design after seeing a blocker.")
+        print("ceiling on this probe's denominator.")
         return 2
 
-    sys.exit("unreachable: per-gene scoring is wired only once every "
-             "pre-registered input above is present")
+    limit = set(shared)
+    print(f"\nreading per-gene directions, limited to the {len(limit)} shared "
+          f"compounds")
+
+    rgd, rgd_funnel = rummageo_directions(a.rummageo_meta, a.rummageo_gmt,
+                                          names, keep_all, limit_to=limit)
+    print("  RummaGEO")
+    for k in ("sets", "unparsed_name", "group_not_in_metadata",
+              "no_clean_contrast", "out_of_context", "usable_sets",
+              "gene_claims", "collapsed_tie", "pairs"):
+        print(f"    {k:26} {rgd_funnel[k]:>10,}")
+
+    l1d, l1_dir_funnel = l1000_directions(a.l1000_gctx, a.compoundinfo,
+                                          a.geneinfo, a.scratch, keep_all,
+                                          limit_to=limit,
+                                          max_signatures=a.max_signatures)
+    print("  L1000")
+    for k in ("signatures", "in_scope_line", "pert_without_a_name",
+              "pert_named", "named_but_not_shared", "signatures_wanted",
+              "rows_read", "genes_without_a_symbol", "gene_claims",
+              "collapsed_tie", "pairs"):
+        print(f"    {k:26} {l1_dir_funnel[k]:>10,}")
+
+    # Join. A pair needs BOTH sources to state a direction for it; with two
+    # sources that is also the Lead tier's own `>= 2 independent sources` rule
+    # at its minimum.
+    claims = {}
+    for key in set(rgd) & set(l1d):
+        claims[key] = {"rummageo": rgd[key], "l1000": l1d[key]}
+    compounds = {k[0] for k in claims}
+    genes = {k[1] for k in claims}
+    print(f"\nJOINED")
+    print(f"  (compound, gene, context) pairs both sources speak to "
+          f"{len(claims):>8,}")
+    print(f"  distinct compounds behind them                   {len(compounds):>8,}")
+    print(f"  distinct genes behind them                       {len(genes):>8,}")
+
+    if len(claims) < MIN_PAIRS:
+        print(f"\nNO DENOMINATOR -- {len(claims)} held-out pairs is under the "
+              f"pre-registered floor of {MIN_PAIRS}.")
+        print("This decides nothing. It is not a fail and must not be written "
+              "up as one (`D-023`).")
+        return 3
+
+    hits, scored, ties, per_compound = held_out_score(claims, rng)
+    rate, wlo, whi = wilson(hits, scored)
+    blo, bhi = bootstrap(per_compound, rng)
+    nhits, nscored, _nt, _np = held_out_score(claims, rng, derange=True)
+    nrate = nhits / nscored if nscored else float("nan")
+
+    print(f"\nAGREEMENT ({a.arm})")
+    print(f"  held-out claims scored          {scored:>10,}")
+    print(f"  ties (no prediction)            {ties:>10,}")
+    print(f"  same-sign agreement             {rate:>10.4f}")
+    print(f"    Wilson 95% over pairs         [{wlo:.4f}, {whi:.4f}]")
+    print(f"    bootstrap 95% over COMPOUNDS  [{blo:.4f}, {bhi:.4f}]"
+          f"   <- the honest interval, n={len(per_compound)}")
+    print(f"  derangement null                {nrate:>10.4f}")
+    print(f"  `D-066` single-source baseline  {SINGLE_SOURCE_BASELINE:>10.4f}")
+    print(f"  `D-066` shuffled null           {NULL_BASELINE:>10.4f}")
+
+    straddles = blo < PASS_AGREEMENT <= bhi
+    if straddles:
+        print(f"\n  NOTE: the compound-level interval straddles the "
+              f"{PASS_AGREEMENT:.2f} bar. `D-073`'s floor is written in PAIRS "
+              f"while the\n  resource that binds is COMPOUNDS, and this run "
+              f"rests on {len(per_compound)} of them. The point\n  estimate "
+              f"is the pre-registered criterion; this interval is what it "
+              f"rests on.")
+
+    if a.positive_control:
+        print("\nPOSITIVE CONTROL -- L1000 split against itself on this same "
+              "scoring path")
+        pc, used, total = l1000_split_control(
+            a.l1000_gctx, a.compoundinfo, a.geneinfo, a.scratch, keep_all,
+            limit, a.max_signatures)
+        print(f"  (compound, context) groups with >= 2 signatures  "
+              f"{used:>8,} of {total:,}")
+        print(f"  pairs both halves speak to                       "
+              f"{len(pc):>8,}")
+        if pc:
+            ph, ps, pt, pper = held_out_score(pc, rng)
+            prate = ph / ps if ps else float("nan")
+            plo, phi = bootstrap(pper, rng)
+            pnh, pns, _a, _b = held_out_score(pc, rng, derange=True)
+            print(f"  self-agreement                                   "
+                  f"{prate:>8.4f}  bootstrap [{plo:.4f}, {phi:.4f}]")
+            print(f"  its own derangement null                         "
+                  f"{(pnh/pns if pns else float('nan')):>8.4f}")
+            print(f"  `D-066` measured this quantity at                "
+                  f"{SINGLE_SOURCE_BASELINE:>8.4f}")
+            if prate < 0.58:
+                print("\n  CONTROL FAILED: L1000 does not agree with itself on "
+                      "this path, so the\n  cross-source figure above is "
+                      "uninterpretable and must not be quoted.")
+            else:
+                print("\n  control passed: the loop recovers single-source "
+                      "agreement, so a low\n  cross-source figure is about the "
+                      "sources and not about this code.")
+
+    tahoe_failed = None
+    if a.tahoe:
+        print("\nNEGATIVE CONTROL (Tahoe-100M) -- not implemented in this "
+              "revision")
+        tahoe_failed = None
+
+    print()
+    cleared_bar = rate >= PASS_AGREEMENT
+    cleared_base = rate > SINGLE_SOURCE_BASELINE
+    print(f"  agreement >= {PASS_AGREEMENT:.2f}              "
+          f"{'YES' if cleared_bar else 'NO'}")
+    print(f"  clears the {SINGLE_SOURCE_BASELINE:.3f} baseline   "
+          f"{'YES' if cleared_base else 'NO'}")
+    print(f"  Tahoe negative control fails  "
+          f"{'YES' if tahoe_failed else 'NOT RUN'}")
+
+    # A GO is a conjunction: the bar, the baseline, AND the negative control
+    # failing. So a missed bar settles NO-GO on its own, and waiting for the
+    # negative control to say so would be waiting for a term that cannot
+    # change the answer. The asymmetry is the point -- the control is there to
+    # stop a PASS being believed, not to stop a FAIL being reported.
+    if not (cleared_bar and cleared_base):
+        print("\nVERDICT: NO-GO")
+        print(f"  Agreement is {rate:.4f} against a {nrate:.4f} derangement "
+              f"null, over {len(per_compound)} compounds.")
+        print(f"  A GO needs the bar AND the baseline AND a failing negative "
+              f"control; the first\n  is already missed, so the negative "
+              f"control cannot change this and is not\n  required to report "
+              f"it. A positive control IS required to believe it, and")
+        print(f"  --positive-control is how to run one.")
+        return 1
+
+    if not a.tahoe or tahoe_failed is None:
+        print("\nNO VERDICT -- the bar and the baseline are cleared, and the "
+              "negative-control\narm is pre-registered as part of the pass "
+              "criterion and has not run. A probe\nthat clears every bar it "
+              "was given and never ran its negative control cannot\nsay "
+              "whether it measured agreement or measured its own scoring loop.")
+        return 4
+
+    print("\nVERDICT: GO")
+    return 0
 
 
 if __name__ == "__main__":
