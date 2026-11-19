@@ -1024,7 +1024,33 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ## D-073 — Two tiers, and the probe that decides whether the lower one exists
 
-**2026-11-19 · Status: pre-registered; the probe has NOT been run · Opens `OQ-34` · Withdraws one sentence of `D-072` · Changes no code**
+**2026-11-19, amended 2026-11-19 before any scored run · Status: pre-registered; amended from three sources to two after measuring that no third exists; the scored probe has NOT yet been run · Opens `OQ-34` · Withdraws one sentence of `D-072`**
+
+### Amendment, 2026-11-19, before any scored run
+
+**The three-source design is withdrawn and replaced by a two-source design: L1000 and RummaGEO.** Decided by the human on 2026-11-19 after the measurement below, in writing, and before any agreement rate had been computed in any arm. That ordering is the whole point of this record, so it is stated first: **nothing was scored before this amendment, so no threshold here was chosen with knowledge of a result.**
+
+**Why.** The original design assumed a third independent source was a matter of picking one. Four candidates were retrieved and measured and each fails on a different axis:
+
+| candidate | retrievable | independent | brain/muscle coverage |
+|---|---|---|---|
+| PharmOmics | **no** — 401 on every path, no auth challenge | yes | unmeasurable |
+| ChemPert | yes | **no** — ingests L1000 level 3 | unmeasurable |
+| CTD chem-gene | yes, 1,034,172 human expression rows | yes, curated from papers not arrays | **none — no tissue or anatomy field** |
+| CREEDS | yes, **875 records in total** | partly; `geo_id` makes the check executable | 70 brain + 32 muscle, 38 drugs |
+| EBI Expression Atlas | yes, 860 with a `compound` factor | partly; the matches are `E-GEOD-*` imports | **13** human differential |
+
+**The three-way overlap in brain or muscle is 2 compounds** — clozapine and dexamethasone — against 24 for the two-source pairing and 109 with the tissue requirement dropped. The positive control passed on the same client in the same session, so PharmOmics' 401 is a claim about their server (`D-046`). Four different failure axes is what makes this structural rather than a run of bad luck, and it is why the answer is not "wait for PharmOmics": that resource is weighted to rat liver and was never likely to carry this slice — which is plausible, unmeasured, and must not be quoted as a finding.
+
+**What the amendment does NOT change.** The agreement bar stays at **0.80**, the denominator floor stays at **100 held-out pairs**, the single-source baseline stays at **0.634**, the agreement rule stays sign-only, the Tahoe-100M negative control arm stays required, and both arms — tissue-matched and any-tissue — stay as named. The independence check stays, and with two sources it is the GSE overlap between a RummaGEO claim and nothing else, so it becomes a check that the two sources' claims do not trace to one study.
+
+**What it costs, recorded here so it cannot be forgotten when the number is read.** Two sources means the "majority vote" of `D-073`'s method degenerates to pairwise agreement: holding one of two out leaves exactly one voter. That is not a defect — it is precisely the statistic `D-066` measured within L1000 — but it means **no tie can ever occur and every disagreement scores as a miss**, and it means the result answers "do these two sources agree" rather than "does corroboration across independent sources work". The second question is the one the Lead tier's rule is written in, and this amendment gives up on answering it.
+
+**The unit problem is noted and NOT fixed.** The floor is stated in pairs while the resource that binds is compounds, and the bootstrap resamples compounds because genes inside one signature are correlated. 24 compounds can yield thousands of pairs behind a wide interval. The human was offered the choice to fix this first and chose to run instead, so **the bar stays as written and the probe prints the compound count and the compound-level bootstrap interval beside every rate**, flagging when that interval straddles 0.80. Printing the pre-registered interval is reporting, not a new gate; a reader who sees a point estimate over 0.80 with an interval from 0.6 to 0.95 can see what it rests on.
+
+**One option was ruled out by a measurement already in hand**, and is recorded so it is not revisited as though it were open: weakening a Lead to a single-source direction is achievable at scale — L1000 alone has 3,389 compounds in NEU/NPC/SKB — and `D-066` measured single-source agreement at **0.634**, so it would ship a claim wrong about one time in three against this record's own 0.80 bar.
+
+---
 
 Everything below was fixed before any data was pulled. That is why it is written here rather than next to a result: a threshold chosen after seeing the number is not a threshold.
 
