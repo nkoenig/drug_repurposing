@@ -48,7 +48,9 @@ use counter_evidence::{
 use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
-use dr_core::candidate::{Candidate, CandidateBuilder, SafetyVerdict, SlotFailure, SlotReport};
+use dr_core::candidate::{
+    Candidate, CandidateBuilder, SafetyVerdict, Slot, SlotFailure, SlotReport,
+};
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
@@ -660,19 +662,42 @@ pub fn verify_case(
                 .cmp(&b.compound.to_ascii_uppercase())
         });
         leads.dedup_by(|a, b| a.compound.eq_ignore_ascii_case(&b.compound));
+        // The drugs worth putting in a screen are the approved ones this run
+        // already considered for this target and could not emit, with the slots
+        // that blocked each (`D-074`). Both halves are known only here: Engine
+        // S has resolved no compound (invariant 7) and has seen none of the
+        // other three slots. Filtered by accession and not by symbol
+        // (invariant 3).
+        let considered_here: Vec<(CompoundRef, Vec<Slot>)> = withheld_candidates
+            .iter()
+            .filter(|w| w.target.accession() == tr.target.accession())
+            .map(|w| {
+                (
+                    w.compound_ref.clone(),
+                    w.slots
+                        .blocked()
+                        .into_iter()
+                        .map(|(slot, _)| slot)
+                        .collect(),
+                )
+            })
+            .collect();
         match (&tr.signature_report.proposed_screen, leads.is_empty()) {
             (Some(prop), _) => {
                 let mut prop = prop.clone();
                 prop.transfer_leads = leads;
+                prop.assemble_shortlist(considered_here);
                 proposed_screens.push(prop);
             }
             (None, false) => {
                 let mut prop = ProposedScreen::for_transfer_leads(
                     tr.target.clone(),
                     tr.direction,
+                    tr.target_class,
                     &l1.case.target_tissues,
                 );
                 prop.transfer_leads = leads;
+                prop.assemble_shortlist(considered_here);
                 proposed_screens.push(prop);
             }
             (None, true) => {}
@@ -1407,15 +1432,13 @@ mod tests {
                     l1000_matched_symbol: Some("ADSS".into()),
                     l1000_queried: false,
                     hits: vec![],
-                    proposed_screen: Some(ProposedScreen {
-                        target: adss2.clone(),
-                        direction: Direction::Up,
-                        recommended_cell_model: "Myotubes".into(),
-                        recommended_readout: "qPCR".into(),
-                        rationale: "confirm".into(),
-                        shortlist_compounds: vec![],
-                        transfer_leads: vec![],
-                    }),
+                    proposed_screen: Some(ProposedScreen::new(
+                        adss2.clone(),
+                        Direction::Up,
+                        dr_core::GeneClass::MetabolicEnzyme,
+                        &["Muscle_Skeletal".into()],
+                        "confirm".into(),
+                    )),
                 },
                 slot2_effects: vec![met_eff],
                 counter_literature: CounterLiterature::NotSearched,
@@ -1486,5 +1509,37 @@ mod tests {
         );
         assert_eq!(l3_adss.withheld_candidates.len(), 1);
         assert_eq!(l3_adss.proposed_screens.len(), 1);
+
+        // `D-074`: the screen is assembled from what this run considered for
+        // the target, and the only candidate here is `2 4 THIAZOLIDINEDIONE`,
+        // which is not a drug — counted, not listed (invariant 7). The
+        // shortlist it replaces was the first five Engine S hits in vector
+        // order and would have printed that string as a drug to screen.
+        let ps = &l3_adss.proposed_screens[0];
+        match &ps.shortlist {
+            dr_core::screen::Shortlist::Assembled(a) => {
+                assert_eq!((a.considered, a.not_approved, a.entries.len()), (1, 1, 0));
+                assert_eq!(a.unblocked_count(), 0);
+            }
+            other => panic!("Layer 3 must assemble the shortlist: {other:?}"),
+        }
+        // And the readouts come from the target's class rather than from one
+        // string for every case: ADSS2 is a metabolic enzyme, so what would
+        // show it working is flux, not more abundance.
+        assert_eq!(ps.target_class, dr_core::GeneClass::MetabolicEnzyme);
+        assert!(
+            ps.readouts
+                .functional
+                .as_ref()
+                .expect("a metabolic enzyme has a functional arm")
+                .assay
+                .contains("flux"),
+            "{:?}",
+            ps.readouts.functional
+        );
+        assert_eq!(
+            ps.fills(),
+            vec![Slot::CompoundToTarget, Slot::TissueContext]
+        );
     }
 }

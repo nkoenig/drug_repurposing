@@ -222,6 +222,7 @@ pub async fn run_for_target(
         fetcher,
         target,
         direction,
+        target_class.0,
         target_tissues,
         l1000_index,
         screens,
@@ -316,6 +317,7 @@ pub async fn run_live_case(
             let sig_report = signature::finish_engine_s(
                 fetcher,
                 engine_s,
+                cand.class,
                 &l1000_index,
                 &screens,
                 config.sigcom_limit,
@@ -409,6 +411,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let sig_report = signature::evaluate_signatures(
             &cdkl2,
             Direction::Up,
+            GeneClass::KinaseOrPhosphatase,
             &["Brain_Cortex".into()],
             &idx,
             &screens,

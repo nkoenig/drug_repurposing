@@ -27,6 +27,7 @@ pub mod gene_class;
 pub mod ids;
 pub mod phenotype;
 pub mod provenance;
+pub mod screen;
 pub mod tissue;
 pub mod transfer;
 
@@ -46,6 +47,9 @@ pub use gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
 pub use ids::{Accession, EvidenceId, Pmid};
 pub use phenotype::PhenotypeFamily;
 pub use provenance::{DbSource, EvidenceTier, FigureDocument, FigureLocus, L1000Tier, Provenance};
+pub use screen::{
+    AssembledShortlist, CellModel, ScreenArm, ScreenReadouts, Shortlist, ShortlistEntry,
+};
 
 /// What the platform concluded for one case.
 ///

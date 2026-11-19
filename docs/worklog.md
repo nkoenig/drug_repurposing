@@ -6,7 +6,23 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (latest) — `D-073` decided, pre-registered, run, and then corrected by two adversarial reviews
+## 2026-11-19 (latest) — the screen proposal, which `D-073` leaves as the deliverable, measured and rebuilt
+
+**What was done.** `D-073` stopped with the conclusion that the system's abstention is not a software defect and that what changes a case is a new measurement. The output that names the measurement is `proposed_screens`, so it stopped being a side channel and became the part of the report a reader acts on — and it had never been measured. It is measured here and rebuilt (`D-074`).
+
+**What the measurement found, on both anchors, warm cache, `--structures --redundancy --ema`.** The shortlist was `hits.iter().take(5)` over an unsorted vector of bare name strings. On the CDKL5 anchor the five "drugs to screen" were `aminolevulinic-acid`, `BRD-A47364545`, `oncrasin-1`, `vinorelbine`, `BRD-K18135438` — **two Broad screening-library ids that name no drug, one tool compound, and a vinca-alkaloid chemotherapeutic**. On the ADSS1 anchor they were `sirolimus`, `fmk`, `sirolimus`, `wortmannin`, `garcinol` — three tool compounds, and one name **listed twice**, which spent a slot. That is `D-036`'s defect (a candidate is a resolved, approved drug, not a string) fixed for `Candidate` on 2026-10-29 and left standing in this output. The recommended readout was one hand-written string for every case and every gene, so for a kinase it proposed an abundance assay and said nothing about `D-044`'s ceiling; nothing said which slot a result would fill or what the result had to carry; and the rationale cited `OQ-1`, resolved on 2026-10-22.
+
+**Built.** `dr_core::screen` — `ScreenReadouts::for_class` (two arms, abundance and functional, each stating its `Measurand` with the ceiling computed by `Measurand::ceiling_for` rather than restated), `CellModel` (the tissue table, carrying both the categories a case resolved to and the one that chose the model), and `Shortlist`/`AssembledShortlist` (approved drugs the run already could not emit, with the slots that blocked each, non-drugs counted and not listed, ordered by distance from emission and labelled as not a rank). `ProposedScreen` takes the gene class as a required constructor argument, `fills()` names the slots a result could fill, and Layer 3 assembles the shortlist because Layer 3 is where compound resolution and the other three slots live. 11 new tests; `cargo test --workspace` is **1,029 passed, 0 failed, 7 ignored**, clippy clean under `-D warnings`.
+
+**Verified: a controlled A/B, same cache date, only the binary differing — the two anchor reports are byte-identical outside the screen block.** Emitted 1 / withheld 32 on CDKL5 and 1 / 15 on ADSS1 in both arms. This changes what the output says, not what it decides, and that is deliberate.
+
+**What the corrected output says.** CDKL5 anchor, CDKL1 screen: 2 approved drugs of 9 considered for that target, 7 not approved and counted, both approved ones blocked only by what this screen would measure — and they are the photosensitiser and the chemotherapeutic, both of which cleared Slot 4 correctly by the rule Slot 4 has. That is now one visible line instead of three unresolved strings, and it is `OQ-35`. ADSS1 anchor, ADSS2 screen: 2 approved of 10, 8 not approved, and **none unblocked by this screen alone** — `sirolimus`, which the old list printed first and twice, is also blocked by `safety_direction`. So the honest number of drugs that screen would unblock is **zero** where the old output implied five.
+
+**NOT verified.** Nothing at population scale: `BenchmarkReport` carries no screens, so the 16-entry set cannot report a screen figure without a code change, and the A/B over that set covers metrics only. Nothing was run with `--l1000-cell-info` or `--transfer-threshold`, so `transfer_leads` is empty in both arms and nothing here measures that half of the output. One cache date. And the cell-model table and the assay strings are still hand-written: they are now derived per class and printed with their basis, which is **not** the same as being sourced — no protocol in this repository is cited for any of them.
+
+---
+
+## 2026-11-19 — `D-073` decided, pre-registered, run, and then corrected by two adversarial reviews
 
 Four same-day entries were consolidated into this one and the next. **Read the result below, not the earlier drafts: two reviews found four instrument defects that had each moved a published number, and the first write-up's figures are withdrawn.**
 

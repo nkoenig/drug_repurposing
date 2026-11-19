@@ -14,13 +14,17 @@
 use crate::replication::{GeneRankObservation, Nomination, ReplicationTable, TissueReplication};
 use crate::transfer::{TransferEvidence, TransferGap};
 use chrono::{TimeZone, Utc};
+use dr_core::candidate::Slot;
+use dr_core::compound::CompoundRef;
 use dr_core::evidence::{
     ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
     Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
+use dr_core::gene_class::GeneClass;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
+use dr_core::screen::{AssembledShortlist, CellModel, ScreenReadouts, Shortlist};
 use dr_core::tissue::Tissue;
 use dr_sources::l1000_cells::CellLines;
 use dr_sources::lincs::{self, L1000Index, LincsError, SigComRankHit, SigComSignature};
@@ -219,15 +223,36 @@ pub struct TissueRankHit {
     pub provenance: Provenance,
 }
 
-/// Recommended wet-lab screen when no tissue-matched direct measurement covers a target.
+/// Recommended wet-lab screen when no tissue-matched direct measurement covers
+/// a target.
+///
+/// Since `D-073` this is the output that can change a verdict: no corroboration
+/// between the sources this project can reach fills Slot 2, so what moves a
+/// case is a new measurement, and this names it. `D-074` makes it say what the
+/// measurement would reach and which drugs are waiting on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProposedScreen {
     pub target: GeneRef,
     pub direction: Direction,
-    pub recommended_cell_model: String,
-    pub recommended_readout: String,
+    /// What the target's product does, and therefore what counts as showing it
+    /// works (`D-044`). A required *constructor* argument, so no code path can
+    /// build a screen without one; the serde default exists only so a report
+    /// written before `D-074` still loads, and it loads as
+    /// [`GeneClass::Unclassified`] rather than as a class nobody recorded.
+    #[serde(default)]
+    pub target_class: GeneClass,
+    /// The model to run in, and the tissue category that chose it.
+    #[serde(default = "CellModel::not_recorded")]
+    pub cell_model: CellModel,
+    /// What to measure, in Slot 2's vocabulary, and what each arm reaches.
+    #[serde(default = "ScreenReadouts::not_recorded")]
+    pub readouts: ScreenReadouts,
     pub rationale: String,
-    pub shortlist_compounds: Vec<String>,
+    /// Approved drugs this run already considered for this target, with what
+    /// blocks each. [`Shortlist::NotAssembled`] until Layer 3 applies the
+    /// approval gate, which is not the same as an empty shortlist (`D-023`).
+    #[serde(default)]
+    pub shortlist: Shortlist,
     /// Approved drugs whose Slot 3 rests on a tumour-line transfer the run's
     /// policy did not admit (`D-058`: below the threshold, a screen entry).
     /// Filled by Layer 3, which applies the policy.
@@ -245,25 +270,77 @@ pub struct TransferLead {
 }
 
 impl ProposedScreen {
+    /// A screen for `target`, with the cell model derived from the case's
+    /// tissues and both readout arms derived from `class`.
+    pub fn new(
+        target: GeneRef,
+        direction: Direction,
+        class: GeneClass,
+        target_tissues: &[String],
+        rationale: String,
+    ) -> Self {
+        Self {
+            target,
+            direction,
+            target_class: class,
+            cell_model: CellModel::for_tissues(target_tissues),
+            readouts: ScreenReadouts::for_class(class),
+            rationale,
+            shortlist: Shortlist::NotAssembled,
+            transfer_leads: Vec::new(),
+        }
+    }
+
     /// A screen for `target` that exists only to carry transfer leads: the
     /// target has a tissue-matched direct measurement, so Engine S proposed
     /// none, and a lead for another drug still wants testing.
     pub fn for_transfer_leads(
         target: GeneRef,
         direction: Direction,
+        class: GeneClass,
         target_tissues: &[String],
     ) -> Self {
-        Self {
+        Self::new(
             target,
             direction,
-            recommended_cell_model: recommend_cell_model(target_tissues),
-            recommended_readout:
-                "Drug-treated qPCR / bulk RNA-seq + isoform-specific Western blot with cell viability"
-                    .into(),
-            rationale: "Drugs a tumour-line signature moved this target's way, at a transfer weight below the run's threshold (`D-067`); confirm in the case's tissue.".into(),
-            shortlist_compounds: vec![],
-            transfer_leads: vec![],
+            class,
+            target_tissues,
+            "Drugs a tumour-line signature moved this target's way, at a transfer weight below \
+             the run's threshold (`D-067`); confirm in the case's tissue."
+                .into(),
+        )
+    }
+
+    /// The slots a result from this screen could fill.
+    ///
+    /// Slot 2 when the abundance arm's measurand can fill it *and* the result
+    /// carries [`dr_core::screen::SLOT2_RESULT_REQUIREMENTS`] — which is why
+    /// the report prints them. Slot 3 only when a tissue category chose the
+    /// cell model: tissue context is a match between two categories
+    /// (invariant 6), and a generic model has no category to match. Never
+    /// Slot 1 or Slot 4, because neither is a question about a measurement in
+    /// a cell.
+    pub fn fills(&self) -> Vec<Slot> {
+        let mut slots = Vec::new();
+        if self.readouts.abundance.fills_slot2() {
+            slots.push(Slot::CompoundToTarget);
         }
+        if self.cell_model.can_satisfy_tissue_context() {
+            slots.push(Slot::TissueContext);
+        }
+        slots.sort_unstable();
+        slots
+    }
+
+    /// Assemble the shortlist from what the run already holds: one
+    /// `(compound, blocking slots)` pair per candidate it considered for this
+    /// target (`D-074`).
+    pub fn assemble_shortlist(
+        &mut self,
+        considered: impl IntoIterator<Item = (CompoundRef, Vec<Slot>)>,
+    ) {
+        let fills = self.fills();
+        self.shortlist = Shortlist::Assembled(AssembledShortlist::assemble(considered, &fills));
     }
 }
 
@@ -410,6 +487,10 @@ impl ScreenLibrary {
 pub fn evaluate_signatures(
     target: &GeneRef,
     desired_direction: Direction,
+    // Required rather than defaulted for `D-028`'s reason: the screen's
+    // readouts are derived from it, and a default would silently recommend an
+    // abundance assay for every gene again (`D-074`).
+    target_class: GeneClass,
     target_tissues: &[String],
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
@@ -651,29 +732,36 @@ pub fn evaluate_signatures(
         .any(|h| h.source_kind == SignatureSourceKind::DirectCellScreen && h.tissue_matched);
 
     let proposed_screen = if !has_tissue_matched_direct {
-        let cell_model = recommend_cell_model(target_tissues);
-        let shortlist: Vec<String> = hits.iter().take(5).map(|h| h.compound.clone()).collect();
+        let cell_model = CellModel::for_tissues(target_tissues);
+        // No shortlist here. The drugs worth putting in a screen are the
+        // approved ones already blocked by what it would measure, and neither
+        // half of that is known yet: this function has not resolved a compound
+        // (invariant 7) and has not seen the other three slots. Layer 3 holds
+        // both and calls `assemble_shortlist`. The previous version took the
+        // first five `hits` in vector order, which on the CDKL5 anchor put two
+        // Broad screening-library ids and a cytotoxic chemotherapeutic in front
+        // of a reader as drugs to screen, and on the ADSS1 anchor spent one of
+        // its five slots on a repeat of another (`D-074`).
         let rationale = match l1000_tier {
             L1000Tier::WeaklyImputed => format!(
-                "{} is {} in L1000 (lm=0, bing=0 or absent) and has no direct tissue-matched RNA-seq screen; L1000 values are refused as imputed noise (`D-009`).",
-                target, "weakly imputed"
+                "{target} is weakly imputed in L1000 (lm=0, bing=0 or absent) and has no direct \
+                 tissue-matched RNA-seq screen; L1000 values are refused as imputed noise \
+                 (`D-009`)."
             ),
             L1000Tier::Bing | L1000Tier::Landmark => format!(
-                "{} sits in L1000 tier {:?}, but available L1000 signatures come from cancer cell lines rather than {}; confirm in a disease-relevant cell model (`OQ-1`).",
-                target, l1000_tier, cell_model
+                "{target} sits in L1000 tier {l1000_tier:?}, but its signatures here come from \
+                 cancer cell lines rather than {}, and `D-063` measured that a tumour-line \
+                 direction predicts the one in brain or muscle barely above chance.",
+                cell_model.model
             ),
         };
-        Some(ProposedScreen {
-            target: target.clone(),
-            direction: desired_direction,
-            recommended_cell_model: cell_model,
-            recommended_readout:
-                "Drug-treated qPCR / bulk RNA-seq + isoform-specific Western blot with cell viability"
-                    .into(),
+        Some(ProposedScreen::new(
+            target.clone(),
+            desired_direction,
+            target_class,
+            target_tissues,
             rationale,
-            shortlist_compounds: shortlist,
-            transfer_leads: vec![],
-        })
+        ))
     } else {
         None
     };
@@ -702,6 +790,7 @@ pub async fn run_engine_s(
     fetcher: &Fetcher,
     target: &GeneRef,
     desired_direction: Direction,
+    target_class: GeneClass,
     target_tissues: &[String],
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
@@ -720,7 +809,15 @@ pub async fn run_engine_s(
     .await?;
     let mut tables: Vec<&mut ReplicationTable> = gathered.tables.iter_mut().collect();
     crate::replication::correct_across(&mut tables);
-    finish_engine_s(fetcher, gathered, l1000_index, screens, sigcom_limit).await
+    finish_engine_s(
+        fetcher,
+        gathered,
+        target_class,
+        l1000_index,
+        screens,
+        sigcom_limit,
+    )
+    .await
 }
 
 /// What Engine S retrieved for one target before any tissue drug is chosen:
@@ -947,6 +1044,7 @@ pub async fn gather_engine_s(
 pub async fn finish_engine_s(
     fetcher: &Fetcher,
     gathered: EngineSGathered,
+    target_class: GeneClass,
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
     sigcom_limit: usize,
@@ -971,6 +1069,7 @@ pub async fn finish_engine_s(
     Ok(evaluate_signatures(
         &gathered.target,
         gathered.desired_direction,
+        target_class,
         &gathered.target_tissues,
         l1000_index,
         screens,
@@ -978,24 +1077,6 @@ pub async fn finish_engine_s(
         tissue,
         &gathered.transfer,
     ))
-}
-
-fn recommend_cell_model(target_tissues: &[String]) -> String {
-    // `D-032`: the substring version tested `contains("cortex")`, which
-    // GTEx's `Kidney_Cortex` satisfies, so a kidney case was recommended
-    // cortical neurons.
-    let tissues = dr_core::tissue::resolve_all(target_tissues);
-    if tissues.contains(&Tissue::Brain) {
-        "Human iPSC-derived NGN2 glutamatergic cortical neurons".into()
-    } else if tissues.contains(&Tissue::SkeletalMuscle) {
-        "Human iPSC-derived skeletal myotubes / primary myoblasts".into()
-    } else if tissues.contains(&Tissue::Heart) {
-        "Human iPSC-derived cardiomyocytes".into()
-    } else if tissues.contains(&Tissue::PeripheralNerve) {
-        "Human iPSC-derived peripheral sensory / motor neurons".into()
-    } else {
-        "Patient-derived iPSC differentiated into disease-relevant primary cell type".into()
-    }
 }
 
 #[cfg(test)]
@@ -1020,6 +1101,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let report = evaluate_signatures(
             &cdkl2,
             Direction::Up,
+            GeneClass::KinaseOrPhosphatase,
             &["Brain_Cortex".into()],
             &idx,
             &screens,
@@ -1079,6 +1161,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let report = evaluate_signatures(
             &cdkl5,
             Direction::Up,
+            GeneClass::KinaseOrPhosphatase,
             &["Brain_Cortex".into()],
             &idx,
             &screens,
@@ -1091,8 +1174,22 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(!report.l1000_queried);
         assert!(report.hits.is_empty());
         let prop = report.proposed_screen.unwrap();
-        assert!(prop.recommended_cell_model.contains("NGN2"));
+        assert!(prop.cell_model.model.contains("NGN2"));
         assert!(prop.rationale.contains("weakly imputed"));
+        // CDKL5 is a kinase, so the abundance arm is a proxy and the screen
+        // says which assay is not (`D-074`).
+        assert_eq!(
+            prop.readouts.abundance_ceiling(),
+            dr_core::EvidenceCeiling::ExpressionProxy
+        );
+        assert!(
+            prop.readouts
+                .functional
+                .as_ref()
+                .unwrap()
+                .assay
+                .contains("phospho-occupancy")
+        );
     }
 
     #[test]
@@ -1131,6 +1228,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let report = evaluate_signatures(
             &adss2,
             Direction::Up,
+            GeneClass::MetabolicEnzyme,
             &["Muscle_Skeletal".into()],
             &idx,
             &screens,
@@ -1164,8 +1262,13 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert!(!report.hits[0].tissue_matched);
 
         let prop = report.proposed_screen.unwrap();
-        assert!(prop.recommended_cell_model.contains("myotubes"));
-        assert_eq!(prop.shortlist_compounds, vec!["pinitol"]);
+        assert!(prop.cell_model.model.contains("myotubes"));
+        // Engine S proposes no shortlist: the drugs worth screening are the
+        // approved ones blocked by what this screen measures, and neither half
+        // is known here. `NotAssembled` is distinguishable from an empty list
+        // (`D-023`), and Layer 3 fills it.
+        assert_eq!(prop.shortlist, Shortlist::NotAssembled);
+        assert!(prop.shortlist.entries().is_empty());
     }
 
     #[tokio::test]
@@ -1221,6 +1324,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &fetcher,
             &adss2,
             Direction::Up,
+            GeneClass::MetabolicEnzyme,
             &["Liver".into()],
             &idx,
             &screens,
@@ -1232,12 +1336,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
         assert_eq!(rep.hits.len(), 1);
         assert_eq!(rep.hits[0].compound, "pinitol");
-        assert!(
-            rep.proposed_screen
-                .unwrap()
-                .recommended_cell_model
-                .contains("Patient-derived iPSC")
-        );
+        let prop = rep.proposed_screen.unwrap();
+        assert!(prop.cell_model.model.contains("Patient-derived iPSC"));
+        // A liver case: the model table covers no liver, so this screen
+        // cannot promise Slot 3 and says so.
+        assert_eq!(prop.cell_model.basis, None);
+        assert_eq!(prop.fills(), vec![dr_core::Slot::CompoundToTarget]);
     }
 
     /// `D-067`: for a brain case, a tumour-line hit on a landmark gene is
@@ -1316,6 +1420,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &fetcher,
             &cdkl2,
             Direction::Up,
+            GeneClass::KinaseOrPhosphatase,
             &["Brain_Cortex".into()],
             &idx,
             &ScreenLibrary::default(),
@@ -1450,6 +1555,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &fetcher,
             &adss2,
             Direction::Up,
+            GeneClass::MetabolicEnzyme,
             &["Muscle_Skeletal".into()],
             &idx,
             &screens,
@@ -1537,6 +1643,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let report = evaluate_signatures(
             &adss2,
             Direction::Down,
+            GeneClass::MetabolicEnzyme,
             &["Muscle_Skeletal".into()],
             &idx,
             &ScreenLibrary::default(),
@@ -1611,6 +1718,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         let report = evaluate_signatures(
             &cdkl2,
             Direction::Up,
+            GeneClass::KinaseOrPhosphatase,
             &["Brain_Cortex".into()],
             &idx,
             &library,
@@ -1633,11 +1741,55 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
     }
 
     #[test]
+    fn a_screen_from_a_report_written_before_d074_loads_and_names_the_gap() {
+        // `crates/store/tests/fixtures/adss1.json` is such a report, and the
+        // evidence store embeds whole reports, so these three fields have
+        // serde defaults. They must load as "not recorded" rather than as a
+        // class, a model and a ceiling nobody wrote down (`D-023`): the old
+        // record did make a recommendation, under fields these types do not
+        // read, and reconstructing it from the string would be a guess.
+        let old = r#"{
+            "target": {"accession": {"namespace": "ncbi_gene", "id": 159},
+                       "symbol": "ADSS2", "prior_symbols": ["ADSS"]},
+            "direction": "up",
+            "recommended_cell_model": "Human iPSC-derived skeletal myotubes",
+            "recommended_readout": "Drug-treated qPCR / bulk RNA-seq",
+            "rationale": "confirm in muscle",
+            "shortlist_compounds": ["sirolimus"]
+        }"#;
+        let ps: ProposedScreen = serde_json::from_str(old).unwrap();
+        assert_eq!(ps.target_class, GeneClass::Unclassified);
+        assert_eq!(ps.cell_model.model, dr_core::screen::NOT_RECORDED);
+        assert!(ps.readouts.functional.is_none());
+        assert_eq!(
+            ps.readouts.abundance_ceiling(),
+            dr_core::EvidenceCeiling::Undetermined
+        );
+        assert!(
+            ps.fills().is_empty(),
+            "a readout nobody recorded fills no slot"
+        );
+        assert_eq!(ps.shortlist, Shortlist::NotAssembled);
+    }
+
+    #[test]
     fn the_proposed_cell_model_follows_the_tissue_category() {
-        assert!(recommend_cell_model(&["Heart_Left_Ventricle".into()]).contains("cardiomyocytes"));
-        assert!(recommend_cell_model(&["Nerve_Tibial".into()]).contains("peripheral"));
+        // The table itself is `dr_core::screen::CellModel`; this is Engine S's
+        // end of it, that a screen gets the model its case's tissue chose.
+        assert!(
+            CellModel::for_tissues(&["Heart_Left_Ventricle".into()])
+                .model
+                .contains("cardiomyocytes")
+        );
+        assert!(
+            CellModel::for_tissues(&["Nerve_Tibial".into()])
+                .model
+                .contains("peripheral")
+        );
         // A kidney cortex is not a brain cortex (`D-032`).
-        assert!(recommend_cell_model(&["Kidney_Cortex".into()]).contains("Patient-derived"));
+        let kidney = CellModel::for_tissues(&["Kidney_Cortex".into()]);
+        assert!(kidney.model.contains("Patient-derived"));
+        assert!(!kidney.can_satisfy_tissue_context());
     }
 
     #[test]
@@ -1693,6 +1845,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &fetcher,
             &adss2,
             Direction::Down,
+            GeneClass::MetabolicEnzyme,
             &["Muscle_Skeletal".into()],
             &idx,
             &ScreenLibrary::default(),

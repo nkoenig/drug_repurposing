@@ -3478,10 +3478,173 @@ fn write_target_compound_table(
     if let Some(prop) = &tr.signature_report.proposed_screen {
         writeln!(
             out,
-            "  [Proposed Screen] Model: {} | Readout: {}",
-            prop.recommended_cell_model, prop.recommended_readout
+            "  [Proposed Screen] Model: {} | Measure: {} [ceiling: {}]",
+            prop.cell_model.model,
+            prop.readouts.abundance.measurand,
+            prop.readouts.abundance_ceiling()
         )?;
+        if let Some(f) = &prop.readouts.functional {
+            writeln!(
+                out,
+                "                    And:   {} -- {}",
+                f.measurand, f.assay
+            )?;
+        }
         writeln!(out, "                    Why:   {}", prop.rationale)?;
+    }
+    Ok(())
+}
+
+/// One proposed screen, in the form someone designing the experiment needs
+/// (`D-074`): what to measure, how close the measurement gets to showing the
+/// product works, which slots a result could fill, and which approved drugs
+/// are waiting on it.
+///
+/// Since `D-073` this is the output that can change a verdict, so every line
+/// here is derived from the run rather than fixed: the readouts come from the
+/// target's gene class (`D-044`), the model from the case's tissue category
+/// (invariant 6), and the shortlist from the candidates the run actually
+/// considered and could not emit.
+fn render_proposed_screen(
+    ps: &dr_layer2::signature::ProposedScreen,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    use dr_core::screen::Shortlist;
+
+    const SHOWN: usize = 10;
+
+    writeln!(
+        out,
+        "  * Target: {} ({:?}) | class: {}",
+        ps.target, ps.direction, ps.target_class
+    )?;
+    let basis = match ps.cell_model.basis {
+        Some(t) => format!("chosen by tissue category: {}", t.label()),
+        None if ps.cell_model.resolved.is_empty() => {
+            "generic: this case names no tissue the vocabulary resolves".to_string()
+        }
+        None => format!(
+            "generic: no model for {} in the table",
+            ps.cell_model
+                .resolved
+                .iter()
+                .map(|t| t.label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    writeln!(out, "    Model:     {} ({basis})", ps.cell_model.model)?;
+    let r = &ps.readouts;
+    writeln!(
+        out,
+        "    Measure:   {} -- {} [ceiling: {}]",
+        r.abundance.measurand,
+        r.abundance.assay,
+        r.abundance_ceiling()
+    )?;
+    if let Some(f) = &r.functional {
+        writeln!(
+            out,
+            "    And:       {} -- {} [ceiling: {}]",
+            f.measurand,
+            f.assay,
+            f.ceiling(r.class)
+        )?;
+    }
+    if let Some(why) = r.why_functional() {
+        writeln!(out, "               {why}")?;
+    }
+    let fills = ps.fills();
+    if fills.is_empty() {
+        writeln!(
+            out,
+            "    Fills:     no slot -- this screen confirms a direction and cannot complete a \
+             candidate on its own"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "    Fills:     {}",
+            fills
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )?;
+        if fills.contains(&dr_core::Slot::CompoundToTarget) {
+            writeln!(
+                out,
+                "               a result fills that slot only if it carries:"
+            )?;
+            for req in dr_core::screen::SLOT2_RESULT_REQUIREMENTS {
+                writeln!(out, "                 - {req}")?;
+            }
+        }
+    }
+    writeln!(out, "    Rationale: {}", ps.rationale)?;
+    match &ps.shortlist {
+        Shortlist::NotAssembled => writeln!(
+            out,
+            "    Shortlist: not assembled -- no compound has been resolved for this target, \
+             which is not the same claim as no drug waiting on this screen (`D-023`)"
+        )?,
+        Shortlist::Assembled(a) => {
+            writeln!(
+                out,
+                "    Shortlist: {} approved drug(s), of {} considered for this target; {} are \
+                 not approved drugs and are not listed (invariant 7); {} would be unblocked by \
+                 this screen alone",
+                a.entries.len(),
+                a.considered,
+                a.not_approved,
+                a.unblocked_count()
+            )?;
+            for e in a.entries.iter().take(SHOWN) {
+                let blocked = if e.blocked_by.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    e.blocked_by
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mark = if e.unblocked_by_this_screen {
+                    "   <= this screen is the only thing missing"
+                } else {
+                    ""
+                };
+                writeln!(
+                    out,
+                    "                 {} -- blocked by: {blocked}{mark}",
+                    e.compound
+                )?;
+            }
+            if a.entries.len() > SHOWN {
+                writeln!(
+                    out,
+                    "                 ({} of {} shown, closest to emittable first -- a position \
+                     here is not a rank; the rest are in --format json)",
+                    SHOWN,
+                    a.entries.len()
+                )?;
+            }
+        }
+    }
+    for lead in &ps.transfer_leads {
+        let why = match lead.decision {
+            dr_core::transfer::TransferDecision::BelowThreshold { threshold } => {
+                format!("below threshold {threshold:.3}")
+            }
+            dr_core::transfer::TransferDecision::ThresholdNotSet => "no threshold set".to_string(),
+            dr_core::transfer::TransferDecision::Admitted => "admitted".to_string(),
+        };
+        writeln!(
+            out,
+            "    Transfer lead: {} -- {} ({why})",
+            lead.compound,
+            lead.transferred.describe()
+        )?;
     }
     Ok(())
 }
@@ -4031,36 +4194,7 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     report.proposed_screens.len()
                 )?;
                 for ps in &report.proposed_screens {
-                    writeln!(
-                        out,
-                        "  * Target: {} ({:?}) | Cell model: {} | Readout: {}",
-                        ps.target, ps.direction, ps.recommended_cell_model, ps.recommended_readout
-                    )?;
-                    writeln!(out, "    Rationale: {}", ps.rationale)?;
-                    if !ps.shortlist_compounds.is_empty() {
-                        writeln!(
-                            out,
-                            "    Shortlist compounds: {}",
-                            ps.shortlist_compounds.join(", ")
-                        )?;
-                    }
-                    for lead in &ps.transfer_leads {
-                        let why = match lead.decision {
-                            dr_core::transfer::TransferDecision::BelowThreshold { threshold } => {
-                                format!("below threshold {threshold:.3}")
-                            }
-                            dr_core::transfer::TransferDecision::ThresholdNotSet => {
-                                "no threshold set".to_string()
-                            }
-                            dr_core::transfer::TransferDecision::Admitted => "admitted".to_string(),
-                        };
-                        writeln!(
-                            out,
-                            "    Transfer lead: {} -- {} ({why})",
-                            lead.compound,
-                            lead.transferred.describe()
-                        )?;
-                    }
+                    render_proposed_screen(ps, out)?;
                 }
             }
         }

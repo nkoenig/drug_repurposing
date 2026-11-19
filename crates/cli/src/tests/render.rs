@@ -748,7 +748,7 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
         }
     }
     for ps in &mut report.proposed_screens {
-        ps.shortlist_compounds.clear();
+        ps.shortlist = dr_core::screen::Shortlist::NotAssembled;
     }
     let table = render_to_string(|w| render_layer3(&report, Format::Table, w));
     assert!(
@@ -756,7 +756,10 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
         "{table}"
     );
     assert!(!table.contains("contrasts_with"), "{table}");
-    assert!(!table.contains("Shortlist compounds"), "{table}");
+    // An unassembled shortlist says so rather than printing an empty list,
+    // because the two are different claims (`D-023`).
+    assert!(table.contains("Shortlist: not assembled"), "{table}");
+    assert!(!table.contains("blocked by:"), "{table}");
     // Oxypurinol did not resolve, so the report says it may not be emitted.
     assert!(table.contains("not a drug we may emit"), "{table}");
 
