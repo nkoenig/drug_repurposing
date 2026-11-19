@@ -1022,6 +1022,173 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-073 — Two tiers, and the probe that decides whether the lower one exists
+
+**2026-11-19; amended, run, then corrected after two adversarial reviews, all on 2026-11-19 · Status: probe run; the Lead tier is NOT built; the bar sits above the data's own reproducibility ceiling · Closes `OQ-34` as moot · Withdraws one sentence of `D-072` and several of its own**
+
+### Result, 2026-11-19: the bar is above the data's own reproducibility ceiling
+
+**The Lead tier is not built. That is the pre-registered stop condition, and the reason is sharper than "the sources disagree".** Figures below are after two adversarial reviews corrected four defects in the instrument, each of which had moved a published number; the first write-up of this section is withdrawn and its numbers must not be quoted.
+
+| | agreement | bootstrap over compounds | compounds | pairs | null (200 derangements) |
+|---|---|---|---|---|---|
+| **arm 2, any-tissue** | **0.5484** | [0.5355, 0.5610] | 155 | 623,133 | 0.5113 [0.4996, 0.5231] |
+| positive control, arm 2 scope | **0.6470** | [0.6279, 0.6665] | 158 | 1,692,873 | 0.5022 [0.4895, 0.5148] |
+| arm 1, tissue-matched | 0.5293 | [0.5079, 0.5541] | 23 | 56,312 | 0.4994 [0.4758, 0.5289] |
+| positive control, arm 1 scope | **0.5470 — FAILS** | [0.4886, 0.6082] | 17 | 170,560 | 0.4610 [0.4300, 0.4953] |
+
+**Arm 2 is the sound arm and it answers the question: no.** 155 compounds, 623,133 pairs, a positive control at 0.6470 whose interval does not overlap the cross-source estimate's. Two independent sources agree at 0.5484 against a 0.5113 null — above chance, and nowhere near 0.80.
+
+**Arm 1 is NOT quotable, by this probe's own rule.** Its positive control returns 0.5470, under the 0.58 floor: L1000 does not reliably agree with itself at gene level in neural and muscle lines on this path. So the tissue-matched arm measures its own resolution limit as much as the sources, and the pre-registered arm-1-versus-arm-2 comparison cannot be made cleanly. **An earlier version of this section reported arm 1 as a clean fail and claimed its control passed; both were artifacts of the defects below.**
+
+**The finding that actually settles it: the bar is above the ceiling.** The best agreement available anywhere in this measurement is **one source against itself at 0.6470** — and the pre-registered bar is 0.80. Two sources cannot agree better than one source agrees with itself, so **no amount of corroboration between these sources could reach 0.80**, independent of RummaGEO and independent of how many sources were added. In neural and muscle lines specifically the ceiling is 0.5470, barely above chance. That is a stronger and more useful statement than a cross-source rate, because it does not depend on the second source at all.
+
+**Two reasons the ceiling is that low, and they are different in kind.**
+
+- **The data.** `D-066` measured a 10.0% QC pass rate for NEU compound wells and 1.28 log2 median cross-well disagreement. The 0.5470 tissue-scope control is that observation arriving again by another route: **the tissue-matched signal this project most needs is the least reproducible part of L1000.**
+- **The rule.** `D-073` pre-registered sign-only with no magnitude floor, deliberately, to avoid a knob. Measured consequence: **65.2% of arm 1's pairs are genes whose mean |z| is under 0.5** — genes L1000 reports as essentially unmoved, where no agreement is possible in principle. Agreement rises monotonically with |z|: 0.5125, 0.5402, 0.5544, 0.5746, and **0.7644 above |z| = 4**. That last band is **75% digoxin** on 225 pairs, so it is close to an observation about one cardiac glycoside and **is not evidence that the rule is the problem**. It is a hypothesis for a differently pre-registered test, and selecting that stratum as a result would be exactly the knob-turning this record exists to prevent.
+
+**`D-066`'s 0.634 is a reference point, not a calibration, and this record previously said otherwise.** `D-066` measured level-3 well fold change, NEU only, counting only genes that moved at least 2-fold. The control here measures level-5 consensus z *signs*, over all genes, pooled across every line in the arm's scope. Four differences — data level, gene subset, tissue population, split unit. The control landing near 0.634 was a coincidence between two different measurements, and the sentence "bracketing the 0.634 `D-066` measured for that quantity" is withdrawn.
+
+**Also withdrawn: the inference from cross-source being below within-source.** This record argued that independent noise around one true direction would close that gap, so the gap showed corroboration to be absent. That does not follow — a within-source split shares platform, cell line, dose and often plate, so shared systematic error inflates it, and cross-source sitting lower is expected even when both sources track the same truth. What the measurement supports is only the pre-registered statement: the sources do not agree well enough to clear the bar.
+
+### What this means for the problem this record was opened to solve
+
+The Lead tier existed because Slot 2 cannot be filled for brain or muscle targets from public data (`D-046`, `D-062`, `D-063`, `D-066`). Its bet was that **direction** would be available where **magnitude** is not. The bet is lost, and the two gaps differ:
+
+- **Magnitude is missing because nobody reports it.** A number exists in a figure and never reaches retrievable text.
+- **Direction is missing because it is not reproducible enough to corroborate.** Single-source direction is abundant — 31,771 compounds in L1000 level 5, 3,389 of them in neural and muscle lines — and its own split-half reproducibility is 0.647 pooled and 0.547 in those lines, both under the 0.80 bar a Lead would have to clear.
+
+**So the system's abstention is not a defect in the software.** Every gate in Layers 1-3 could be perfect and the output would be the same. **What changes it is new measurement**, which is what `proposed_screens` (`D-067`) has been naming. `OQ-34` is closed as moot: there is no Lead tier to report.
+
+**What this does NOT say.** It does not say either source is wrong or unusable; it says their directions are not reproducible enough to corroborate each other at the bar this record set. It does not test three independent sources — none was found (see the amendment). It does not test a tissue-matched direction against a *measured* one from a new assay, the one route left open and the one that needs a wet lab. It does not establish that a magnitude-filtered rule would fail, only that selecting one after the fact would be illegitimate. And it is **one run on one cache date**, with data in session scratch rather than on a dated cache key — so invariant 4's precondition this record set for itself was **not** met, and a re-run will re-fetch.
+
+### Reverses if
+
+- A new assay supplies tissue-matched direction or magnitude for a target of interest — `proposed_screens`' route, and the only one this measurement leaves open.
+- A source appears whose own split-half reproducibility in brain or muscle clears 0.80. The ceiling argument above is what any candidate must beat, and it is a cheaper test than a full arm.
+- A differently pre-registered test — magnitude-stratified, with its threshold and its denominator fixed in advance and its compound concentration reported — returns a different answer. The 0.7644/75%-digoxin band is the reason to consider one and is not a result.
+
+---
+
+### Amendment, 2026-11-19, before any scored run
+
+**The three-source design is withdrawn and replaced by a two-source design: L1000 and RummaGEO.** Decided by the human on 2026-11-19 after the measurement below, in writing, and before any agreement rate had been computed in any arm. That ordering is the point of this record, so it is stated first, and stated exactly: **no agreement rate existed before this amendment, so no threshold here was chosen with knowledge of a rate.** The weaker, true form matters — the amendment *was* made knowing the compound ceiling was 24, and it re-affirmed a floor stated in pairs, which that ceiling makes easy to clear. Keeping a threshold while knowing the measurement that makes it easy is still a choice made with knowledge.\n\n**Two further disclosures, because a pre-registration that hides its own edits is worth nothing.** (a) The committed probe printed `NO VERDICT` whenever the negative-control arm had not run, whatever the agreement. **Forty seconds after arm 1's first scored figure, that rule was rewritten** to print `NO-GO` on a missed bar without the negative control. The substance was already in Decision 4 below, written before any run — "a fail is n >= 100 with agreement under 0.80" — so the edit brought the code to the record rather than the record to the result; but it happened after a figure was seen and must be on the record. (b) The positive control's pass cut, `CONTROL_FLOOR = 0.58`, appears in no decision record and was chosen by the author of the probe. It gates whether this file's output may be quoted, not whether the probe passes, and it is now named in the source rather than buried in a comparison.
+
+**Why.** The original design assumed a third independent source was a matter of picking one. Five candidates were examined and **three were actually retrieved and measured** — the two that were not are the two that fail hardest, so this is not a claim about all five:
+
+| candidate | retrieved? | independent | human brain/muscle coverage |
+|---|---|---|---|
+| PharmOmics | **no** — 401 on every path, no auth challenge | yes | unmeasured, because unretrieved |
+| ChemPert | **no** — excluded before fetching | **no** — ingests L1000 level 3 | unmeasured |
+| CTD chem-gene | yes, 1,034,172 human expression rows | yes — curated from papers, not arrays | **none — no tissue or anatomy column** |
+| CREEDS | yes, both files, **5,170 records** | partly — GEO substrate, `geo_id` present | 382 brain/muscle records, **81 drugs, 13 human** |
+| EBI Expression Atlas | yes, 4,562 experiments, 860 with a `compound` factor | partly — matches are `E-GEOD-*` imports | **13** human differential |
+
+**The three-way overlap in brain or muscle is 3 compounds counting every organism** (clozapine, dexamethasone, metformin — the last on a mouse record) **and 1 restricted to human records** (dexamethasone). The probe compares human L1000 against human RummaGEO, so the human figure is the one that bears on it. Two-source RummaGEO ∩ L1000 is 24 tissue-matched, 109 any-tissue.
+
+The positive control passed on the same client in the same session, so PharmOmics' 401 is a claim about their server (`D-046`) — **and it is not a claim that PharmOmics does not exist.** It is published and may simply be closed or down; `docs/data-sources.md` says to re-check. Wherever this record says "no third source exists", read the full claim: **none was found that is retrievable, independent, and covers human brain or skeletal muscle at scale.**
+
+**What the amendment does NOT change.** The agreement bar stays at **0.80**, the denominator floor stays at **100 held-out pairs**, the single-source baseline stays at **0.634**, the agreement rule stays sign-only, the Tahoe-100M negative control arm stays required, and both arms — tissue-matched and any-tissue — stay as named. **The independence check as this record first described it was never implemented, and that is corrected here rather than quietly.** A per-claim GSE overlap is not computable from these two inputs: a RummaGEO claim names its GSE and an L1000 level-5 claim does not. What `--independence` does instead is a source-level check — LINCS's own series `GSE92742`, `GSE70138` and `GSE106127` must be absent from RummaGEO's metadata, and **measured, all three are absent**, so the two sources do not share the LINCS studies. Describing a check that did not run is the defect this repository names most often; it is this record's turn to have made it.
+
+**What it costs, recorded here so it cannot be forgotten when the number is read.** Two sources means the "majority vote" of `D-073`'s method degenerates to pairwise agreement: holding one of two out leaves exactly one voter. That is not a defect — it is precisely the statistic `D-066` measured within L1000 — but it means **no tie can ever occur and every disagreement scores as a miss**, and it means the result answers "do these two sources agree" rather than "does corroboration across independent sources work". The second question is the one the Lead tier's rule is written in, and this amendment gives up on answering it.
+
+**The unit problem is noted and NOT fixed.** The floor is stated in pairs while the resource that binds is compounds, and the bootstrap resamples compounds because genes inside one signature are correlated. 24 compounds can yield thousands of pairs behind a wide interval. The human was offered the choice to fix this first and chose to run instead, so **the bar stays as written and the probe prints the compound count and the compound-level bootstrap interval beside every rate**, flagging when that interval straddles 0.80. Printing the pre-registered interval is reporting, not a new gate; a reader who sees a point estimate over 0.80 with an interval from 0.6 to 0.95 can see what it rests on.
+
+**One option was ruled out by a measurement already in hand**, and is recorded so it is not revisited as though it were open: weakening a Lead to a single-source direction is achievable at scale — L1000 alone has 3,389 compounds in NEU/NPC/SKB — and `D-066` measured single-source agreement at **0.634**, so it would ship a claim wrong about one time in three against this record's own 0.80 bar.
+
+---
+
+Everything below was fixed before any data was pulled. That is why it is written here rather than next to a result: a threshold chosen after seeing the number is not a threshold.
+
+### What this is answering
+
+Blind, the system emits nothing, and that is not a defect in the gates. Slot 2 asks by how much a compound changed a gene, with a citation, for a brain or skeletal-muscle target. That quantity has now been looked for four independent ways and is not in public data for this class of target:
+
+- `D-046` — the literature does not report it. The retrieved full text of the three anchor pairs carries **65, 81 and 77** magnitude-bearing sentences naming **none** of those pairs, while the control pair returns 4–6 on the same binary, cache date and code path.
+- `D-062` — the replication rule the human chose takes tissue-matched L1000 Slot 3 fills from **8 to 0**.
+- `D-063` — a tumour-line direction transfers to neurons or muscle at **w = +0.020 to +0.039**.
+- `D-066` — L1000 level-3 fold change in neurons agrees with itself at **0.634** against a **0.521** null, median cross-well disagreement **1.28 log2 (≈2.4-fold)** — wider than the **2.53x** the CDKL5 anchor's Slot 2 rests on. NEU QC pass rate **10.0%**, and neither anchor drug is profiled in a relevant tissue.
+
+So the four-slot contract is not wrong. For this class of target it is asking for something that exists only in an unpublished screen or in an experiment nobody has run. A system that says so and stops is a real result (`CLAUDE.md`, abstention). A system that *only* does that is not useful to the team, which is the gap this record addresses.
+
+### Decision 1 — Two tiers, and the top one does not move
+
+`Candidate` keeps all four slots and invariant 1 is unchanged: an empty slot blocks emission. Nothing below weakens it, and **no Lead becomes a Candidate by accumulating sources** — that is invariant 2's shape, and `D-068`'s for `FigureReading`.
+
+A **Lead** is a second, lower output: a direction supported by at least two independent sources, with Slot 4's audit passed, and **magnitude stated as unknown rather than estimated**. `proposed_screens` (`D-067`) is the existing seed; it already carries the "here is what would decide it" half.
+
+How a Lead is ranked, printed and audited is **not designed here** — that is `OQ-34`. Designing it before the probe returns would be building the thing the probe exists to question.
+
+### Decision 2 — The probe, and the one claim it measures
+
+One claim is load-bearing for the entire tier: that independent public sources agree on direction better than chance, in the tissues that matter. If they do not, a Lead is noise with citations attached, which is worse than abstention.
+
+**Held-out test.** Take compound→gene pairs where at least two of three sources each state a direction in a brain or skeletal-muscle context. Hide one source's claim, predict its sign from the others, score agreement. **Null:** the same procedure with source labels shuffled.
+
+**Sources,** chosen for carrying no shared primary data:
+
+- **L1000 / CMap** — already in the repo.
+- **RummaGEO** — gene sets computed from GEO studies.
+- **PharmOmics** — drug signatures across tissues.
+
+**Independence is checked, not asserted.** Overlap the GEO accessions behind each claim and drop any source pair that shares a study. **ChemPert is excluded** despite being by far the easiest ingest, because it ingests L1000 level-3 data: agreement between the two would be partly one source agreeing with itself, and the `≥ 2 independent sources` rule would be unstatable.
+
+**Tahoe-100M is the negative-control arm.** `D-063` measured cancer-line transfer at w = +0.020 to +0.039, so it should fail. A probe whose negative control also passes has measured something other than what it claims — `D-046`'s positive-control rule run in the other direction.
+
+Neither RummaGEO nor PharmOmics is in `docs/data-sources.md`, neither has ever been fetched by this pipeline, and the counts read off each project's own documentation on 2026-11-19 are **not** repo figures. No number from either may be quoted until it has been retrieved on a dated cache key (invariant 4).
+
+### Decision 3 — Thresholds, fixed now
+
+- **Denominator floor: 100 held-out pairs.** Below that the probe reports **no denominator** and decides nothing; it does not report a rate. `D-023`'s rule — a measurement too thin to show the effect is not a negative result.
+- **Pass: held-out same-sign agreement ≥ 0.80**, with the single-source baseline of **0.634** cleared and the Tahoe arm failing.
+- The bar is set by **usability, not detectability**. At 0.80 one Lead in five points the wrong way, and that is the loosest this project's own stated failure mode tolerates: emitting a confident candidate someone acts on.
+- **No significance test decides this.** With a large denominator, 0.53 against a 0.52 null is significant and useless — `D-033`'s substitution of a statistic for an effect size, already made twice in this repo.
+
+**Agreement rule: sign only, no magnitude floor.** Any source stating up counts as up, whatever the size. The Lead tier asserts a direction and explicitly states magnitude unknown, so this measures the thing that would actually ship, and it is the only rule here with no free parameter. Every alternative introduces a knob, and a knob on a go/no-go probe is a knob that gets turned until the probe passes. `D-066`'s 1.28 log2 median disagreement is why a modest floor would not help anyway: it admits most of the disagreement while shrinking the denominator.
+
+### Decision 4 — What a fail means, named before the data
+
+Two arms, both fixed here and neither added later:
+
+1. **Tissue-matched** — the test in Decision 2.
+2. **Any-tissue** — identical, with the tissue-match requirement dropped.
+
+If arm 1 fails and arm 2 clears 0.80, the failure is **localised to tissue coverage rather than to the method**: the tier works where tissue data exists and the gap is coverage. That is itself a finding and it is reportable.
+
+If both fail, **stop**. No third arm. The Lead tier is not built, and the reportable output stays the abstention report with its stage breakdown plus `proposed_screens`.
+
+Arm 2 is named in advance precisely so it cannot become a ratchet. It is named at all because this repo has twice mistaken a coverage artifact for a fact about the world: `OQ-14` was recorded as a data problem on a count of what we had asked for rather than what L1000 holds (`D-059`), and `D-046` found two retrieval defects each independently sufficient to produce a false zero.
+
+**A fail is n ≥ 100 with agreement under 0.80.** An empty denominator is not a fail, and must not be written up as one.
+
+### Decision 5 — Labels for the ranking half, and the condition on using them
+
+`D-072` measured **one** informative ranking against a bar of **12**, and that one is circular: PMID 38326557 makes CDKL2 the answer and is also the provenance of two of its dimensions, 0.30 of the scale. Published paralog-buffering benchmarks are the route past hand-curating eleven more answers, and this repository already lists one: `docs/data-sources.md`'s **De Kegel/Ryan and Venkatesh 2024** buffering and protein-compensation sets, under Layer 1, marked `web download` and never exercised.
+
+Two conditions:
+
+- They are labelled a **fitness-context** label set, never a neuronal one. The readout is proliferation in cancer lines, which is `D-024` exactly: a null there is uninformative about a neuronal target, not negative. A vector fitted on them is a fitness-context vector and must print as one.
+- **Dimension 7 is held out of any fit against them.** Dimension 7 loads a paralog screen with the same readout, so fitting it to these labels is fitting a dimension to its own source.
+
+Plus a small hand-checked control set: every answer carrying a retrieved source, the two anchors present as two of N and never tuned on. `OQ-33` is unaffected — a `Fitted` vector never converts to `Designed` (`D-072`), so no fit against these labels can be mistaken for a derivation of the designed seven.
+
+### Decision 6 — The Rarebase screen is a prospective test, not a dependency
+
+The CDKL5 anchor's 2.53x traces to an unpublished screen (`D-057`), so nobody outside that collaboration can check it. Plan on public data. If the screen arrives, **freeze and record the predictions before opening it** — that converts it from a source into the only genuinely blinded test this project is likely to get.
+
+### One sentence of `D-072` is withdrawn
+
+`D-072` says `D-019`'s trick does not apply "because no resource publishes 'the paralog that compensates for gene X'." **That is false, and it was refutable from inside this repository.** `docs/data-sources.md`'s Layer 1 table has carried a row for **UCD paralog-buffering / protein-compensation sets, De Kegel/Ryan and Venkatesh 2024**, since 2026-10-09 — a resource that publishes buffering pairs, listed in our own source inventory, in the file a claim about what sources exist should be checked against first. The survey behind this record named a second such set; it has **not** been checked against `docs/data-sources.md` or retrieved, so it is not cited here. One verified counterexample is enough to withdraw the sentence. What is true is narrower and is Decision 5's condition: what they publish is a **fitness-context** answer, so they close the label gap for a fitness-context vector and not for a neuronal one. The bar of 12 is reachable without hand-curating twelve answers; it is not reachable without labelling what those twelve are about.
+
+### Reverses if
+
+- Both arms clear and the tier still emits nothing the team uses — then the gap was never direction agreement, and `OQ-34` is the wrong question to have opened.
+- A per-gene fold-change route appears for brain or muscle (`OQ-16`). That would fill Slot 2 directly and make the lower tier unnecessary rather than merely unmeasured.
+- The thresholds change. They may, by a person, in writing, **before the probe runs**. Changing them afterwards is not a decision, it is a result.
+
+---
+
 ## D-072 — Phase 3: a weight is a claim with a provenance, and the labeled set cannot fit one
 
 **2026-11-16, revised 2026-11-17 after adversarial review · Status: built; the trainable-weights precondition is measured and NOT met · Builds `ARCHITECTURE.md` §8's `rank/` and §9's Phase 3 · Evidence-store schema 1 → 2 · Opens `OQ-32` and `OQ-33`; closes nothing**
@@ -1165,7 +1332,7 @@ It deliberately does not redact, filter or gate. **Who may read a store is `OQ-3
 
 ### What would change this
 
-A thirteenth informative ranking. That means paralog answers for eleven more disease genes, each read from a named source, each in a field of more than one — and `D-019`'s route is not available, because no resource publishes "the paralog that compensates for gene X" the way ClinVar publishes a variant. It is hand-curation, it is the binding constraint on Phase 3's first item, and `dr rank support` is how to tell when it is done.
+A thirteenth informative ranking. That means paralog answers for eleven more disease genes, each read from a named source, each in a field of more than one — ~~and `D-019`'s route is not available, because no resource publishes "the paralog that compensates for gene X" the way ClinVar publishes a variant.~~ **That clause is withdrawn (`D-073`, 2026-11-19): published paralog-buffering benchmarks do publish exactly that, and the sentence was written without anybody checking whether they existed.** What is true is narrower. Their readout is proliferation in cancer lines, so what they publish is a **fitness-context** answer (`D-024`) — a vector fitted on them is a fitness-context vector and must print as one, with dimension 7 held out because it loads a screen with the same readout. So `D-019`'s route *is* available and it is not free: it closes the count of twelve without closing the question of what those twelve are about. Hand-curation remains the only route to a *neuronal* label set, this is still the binding constraint on Phase 3's first item, and `dr rank support` is how to tell when it is done.
 
 Nothing here changes a gate, a score or an emission. Same cache date, same arm, every existing figure reproduces: the CDKL5 anchor still ranks CDKL2 #1 at 0.653, contested by CDKL1 alone, and run B of the ablation still puts CDKL1 0.584 over CDKL2 0.542 with a 0.346 overlap.
 
@@ -3133,6 +3300,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
   **Measured 2026-10-30 (`D-037`):** unfilled on **449 of 449** eligible candidates — the same 449 that `OQ-13` blocks. The phrase "the binding constraint on emission" above is withdrawn: Slot 2 and Slot 3 are **jointly** binding on every eligible candidate, and neither one alone is the constraint. The eligible-population tally was built to choose between these two and it says the choice is false.
 - **The gold set cannot score the system axis, so extraction recall is a floor (OQ-23).** Opened 2026-11-06 by `D-053`. `D-048` made `system` a required field and the route now declines a magnitude whose article never names the system it was measured in — rows 12, 13 and 37, which is the whole of its measured cost. Those refusals are correct: `MeasuredEffect::context` is required and non-empty, so there is nothing honest to put there. But `bench/extract/effect_size_gold.yaml`'s `verdict: usable` is the **quadruple** (agent, gene, magnitude, direction) and records no system, so it counts a correct refusal as a miss and **33.3%/50.0% recall is a floor rather than a rate**. The fix is the one `D-045` already made for the condition axis: a hand-verified `system` per row, plus a scoring outcome for "declined because the article states none" that is counted apart from a miss. Needs a human to re-read 40 passages, which is why it is a question and not a commit. Until then, quote precision from this gold set and treat recall as bounded below.
 - **A hand-read figure gold set (OQ-30).** Opened 2026-11-14 by `D-068`. Figure readings fill nothing until `bench/extract/figure_gold.yaml` holds rows a person read and `dr extract figures --write-trust` scores them. Each row is one panel: PMID, BioC figure id, compound and MeSH id, gene, verdict, and for a usable row the panel, a fold band, direction and measurand, plus `read_by` and `read_on`. It needs not-usable panels as well as usable ones, because a set with none cannot catch a false positive. It also needs a team decision on the bar (`--figure-bar`, `--figure-min-proposed`), which is `D-058` step 5 and has no default.
+- **~~How a Lead is ranked, reported and audited (OQ-34).~~ Closed as moot 2026-11-19, the same day it opened,** by `D-073`'s probe: both arms fail, so there is no Lead tier to report. Reopen only if `D-073` reverses. Original text: opened 2026-11-19 by `D-073`, and **deliberately not designed there**. A Lead is the lower tier: a direction with at least two independent sources, Slot 4 passed, magnitude stated unknown. What is undecided is everything about presenting one. A Lead has no effect size, so `point_estimate()` cannot order a list of them and `Confidence` means nothing — ranking by source count rewards whichever source happens to be largest, which is `D-019`'s population error waiting to be made a seventh time. Nor is it decided whether a Lead travels in the same report as a `Candidate` (one list with a tier column, where a reader's eye will not hold the distinction) or in a separate section (two reports to keep in sync, which is how `D-035` happened). Nor what a Lead's own failure states are: a direction with one source is not a Lead, and `D-023` says that is distinct from a direction with two that disagree. **It must not be designed before `D-073`'s probe returns** — if the probe fails both arms there is no tier to report, and a built reporting surface would then be pressure to ship it anyway. If the probe passes, the first question to answer is the ordering one, because it is the only one that can manufacture a ranking out of nothing.
 - **Where the seven designed dimension weights come from (OQ-33).** Opened 2026-11-17 by the review of `D-072`. `crates/rank/src/weights.rs`'s `DESIGNED` — 0.20, 0.10, 0.15, 0.20, 0.10, 0.15, 0.10 — is the scale every composite figure in this repository is a share of, and **nothing derives it**. `ARCHITECTURE.md` §3.1b argues for the seven *dimensions* and states no weight; no decision record states one either; `WeightVector::try_new` checks a `Designed` basis against the constant in its own file, so the check is real and its reference is not independent. By `D-057`'s own rule these constants are unsourced. That is not a reason to change them — changing one invalidates `D-030`, `D-044` and `D-047` together — it is a reason to write down the argument for them, or to record that there is none and that they are a starting point nobody has revisited. Until then "designed" means hand-set and never re-derived, and the printed label says so. Note the ordering constraint: the derivation cannot honestly be fitted, because `D-072` measures that the labeled set cannot fit a vector, so this is a human writing down reasoning, not a run.
 - **Who may read an evidence store, and what may leave this machine (OQ-32).** Opened 2026-11-16 by `D-072`, which built the instrument and deliberately not the control. `dr store disclosure` reports what a store holds about a patient -- for `cases/cdkl5_n1.yaml`, nine HPO accessions, seven failed antiepileptics, sex, age at onset and the variant, all of it inside the recorded report. What is undecided is everything after that: whether a store may be shared at all, with whom, and whether a shareable form (de-identified, or candidates-only with no `report_json`) should exist. It is not buildable from here. `D-001` scopes this to an internal tool with no review workflow and no access control and says that reverses when the Foundation work needs one; `OQ-3` already says to ask the Foundation for the gene list before any patient data. **So the next move is a question to them, not a commit**: what will they be sent, and what must not travel with it. Building to a guessed answer is the product `CLAUDE.md` forbids, and a redaction that nobody specified is worse than none, because it reads as a guarantee.
 - **Layer 3 audits Engine P comparators from a two-name allowlist (OQ-31).** Opened 2026-11-16 by `D-071`. `crates/layer3/src/lib.rs:690` runs the counter-evidence audit on an Engine P pathway compound only when its name is `OXYPURINOL` or `D-RIBOSE`. Every other Engine P candidate — including **allopurinol itself**, which the blinded run surfaces against XDH — is skipped before any evidence is read, so its absence from the withheld list is a property of the allowlist and not of the evidence. Two things are wrong with it: a compound recognised by its name is the shape invariant 7 bans, and an unrun check that leaves no trace is `D-020`'s rule. It has been harmless because the curated arm emits allopurinol through the paralog route instead, which is exactly the masking pattern this project has hit before. Options: audit every Engine P comparator; audit those whose pathway node is a case target; or keep a list and make the skip visible in the report. Any of them moves Layer 3's output, so it needs a controlled A/B on an unchanged cache (`D-032`) and a re-measurement of `D-071`'s blinded claim.

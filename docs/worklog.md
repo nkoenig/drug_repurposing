@@ -6,7 +6,46 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-17 (latest) — two adversarial reviews of the Phase 3 commit, and four real defects fixed
+## 2026-11-19 (latest) — `D-073` decided, pre-registered, run, and then corrected by two adversarial reviews
+
+Four same-day entries were consolidated into this one and the next. **Read the result below, not the earlier drafts: two reviews found four instrument defects that had each moved a published number, and the first write-up's figures are withdrawn.**
+
+**The result.** The Lead tier is **not built**, and the reason is sharper than the first draft's "the sources disagree".
+
+| | agreement | bootstrap over compounds | compounds | pairs | null |
+|---|---|---|---|---|---|
+| **arm 2, any-tissue** | **0.5484** | [0.5355, 0.5610] | 155 | 623,133 | 0.5113 |
+| positive control, arm 2 scope | **0.6470** | [0.6279, 0.6665] | 158 | 1,692,873 | 0.5022 |
+| arm 1, tissue-matched | 0.5293 | [0.5079, 0.5541] | 23 | 56,312 | 0.4994 |
+| positive control, arm 1 scope | **0.5470 — FAILS the 0.58 floor** | [0.4886, 0.6082] | 17 | 170,560 | 0.4610 |
+
+**Verified: arm 2 is sound and says no.** 155 compounds, a plate-disjoint positive control at 0.6470 whose interval does not overlap the cross-source estimate's. **Verified: arm 1 is not quotable** — its control fails, so in neural and muscle lines the probe measures its own resolution limit as much as the sources, and the pre-registered arm-1-versus-arm-2 comparison cannot be made cleanly.
+
+**The finding that settles it: the bar is above the ceiling.** The best agreement anywhere here is one source against itself at **0.6470**, and the bar is **0.80**. Two sources cannot agree better than one agrees with itself, so no amount of corroboration between these sources could reach the bar — a statement that does not depend on the second source at all. In neural and muscle lines the ceiling is **0.5470**, barely above chance, which is `D-066`'s 10.0% NEU QC pass rate arriving by another route: **the tissue-matched signal this project most needs is the least reproducible part of L1000.**
+
+**Measured and reported, never gated:** 65.2% of arm 1's pairs are genes with mean |z| under 0.5, where no agreement is possible in principle. Agreement rises with |z| to **0.7644** above 4 — but that band is **75% digoxin** on 225 pairs, so it is near enough an observation about one cardiac glycoside and is **not** evidence the rule is wrong. It is a hypothesis for a differently pre-registered test; selecting it as a result would be the knob-turning `D-073` exists to prevent.
+
+**Withdrawn from the first write-up**, each in place in `D-073`: that `D-066`'s 0.634 measures the same quantity as the control (four differences — level 3 vs 5, ≥2-fold genes vs all, NEU vs pooled, well vs plate split); that cross-source falling below within-source shows corroboration to be absent (a within-source split shares platform, line, dose and often plate, so the gap is expected anyway); and arm 1's clean-fail framing.
+
+**NOT verified:** no three-source test, since none was found; nothing about a *measured* tissue-matched direction from a new assay, the one route left open and the one needing a wet lab; nothing about rates — one run, one cache date. The Tahoe negative control is still unimplemented. And **invariant 4's precondition this record set for itself was not met**: the data went to session scratch, not a dated cache key, so a re-run re-fetches.
+
+---
+
+## 2026-11-19 (earlier) — what the reviews found, and the two traps worth keeping
+
+**Instrument defects, each of which had moved a published number.** The GMT's comma-joined accession field was keyed on its first accession; measured, 3,963 of 16,920 metadata keys contain a comma and are keyed by the **full** joined string, and of 45,353 comma-joined sets all resolve under the full key while only 103 resolve under the first — and those 103 resolve to a **different study's** group indices, so the old key silently mismatched rather than merely losing 25.3% of sets. With two sources, holding each out in turn evaluates the same comparison twice, so `scored` was double the effective n and the Wilson interval was √2 too narrow. The null was one fixed cyclic shift that never touched `rng`, with no interval, and arm 2's single draw sat at the 26th percentile of the random distribution in the flattering direction. The compound universe came from GSE92742 (2017) while directions came from the LINCS2020 beta, and stayed tissue-gated even in the any-tissue arm. The positive control split by index parity, and 35% of its groups shared a plate across the two halves.
+
+**Claims that were wrong and are corrected in place.** The per-claim independence check `D-073` described was **never implemented** and is not computable from these inputs — a RummaGEO claim names its GSE and an L1000 claim does not; it is now a source-level check that LINCS's own series are absent from RummaGEO, which they are. CREEDS publishes **two** single-drug files and only one was read: 875 manual plus 4,295 automated, so "875 in total" was wrong and the overlap called "an upper bound" was a lower one. Its brain/muscle slice is **87% rodent** — 81 drugs, 13 human — and the human qualifier had been dropped only where it cost an 8x; three-way overlap is 3 all-organism and **1** human. The PharmOmics supplements **are** reachable in one Europe PMC request (3,054,882-byte zip, summary tables not signature matrices), so claiming them unreachable was `D-023`'s error made in the file documenting it. "1 of 13,875 signatures resolves to a name" was the wrong funnel stage — the untrimmed join names 1,446 and leaves 1 after the shared-compound filter. "Four candidates retrieved and measured" printed five rows and at most three were retrieved.
+
+**Disclosed rather than left implicit:** the verdict rule was rewritten **40 seconds after arm 1's first scored figure** to print NO-GO on a missed bar without the negative control. The substance was already in `D-073`'s Decision 4, written before any run, so the edit brought the code to the record rather than the record to the result — but it happened after a figure was seen. And `CONTROL_FLOOR = 0.58` is the probe author's choice and appears in no decision record.
+
+**Two traps worth keeping, both caught by funnel counters rather than totals, either alone sufficient to fake a result.** LINCS level-5 column ids carry a batch suffix (`BRD-A01960364-001-01-9`) that `compoundinfo_beta.txt` trims. And RummaGEO's `up` means higher in the **second** group of an `A-vs-B` comparison, settled by a glucocorticoid positive control at 645 to 34; the naive reading inverts every claim and reports anti-agreement, which reads like a finding about the world. Both are in `docs/data-sources.md`, with the level-5 range-read route.
+
+**Also withdrawn:** an exploratory count of 40 shared compounds, which matched `dimethyl sulfoxide` as a drug and used `sh` as a brain token where `sh` matches shRNA. The filtered figure is 24 tissue-matched.
+
+---
+
+## 2026-11-17 — two adversarial reviews of the Phase 3 commit, and four real defects fixed
 
 Two reviews were run against `8d10850` before it was offered for merge, one over the code and one over every claim its prose makes, each told to assume the author was overconfident. Four findings mattered; all four are fixed in the same commit and recorded where they happened (`D-072`, revised). Each was reproduced independently before being accepted — one reported finding (a test count of 1,015) was **rejected**, because it counted the other reviewer's probe test binaries, which were sitting in the worktree while both ran.
 
