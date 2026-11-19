@@ -63,6 +63,14 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 | Drug Gene Budger | single-gene up/down regulators — its entire function | web + API |
 | L2S2 | 33,621 compounds, 7,508 CRISPR KOs, 248 lines | web; no documented API |
 | **Tahoe-100M** | measured full-transcriptome scRNA-seq | HuggingFace, open |
+| RummaGEO | gene sets computed from GEO studies | web, API documented; **never fetched** (`D-073`) |
+| PharmOmics | drug signatures across tissues and species | web download; **never fetched** (`D-073`) |
+| ChemPert | curated perturbation signatures, incl. non-cancer cell types | web download; **never fetched, and excluded from `D-073`'s probe** |
+
+**Three sources surveyed 2026-11-19 for `D-073`'s direction-agreement probe, and not one has been retrieved.** Every count anyone quotes for them today comes from each project's own documentation read in a browser, which is not a retrieval: by invariant 4 a figure is quotable only once it exists on a dated cache key, and `D-023` is the record of what happens when a documentation claim is treated as a measurement. Two gotchas are already known and both are structural, not incidental:
+
+- **ChemPert is not independent of L1000.** It ingests L1000 level-3 data, so same-sign agreement between the two is partly one source agreeing with itself. `D-073`'s probe excludes it for this reason despite it being by far the cheapest ingest of the three, and the Lead tier's "≥ 2 **independent** sources" rule would be unstatable with it in.
+- **Independence has to be checked per claim, not per source.** RummaGEO and PharmOmics both derive from GEO and ArrayExpress, so two claims can share a study even when the sources are nominally distinct. The probe overlaps the GEO accessions behind each claim and drops any pair that shares one. PharmOmics is additionally weighted toward rat liver, so a human brain or muscle claim from it will be rarer than its headline signature count suggests — which is the most likely route to `D-073`'s *no denominator* outcome.
 
 **Tahoe-100M, verified in detail.** 50 cancer cell lines. `drug_metadata` has **379 rows** — note the dataset card advertises ~1,100 perturbations, so that figure likely counts drug×concentration; do not quote 1,100 as a compound count. **Allopurinol is present** (`targets=XDH`, human-approved, PubChem CID 135401907). Metformin unconfirmed. `pseudobulk_differential_expression` is 4.09B rows of DESeq2-shaped output: `gene_name, baseMean, log2FoldChange, lfcSE, stat, pvalue, padj, plate, n_cells_trt, n_cells_ctrl, Cell_ID_Cellosaur, Cell_ID_DepMap, drug, concentration, concentration_unit, Cell_Name_Vevo`.
 

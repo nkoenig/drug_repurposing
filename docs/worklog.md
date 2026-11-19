@@ -6,7 +6,20 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-17 (latest) — two adversarial reviews of the Phase 3 commit, and four real defects fixed
+## 2026-11-19 (latest) — a second output tier decided, its probe pre-registered, and one `D-072` sentence withdrawn (`D-073`)
+
+**Nothing was measured today and no code changed.** Three documents moved: `docs/decisions.md` gained `D-073` and `OQ-34`, and `CLAUDE.md` gained the finding and lost a false clause. Read every number below as a citation to an earlier measurement, not as a new one.
+
+**What was decided.** Slot 2's missing magnitude is a property of public data for brain and skeletal-muscle targets, established four independent ways (`D-046`, `D-062`, `D-063`, `D-066`) and not a defect in the gates. The answer is a second, lower **Lead** tier — a direction with at least two independent sources, Slot 4 passed, magnitude stated unknown — below an unchanged four-slot `Candidate`. Invariant 1 does not move and no Lead is promotable. How a Lead is ranked or printed is `OQ-34` and was deliberately left undesigned, because designing a reporting surface before the probe returns would create pressure to ship the tier regardless of the result.
+
+**What was pre-registered.** A held-out direction-agreement probe over L1000 / RummaGEO / PharmOmics, scored against a source-label-shuffled null, with Tahoe-100M as a negative-control arm that is expected to fail. Sign only, no magnitude floor. Pass is agreement ≥ 0.80 over ≥ 100 held-out pairs with the 0.634 single-source baseline cleared; under 100 pairs the probe reports *no denominator* and decides nothing. One further arm on a fail — tissue matching dropped — then stop. The thresholds are in `D-073` and were written before any data was pulled, which is the only property that makes them thresholds.
+
+**Verified today:** that `D-072`'s "no resource publishes 'the paralog that compensates for gene X'" is false, and refutable without leaving the repository — `docs/data-sources.md` has listed the **De Kegel/Ryan and Venkatesh 2024** paralog-buffering and protein-compensation sets under Layer 1 since 2026-10-09, marked `web download` and never exercised. The survey behind `D-073` named a second such set; it is **not** cited anywhere, because it has not been checked against that file or retrieved. Withdrawn in place in `D-072`, `CLAUDE.md` and this entry's record. The narrower true statement is that their readout is proliferation in cancer lines, so they supply a **fitness-context** label set (`D-024`), and dimension 7 must be held out of any fit against them because it loads a screen with the same readout.
+
+**NOT verified today, and each one blocks a figure:** RummaGEO and PharmOmics have never been fetched by this pipeline, are absent from `docs/data-sources.md`, and the counts read off their own documentation are not repo figures — no number from either is quotable until it is retrieved on a dated cache key (invariant 4). Whether the three sources overlap on 100 pairs in brain or muscle contexts at all is unknown, and it is the most likely way this probe ends in *no denominator* rather than in a pass or a fail. Whether the published benchmarks reach twelve informative rankings after the fitness-context label is applied is also unmeasured. `dr rank support` is still the instrument for the last of these and still reports one informative ranking against a bar of twelve.
+
+---
+## 2026-11-17 — two adversarial reviews of the Phase 3 commit, and four real defects fixed
 
 Two reviews were run against `8d10850` before it was offered for merge, one over the code and one over every claim its prose makes, each told to assume the author was overconfident. Four findings mattered; all four are fixed in the same commit and recorded where they happened (`D-072`, revised). Each was reproduced independently before being accepted — one reported finding (a test count of 1,015) was **rejected**, because it counted the other reviewer's probe test binaries, which were sitting in the worktree while both ran.
 
