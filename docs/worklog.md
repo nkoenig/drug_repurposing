@@ -6,7 +6,23 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (latest) — a second output tier decided, its probe pre-registered, and one `D-072` sentence withdrawn (`D-073`)
+## 2026-11-19 (later, latest) — `D-073`'s probe built; PharmOmics is gone and the denominator ceiling is 24 compounds
+
+`bench/calibration/lead_direction_agreement.py` implements the pre-registered test. **No verdict was produced and none could be**, because one of the three sources `D-073` named is not retrievable.
+
+**Verified: the statistic works before any real figure is read.** `--self-test` plants an agreement rate in synthetic claims and recovers **0.952 / 0.756 / 0.520** from planted **0.95 / 0.80 / 0.50**, with the derangement null at **0.501** throughout and the recovered rate monotone in the planted one. Writing that test caught a wrong assumption of mine: with two sources there is never a tie, and a one-to-one disagreement must score as a **miss** rather than leave the denominator — dropping disagreements raises agreement by construction. The test now pins that direction, so the inflation cannot reappear quietly.
+
+**Verified: PharmOmics cannot be retrieved.** Five checks. Its server answers **401 on every path**, including the canonical host after the `idre` → `oarc` rename, with no `WWW-Authenticate` header; there is no Zenodo deposit; `XiaYangLabOrg/pharmomics` is **58 KB of R and no signatures**; PMC and eScholarship both refuse automated clients. The positive control passed on the same client in the same session — `rummageo.com` returns 200 — so this is a claim about their server and not about ours, which is `D-046`'s rule and the only reason the sentence is allowed to stand.
+
+**Verified: the compound overlap, which is the ceiling on any pair count.** It needs no per-gene data, so it was measurable despite the blocker. RummaGEO human 2.5 metadata (16.1 MiB, fetched 2026-11-19) holds **16,920 studies** and **60,407 condition groups**. **5,930** name an approved drug; **3,208 of those are vehicle, media component, selection antibiotic or tet inducer** — DMSO alone matched **2,442** times, doxycycline **615** — so an unfiltered count overstates the drug-perturbation slice by **2.2x**. After requiring an untreated group in the same study to contrast against: **110 brain and 24 skeletal-muscle groups, 46 distinct drugs, of which 24 are also in L1000's NEU/NPC/SKB**. The pre-registered any-tissue arm shares **109**. So **tissue coverage is already the binding constraint, before any agreement is computed** — which is the shape `D-073` predicted arm 2 would reveal, showing up in the denominator rather than in the rate.
+
+**An earlier count in this session was wrong and is withdrawn.** An exploratory pass put the shared set at **40** compounds. It was inflated: it matched `dimethyl sulfoxide` as a drug and used `sh` and `ipsc` as brain tokens, where `sh` matches `shRNA`. The filtered figure is **24** and that is the one to quote.
+
+**NOT verified, and each blocks a figure:** no agreement rate exists, for either arm. The 511 MiB RummaGEO GMT has not been downloaded, L1000 level-3 has not been read for these compounds, Tahoe-100M's negative-control arm has not run, and without it a pass would be unreadable anyway. Whether 24 compounds can support the bar at all is a question about the bar: **`D-073` states the floor in pairs (100) while the resource that binds is compounds**, and the bootstrap resamples compounds because genes inside one signature are correlated. 24 compounds can yield thousands of pairs behind a wide interval. Changing that unit is a pre-registration change and belongs to a person, **before** a scored run.
+
+---
+
+## 2026-11-19 — a second output tier decided, its probe pre-registered, and one `D-072` sentence withdrawn (`D-073`)
 
 **Nothing was measured today and no code changed.** Three documents moved: `docs/decisions.md` gained `D-073` and `OQ-34`, and `CLAUDE.md` gained the finding and lost a false clause. Read every number below as a citation to an earlier measurement, not as a new one.
 
