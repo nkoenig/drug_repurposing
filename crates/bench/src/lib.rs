@@ -30,7 +30,7 @@ use dr_layer3::Layer3Report;
 use labels::{BenchmarkEntry, LabeledSet};
 use metrics::{
     AbstentionStage, BenchmarkMetrics, EntryStatus, PairOutcome, RunOutcome, ScoredEntry,
-    ScoredPair, SlotTally, aggregate,
+    ScoredPair, ScreenSummary, SlotTally, aggregate,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -275,6 +275,11 @@ pub fn score_entry(
     };
     unlabeled_emissions.sort();
 
+    let screens = match run {
+        EntryRun::Ran(report) => ScreenSummary::of(&report.proposed_screens),
+        _ => ScreenSummary::default(),
+    };
+
     ScoredEntry {
         entry_id: entry.entry_id.clone(),
         disease_name: entry.disease.name.clone(),
@@ -282,6 +287,7 @@ pub fn score_entry(
         status,
         pairs,
         unlabeled_emissions,
+        screens,
     }
 }
 

@@ -849,6 +849,21 @@ fn the_bench_report_shows_every_pair_outcome_and_the_differentiating_pair() {
         table.contains("unlabeled emissions (1): Metformin"),
         "{table}"
     );
+    // What the run proposed measuring, per entry and over the run (`D-074`).
+    // A run that emits nothing and proposes nothing is not the same result as
+    // one that emits nothing and names a measurement.
+    assert!(
+        table.contains(
+            "proposed screens: 1 | 1 approved drug(s) waiting, 1 unblocked by one of them"
+        ),
+        "{table}"
+    );
+    assert!(
+        table.contains(
+            "screens         2 proposed | 2 approved drug(s) waiting | 2 unblocked by one"
+        ),
+        "{table}"
+    );
     assert!(
         table.contains("status: FAILED — loading case: no such file"),
         "{table}"

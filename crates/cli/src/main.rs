@@ -3881,6 +3881,25 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                         e.unlabeled_emissions.join(", ")
                     )?;
                 }
+                if e.screens.screens > 0 {
+                    writeln!(
+                        out,
+                        "    proposed screens: {} | {} approved drug(s) waiting, {} unblocked by \
+                         one of them | {} considered compound(s) are not drugs{}",
+                        e.screens.screens,
+                        e.screens.drugs_waiting,
+                        e.screens.unblocked_by_a_screen,
+                        e.screens.not_approved,
+                        if e.screens.shortlist_not_assembled > 0 {
+                            format!(
+                                " | {} shortlist(s) NOT ASSEMBLED",
+                                e.screens.shortlist_not_assembled
+                            )
+                        } else {
+                            String::new()
+                        }
+                    )?;
+                }
                 writeln!(out)?;
             }
 
@@ -3946,6 +3965,34 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 pct(m.coverage())
             )?;
             writeln!(out, "  unlabeled       {} emissions", m.unlabeled_emissions)?;
+            {
+                // What the run proposed measuring (`D-074`). Printed next to
+                // the emission count because since `D-073` this is the output
+                // that can change a case, and a run that emits nothing and
+                // proposes nothing is not the same result as a run that emits
+                // nothing and names eight measurements.
+                let mut total = dr_bench::metrics::ScreenSummary::default();
+                for e in &report.entries {
+                    total.add(&e.screens);
+                }
+                writeln!(
+                    out,
+                    "  screens         {} proposed | {} approved drug(s) waiting | {} unblocked \
+                     by one screen | {} considered compound(s) not drugs",
+                    total.screens,
+                    total.drugs_waiting,
+                    total.unblocked_by_a_screen,
+                    total.not_approved
+                )?;
+                if total.shortlist_not_assembled > 0 {
+                    writeln!(
+                        out,
+                        "                  {} shortlist(s) NOT ASSEMBLED -- Layer 3 did not apply \
+                         the approval gate, which is a defect and not a finding",
+                        total.shortlist_not_assembled
+                    )?;
+                }
+            }
 
             writeln!(out)?;
             if m.differentiating_pairs.is_empty() {

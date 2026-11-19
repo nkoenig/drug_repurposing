@@ -1072,6 +1072,12 @@ Next to it the report prints `SLOT2_RESULT_REQUIREMENTS`, the four things a resu
 
 `CellModel` moves to `dr_core::screen` with the tissue table, and carries `resolved` (every category the case's labels resolved to) beside `basis` (the one that chose the model). A case whose labels resolve to a tissue the table has no model for is short a **model**; a case whose labels resolve to nothing is short a **tissue** (`D-023`). Both get the generic model and neither can promise Slot 3.
 
+### Decision 5 — the benchmark report says what the run proposed measuring
+
+`BenchmarkReport` carried no screens at all, so an entry that abstained and proposed two screens with four drugs waiting on them read identically to one that proposed none. That is `D-050`'s class — a thing the run computes whose outcome never reaches the reader — in the output `D-073` leaves as the deliverable. `ScreenSummary` rides on each `ScoredEntry` and is totalled over the run: screens proposed, distinct approved drugs waiting (distinct by name, because a drug reaching two of an entry's targets is one drug — `D-019`), how many of those one screen would unblock, and how many considered compounds are not drugs. Counts and not screens: the screens themselves are in the Layer 3 report, and a benchmark report is a scoreboard.
+
+`shortlist_not_assembled` is counted separately and printed with the words "which is a defect and not a finding", because a non-zero there means Layer 3 did not apply the approval gate.
+
 ### What this measured, and what it did not
 
 **Controlled A/B, same cache date, only the binary differing: the two anchor reports are byte-identical outside the screen block.** Emitted 1 and withheld 32 on CDKL5, 1 and 15 on ADSS1, in both arms. Nothing about ranking, emission or abstention moves, which is the point: this changes what the output *says*, not what it decides.
