@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (later, latest) — `D-073`'s probe built; PharmOmics is gone and the denominator ceiling is 24 compounds
+## 2026-11-19 (third, latest) — the third source does not exist, and that is `D-073`'s answer by another route
+
+`D-073` assumed a third independent source was a matter of picking one. **It is not, and four retrieved candidates say so.** PharmOmics 401s every path. ChemPert is excluded for ingesting L1000. CTD is the most independent of them — 1,034,172 human expression rows curated from papers rather than arrays — and **carries no tissue or anatomy field at all**, so it cannot serve a tissue-matched test; it also routinely holds both `increases^expression` and `decreases^expression` for one chemical-gene pair from different papers, a bag of claims whose disambiguating context is the field it lacks. CREEDS is the best-shaped candidate and **holds 875 records in total**: 70 brain and 32 muscle, 38 drugs. EBI Expression Atlas has 860 experiments with a `compound` factor and **13** that are human, differential and brain or muscle, most of them `E-GEOD-*` imports that share RummaGEO's substrate.
+
+**Measured: the three-way compound overlap in brain or muscle is 2** — clozapine and dexamethasone — and that is an upper bound, taken against the looser of two RummaGEO filters. CREEDS ∩ L1000 alone is 12. The two-source RummaGEO ∩ L1000 figure is 24, and 109 with the tissue requirement dropped.
+
+**What this means, stated carefully.** `D-073` rested on a hope: that direction is easier to come by than magnitude. `D-046`, `D-062`, `D-063` and `D-066` had each measured that public data carries no usable *magnitude* for brain and muscle targets, and the Lead tier was designed to ask only for a direction instead. The measurement says direction is also unavailable — but **for a different reason, and the difference matters**. Magnitude is missing because nobody reports it. Direction is missing because nobody reports it *twice independently in the same tissue*, which is what the Lead tier's own rule requires. A single-source direction is abundant; L1000 alone has 3,389 compounds in NEU/NPC/SKB. The corroboration is what does not exist.
+
+So the probe cannot run as pre-registered, and **the blocker is structural rather than incidental** — it would not be fixed by PharmOmics coming back, because PharmOmics is weighted to rat liver and was never likely to carry this slice. That is plausible and unmeasured and must not be quoted as a finding.
+
+**NOT verified, and worth saying plainly:** no agreement rate has been computed, in any arm, with any source pairing. Nothing here says whether sources that *do* overlap agree. The 511 MiB RummaGEO GMT is still not downloaded and L1000 level-3 is still unread for these compounds, because a rate over 2 compounds would be unreadable and a rate over 24 is a different design from the one that was pre-registered. **The next move is a decision about the pre-registration, not a measurement.**
+
+---
+
+## 2026-11-19 (later) — `D-073`'s probe built; PharmOmics is gone and the denominator ceiling is 24 compounds
 
 `bench/calibration/lead_direction_agreement.py` implements the pre-registered test. **No verdict was produced and none could be**, because one of the three sources `D-073` named is not retrievable.
 

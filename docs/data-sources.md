@@ -66,6 +66,23 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 | RummaGEO | gene sets computed from GEO studies | S3 bulk GMT + metadata JSON; metadata **fetched 2026-11-19** |
 | PharmOmics | drug signatures across tissues and species | **NOT RETRIEVABLE 2026-11-19**: server 401s every path |
 | ChemPert | curated perturbation signatures, incl. non-cancer cell types | web download; **never fetched, and excluded from `D-073`'s probe** |
+| CTD chem-gene | literature-curated chemical→gene direction | `ctdbase.org` bulk TSV, 41 MiB; **fetched 2026-11-19** |
+| CREEDS | manually curated GEO drug perturbations | `maayanlab.cloud` JSON, 17 MiB; **fetched 2026-11-19** |
+| EBI Expression Atlas | curated differential experiments with factors | `ebi.ac.uk/gxa` JSON + FTP; **fetched 2026-11-19** |
+
+**No third source exists that is retrievable, independent, AND covers brain or skeletal muscle** (`D-073`'s probe, 2026-11-19). `D-073` named three sources on the assumption that a third was a matter of picking one. It is not. Four candidates were retrieved and measured, and each fails on a different axis, which is why the shortfall is structural rather than a run of bad luck:
+
+| candidate | retrievable | independent | brain/muscle compound coverage |
+|---|---|---|---|
+| PharmOmics | **no** — 401 on every path | yes | unmeasurable |
+| ChemPert | yes | **no** — ingests L1000 level 3 | unmeasurable |
+| CTD chem-gene | yes, 1,034,172 human expression rows | yes — curated from papers, not arrays | **none: the file carries no tissue or anatomy field at all** |
+| CREEDS | yes, but only **875** records in total | partly — GEO substrate, but `geo_id` makes the per-claim check executable | 70 brain + 32 muscle records, **38 drugs** |
+| EBI Expression Atlas | yes, 4,562 experiments, 860 with a `compound` factor | partly — the matching ones are `E-GEOD-*` imports | **13** human differential experiments |
+
+**The three-way compound overlap in brain or muscle is 2: clozapine and dexamethasone** (CREEDS ∩ RummaGEO ∩ L1000 NEU/NPC/SKB, and that is an upper bound, computed against the looser of two RummaGEO filters). CREEDS ∩ L1000 alone is 12. For comparison the two-source RummaGEO ∩ L1000 figure is 24.
+
+Two notes for whoever revisits this. **CTD is the most independent source of the five and the least usable here**, because a direction claim with no tissue cannot serve a tissue-matched test, and CTD routinely carries both `increases^expression` and `decreases^expression` for one chemical-gene pair from different papers — a bag of claims whose disambiguating context is exactly the field it lacks. **CREEDS is the best-shaped and far too small**: it alone carries a signed per-gene value, an explicit control sample list, a `geo_id`, and DrugBank and PubChem identifiers, so it is the only candidate whose compound identity does not rest on matching free text. If a fourth source is ever sought, CREEDS's *shape* is the specification to look for and its *size* is the thing to beat.
 
 **PharmOmics is not retrievable, checked five ways on 2026-11-19** (`D-073`). `mergeomics.research.idre.ucla.edu` redirects to `...oarc.ucla.edu` after an institute rename and that host answers **401 on every path**, with **no `WWW-Authenticate` header**, so nginx is refusing anonymous access rather than offering a login. There is no Zenodo deposit. `github.com/XiaYangLabOrg/pharmomics` is **58 KB of R and holds no signatures**. PMC and eScholarship both refuse automated clients, so the paper's supplements were not reachable either. **The positive control passed on the same client in the same session** — `rummageo.com` returns 200 — which is what makes this a claim about their server instead of `D-023`'s mistake of reading a failed fetch as evidence about the world. It may simply be down; re-check before concluding it is gone for good, and note that `D-073` named it as one of three, so its absence stops that probe rather than shrinking it.
 
