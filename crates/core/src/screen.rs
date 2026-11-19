@@ -26,6 +26,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
 use crate::candidate::Slot;
 use crate::compound::CompoundRef;
 use crate::evidence::Measurand;
@@ -281,6 +283,15 @@ pub struct AssembledShortlist {
     /// shortlist is a list of things a bench can buy and dose, so these are
     /// counted and not listed.
     pub not_approved: usize,
+    /// The same number split by state, keyed by [`RegulatoryStatus::kind`].
+    /// Six states are six different claims and this one number would
+    /// otherwise flatten them: measured on the CDKL5 anchor, one of the seven
+    /// is `ambiguous_combination` — `Adenosine`, whose only matching SPL label
+    /// is a two-ingredient topical product. Adenosine **is** an approved drug;
+    /// what failed is our query, not its approval, and a bare "not approved"
+    /// would have said the opposite (`D-023`).
+    #[serde(default)]
+    pub not_approved_by_kind: BTreeMap<String, usize>,
     /// The approved drugs, closest to emittable first. **The order is a stated
     /// basis and not a score**: fewest blocking slots first, then by name. A
     /// position in this list is not a rank (`D-042`), and there is no
@@ -318,11 +329,15 @@ impl AssembledShortlist {
     ) -> Self {
         let mut total = 0usize;
         let mut not_approved = 0usize;
+        let mut not_approved_by_kind: BTreeMap<String, usize> = BTreeMap::new();
         let mut entries: Vec<ShortlistEntry> = Vec::new();
         for (compound, mut blocked_by) in considered {
             total += 1;
             if !compound.is_emittable() {
                 not_approved += 1;
+                *not_approved_by_kind
+                    .entry(compound.status().kind().to_string())
+                    .or_default() += 1;
                 continue;
             }
             blocked_by.sort_unstable();
@@ -357,6 +372,7 @@ impl AssembledShortlist {
         Self {
             considered: total,
             not_approved,
+            not_approved_by_kind,
             entries,
         }
     }
@@ -495,6 +511,10 @@ mod tests {
         );
         assert_eq!((s.considered, s.not_approved, s.entries.len()), (3, 2, 1));
         assert_eq!(s.entries[0].compound.name(), "Vinorelbine");
+        // And the two are reported by state, because "we could not resolve it"
+        // and "it is not a drug" are different claims (`D-023`).
+        assert_eq!(s.not_approved_by_kind.get("unresolved"), Some(&2));
+        assert_eq!(s.not_approved_by_kind.get("ambiguous_combination"), None);
     }
 
     #[test]

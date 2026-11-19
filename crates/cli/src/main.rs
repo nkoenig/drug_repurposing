@@ -3589,10 +3589,22 @@ fn render_proposed_screen(
              which is not the same claim as no drug waiting on this screen (`D-023`)"
         )?,
         Shortlist::Assembled(a) => {
+            let by_kind = if a.not_approved_by_kind.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " [{}]",
+                    a.not_approved_by_kind
+                        .iter()
+                        .map(|(k, n)| format!("{n} {k}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
             writeln!(
                 out,
-                "    Shortlist: {} approved drug(s), of {} considered for this target; {} are \
-                 not approved drugs and are not listed (invariant 7); {} would be unblocked by \
+                "    Shortlist: {} approved drug(s), of {} considered for this target; {} did \
+                 not clear invariant 7 and are not listed{by_kind}; {} would be unblocked by \
                  this screen alone",
                 a.entries.len(),
                 a.considered,
@@ -3885,7 +3897,7 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                     writeln!(
                         out,
                         "    proposed screens: {} | {} approved drug(s) waiting, {} unblocked by \
-                         one of them | {} considered compound(s) are not drugs{}",
+                         one of them | {} considered compound(s) did not clear invariant 7{}",
                         e.screens.screens,
                         e.screens.drugs_waiting,
                         e.screens.unblocked_by_a_screen,
@@ -3978,7 +3990,7 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 writeln!(
                     out,
                     "  screens         {} proposed | {} approved drug(s) waiting | {} unblocked \
-                     by one screen | {} considered compound(s) not drugs",
+                     by one screen | {} considered compound(s) did not clear invariant 7",
                     total.screens,
                     total.drugs_waiting,
                     total.unblocked_by_a_screen,
