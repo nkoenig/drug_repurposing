@@ -1024,46 +1024,50 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ## D-073 — Two tiers, and the probe that decides whether the lower one exists
 
-**2026-11-19, amended and then RUN on 2026-11-19 · Status: **probe run, both arms fail, the Lead tier is NOT built** — the pre-registered stop condition · Closes `OQ-34` as moot · Withdraws one sentence of `D-072`**
+**2026-11-19; amended, run, then corrected after two adversarial reviews, all on 2026-11-19 · Status: probe run; the Lead tier is NOT built; the bar sits above the data's own reproducibility ceiling · Closes `OQ-34` as moot · Withdraws one sentence of `D-072` and several of its own**
 
-### Result, 2026-11-19: both arms fail, and the Lead tier is not built
+### Result, 2026-11-19: the bar is above the data's own reproducibility ceiling
 
-**This is the pre-registered stop condition, reached by the route this record named in advance.** Both arms were run after the amendment below and before anything in this record was edited again.
+**The Lead tier is not built. That is the pre-registered stop condition, and the reason is sharper than "the sources disagree".** Figures below are after two adversarial reviews corrected four defects in the instrument, each of which had moved a published number; the first write-up of this section is withdrawn and its numbers must not be quoted.
 
-| | agreement | bootstrap 95% over compounds | compounds | pairs | derangement null |
+| | agreement | bootstrap over compounds | compounds | pairs | null (200 derangements) |
 |---|---|---|---|---|---|
-| arm 1, tissue-matched | **0.5153** | [0.5016, 0.5301] | 19 | 40,176 | 0.4952 |
-| arm 2, any-tissue | **0.5458** | [0.5312, 0.5593] | 96 | 396,455 | 0.5090 |
-| positive control, L1000 vs itself | **0.6146** | [0.5923, 0.6410] | 208 groups | 2,116,709 | 0.5007 |
+| **arm 2, any-tissue** | **0.5484** | [0.5355, 0.5610] | 155 | 623,133 | 0.5113 [0.4996, 0.5231] |
+| positive control, arm 2 scope | **0.6470** | [0.6279, 0.6665] | 158 | 1,692,873 | 0.5022 [0.4895, 0.5148] |
+| arm 1, tissue-matched | 0.5293 | [0.5079, 0.5541] | 23 | 56,312 | 0.4994 [0.4758, 0.5289] |
+| positive control, arm 1 scope | **0.5470 — FAILS** | [0.4886, 0.6082] | 17 | 170,560 | 0.4610 [0.4300, 0.4953] |
 
-**Neither arm is a `NO DENOMINATOR`.** Both clear the 100-pair floor by orders of magnitude, so these are genuine fails and not thin measurements — the distinction this record insisted on.
+**Arm 2 is the sound arm and it answers the question: no.** 155 compounds, 623,133 pairs, a positive control at 0.6470 whose interval does not overlap the cross-source estimate's. Two independent sources agree at 0.5484 against a 0.5113 null — above chance, and nowhere near 0.80.
 
-**Neither arm clears 0.80, and neither clears `D-066`'s 0.634 single-source baseline.** Arm 1 sits below `D-066`'s shuffled null of 0.521. So two independent public sources agree on the direction of a compound's effect on a gene at **very close to chance**, in brain and skeletal-muscle contexts and everywhere else.
+**Arm 1 is NOT quotable, by this probe's own rule.** Its positive control returns 0.5470, under the 0.58 floor: L1000 does not reliably agree with itself at gene level in neural and muscle lines on this path. So the tissue-matched arm measures its own resolution limit as much as the sources, and the pre-registered arm-1-versus-arm-2 comparison cannot be made cleanly. **An earlier version of this section reported arm 1 as a clean fail and claimed its control passed; both were artifacts of the defects below.**
 
-**The failure does NOT localise to tissue coverage, and that was the whole purpose of arm 2.** This record pre-registered the reading: if arm 1 failed and arm 2 cleared 0.80, the gap would be coverage rather than method, and the tier would work where tissue data exists. Arm 2 reached 0.5458. Dropping the tissue requirement multiplies the denominator five-fold — 19 compounds to 96 — and moves agreement by 0.03, which leaves it 0.25 short of the bar. **The premise is what fails, not the coverage.**
+**The finding that actually settles it: the bar is above the ceiling.** The best agreement available anywhere in this measurement is **one source against itself at 0.6470** — and the pre-registered bar is 0.80. Two sources cannot agree better than one source agrees with itself, so **no amount of corroboration between these sources could reach 0.80**, independent of RummaGEO and independent of how many sources were added. In neural and muscle lines specifically the ceiling is 0.5470, barely above chance. That is a stronger and more useful statement than a cross-source rate, because it does not depend on the second source at all.
 
-**The positive control is why the above is a measurement rather than a printout.** `CLAUDE.md`'s standing rule is that a zero from an untested retrieval is indistinguishable from a zero about the world. L1000 split against itself on the identical scoring path returns **0.6146 [0.5923, 0.6410]** against its own 0.5007 null, bracketing the 0.634 `D-066` measured for that quantity. So the loop recovers single-source agreement and the low cross-source figures are about the sources. **The negative-control arm could not have established this**: when every arm fails, a failing negative control says nothing, and the Tahoe-100M arm was therefore not run — a `GO` is the conjunction of bar, baseline and a failing negative control, so a missed bar settles the answer and the remaining term cannot change it.
+**Two reasons the ceiling is that low, and they are different in kind.**
 
-**Note what cross-source agreement being BELOW within-source agreement means.** 0.5458 against 0.6146, on overlapping but largely distinct intervals. L1000 agrees with itself better than it agrees with RummaGEO. If the two sources were measuring one underlying direction with independent noise, cross-source agreement would approach within-source agreement as the noise averaged out. It does not. **The corroboration the Lead tier is defined in terms of is not merely scarce; it is close to absent.**
+- **The data.** `D-066` measured a 10.0% QC pass rate for NEU compound wells and 1.28 log2 median cross-well disagreement. The 0.5470 tissue-scope control is that observation arriving again by another route: **the tissue-matched signal this project most needs is the least reproducible part of L1000.**
+- **The rule.** `D-073` pre-registered sign-only with no magnitude floor, deliberately, to avoid a knob. Measured consequence: **65.2% of arm 1's pairs are genes whose mean |z| is under 0.5** — genes L1000 reports as essentially unmoved, where no agreement is possible in principle. Agreement rises monotonically with |z|: 0.5125, 0.5402, 0.5544, 0.5746, and **0.7644 above |z| = 4**. That last band is **75% digoxin** on 225 pairs, so it is close to an observation about one cardiac glycoside and **is not evidence that the rule is the problem**. It is a hypothesis for a differently pre-registered test, and selecting that stratum as a result would be exactly the knob-turning this record exists to prevent.
+
+**`D-066`'s 0.634 is a reference point, not a calibration, and this record previously said otherwise.** `D-066` measured level-3 well fold change, NEU only, counting only genes that moved at least 2-fold. The control here measures level-5 consensus z *signs*, over all genes, pooled across every line in the arm's scope. Four differences — data level, gene subset, tissue population, split unit. The control landing near 0.634 was a coincidence between two different measurements, and the sentence "bracketing the 0.634 `D-066` measured for that quantity" is withdrawn.
+
+**Also withdrawn: the inference from cross-source being below within-source.** This record argued that independent noise around one true direction would close that gap, so the gap showed corroboration to be absent. That does not follow — a within-source split shares platform, cell line, dose and often plate, so shared systematic error inflates it, and cross-source sitting lower is expected even when both sources track the same truth. What the measurement supports is only the pre-registered statement: the sources do not agree well enough to clear the bar.
 
 ### What this means for the problem this record was opened to solve
 
-The Lead tier existed because Slot 2 cannot be filled for brain or muscle targets from public data, measured four ways (`D-046`, `D-062`, `D-063`, `D-066`). Its bet was that **direction** would be available where **magnitude** is not. That bet is now measured and lost, and the two failures are different in kind:
+The Lead tier existed because Slot 2 cannot be filled for brain or muscle targets from public data (`D-046`, `D-062`, `D-063`, `D-066`). Its bet was that **direction** would be available where **magnitude** is not. The bet is lost, and the two gaps differ:
 
-- **Magnitude is missing because nobody reports it.** A number exists in someone's figure and never reaches a retrievable text.
-- **Direction is missing because nobody reports it twice independently in the same tissue.** Single-source direction is abundant — L1000 alone covers 3,389 compounds in NEU, NPC and SKB — and `D-066` puts a single source's self-agreement at 0.634, which is below this record's own 0.80 usability bar. So the plentiful thing is not good enough alone, and the thing that would fix it does not exist.
+- **Magnitude is missing because nobody reports it.** A number exists in a figure and never reaches retrievable text.
+- **Direction is missing because it is not reproducible enough to corroborate.** Single-source direction is abundant — 31,771 compounds in L1000 level 5, 3,389 of them in neural and muscle lines — and its own split-half reproducibility is 0.647 pooled and 0.547 in those lines, both under the 0.80 bar a Lead would have to clear.
 
-**Therefore the system's abstention is not a defect in the software.** Every gate in Layers 1-3 could be perfect and the output would be the same, because the evidence the four-slot contract asks for is not in public data for this class of target. `CLAUDE.md` already holds that abstention with a stage breakdown is a real result; this record is the measurement that says it is currently the *only* honest result, and that **what changes it is new measurement rather than better software** — which is what `proposed_screens` (`D-067`) has been naming all along.
+**So the system's abstention is not a defect in the software.** Every gate in Layers 1-3 could be perfect and the output would be the same. **What changes it is new measurement**, which is what `proposed_screens` (`D-067`) has been naming. `OQ-34` is closed as moot: there is no Lead tier to report.
 
-**`OQ-34` is closed as moot.** It asked how a Lead should be ranked, reported and audited, and was deliberately left undesigned until this probe returned. There is no Lead tier to report.
-
-**What this does NOT say.** It does not say the two sources are wrong, or that either is unusable — it says they do not corroborate each other. It does not test corroboration across *three* independent sources, because no third source exists (see the amendment). It does not test a tissue-matched direction against a *measured* tissue-matched direction from a new experiment, which is the one thing that could still work and the one thing that needs a wet lab. And it is **one run on one cache date**: a point estimate, not a rate.
+**What this does NOT say.** It does not say either source is wrong or unusable; it says their directions are not reproducible enough to corroborate each other at the bar this record set. It does not test three independent sources — none was found (see the amendment). It does not test a tissue-matched direction against a *measured* one from a new assay, the one route left open and the one that needs a wet lab. It does not establish that a magnitude-filtered rule would fail, only that selecting one after the fact would be illegitimate. And it is **one run on one cache date**, with data in session scratch rather than on a dated cache key — so invariant 4's precondition this record set for itself was **not** met, and a re-run will re-fetch.
 
 ### Reverses if
 
-- A new assay supplies tissue-matched direction or magnitude for a target of interest. That is the route `proposed_screens` names and the only one this measurement leaves open.
-- A third independent source appears with brain or muscle coverage at scale. The specification to look for is CREEDS's *shape* — signed per-gene values, explicit control samples, a `geo_id`, DrugBank and PubChem identifiers — at more than CREEDS's 875 records.
-- Someone shows the scoring loop is wrong in a way the positive control cannot see. The control recovers 0.6146 against a published 0.634, so this is unlikely, and `--self-test` plus `--positive-control` are how to challenge it.
+- A new assay supplies tissue-matched direction or magnitude for a target of interest — `proposed_screens`' route, and the only one this measurement leaves open.
+- A source appears whose own split-half reproducibility in brain or muscle clears 0.80. The ceiling argument above is what any candidate must beat, and it is a cheaper test than a full arm.
+- A differently pre-registered test — magnitude-stratified, with its threshold and its denominator fixed in advance and its compound concentration reported — returns a different answer. The 0.7644/75%-digoxin band is the reason to consider one and is not a result.
 
 ---
 
