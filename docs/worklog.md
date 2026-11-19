@@ -6,7 +6,33 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (third, latest) — the third source does not exist, and that is `D-073`'s answer by another route
+## 2026-11-19 (fourth, latest) — `D-073`'s probe ran; both arms fail and the Lead tier is not built
+
+**Verified, both arms, with a passing positive control.** Two independent public sources agree on the direction of a compound's effect on a gene at close to chance.
+
+| | agreement | bootstrap over compounds | compounds | pairs | null |
+|---|---|---|---|---|---|
+| arm 1, tissue-matched | **0.5153** | [0.5016, 0.5301] | 19 | 40,176 | 0.4952 |
+| arm 2, any-tissue | **0.5458** | [0.5312, 0.5593] | 96 | 396,455 | 0.5090 |
+| positive control, L1000 vs itself | **0.6146** | [0.5923, 0.6410] | 208 groups | 2,116,709 | 0.5007 |
+
+Neither arm is thin: both clear the pre-registered 100-pair floor by orders of magnitude, so these are fails and not `NO DENOMINATOR`. Neither clears 0.80 or `D-066`'s 0.634. Arm 1 sits below `D-066`'s shuffled null of 0.521.
+
+**The failure does not localise to tissue coverage, which is what arm 2 was pre-registered to decide.** Dropping the tissue requirement takes the denominator from 19 compounds to 96 and moves agreement by 0.03, leaving it 0.25 short. The premise fails, not the coverage.
+
+**Verified: the scoring loop works, so the low numbers are about the sources.** L1000 split against itself on the identical path returns 0.6146 against its own 0.5007 null, bracketing the 0.634 `D-066` measured for that quantity. The negative-control arm was **not** run and could not have established this — when every arm fails, a failing negative control says nothing — and a `GO` is a conjunction, so a missed bar settles it.
+
+**Worth keeping: cross-source agreement is BELOW within-source agreement**, 0.5458 against 0.6146. If both sources were measuring one direction with independent noise, the cross-source figure would rise toward the within-source one. It does not. The corroboration the Lead tier is defined in terms of is close to absent rather than merely scarce.
+
+**Two defects found by reading funnels rather than totals, each alone sufficient to fake this result.** Level-5 column ids carry a batch suffix (`BRD-A01960364-001-01-9`) that `compoundinfo_beta.txt` trims; joining untrimmed resolved **1 of 13,875** in-scope signatures and looked exactly like a tissue L1000 never profiled. And RummaGEO's `up` means higher in the **second** group of an `A-vs-B` comparison, settled by a glucocorticoid positive control at **645 to 34**; the naive reading inverts every claim and reports anti-agreement, which reads like a finding about the world. Both are in `docs/data-sources.md`.
+
+**What it means.** The Lead tier's bet was that direction would be available where magnitude is not. Lost, and the two gaps differ in kind: magnitude is missing because nobody reports it, direction is missing because nobody reports it *twice independently in the same tissue*. Single-source direction is abundant — 3,389 L1000 compounds in NEU/NPC/SKB — and `D-066` puts its reliability at 0.634, under the 0.80 bar. **So the abstention is not a software defect**; every gate could be perfect and the output would be identical. What changes it is new measurement, which is what `proposed_screens` has been naming all along. `OQ-34` is closed as moot.
+
+**NOT verified:** that three independent sources would disagree, since no third exists; that a *measured* tissue-matched direction from a new assay would disagree, which is the one route left open and needs a wet lab; and anything about rates rather than point estimates — this is one run on one cache date. The Tahoe-100M arm remains unimplemented.
+
+---
+
+## 2026-11-19 (third) — the third source does not exist, and that is `D-073`'s answer by another route
 
 `D-073` assumed a third independent source was a matter of picking one. **It is not, and four retrieved candidates say so.** PharmOmics 401s every path. ChemPert is excluded for ingesting L1000. CTD is the most independent of them — 1,034,172 human expression rows curated from papers rather than arrays — and **carries no tissue or anatomy field at all**, so it cannot serve a tissue-matched test; it also routinely holds both `increases^expression` and `decreases^expression` for one chemical-gene pair from different papers, a bag of claims whose disambiguating context is the field it lacks. CREEDS is the best-shaped candidate and **holds 875 records in total**: 70 brain and 32 muscle, 38 drugs. EBI Expression Atlas has 860 experiments with a `compound` factor and **13** that are human, differential and brain or muscle, most of them `E-GEOD-*` imports that share RummaGEO's substrate.
 
