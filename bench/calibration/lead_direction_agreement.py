@@ -473,18 +473,72 @@ class Gctx:
         self.col_ids = [x.decode() for x in h["0/META/COL/id"][:]]
         self.row_ids = [x.decode() for x in h["0/META/ROW/id"][:]]
 
-    def read(self, index):
+    def _range(self, first, last):
+        """Rows `first..last` inclusive, as one request."""
         import requests
 
-        a = self.offset + index * self.genes * self.itemsize
-        b = a + self.genes * self.itemsize - 1
+        a = self.offset + first * self.genes * self.itemsize
+        b = self.offset + (last + 1) * self.genes * self.itemsize - 1
         for _ in range(4):
             r = requests.get(self.url, headers={"Range": f"bytes={a}-{b}"},
                              timeout=600)
             if r.status_code == 206 and len(r.content) == b - a + 1:
-                return self.np.frombuffer(r.content, dtype=self.dtype)
+                return self.np.frombuffer(r.content, dtype=self.dtype).reshape(
+                    last - first + 1, self.genes)
         sys.exit(f"{self.url}: range {a}-{b} did not return 206 with "
                  f"{b - a + 1} bytes after 4 attempts")
+
+    def read(self, index):
+        return self._range(index, index)[0]
+
+    def read_many(self, indices, cache, gap=4, threads=8, label=""):
+        """Fetch many rows, merging near-contiguous ones into one request each.
+
+        One request per row is correct and too slow: 10,589 signatures is
+        7,051 requests served one at a time. Merging runs separated by at most
+        `gap` unwanted rows trades a little extra transfer for far fewer
+        round trips, which is the same bargain `l1000_level3_fold_change.py`
+        strikes by fetching whole plates. Rows are cached individually, so a
+        killed run resumes instead of restarting.
+        """
+        import concurrent.futures as cf
+
+        os.makedirs(cache, exist_ok=True)
+        todo = sorted(i for i in indices
+                      if not os.path.exists(os.path.join(cache, f"{i}.npy")))
+        if not todo:
+            return 0
+        runs, start, prev = [], todo[0], todo[0]
+        for i in todo[1:]:
+            if i - prev > gap + 1:
+                runs.append((start, prev))
+                start = i
+            prev = i
+        runs.append((start, prev))
+
+        wanted = set(todo)
+        done = [0]
+
+        def one(run):
+            first, last = run
+            block = self._range(first, last)
+            n = 0
+            for off in range(last - first + 1):
+                idx = first + off
+                if idx in wanted:
+                    path = os.path.join(cache, f"{idx}.npy")
+                    self.np.save(path + ".part.npy", block[off])
+                    os.replace(path + ".part.npy", path)
+                    n += 1
+            return n
+
+        with cf.ThreadPoolExecutor(threads) as ex:
+            for got in ex.map(one, runs):
+                done[0] += got
+                if done[0] % 1000 < got:
+                    print(f"    ... {label}{done[0]:,}/{len(todo):,} rows",
+                          file=sys.stderr)
+        return done[0]
 
 
 def l1000_directions(gctx_url, compoundinfo, geneinfo, scratch, keep_all,
@@ -553,22 +607,15 @@ def l1000_directions(gctx_url, compoundinfo, geneinfo, scratch, keep_all,
 
     raw = defaultdict(Counter)
     cache = os.path.join(scratch, "l1000_rows")
-    os.makedirs(cache, exist_ok=True)
-    for i, (n, name, ctx) in enumerate(wanted, 1):
-        path = os.path.join(cache, f"{n}.npy")
-        if os.path.exists(path):
-            row = g.np.load(path)
-        else:
-            row = g.read(n)
-            g.np.save(path, row)
+    g.read_many([n for n, _, _ in wanted], cache, label="directions ")
+    for n, name, ctx in wanted:
+        row = g.np.load(os.path.join(cache, f"{n}.npy"))
         funnel["rows_read"] += 1
         for sym, z in zip(symbols, row):
             if not sym or z == 0.0:
                 continue
             raw[(name, sym, ctx)][1 if z > 0 else -1] += 1
             funnel["gene_claims"] += 1
-        if i % 50 == 0:
-            print(f"    ... {i}/{len(wanted)} signatures", file=sys.stderr)
 
     out = {}
     for key, c in raw.items():
@@ -648,20 +695,16 @@ def l1000_split_control(gctx_url, compoundinfo, geneinfo, scratch, keep_all,
         groups[(name, ctx)].append(n)
 
     cache = os.path.join(scratch, "l1000_rows")
-    os.makedirs(cache, exist_ok=True)
     halves = {"a": defaultdict(Counter), "b": defaultdict(Counter)}
     usable_groups = 0
+    g.read_many([n for (_k, idxs) in groups.items() if len(idxs) >= 2
+                 for n in idxs], cache, label="control ")
     for (name, ctx), idxs in groups.items():
         if len(idxs) < 2:
             continue
         usable_groups += 1
         for k, n in enumerate(sorted(idxs)):
-            path = os.path.join(cache, f"{n}.npy")
-            if os.path.exists(path):
-                row = g.np.load(path)
-            else:
-                row = g.read(n)
-                g.np.save(path, row)
+            row = g.np.load(os.path.join(cache, f"{n}.npy"))
             which = "a" if k % 2 == 0 else "b"
             for sym, z in zip(symbols, row):
                 if not sym or z == 0.0:
