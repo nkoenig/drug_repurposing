@@ -1,6 +1,6 @@
 # Phase 1 status, explained like you're five
 
-*Updated 2026-11-16. What exists now, in plain words. The technical version is `ARCHITECTURE.md`; the decisions are `docs/decisions.md`.*
+*Updated 2026-11-19. What exists now, in plain words. The technical version is `ARCHITECTURE.md`; the decisions are `docs/decisions.md`.*
 
 ## The short version
 
@@ -249,3 +249,30 @@ The way to change that is not more code. It is a person re-reading the two
 original PDFs and writing down the numbers with the exact experiments they came
 from. That is a human afternoon, and it is the single thing standing between
 "built" and "works unaided".
+
+## 2026-11-19: we tested the last idea for getting a result out of public data, and then fixed the thing we actually hand you
+
+Two things happened, one of them unwelcome and one of them embarrassing.
+
+**The unwelcome one.** The missing piece has always been the same: a number saying how much a drug moved a gene. Public data does not carry it for our genes. So the idea was to lower the bar — report a *direction* instead of an amount ("this drug raises the cousin"), and only when two independent sources agree on it. We wrote down the rule and the pass mark before looking at any data, which matters, because otherwise you choose the mark that gives you the answer you want.
+
+It failed, and the reason is worth understanding, because it closes the idea off rather than just this attempt at it. We asked how often **one source agrees with itself** — the same drug, the same gene, the same kind of cells, measured on different plates. The answer is 65%. Two different sources cannot possibly agree more often than one source agrees with itself, and we needed 80%. In brain and muscle cells, the ones we care about most, a source agrees with itself 55% of the time, which is barely better than a coin.
+
+So there is no cheaper result hiding in public data. **What changes a case is a new measurement**, and nothing else does. Every gate in the system could be perfect and the output would be identical.
+
+**The embarrassing one.** If a new measurement is the only thing that moves a case, then the most important thing this system produces is the page that says *which measurement to run*. We had never looked at that page properly. It said:
+
+> Shortlist compounds: aminolevulinic-acid, BRD-A47364545, oncrasin-1, vinorelbine, BRD-K18135438
+
+Two of those five are catalogue numbers from a screening library — they are not drugs and have no names. One is a laboratory tool compound. One is a chemotherapy drug. On the other patient the list contained three tool compounds and the same drug **twice**. The code was taking the first five things in an internal list and printing them as drugs to screen. We had fixed exactly this bug three weeks ago in the part that produces recommendations, and left it standing in the part nobody had read.
+
+The page also recommended the same experiment for every gene — measure how much of the gene product there is — without ever saying that for a gene like CDKL5's cousin, which is an enzyme that tags other proteins, measuring *how much* of it exists cannot tell you whether it is *doing its job*. We had built the machinery to say that in October and never connected it.
+
+**What the page says now.** For each gene it names: which cells to use and which tissue decided that; what to measure, and how close that measurement gets to showing the gene actually working, plus the second experiment that would close the gap; which of the four evidence slots a result would fill, and the four things the result has to state before it counts; and then the real shortlist — the **approved drugs this run already looked at and could not recommend**, with exactly which slot is missing for each, and which of them this one experiment would unblock. Compounds that are not drugs are counted, not listed.
+
+The honest numbers that came out of fixing it:
+
+- **Epilepsy patient, second-choice cousin:** two approved drugs are waiting on this one experiment. One is a dye used to light up tumour tissue during brain surgery; the other is a chemotherapy drug. They passed our safety check correctly — it asks whether the label warns about seizures, and neither does — but "a chemotherapy drug cleared the safety check for a child's quality-of-life case" is a question nobody has decided, and it is now written down as one rather than buried in a list of catalogue numbers.
+- **Muscle patient:** the number of drugs that experiment would unblock is **zero**. The drug the old list printed first, twice, also fails the safety check. The old page implied five drugs were waiting. One was, and it isn't.
+
+Nothing about the recommendations changed — same cases, same output, the reports are identical apart from that page. What changed is that the page is now true.
