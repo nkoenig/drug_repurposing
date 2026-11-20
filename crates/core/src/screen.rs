@@ -283,7 +283,7 @@ pub struct AssembledShortlist {
     /// shortlist is a list of things a bench can buy and dose, so these are
     /// counted and not listed.
     pub not_approved: usize,
-    /// The same number split by state, keyed by [`RegulatoryStatus::kind`].
+    /// The same number split by state, keyed by [`crate::compound::RegulatoryStatus::kind`].
     /// Six states are six different claims and this one number would
     /// otherwise flatten them: measured on the CDKL5 anchor, one of the seven
     /// is `ambiguous_combination` — `Adenosine`, whose only matching SPL label
@@ -350,8 +350,16 @@ impl AssembledShortlist {
             {
                 // The same drug reaches a target through more than one engine.
                 // Keep the record closest to emittable rather than whichever
-                // engine ran last.
-                if blocked_by.len() < existing.blocked_by.len() {
+                // engine ran last, and at equal distance keep the one this
+                // screen completes: the entry answers whether *some* route for
+                // this drug is one screen from emission, and resolving the tie
+                // by engine order would make that answer -- and the run total
+                // built from it -- depend on iteration order.
+                let closer = blocked_by.len() < existing.blocked_by.len();
+                let completed_at_equal_distance = blocked_by.len() == existing.blocked_by.len()
+                    && unblocked_by_this_screen
+                    && !existing.unblocked_by_this_screen;
+                if closer || completed_at_equal_distance {
                     existing.blocked_by = blocked_by;
                     existing.unblocked_by_this_screen = unblocked_by_this_screen;
                 }
@@ -419,18 +427,30 @@ pub const SLOT2_RESULT_REQUIREMENTS: &[&str] = &[
 /// What a passing Slot 4 on a shortlisted drug does and does not establish
 /// (`D-075`, resolving `OQ-35`).
 ///
-/// Printed whenever [`AssembledShortlist::lists_a_drug_whose_safety_check_passed`]
-/// holds, because a drug marked as needing only this screen otherwise reads as
-/// cleared for use. Slot 4 asks whether the label warns about the phenotype
-/// being treated (`D-039`); it has never asked whether the drug's own risk is
-/// proportionate to a quality-of-life indication, and `RiskTier` is set from
-/// hazard matches rather than from what kind of drug it is. On the CDKL5
-/// anchor the two drugs this sentence is about are a glioma-surgery
-/// photosensitiser and a vinca-alkaloid chemotherapeutic, and both passed
-/// correctly by the rule Slot 4 has.
-pub const SLOT4_ON_A_SHORTLISTED_DRUG: &str = "a passing safety_direction means this label does not warn about this case's phenotype in a \
-     section that blocks (`D-039`); it does not mean the drug's own risk is proportionate to a \
-     quality-of-life indication, which nothing in this system asks (`D-075`)";
+/// Printed wherever a reader is shown a drug whose Slot 4 passed — under a
+/// shortlist when
+/// [`AssembledShortlist::lists_a_drug_whose_safety_check_passed`] holds, and
+/// under a benchmark run's screen totals, whose `unblocked` figure counts
+/// exactly those drugs. One statement printed in both places rather than two
+/// statements of one fact, which drift.
+///
+/// It says what the check asked and **not** what the label contains, because
+/// those differ: a hazard match the label's own indication accounts for is
+/// `SafetyFlagKind::DiscountedClinicalSetting`, which never blocks (`D-039`),
+/// so a cleared label may warn about the very phenotype being treated —
+/// dantrolene's shape. A withheld candidate carries no `SafetyVerdict`, so
+/// such a match is not visible on a shortlisted drug at all, and this sentence
+/// must not imply it was absent.
+///
+/// What it does rule out is proportionality: `RiskTier` is set from hazard
+/// matches rather than from what kind of drug it is. On the CDKL5 anchor the
+/// two drugs this is about are a glioma-surgery photosensitiser and a
+/// vinca-alkaloid chemotherapeutic, and both passed correctly by the rule
+/// Slot 4 has.
+pub const SLOT4_ON_A_SHORTLISTED_DRUG: &str = "a passing safety_direction means only that the phenotype-hazard check found nothing \
+     blocking on the drug's label; a match the label's own indication accounts for does not \
+     block and is not shown here (`D-039`), and nothing asked whether the drug's own risk is \
+     proportionate to a quality-of-life indication (`D-075`)";
 
 /// The assay that would read a class's functional readout.
 ///
@@ -577,6 +597,45 @@ mod tests {
             &[Slot::CompoundToTarget],
         );
         assert!(!empty.lists_a_drug_whose_safety_check_passed());
+    }
+
+    #[test]
+    fn two_routes_to_one_drug_at_the_same_distance_do_not_depend_on_engine_order() {
+        // One route is blocked by Slot 3 and the other by Slot 2. Both are one
+        // slot from emission and only the second is a slot this screen fills,
+        // so whether this drug reads as one screen away must not depend on
+        // which engine was pushed first -- `unblocked_count()` is summed into
+        // a published run total.
+        let fills = [Slot::CompoundToTarget];
+        let by_tissue = (approved("Vinorelbine"), vec![Slot::TissueContext]);
+        let by_effect = (approved("Vinorelbine"), vec![Slot::CompoundToTarget]);
+        for order in [
+            vec![by_tissue.clone(), by_effect.clone()],
+            vec![by_effect, by_tissue],
+        ] {
+            let s = AssembledShortlist::assemble(order, &fills);
+            assert_eq!(s.entries.len(), 1, "one entry per drug");
+            assert_eq!(s.entries[0].blocked_by, vec![Slot::CompoundToTarget]);
+            assert_eq!(s.unblocked_count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_drug_with_nothing_blocking_it_is_not_advertised_as_one_screen_away() {
+        // An approved drug with all four slots filled is emitted, so one here
+        // is a defect upstream. `all()` over an empty set is vacuously true,
+        // which would mark a drug for which nothing is missing as needing only
+        // this screen -- `D-035`'s shape inside `D-074`'s own output.
+        let s = AssembledShortlist::assemble(
+            [(approved("Sirolimus"), vec![])],
+            &[Slot::CompoundToTarget],
+        );
+        assert_eq!(s.entries.len(), 1);
+        assert!(!s.entries[0].unblocked_by_this_screen);
+        assert_eq!(s.unblocked_count(), 0);
+        // It is still a drug whose Slot 4 passed, so what that passage covers
+        // still has to be said (`D-075`).
+        assert!(s.lists_a_drug_whose_safety_check_passed());
     }
 
     #[test]

@@ -4008,11 +4008,24 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                     total.unblocked_by_a_screen,
                     total.not_approved
                 )?;
-                writeln!(
-                    out,
-                    "                  a drug is counted once per entry it waits in, so these \
-                     are pairs and not distinct drugs (D-019)"
-                )?;
+                if total.drugs_waiting > 0 {
+                    writeln!(
+                        out,
+                        "                  a drug is counted once per entry it waits in, so \
+                         these are pairs and not distinct drugs (`D-019`)"
+                    )?;
+                }
+                if total.unblocked_by_a_screen > 0 {
+                    // The unblocked figure counts exactly the drugs whose
+                    // Slot 4 passed, so the scoreboard carries the same
+                    // sentence the shortlist does (`D-075`). One statement,
+                    // two sites.
+                    writeln!(
+                        out,
+                        "                  {}",
+                        dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
+                    )?;
+                }
                 if total.shortlist_not_assembled > 0 {
                     writeln!(
                         out,

@@ -786,7 +786,7 @@ fn a_shortlisted_drug_with_a_passing_safety_slot_carries_what_that_slot_asked() 
         "{table}"
     );
     assert!(
-        table.contains("it does not mean the drug's own risk is proportionate"),
+        table.contains("nothing asked whether the drug's own risk is proportionate"),
         "{table}"
     );
 
@@ -807,7 +807,7 @@ fn a_shortlisted_drug_with_a_passing_safety_slot_carries_what_that_slot_asked() 
         "{table}"
     );
     assert!(
-        !table.contains("it does not mean the drug's own risk is proportionate"),
+        !table.contains("nothing asked whether the drug's own risk is proportionate"),
         "{table}"
     );
 }
@@ -913,6 +913,13 @@ fn the_bench_report_shows_every_pair_outcome_and_the_differentiating_pair() {
     // counts pairs and not drugs. Saying which is the whole of `D-019`.
     assert!(
         table.contains("a drug is counted once per entry it waits in, so these are pairs"),
+        "{table}"
+    );
+    // The unblocked figure counts drugs whose Slot 4 passed, so the scoreboard
+    // carries what that passage covers, in the same words the shortlist uses
+    // (`D-075`).
+    assert!(
+        table.contains("nothing asked whether the drug's own risk is proportionate"),
         "{table}"
     );
     assert!(
