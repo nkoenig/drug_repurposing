@@ -3989,12 +3989,18 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 }
                 writeln!(
                     out,
-                    "  screens         {} proposed | {} approved drug(s) waiting | {} unblocked \
-                     by one screen | {} considered compound(s) did not clear invariant 7",
+                    "  screens         {} proposed | {} (entry, drug) pair(s) waiting | {} \
+                     unblocked by one screen | {} considered compound(s) did not clear \
+                     invariant 7",
                     total.screens,
                     total.drugs_waiting,
                     total.unblocked_by_a_screen,
                     total.not_approved
+                )?;
+                writeln!(
+                    out,
+                    "                  a drug is counted once per entry it waits in, so these \
+                     are pairs and not distinct drugs (D-019)"
                 )?;
                 if total.shortlist_not_assembled > 0 {
                     writeln!(

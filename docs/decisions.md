@@ -1087,14 +1087,22 @@ What the corrected output says, on the same two runs:
 - **CDKL5 anchor, CDKL1 screen:** 2 approved drugs of 9 candidates considered for that target, 7 not approved and counted, and both approved ones blocked *only* by what this screen would measure. They are `aminolevulinic-acid` and `vinorelbine` — a photosensitiser and a vinca-alkaloid chemotherapeutic, both of which cleared Slot 4 for a CDKL5 case. The old output hid them among three unresolved strings; the new one puts them, and the question they raise, in one line. That question is `OQ-35`.
 - **ADSS1 anchor, ADSS2 screen:** 2 approved drugs of 10 considered, 8 not approved, and **none unblocked by this screen alone** — `sirolimus`, which the old shortlist printed first and twice, is also blocked by `safety_direction`, and nothing said so. So the honest count of drugs this screen would unblock on that anchor is **zero**, where the old output implied five.
 
-**Not measured:** anything at population scale. `BenchmarkReport` carries no screens, so the 16-entry set cannot report a screen figure without a code change, and the A/B over it covers metrics only. Nothing here was run with `--l1000-cell-info` or `--transfer-threshold`, so `transfer_leads` is empty in both arms and this record says nothing about that half of the output (`D-067` measured it).
+**At population scale, measured by the same controlled A/B over the 16-entry generated set** — one cache date, both arms fully warm and reporting identical traffic (`7,618 request(s): 7,608 cached, 10 live, 10 absent, 0 failed`), 16 of 16 entries run. **All 32 entry reports are identical field for field apart from the new `screens` block**, and every headline metric is unchanged: abstention 16 of 16 = 100.0% (5 no target, 11 all withheld), recall @1/@5/@10 0.0%, MRR 0.000, 19 negatives rejected, 0 false positives, 0 unlabeled emissions. What the run now says that it could not say before:
+
+- **19 screens proposed**, across the 11 `AllWithheld` entries — 2 each where Layer 1 ranked two targets, 1 where it ranked one. The 5 `NoTarget` entries propose none, which is the correct shape: there is no gene to measure in.
+- **466 `(entry, drug)` pairs waiting on a screen, of which 288 (61.8%) one screen would unblock on its own.** The run total sums per-entry counts that are each distinct by name, so a drug waiting on two diseases is counted twice; it is a count of pairs and not of distinct drugs (`D-019`), and the renderer now says so on its own line.
+- **1,510 considered compounds did not clear invariant 7**, against 466 that did — 76.4% of the 1,976 considered, which reproduces the 76.8% this repository already records for the eligible split.
+- **`shortlist_not_assembled` is 0.** Every screen the run proposed carries a shortlist that went through the approval gate, so none of the figures above rests on a stage that did not run.
+- The two largest are BM-M020 (SERPINC1, 169 waiting / 109 unblocked / 594 not drugs) and BM-M032 (PLA2G6, 118 / 78 / 450); the smallest is BM-M013 (GUSB, 3 / 2 / 11).
+
+**Not measured:** nothing here was run with `--l1000-cell-info` or `--transfer-threshold`, so `transfer_leads` is empty in every arm and this record says nothing about that half of the output (`D-067` measured it). One cache date. And **61.8% is a count of drugs, not a claim that any of them is worth screening** — a drug on one of these lists cleared invariant 7 and Slot 4 and nothing else, which is what `OQ-35` is about.
 
 **Not changed:** the cell-model table is still four hand-written entries, and the assay strings are still hand-written. They are now *derived per class* and *named with their basis*, which is a different claim from being sourced — nothing in this repository cites a protocol for them.
 
 ### Reverses if
 
 - A reader uses the shortlist as a ranking. It is ordered by distance from emission, which is not a scientific ordering; if it starts reading as one, drop the order and print it alphabetically.
-- The tally shows that `not_approved` is almost everything for almost every target. Then the shortlist is a statement about the compound universe Engine S returns rather than about the screen, and the useful output is the funnel, not the list.
+- The tally shows that `not_approved` is almost everything for almost every target. Then the shortlist is a statement about the compound universe Engine S returns rather than about the screen, and the useful output is the funnel, not the list. **It sits at 76.4% today** (1,510 of 1,976 over the 16-entry set), so this is a trigger with a measured starting point rather than a hypothetical.
 - A class's functional arm turns out to be wrong for a gene in it. The arms are per *class*, which is coarse by design (`D-044`); a gene whose assay does not follow from its class needs the assay recorded against the gene, not a finer class vocabulary.
 
 ---

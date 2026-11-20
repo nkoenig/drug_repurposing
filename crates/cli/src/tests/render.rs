@@ -860,8 +860,15 @@ fn the_bench_report_shows_every_pair_outcome_and_the_differentiating_pair() {
     );
     assert!(
         table.contains(
-            "screens         2 proposed | 2 approved drug(s) waiting | 2 unblocked by one"
+            "screens         2 proposed | 2 (entry, drug) pair(s) waiting | 2 unblocked by one \
+             screen"
         ),
+        "{table}"
+    );
+    // The run total sums per-entry counts that are each distinct by name, so it
+    // counts pairs and not drugs. Saying which is the whole of `D-019`.
+    assert!(
+        table.contains("a drug is counted once per entry it waits in, so these are pairs"),
         "{table}"
     );
     assert!(

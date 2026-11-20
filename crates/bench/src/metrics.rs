@@ -391,6 +391,11 @@ impl ScreenSummary {
         out
     }
 
+    /// Sums two entries' counts. `drugs_waiting` and `unblocked_by_a_screen`
+    /// are distinct by name **within** an entry, so a sum over entries counts a
+    /// drug once per entry it waits in: a run total is a count of
+    /// `(entry, drug)` pairs and not of distinct drugs (`D-019`). Say which
+    /// wherever it is printed.
     pub fn add(&mut self, other: &Self) {
         self.screens += other.screens;
         self.drugs_waiting += other.drugs_waiting;
