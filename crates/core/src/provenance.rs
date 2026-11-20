@@ -114,12 +114,20 @@ pub enum Provenance {
         /// Where in the paper, when known: "Fig 3B", "Methods 2.10".
         locus: Option<String>,
     },
-    /// A database says so, as of a date. The date is not optional: these
-    /// sources change under us, and a case must be auditable months later.
+    /// A database or a document says so, as of a date. The date is not
+    /// optional: these sources change under us, and a case must be auditable
+    /// months later.
     Database {
         source: DbSource,
         accession: String,
         queried: DateTime<Utc>,
+        /// Where inside the source, when the source is a document rather than
+        /// a queryable record: "Figure 1 caption", "Table 2". `Primary` has
+        /// carried this since it was written; `Database` could not, so a
+        /// claim read out of a file in this repository printed the file's
+        /// accession and never the page (`D-057`, `D-079`).
+        #[serde(default)]
+        locus: Option<String>,
     },
     /// A tool computed it. Pinning tool and version is what makes it repeatable.
     Computed {
@@ -152,6 +160,27 @@ impl Provenance {
             source,
             accession: accession.into(),
             queried,
+            locus: None,
+        }
+    }
+
+    /// A database or document claim that also names where inside the source
+    /// it is (`D-079`).
+    ///
+    /// Separate from [`Provenance::database`] rather than a fourth argument on
+    /// it, because every existing caller reads a queryable record whose
+    /// accession *is* the locus, and only a document needs this.
+    pub fn database_at_locus(
+        source: DbSource,
+        accession: impl Into<String>,
+        queried: DateTime<Utc>,
+        locus: impl Into<String>,
+    ) -> Self {
+        Self::Database {
+            source,
+            accession: accession.into(),
+            queried,
+            locus: Some(locus.into()),
         }
     }
 
@@ -209,10 +238,17 @@ impl Provenance {
                 source,
                 accession,
                 queried,
-            } => format!(
-                "{source:?}:{accession} (retrieved {})",
-                queried.format("%Y-%m-%d")
-            ),
+                locus,
+            } => {
+                let at = match locus {
+                    Some(l) => format!(", {l}"),
+                    None => String::new(),
+                };
+                format!(
+                    "{source:?}:{accession}{at} (retrieved {})",
+                    queried.format("%Y-%m-%d")
+                )
+            }
             Self::Computed {
                 tool,
                 version,
@@ -372,6 +408,22 @@ mod tests {
         let db = Provenance::database(DbSource::Gtex, "ENSG00000138769", when());
         assert_eq!(db.tier(), EvidenceTier::Database);
         assert_eq!(db.citation(), "Gtex:ENSG00000138769 (retrieved 2026-10-17)");
+
+        // A claim read out of a document names the page as well (`D-079`).
+        // Without this, the one measurement the CDKL5 anchor rests on cited a
+        // dataset accession no reader could open.
+        let doc = Provenance::database_at_locus(
+            DbSource::Other("Rarebase".into()),
+            "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059",
+            when(),
+            "data/some-screen.pdf, Figure 1 caption",
+        );
+        assert_eq!(doc.tier(), EvidenceTier::Database);
+        assert_eq!(
+            doc.citation(),
+            "Other(\"Rarebase\"):Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059, \
+             data/some-screen.pdf, Figure 1 caption (retrieved 2026-10-17)"
+        );
 
         let computed = Provenance::computed("foldseek", "9.427", 0xbeef);
         assert_eq!(computed.citation(), "foldseek v9.427 (params 0xbeef)");

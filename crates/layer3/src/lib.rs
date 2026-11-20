@@ -54,6 +54,7 @@ use dr_core::candidate::{
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
+use dr_core::screen::PathwayComparator;
 use dr_core::transfer::{TransferDecision, TransferPolicy};
 use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
@@ -61,7 +62,9 @@ use dr_layer1::{
 use dr_layer2::extract::ExtractionRoute;
 use dr_layer2::literature::CounterLiterature;
 use dr_layer2::replication::TissueReplication;
-use dr_layer2::signature::{EffectEvidence, ProposedScreen, SignatureSourceKind, TransferLead};
+use dr_layer2::signature::{
+    EffectEvidence, ProposedScreen, ScreenLibrary, SignatureSourceKind, TransferLead,
+};
 use dr_layer2::transfer::TransferEvidence;
 use dr_layer2::{Layer2Config, Layer2Error, Layer2Report};
 use dr_sources::Fetcher;
@@ -422,6 +425,31 @@ pub fn verify_case(
     let mut proposed_screens = Vec::new();
     let mut seen_emitted: BTreeSet<(String, String)> = BTreeSet::new();
 
+    // The case's pathway comparators, resolved once (`D-079`). Engine P
+    // surfaces drugs acting on the **disease gene's** pathway, so this list is
+    // a property of the case and not of a target: every proposed screen gets
+    // the same one, labelled by `PATHWAY_COMPARATORS_ON_A_SCREEN` as drugs
+    // nothing has measured against that screen's target. Without it, the
+    // blinded CDKL5 anchor's CDKL2 screen listed four cytotoxics as the drugs
+    // it would unblock and said nothing about allopurinol, which the same
+    // report places on XDH in this pathway.
+    let pathway_comparators: Vec<PathwayComparator> = l2
+        .pathway_report
+        .as_ref()
+        .map(|pr| {
+            pr.drug_candidates
+                .iter()
+                .map(|d| {
+                    PathwayComparator::new(
+                        resolve_compound(compound_map, &d.compound),
+                        &d.pathway_node_symbol,
+                        &d.mechanism_of_action,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     for tr in &l2.target_reports {
         let mut leads: Vec<TransferLead> = Vec::new();
 
@@ -723,7 +751,7 @@ pub fn verify_case(
             (Some(prop), _) => {
                 let mut prop = prop.clone();
                 prop.transfer_leads = leads;
-                prop.assemble_shortlist(considered_here);
+                prop.assemble_shortlist(considered_here, pathway_comparators.clone());
                 proposed_screens.push(prop);
             }
             (None, false) => {
@@ -734,7 +762,7 @@ pub fn verify_case(
                     &l1.case.target_tissues,
                 );
                 prop.transfer_leads = leads;
-                prop.assemble_shortlist(considered_here);
+                prop.assemble_shortlist(considered_here, pathway_comparators.clone());
                 proposed_screens.push(prop);
             }
             (None, true) => {}
@@ -894,9 +922,13 @@ pub async fn run_live_case(
     ema: &EmaLookup<'_>,
     cell_lines: CellLines<'_>,
     transfer: &TransferPolicy,
+    // Required for `D-028`'s reason, and `D-079` is the instance: the screen
+    // rows a run holds were chosen three layers in from `config.curated`,
+    // where no `--screens` path could reach them.
+    screens: &ScreenLibrary,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     let (l1, l2) = dr_layer2::run_live_case(
-        fetcher, repo_root, case, config, l1_inputs, route, cell_lines,
+        fetcher, repo_root, case, config, l1_inputs, route, cell_lines, screens,
     )
     .await?;
     let l3 = verify_live(fetcher, case, &l1, &l2, ema, transfer).await?;

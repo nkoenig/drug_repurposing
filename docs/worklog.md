@@ -6,7 +6,31 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — records and drugs are now counted apart, and the resolver was handing out borrowed identities
+## 2026-11-20 (latest) — the CDKL5 anchor was re-validated, the blinded arm fails upstream of every gate, and the one measurement that carries it is now a cited file
+
+**What was asked.** Re-run the validation: does this implementation find allopurinol as an effective drug for CDKL5? If not, diagnose what is broken, propose fixes, build the approved ones, iterate.
+
+**The answer, measured on 2026-11-20 against a warm cache.** The curated arm emits `ALLOPURINOL [UNII:63CZ7GJN5I] -> CDKL2` first, all four slots, 2.53x, Risk Moderate. **The blinded arm emits nothing and never proposes allopurinol for CDKL2 at all** — its 19 CDKL2 candidate records are reagents and cytotoxics, and allopurinol appears once in the whole report, as an Engine P comparator on XDH targeting CDKL5.
+
+**Why, from the cache rather than from memory.** **0** cached PubTator records name both allopurinol and CDKL2. Of the **3,502 distinct perturbagens** LINCS lists for the cell lines Engine S queries, **allopurinol and oxypurinol are absent** while febuxostat, metformin and sirolimus are present. Engine P surfaces it on the right mechanism and never carries a `MeasuredEffect`. So **the failure is coverage at the proposal stage, not grading** — every gate in Layers 1–3 could be perfect and the blinded output would be identical, which is `D-073`'s conclusion arriving on the anchor it was predicted for. No threshold change, no extraction work and no weight reaches it.
+
+**Built (`D-079`), after the proposals were approved.** (1) `ScreenLibrary::builtin()` parses `bench/screens/rarebase_cdkl5.yaml` rather than holding a struct literal, every row must name the document and the place inside it that carries its number, and a new global `--screens <path>` loads more — a flag `ScreenLibrary::for_run`'s own doc comment had been claiming existed for as long as it has existed, with `from_yaml_str` sitting there uncalled. The screen library is now resolved once beside `--ema` and `--no-curated` and passed down as a required argument, because Engine S had been building it three layers in from `config.curated` where no command-line path could reach it — the inner default `D-028` exists to forbid. `Provenance::Database` gained the `locus` that `Primary` always had, so the citation reaches the emitted candidate. (2) A proposed screen now lists the case's **pathway comparators** as a separate population with its own three denominators, never folded into the shortlist, with a printed note saying nothing measured them against that target.
+
+**Measured by controlled A/B, same UTC cache date, both arms fully replayed — 7,858 requests, 7,848 cached, 10 live and 10 absent, 16 of 16, 0 failed, identical traffic.** Every scored figure on the generated set is unchanged (abstention 100.0%, recall @1 0.0%, 13 positives, 19 negatives, 0 false positives) **and so is the entire screen block: 19 screens, 466 pairs waiting, 288 unblocked, 1,510 not clearing invariant 7, 0 unassembled.** Added: **36 `(entry, comparator)` pairs across 4 of the 11 `AllWithheld` entries** (BM-M020 21, BM-M016 and BM-M025 7 each, BM-M032 1). Both anchor reports are identical field for field apart from the comparator block and the document locus inside the citations.
+
+**The measurement that says the loaded file is the same input as the constant: `--no-curated --screens bench/screens/rarebase_cdkl5.yaml` reproduces the curated CDKL5 anchor report byte for byte** — same emission, same four slots, zero differing lines in the table. And the blinded CDKL2 screen now lists **ALLOPURINOL, ALLOPURINOL SODIUM and FEBUXOSTAT on XDH** where it previously offered Calcium, Cytarabine, Decitabine and Mitomycin as the drugs it was "the only thing missing" for.
+
+**A proposal killed by evidence instead of built.** Asking LINCS compound-first — allopurinol's signatures rather than the target's — returns nothing, because allopurinol is not among those 3,502 perturbagens. Measured before writing any of it.
+
+**What this does NOT do, stated plainly because it is the point.** It does not make the system discover allopurinol: the number is the same number, loaded instead of compiled. Blinded and without `--screens`, this anchor still emits 0 and still cannot, because no reachable public source carries the pair. The honest validation question is the one `D-073` leaves: does the blinded run rank CDKL2 first (**yes**, composite 0.65, decided against 24 of 25 under the designed vector) and does it name the experiment and the drug that would settle it (**yes now**, the second half being what Decision 2 added).
+
+**And it made `OQ-38` visible in the deliverable.** The comparator list keys on `identity_key()`, which distrusts an accession when the label disagrees with the name queried, so the CDKL5 anchor shows `ALLOPURINOL` and `ALLOPURINOL SODIUM` as two rows carrying **one** UNII, and the ADSS1 anchor shows **four** mycophenolate products among its 9 approved comparators. Those are our own normaliser stripping the salt, not four drugs. A reader of a comparator list has to know that until `OQ-38` closes.
+
+**NOT verified.** `CURATED_LITERATURE_MEASUREMENTS` is untouched: metformin → ADSS2 1.80x and imeglimin → ADSS2 1.68x are still constants with no document anywhere in this repository, and the ADSS1 anchor's emission still rests on the first (`OQ-24`). The source requirement added here covers screen rows only. Nothing was re-run beyond the two anchors and the one 16-entry set, all on one cache date. `cargo test --workspace` is **1,049 passed, 0 failed, 7 ignored** (+9), clippy clean under `-D warnings`; `dr-layer2`, `dr-layer3` and `dr-sources` carry pre-existing rustdoc link errors this work neither added to nor fixed.
+
+---
+
+## 2026-11-20 — records and drugs are now counted apart, and the resolver was handing out borrowed identities
 
 **What was done.** `D-077` left `OQ-36` open: a `WithheldCandidate` is a record and not a drug, the abstention tally counted records, and every population figure this repository publishes about that tally reads as a drug count. `D-078` reports both counts and names which is which.
 

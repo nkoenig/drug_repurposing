@@ -106,7 +106,11 @@ the narrower one is the true one.
 We also found that a later safety-checking stage only ever examines two
 compounds **by name** from that downstream route, and allopurinol is not one of
 them. So part of why it disappears further down the pipeline is a hard-coded
-list, not a lack of evidence. That is now logged as its own open item.
+list, not a lack of evidence. **That hard-coded list was removed on 2026-11-20
+(`D-077`)**, and with it gone the blinded run does hold a record for
+allopurinol — approved, safety check passed, missing the two pieces of evidence
+nobody has. No emission changed, because that route never carries a
+measurement.
 
 ## So where does that leave us
 
@@ -123,3 +127,67 @@ One temptation worth naming and refusing: it would be easy to adjust the scoring
 weights until CDKL2 wins. That would be fitting the scoring system to the answer
 we already believe, and it would destroy the only thing that makes the ranking
 worth anything.
+
+## Update, 2026-11-20: we re-ran the test and fixed two real things
+
+We re-ran the whole CDKL5 case, twice: once normally, once with the typed-in lab
+result switched off. **The result is the same one this page already describes,
+now with the reason measured rather than assumed.**
+
+**The bad news first, because it is the important part.** With the lab result
+switched off, the system does not just fail to emit allopurinol for the cousin
+gene — it never even *suggests* dosing it. We checked why, in the stored data
+rather than from memory:
+
+- Of the research papers the system can read, **none** mentions allopurinol and
+  CDKL2 together. There is nothing to find.
+- Of the **3,502 different compounds** in the big public drug-response dataset
+  for the brain and muscle cell types we query, **allopurinol is not one of
+  them**. It was never tested there. Febuxostat, metformin and sirolimus were.
+- The pathway route does find it, correctly, as an enzyme blocker — and that
+  route never produces a measured amount, which is what the evidence contract
+  requires.
+
+So **this is a gap in the world's published data, not a bug in our software.**
+Every check in the pipeline could be perfect and the answer would be identical.
+That is worth saying plainly because it is the opposite of the usual conclusion:
+there is no code change that fixes it.
+
+**The good news: two things that were genuinely wrong are now fixed.**
+
+1. **The one measurement the whole result rests on was typed into the program's
+   source code.** It is now a small file in the repository
+   (`bench/screens/rarebase_cdkl5.yaml`) that says which document and which
+   figure it came from, and the program reads it from there. A new option
+   (`--screens`) loads such a file, so the honest blinded test can be handed
+   this measurement *deliberately* instead of the program quietly having had it
+   all along. We checked that the two are the same thing: run blinded with the
+   file, and the report comes out identical to the normal run, line for line.
+   The citation now appears in the result, naming the PDF and the figure.
+
+   This does **not** mean the system found allopurinol. It is the same number,
+   read from a file instead of baked in. What it buys is that anyone can check
+   where it came from, and that no future measurement can be added without
+   saying so.
+
+2. **The experiment the system proposes now names the right drugs.** Blinded, it
+   was proposing a CDKL2 screen and listing four cancer drugs as the ones the
+   screen would unblock — while the same report had already identified
+   allopurinol as acting in this patient's pathway. It now lists allopurinol
+   and febuxostat too, in a clearly separate block that says plainly that
+   nothing has measured them against the cousin gene, which is exactly what the
+   screen would do. A proposal that cannot name the drug the team is actually
+   screening was close to useless.
+
+**Nothing in the scoreboard moved.** Every number this project has published is
+unchanged — same abstention rate, same recall, same counts, same 466 drugs
+waiting on a screen. We added one new count (36 pathway comparators across the
+benchmark) and changed nothing that was already measured.
+
+**One wart we created visibility into rather than fixing.** The new list shows
+"ALLOPURINOL" and "ALLOPURINOL SODIUM" as two entries that share one official
+identifier, and on the ADSS1 case four different mycophenolate products. Those
+are not four drugs — it is our own drug-name lookup stripping the salt from the
+name and then reading back the wrong product's label. It was already there; the
+new list is where it becomes obvious. It is logged (`OQ-38`) and is on the list
+to fix.

@@ -11,6 +11,7 @@ sequence_similarity:
     source: ensembl
     accession: ENSG00000008086
     queried: "2026-10-22T00:00:00Z"
+    locus: ~
 structural_similarity:
   status: scored
   score: 0.72
@@ -20,6 +21,7 @@ structural_similarity:
     source: ensembl
     accession: fixture-not-a-measurement
     queried: "2026-10-22T00:00:00Z"
+    locus: ~
 substrate_overlap:
   status: scored
   score: 0.9
@@ -37,6 +39,7 @@ expression_overlap:
     source: ensembl
     accession: ENSG00000008086
     queried: "2026-10-22T00:00:00Z"
+    locus: ~
 knockout_phenotype_overlap:
   status: scored
   score: 0.3333333333333333
@@ -46,6 +49,7 @@ knockout_phenotype_overlap:
     source: ensembl
     accession: ENSG00000008086
     queried: "2026-10-22T00:00:00Z"
+    locus: ~
 published_compensation:
   status: scored
   score: 0.7000000000000001
@@ -63,3 +67,4 @@ functional_redundancy:
     source: ensembl
     accession: fixture-not-a-measurement
     queried: "2026-10-22T00:00:00Z"
+    locus: ~

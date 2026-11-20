@@ -20,6 +20,7 @@ expression: cases
           source: open_fda
           accession: lbl-clozapine
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.95
         statement: "OpenFDA boxed_warning on CLOZAPINE matches disease phenotype hazard \"seizure\": \"WARNING: SEIZURE AND MYOCARDITIS\""
       - id: onsides-hazard-clozapine-09231d80-6343-4a34-bd5b-100c547fd3c9
@@ -31,6 +32,7 @@ expression: cases
           source: on_sides
           accession: 09231d80-6343-4a34-bd5b-100c547fd3c9
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.95
         statement: "OnSIDES label extraction (CLOZAPINE [BOXED_WARNING]): Clozapine causes Seizure / Convulsion (dose-dependent; ~5% at high dose)"
 - - allopurinol / CDKL2 / epilepsy
@@ -47,6 +49,7 @@ expression: cases
           source: open_fda
           accession: lbl-allopurinol
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.9
         statement: "OpenFDA SPL label for ALLOPURINOL (lbl-allopurinol) contains no boxed warning, contraindication, or warning for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]"
 - - penicillamine / ADSS2 / myopathy
@@ -65,6 +68,7 @@ expression: cases
           source: open_fda
           accession: lbl-penicillamine
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.9
         statement: "OpenFDA SPL label for PENICILLAMINE (lbl-penicillamine) contains no boxed warning, contraindication, or warning for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
       - id: onsides-hazard-penicillamine-3ffa8233-d878-41c1-9da7-7c8ed676b447
@@ -76,6 +80,7 @@ expression: cases
           source: on_sides
           accession: 3ffa8233-d878-41c1-9da7-7c8ed676b447
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.95
         statement: "OnSIDES label extraction (PENICILLAMINE [WARNINGS]): Penicillamine causes Myasthenia gravis / Polymyositis / Drug-induced myopathy"
 - - metformin / ADSS2 / myopathy
@@ -94,6 +99,7 @@ expression: cases
           source: open_fda
           accession: lbl-metformin
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.9
         statement: "OpenFDA SPL label for METFORMIN (lbl-metformin) contains no boxed warning, contraindication, or warning for [\"myopathy\", \"rhabdomyolysis\", \"myasthenia\", \"polymyositis\", \"myositis\", \"muscle necrosis\"]"
 - - sevoflurane / RYR1 / no derivable hazards
@@ -126,6 +132,7 @@ expression: cases
           source: open_fda
           accession: lbl-dantrolene
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.7
         statement: "OpenFDA warnings on DANTROLENE names \"malignant hyperthermia\", which DANTROLENE is indicated for; treated as the clinical setting, not a hazard (OQ-20): \"The combination of Dantrolene Sodium and calcium channel blockers is not recommended during the management of malignant hyperthermia.\""
       - id: openfda-pass-dantrolene
@@ -137,5 +144,6 @@ expression: cases
           source: open_fda
           accession: lbl-dantrolene
           queried: "2026-10-22T00:00:00Z"
+          locus: ~
         confidence: 0.9
         statement: "OpenFDA SPL label for DANTROLENE (lbl-dantrolene) contains no regulatory prohibition for [\"malignant hyperthermia\", \"malignant hyperpyrexia\", \"hyperthermia\", \"hyperpyrexia\", \"hypermetabolic\"]; 1 match(es) were found in mixed clinical prose for a phenotype DANTROLENE is indicated for and discounted as clinical setting (OQ-20)"

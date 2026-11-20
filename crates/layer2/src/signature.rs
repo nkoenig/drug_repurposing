@@ -17,14 +17,16 @@ use chrono::{TimeZone, Utc};
 use dr_core::candidate::Slot;
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::{
-    ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
-    Levels, Measurand, MeasuredEffect,
+    CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
+    MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, L1000Tier, Provenance};
-use dr_core::screen::{AssembledShortlist, CellModel, ScreenReadouts, Shortlist};
+use dr_core::screen::{
+    AssembledShortlist, CellModel, PathwayComparator, ScreenReadouts, Shortlist,
+};
 use dr_core::tissue::Tissue;
 use dr_sources::l1000_cells::CellLines;
 use dr_sources::lincs::{self, L1000Index, LincsError, SigComRankHit, SigComSignature};
@@ -54,6 +56,15 @@ pub enum SignatureError {
          the list may be truncated, so it is refused rather than used partially"
     )]
     SignatureListTruncated { cell_line: String, limit: usize },
+    #[error(
+        "screen entry {compound} -> {target_symbol} names no source document; a magnitude \
+         whose document nobody recorded is how two of this project's three hand-entered anchor \
+         measurements came to have no source anywhere (`D-057`)"
+    )]
+    UnsourcedScreenEntry {
+        compound: String,
+        target_symbol: String,
+    },
 }
 
 /// Source class of a signature measurement.
@@ -334,13 +345,23 @@ impl ProposedScreen {
 
     /// Assemble the shortlist from what the run already holds: one
     /// `(compound, blocking slots)` pair per candidate it considered for this
-    /// target (`D-074`).
+    /// target (`D-074`), plus the case's pathway comparators (`D-079`).
+    ///
+    /// Both populations arrive here together because both are known only in
+    /// Layer 3, which is where invariant 7 resolves a compound — and they
+    /// stay apart inside, because a comparator was never considered for this
+    /// target.
     pub fn assemble_shortlist(
         &mut self,
         considered: impl IntoIterator<Item = (CompoundRef, Vec<Slot>)>,
+        comparators: impl IntoIterator<Item = PathwayComparator>,
     ) {
         let fills = self.fills();
-        self.shortlist = Shortlist::Assembled(AssembledShortlist::assemble(considered, &fills));
+        self.shortlist = Shortlist::Assembled(AssembledShortlist::assemble(
+            considered,
+            &fills,
+            comparators,
+        ));
     }
 }
 
@@ -382,6 +403,42 @@ pub struct ScreenEntry {
     pub source_kind: SignatureSourceKind,
     pub pmid: Option<u32>,
     pub dataset_accession: String,
+    /// The document this number can be checked against, and where inside it
+    /// (`D-079`). No serde default, for the same reason as `measurand` and
+    /// `levels`: `D-057` traced all three hand-entered anchor measurements
+    /// through every file in `data/` and found that **two of them had no
+    /// source anywhere**, which is possible exactly as long as nothing
+    /// requires a row to name one.
+    pub source_document: ScreenSource,
+}
+
+/// Where a screen entry's magnitude can be checked (`D-079`).
+///
+/// Both halves are required and neither may be blank -- [`ScreenLibrary::from_yaml_str`]
+/// refuses a row with an empty document or locus -- because a field that can
+/// hold the empty string is the `Option` this type exists to replace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenSource {
+    /// The document: a path in this repository, or a citation for one that is
+    /// not in it.
+    pub document: String,
+    /// Where inside the document: a figure, a table, a page. The same thing
+    /// [`Provenance::Primary`]'s `locus` records for a paper.
+    pub locus: String,
+}
+
+impl ScreenSource {
+    pub fn new(document: impl Into<String>, locus: impl Into<String>) -> Self {
+        Self {
+            document: document.into(),
+            locus: locus.into(),
+        }
+    }
+
+    /// `document, locus` -- what a report prints next to the number.
+    pub fn citation(&self) -> String {
+        format!("{}, {}", self.document, self.locus)
+    }
 }
 
 impl ScreenEntry {
@@ -407,59 +464,31 @@ pub struct ScreenLibrary {
 }
 
 impl ScreenLibrary {
-    /// Built-in verified screen measurements from the project's primary source documents
-    /// (`ARCHITECTURE.md` §1 & §4, `data/CDKL5 Primary Discussion Slide Deck.pptx`).
+    /// The project's own verified screen measurements, parsed from
+    /// [`BUILTIN_SCREENS_FILE`].
+    ///
+    /// Parsed rather than written as a struct literal (`D-079`) so that there
+    /// is exactly one copy of the number and it sits in a file an auditor can
+    /// read, next to the document locus `D-057` requires. A YAML file in the
+    /// tree and a `--screens` path are then the same input arriving two ways,
+    /// which is what makes `--no-curated --screens <path>` a run that states
+    /// its own evidence rather than one that happens to have it compiled in.
     pub fn builtin() -> Self {
-        Self {
-            entries: vec![
-                // Rarebase Function(TM) screen in human iPSC-derived NGN2 glutamatergic neurons:
-                // Allopurinol upregulated CDKL2 2.53-fold (log2(2.53) = 1.3391, padj = 0.059)
-                // with preserved neuronal viability.
-                ScreenEntry {
-                    compound: "Allopurinol".into(),
-                    target_symbol: "CDKL2".into(),
-                    target_ncbi_gene_id: 8999,
-                    log2_fold_change: 2.53_f64.log2(),
-                    // RNA-seq readout, per `docs/decisions.md` D-010's
-                    // `DirectCellScreenAccession` note.
-                    measurand: Measurand::Transcript,
-                    // CDKL2's and CDKL5's GTEx v8 medians in Brain_Cortex, one
-                    // dataset and one tissue, read from `.dr-cache/gtex/2026-10-24`.
-                    //
-                    // `Transferred`, and that is the point of recording it: the
-                    // 2.53x was measured in iPSC-derived NGN2 neurons and these
-                    // levels are adult post-mortem bulk cortex. The arithmetic
-                    // runs either way; what the type adds is that the transfer
-                    // is now stated next to the number instead of assumed by
-                    // whoever reads it.
-                    levels: Levels::Known {
-                        baseline: 3.57879,
-                        reference: 8.11125,
-                        units: LevelUnits::Tpm,
-                        source: "GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24)".into(),
-                        context_match: ContextMatch::Transferred,
-                    },
-                    padj: Some(0.059),
-                    cell_model:
-                        "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)"
-                            .into(),
-                    dose: Some("10 uM".into()),
-                    timepoint: Some("24 h".into()),
-                    tissues: vec![Tissue::Brain],
-                    source_kind: SignatureSourceKind::DirectCellScreen,
-                    pmid: None,
-                    dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
-                },
-            ],
-        }
+        Self::from_yaml_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bench/screens/rarebase_cdkl5.yaml"
+        )))
+        .expect("the compiled-in screen library must parse and name its sources")
     }
 
-    /// The screen library a run of this mode may see (`D-044`).
+    /// The curated screen library a run of this mode may see (`D-044`).
     ///
     /// Under [`CuratedEvidence::Withheld`] this is empty, not reduced: the
     /// only built-in entry *is* the CDKL5 anchor's answer, so a blinded run
-    /// has no curated screens at all. A `--screens` YAML file supplied on the
-    /// command line is a separate input and is unaffected.
+    /// has no curated screens at all. A `--screens` file is a separate input
+    /// and is unaffected -- see [`ScreenInputs`], which is what the two halves
+    /// go through. This doc comment claimed that flag existed for the whole
+    /// time it did not (`D-079`).
     pub fn for_run(curated: CuratedEvidence) -> Self {
         match curated {
             CuratedEvidence::Admitted => Self::builtin(),
@@ -467,8 +496,20 @@ impl ScreenLibrary {
         }
     }
 
+    /// Parse a screen library, refusing any row that does not name its source.
     pub fn from_yaml_str(yaml: &str) -> Result<Self, SignatureError> {
-        Ok(serde_yml::from_str(yaml)?)
+        let lib: Self = serde_yml::from_str(yaml)?;
+        for e in &lib.entries {
+            if e.source_document.document.trim().is_empty()
+                || e.source_document.locus.trim().is_empty()
+            {
+                return Err(SignatureError::UnsourcedScreenEntry {
+                    compound: e.compound.clone(),
+                    target_symbol: e.target_symbol.clone(),
+                });
+            }
+        }
+        Ok(lib)
     }
 
     pub fn from_yaml_file(path: impl AsRef<Path>) -> Result<Self, SignatureError> {
@@ -478,6 +519,149 @@ impl ScreenLibrary {
             source,
         })?;
         Self::from_yaml_str(&raw)
+    }
+
+    /// What identifies a row for the duplicate check in [`ScreenInputs`]:
+    /// the compound, the target and the dataset the magnitude came from.
+    fn row_keys(&self) -> Vec<(String, u32, String)> {
+        self.entries
+            .iter()
+            .map(|e| {
+                (
+                    e.compound.to_ascii_uppercase(),
+                    e.target_ncbi_gene_id,
+                    e.dataset_accession.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The file [`ScreenLibrary::builtin`] is parsed from, relative to the
+/// repository root. Named so a report can say where the rows came from.
+pub const BUILTIN_SCREENS_FILE: &str = "bench/screens/rarebase_cdkl5.yaml";
+
+/// One `--screens` file that was loaded, and how much of it was new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedScreenFile {
+    pub path: String,
+    /// Rows this file contributed.
+    pub added: usize,
+    /// Rows it repeated from a file already loaded or from the built-in
+    /// library. Counted and dropped: the same row twice is two Slot 2 hits
+    /// for one measurement, and passing `--screens bench/screens/...` to a
+    /// curated run is the obvious way to do it by accident.
+    pub duplicates: usize,
+}
+
+/// The screen library a run holds, with where each half of it came from.
+///
+/// Two halves answering to different rules: the built-in rows are curated
+/// evidence and `--no-curated` withholds them (`D-044`), while a `--screens`
+/// file is an input the operator named on the command line and is unaffected.
+/// Resolved once per run beside the other global inputs and passed down, for
+/// `D-028`'s reason -- Engine S used to build its own library from
+/// `CuratedEvidence` three layers in, where no command-line path could reach
+/// it.
+///
+/// **No `Default`**, for `dr_rank::WeightVector`'s reason: the only honest
+/// empty value is `Withheld` with nothing loaded, and a derived default would
+/// pair `Admitted` with an empty library and then print "0 built-in row(s)
+/// from <file>" -- a provenance line stating the opposite of what happened.
+/// [`ScreenInputs::resolve`] is the only constructor.
+#[derive(Debug, Clone)]
+pub struct ScreenInputs {
+    curated: CuratedEvidence,
+    /// Rows the run mode admitted, counted at resolution. Held rather than
+    /// recomputed, so printing the provenance line cannot reparse the
+    /// compiled-in file or panic on it.
+    curated_rows: usize,
+    loaded: Vec<LoadedScreenFile>,
+    library: ScreenLibrary,
+}
+
+impl ScreenInputs {
+    /// Resolve the library from the run mode and the `--screens` paths, in
+    /// that order, dropping rows a previous file or the built-in library
+    /// already carries.
+    pub fn resolve(
+        curated: CuratedEvidence,
+        paths: &[impl AsRef<Path>],
+    ) -> Result<Self, SignatureError> {
+        let mut library = ScreenLibrary::for_run(curated);
+        let curated_rows = library.entries.len();
+        let mut seen: Vec<(String, u32, String)> = library.row_keys();
+        let mut loaded = Vec::new();
+        for path in paths {
+            let file = ScreenLibrary::from_yaml_file(path.as_ref())?;
+            let mut added = 0usize;
+            let mut duplicates = 0usize;
+            for entry in file.entries {
+                let k = (
+                    entry.compound.to_ascii_uppercase(),
+                    entry.target_ncbi_gene_id,
+                    entry.dataset_accession.clone(),
+                );
+                if seen.contains(&k) {
+                    duplicates += 1;
+                    continue;
+                }
+                seen.push(k);
+                library.entries.push(entry);
+                added += 1;
+            }
+            loaded.push(LoadedScreenFile {
+                path: path.as_ref().display().to_string(),
+                added,
+                duplicates,
+            });
+        }
+        Ok(Self {
+            curated,
+            curated_rows,
+            loaded,
+            library,
+        })
+    }
+
+    /// The rows Engine S may read.
+    pub fn library(&self) -> &ScreenLibrary {
+        &self.library
+    }
+
+    pub fn loaded(&self) -> &[LoadedScreenFile] {
+        &self.loaded
+    }
+
+    /// A one-line provenance note for the top of a report, so a run that
+    /// found no screen measurement is read against what it was given.
+    pub fn provenance(&self) -> String {
+        let builtin = match self.curated {
+            CuratedEvidence::Admitted => format!(
+                "{} built-in row(s) from {BUILTIN_SCREENS_FILE}",
+                self.curated_rows
+            ),
+            CuratedEvidence::Withheld => "0 built-in rows (withheld by --no-curated)".to_string(),
+        };
+        if self.loaded.is_empty() {
+            format!("screens: {builtin}, no --screens file given")
+        } else {
+            let files: Vec<String> = self
+                .loaded
+                .iter()
+                .map(|f| {
+                    if f.duplicates > 0 {
+                        format!(
+                            "{} (+{} row(s), {} already held)",
+                            f.path, f.added, f.duplicates
+                        )
+                    } else {
+                        format!("{} (+{} row(s))", f.path, f.added)
+                    }
+                })
+                .collect();
+            format!("screens: {builtin}, loaded {}", files.join(", "))
+        }
     }
 }
 
@@ -520,12 +704,18 @@ pub fn evaluate_signatures(
             continue;
         }
 
+        // Either way the claim names where it can be checked (`D-079`): a
+        // published row through `Primary`'s locus, an unpublished one through
+        // the document the entry had to state. Before this, an emitted
+        // candidate's Slot 2 line printed the dataset accession and nothing
+        // about the file carrying the figure.
         let prov = match entry.pmid.and_then(|n| Pmid::new(n).ok()) {
-            Some(pmid) => Provenance::primary(pmid, Some(entry.dataset_accession.clone())),
-            None => Provenance::database(
+            Some(pmid) => Provenance::primary(pmid, Some(entry.source_document.locus.clone())),
+            None => Provenance::database_at_locus(
                 DbSource::Other("Rarebase".into()),
                 entry.dataset_accession.clone(),
                 Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+                entry.source_document.citation(),
             ),
         };
         let mut eff = MeasuredEffect::new(

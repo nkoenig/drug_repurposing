@@ -11,6 +11,7 @@ a number. Design and the findings that shaped it are in `docs/decisions.md`
 | `bench/labeled_set.yaml` | **anchor set** — 2 hand-verified entries (ADSS1, CDKL5). Deep, hand-read sources, measures the mechanistic route |
 | `bench/labeled_set_matrix.yaml` | **generated set** — 32 MATRIX-derived entries, 16 runnable. Broad, measures recall and specificity at scale |
 | `bench/cases/` | generated representative cases, one per runnable entry (do not hand-edit) |
+| `bench/screens/rarebase_cdkl5.yaml` | the CDKL5 anchor's Slot 2 measurement, as the file `ScreenLibrary::builtin()` parses and `--screens` loads (`D-079`). Every row names the document and the locus carrying its number |
 | `cases/` | the hand-written anchor cases |
 | `bench/extract/matrix_extract.py` | one-off Parquet→CSV extract of the MATRIX baseline arm |
 | `bench/extract/benchmark_entries.py` | one-off generator for the MATRIX-derived set and its cases |
@@ -139,7 +140,13 @@ Three things in the report are easy to misread, and are deliberate:
   already holds the result. Pass **`--no-curated`** to withhold them. Expect
   the withheld run to find less — that is the measurement, not a regression —
   and never compare a withheld number against an admitted one as though they
-  were the same arm.
+  were the same arm. Since `D-079` the screen half of that is a **file**,
+  `bench/screens/rarebase_cdkl5.yaml`, and `--screens <path>` loads it
+  regardless of `--no-curated`: `--no-curated --screens bench/screens/rarebase_cdkl5.yaml`
+  reproduces the curated CDKL5 anchor report byte for byte, which is a third
+  arm and not a blinded one. Say which of the three any anchor figure came
+  from. `CURATED_LITERATURE_MEASUREMENTS` has no such file and is still only
+  on or off.
 
 ## Known limits
 

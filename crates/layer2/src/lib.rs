@@ -258,6 +258,7 @@ pub async fn run_for_target(
 /// and a default buried in [`Layer2Config`] is how such a thing stops reaching
 /// the engine unnoticed. Pass [`ExtractionRoute::Off`] to keep the behaviour
 /// every benchmark figure in this repository was measured under.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_live_case(
     fetcher: &Fetcher,
     repo_root: impl AsRef<Path>,
@@ -269,6 +270,12 @@ pub async fn run_live_case(
     // for tissue transfer depends on it (`D-067`), and a default here would
     // read as "no tumour lines" rather than "no register".
     cell_lines: CellLines<'_>,
+    // Required for the same reason, and it was the inner default `D-028`
+    // warns about until `D-079`: this function built its own library from
+    // `config.curated`, so the only screen rows a run could ever hold were
+    // the ones compiled into the binary and no command-line path could add
+    // one. `ScreenInputs::resolve` is what the caller builds it with.
+    screens: &ScreenLibrary,
 ) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
     let root = repo_root.as_ref();
     let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
@@ -277,7 +284,6 @@ pub async fn run_live_case(
     } else {
         L1000Index::default()
     };
-    let screens = ScreenLibrary::for_run(config.curated);
 
     let l1_report = dr_layer1::run_live_full(fetcher, case, l1_inputs).await?;
 
@@ -319,7 +325,7 @@ pub async fn run_live_case(
                 engine_s,
                 cand.class,
                 &l1000_index,
-                &screens,
+                screens,
                 config.sigcom_limit,
             )
             .await?;
@@ -648,6 +654,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             Layer1Inputs::api_only(&dr_rank::WeightVector::designed()),
             &ExtractionRoute::Off,
             dr_sources::l1000_cells::CellLines::NotLoaded,
+            &ScreenLibrary::builtin(),
         )
         .await
         .unwrap();

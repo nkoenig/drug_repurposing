@@ -974,27 +974,30 @@ fn adss1_layer3_report() -> Layer3Report {
             // one compound that is not a drug: the second is counted and not
             // listed (invariant 7), which is what the old `Vec<String>`
             // shortlist could not express.
-            ps.assemble_shortlist([
-                (
-                    dr_core::compound::CompoundRef::new(
-                        "Sirolimus",
-                        dr_core::compound::RegulatoryStatus::Approved {
-                            pathway: dr_core::compound::ApprovalPathway::NewDrug,
-                            application_number: "NDA021083".into(),
-                            accession: dr_core::compound::CompoundAccession::unii("W36ZG6FT64")
-                                .unwrap(),
-                        },
+            ps.assemble_shortlist(
+                [
+                    (
+                        dr_core::compound::CompoundRef::new(
+                            "Sirolimus",
+                            dr_core::compound::RegulatoryStatus::Approved {
+                                pathway: dr_core::compound::ApprovalPathway::NewDrug,
+                                application_number: "NDA021083".into(),
+                                accession: dr_core::compound::CompoundAccession::unii("W36ZG6FT64")
+                                    .unwrap(),
+                            },
+                        ),
+                        vec![
+                            dr_core::Slot::CompoundToTarget,
+                            dr_core::Slot::TissueContext,
+                        ],
                     ),
-                    vec![
-                        dr_core::Slot::CompoundToTarget,
-                        dr_core::Slot::TissueContext,
-                    ],
-                ),
-                (
-                    dr_core::compound::CompoundRef::unresolved("BRD-K18135438"),
-                    vec![dr_core::Slot::CompoundToTarget],
-                ),
-            ]);
+                    (
+                        dr_core::compound::CompoundRef::unresolved("BRD-K18135438"),
+                        vec![dr_core::Slot::CompoundToTarget],
+                    ),
+                ],
+                [],
+            );
             ps
         }],
     }

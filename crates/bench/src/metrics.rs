@@ -393,6 +393,16 @@ pub struct ScreenSummary {
     /// with nothing waiting on it (`D-023`); non-zero here means Layer 3 did
     /// not apply the gate, which is a defect and not a finding.
     pub shortlist_not_assembled: usize,
+    /// Distinct approved pathway comparators on those screens, by the same
+    /// key (`D-079`).
+    ///
+    /// A **separate** population from `drugs_waiting`, never added into it: a
+    /// comparator acts on the disease gene's pathway and was never considered
+    /// for the screen's target, so it has no blocking slots and cannot be
+    /// "unblocked by a screen". Folding the two would move a published figure
+    /// by counting drugs that are not waiting on anything.
+    #[serde(default)]
+    pub comparators: usize,
 }
 
 impl ScreenSummary {
@@ -404,6 +414,7 @@ impl ScreenSummary {
         };
         let mut waiting: std::collections::BTreeSet<String> = Default::default();
         let mut unblocked: std::collections::BTreeSet<String> = Default::default();
+        let mut comparators: std::collections::BTreeSet<String> = Default::default();
         for ps in screens {
             match &ps.shortlist {
                 Shortlist::NotAssembled => out.shortlist_not_assembled += 1,
@@ -419,11 +430,15 @@ impl ScreenSummary {
                         }
                         waiting.insert(key);
                     }
+                    for c in &a.comparators.entries {
+                        comparators.insert(c.compound.identity_key());
+                    }
                 }
             }
         }
         out.drugs_waiting = waiting.len();
         out.unblocked_by_a_screen = unblocked.len();
+        out.comparators = comparators.len();
         out
     }
 
@@ -438,6 +453,7 @@ impl ScreenSummary {
         self.unblocked_by_a_screen += other.unblocked_by_a_screen;
         self.not_approved += other.not_approved;
         self.shortlist_not_assembled += other.shortlist_not_assembled;
+        self.comparators += other.comparators;
     }
 }
 
@@ -702,7 +718,7 @@ mod tests {
                 &["Muscle_Skeletal".into()],
                 "confirm".into(),
             );
-            ps.assemble_shortlist(considered);
+            ps.assemble_shortlist(considered, []);
             ps
         };
 

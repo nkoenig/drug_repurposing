@@ -298,6 +298,73 @@ pub struct AssembledShortlist {
     /// confidence to sort by, because a drug on this list has an unfilled slot
     /// by definition.
     pub entries: Vec<ShortlistEntry>,
+    /// Drugs with a mechanistic rationale against the **disease gene's**
+    /// pathway rather than against this screen's target (`D-079`).
+    ///
+    /// A separate population with its own denominators, never folded into
+    /// `entries` or the counts above, because the two answer different
+    /// questions: an entry above was considered *for this target* and has a
+    /// slot record against it, while a comparator here has none and never
+    /// will until something measures it. Folding them would be `D-019`'s
+    /// error, and leaving them out is what made the blinded CDKL5 anchor
+    /// propose a CDKL2 screen whose shortlist named four cytotoxics and not
+    /// the drug the same report had already placed in this pathway.
+    #[serde(default)]
+    pub comparators: ComparatorList,
+}
+
+/// Pathway comparators for a screen, with their own denominators
+/// (`D-079`; `D-019`: a tally has a population).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ComparatorList {
+    /// Every comparator the run surfaced for the case, before the gate.
+    pub considered: usize,
+    /// How many of those are not emittable drugs (invariant 7). Counted and
+    /// not listed, exactly as on the shortlist.
+    pub not_approved: usize,
+    /// The same number split by [`crate::compound::RegulatoryStatus::kind`].
+    pub not_approved_by_kind: BTreeMap<String, usize>,
+    /// The approved comparators. **The order is a stated basis and not a
+    /// score**: by name, because a comparator has neither blocking slots to
+    /// sort by nor a confidence, which is why the shortlist's own ordering
+    /// basis does not apply here (`OQ-39`).
+    pub entries: Vec<PathwayComparator>,
+}
+
+/// One drug with a pathway rationale against the disease gene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathwayComparator {
+    /// The resolved identity and regulatory standing (invariant 7).
+    pub compound: CompoundRef,
+    /// The pathway nodes it acts on — the reason it is here, and not this
+    /// screen's target.
+    ///
+    /// A list, sorted and deduplicated, because one drug reaches a pathway
+    /// through more than one node: on the ADSS1 anchor seven drugs arrive
+    /// through both IMPDH1 and IMPDH2 (`D-078`). Showing one of them would
+    /// make a line a human reads depend on the order Open Targets answered
+    /// in, which is the tie `D-074` removed from the shortlist.
+    pub pathway_nodes: Vec<String>,
+    /// What it does to those nodes, sorted and deduplicated for the same
+    /// reason. Usually one statement: Open Targets gives a drug the same
+    /// mechanism string for every node of a family.
+    pub mechanisms: Vec<String>,
+}
+
+impl PathwayComparator {
+    /// One comparator from one Engine P row, before the merge in
+    /// [`ComparatorList::assemble`].
+    pub fn new(
+        compound: CompoundRef,
+        pathway_node: impl Into<String>,
+        mechanism: impl Into<String>,
+    ) -> Self {
+        Self {
+            compound,
+            pathway_nodes: vec![pathway_node.into()],
+            mechanisms: vec![mechanism.into()],
+        }
+    }
 }
 
 /// One drug on a screen's shortlist.
@@ -317,15 +384,17 @@ pub struct ShortlistEntry {
 
 impl AssembledShortlist {
     /// Assemble from what a run already holds: one `(compound, blocking
-    /// slots)` pair per candidate considered for this target, and the slots
-    /// this screen would fill.
+    /// slots)` pair per candidate considered for this target, the slots this
+    /// screen would fill, and the case's pathway comparators (`D-079`).
     ///
     /// Drops the compounds invariant 7 refuses and counts them, keeps one
     /// entry per compound, and orders by the basis
-    /// [`AssembledShortlist::entries`] documents.
+    /// [`AssembledShortlist::entries`] documents. The comparators go through
+    /// [`ComparatorList::assemble`] and are counted separately throughout.
     pub fn assemble(
         considered: impl IntoIterator<Item = (CompoundRef, Vec<Slot>)>,
         fills: &[Slot],
+        comparators: impl IntoIterator<Item = PathwayComparator>,
     ) -> Self {
         let mut total = 0usize;
         let mut not_approved = 0usize;
@@ -395,6 +464,7 @@ impl AssembledShortlist {
             not_approved,
             not_approved_by_kind,
             entries,
+            comparators: ComparatorList::assemble(comparators),
         }
     }
 
@@ -420,6 +490,82 @@ impl AssembledShortlist {
             .any(|e| !e.blocked_by.contains(&Slot::SafetyDirection))
     }
 }
+
+impl ComparatorList {
+    /// Apply invariant 7, merge the rows that are one drug, and order by
+    /// name.
+    ///
+    /// One drug reaches a pathway through more than one node, so those rows
+    /// merge into one entry carrying both nodes. `D-078`'s `identity_key()`
+    /// is the rule for "the same drug" — so `ALLOPURINOL SODIUM`, whose
+    /// label names another product, stays a separate row rather than merging
+    /// into allopurinol's, and that visible duplication is `OQ-38` rather
+    /// than two drugs.
+    pub fn assemble(comparators: impl IntoIterator<Item = PathwayComparator>) -> Self {
+        let mut considered = 0usize;
+        let mut not_approved = 0usize;
+        let mut not_approved_by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        let mut entries: Vec<PathwayComparator> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        for c in comparators {
+            considered += 1;
+            if !c.compound.is_emittable() {
+                not_approved += 1;
+                *not_approved_by_kind
+                    .entry(c.compound.status().kind().to_string())
+                    .or_default() += 1;
+                continue;
+            }
+            let identity = c.compound.identity_key();
+            match keys.iter().position(|k| *k == identity) {
+                Some(i) => {
+                    let existing: &mut PathwayComparator = &mut entries[i];
+                    existing.pathway_nodes.extend(c.pathway_nodes);
+                    existing.mechanisms.extend(c.mechanisms);
+                }
+                None => {
+                    keys.push(identity);
+                    entries.push(c);
+                }
+            }
+        }
+        for e in &mut entries {
+            e.pathway_nodes.sort();
+            e.pathway_nodes.dedup();
+            e.mechanisms.sort();
+            e.mechanisms.dedup();
+        }
+        entries.sort_by(|a, b| a.compound.name().cmp(b.compound.name()));
+        Self {
+            considered,
+            not_approved,
+            not_approved_by_kind,
+            entries,
+        }
+    }
+
+    /// Whether Engine P surfaced nothing at all for this case, which is not
+    /// the same claim as surfacing records of which none is a drug
+    /// (`D-023`). The second case still has counts worth printing.
+    pub fn nothing_surfaced(&self) -> bool {
+        self.considered == 0
+    }
+}
+
+/// What a pathway comparator on a screen's shortlist is and is not
+/// (`D-079`).
+///
+/// Printed above the comparator block, because the list exists to answer "and
+/// which drugs would this screen decide about" and the honest answer carries
+/// its own caveat: nothing has measured these against this target, which is
+/// the whole reason they are on a screen proposal and not in the shortlist
+/// above it. On the blinded CDKL5 anchor the one that matters is allopurinol,
+/// surfaced on XDH — the correct mechanism — and never on CDKL2, where no
+/// public source names the pair at all (`D-046`, `D-057`).
+pub const PATHWAY_COMPARATORS_ON_A_SCREEN: &str = "these act on the disease gene's own pathway and NOT on this screen's target; no source \
+     measured any of them against this target, the run proposed none of them for it, and a \
+     comparator here has no slot record to be one screen away from — dosing it is a question \
+     this screen could answer, not a candidate it would complete (`D-079`)";
 
 /// What a screen result has to carry before it can become a
 /// [`crate::evidence::MeasuredEffect`], and therefore before it can fill
@@ -577,6 +723,59 @@ mod tests {
         )
     }
 
+    fn comparator(name: &str, node: &str) -> PathwayComparator {
+        PathwayComparator::new(approved(name), node, format!("acts on {node}"))
+    }
+
+    #[test]
+    fn comparators_are_a_separate_population_with_their_own_denominators() {
+        // One drug through two nodes is one row, an unresolved compound is
+        // counted and not listed, and the order is by name because there is
+        // nothing to rank by: a comparator has no blocking slots (`D-079`).
+        let c = ComparatorList::assemble([
+            comparator("Sirolimus", "MTOR"),
+            comparator("Allopurinol", "XDH"),
+            comparator("Allopurinol", "XDH2"),
+            PathwayComparator::new(CompoundRef::unresolved("Topiroxostat"), "XDH", "inhibitor"),
+        ]);
+        assert_eq!(c.considered, 4);
+        assert_eq!(c.not_approved, 1);
+        assert_eq!(c.not_approved_by_kind.get("unresolved"), Some(&1));
+        assert_eq!(
+            c.entries
+                .iter()
+                .map(|e| e.compound.name())
+                .collect::<Vec<_>>(),
+            vec!["Allopurinol", "Sirolimus"]
+        );
+        // Both nodes kept and sorted, so the line does not depend on the
+        // order Open Targets answered in.
+        assert_eq!(c.entries[0].pathway_nodes, vec!["XDH", "XDH2"]);
+        assert_eq!(c.entries[0].mechanisms, vec!["acts on XDH", "acts on XDH2"]);
+        assert!(!c.nothing_surfaced());
+    }
+
+    #[test]
+    fn a_shortlists_own_counts_do_not_move_when_comparators_are_added() {
+        // `D-019`'s rule as a test: `considered`, `not_approved` and
+        // `unblocked_count` are about the drugs considered for this target,
+        // and a comparator was considered for the disease gene's pathway.
+        let considered = [(approved("Vinorelbine"), vec![Slot::CompoundToTarget])];
+        let without =
+            AssembledShortlist::assemble(considered.clone(), &[Slot::CompoundToTarget], []);
+        let with = AssembledShortlist::assemble(
+            considered,
+            &[Slot::CompoundToTarget],
+            [comparator("Allopurinol", "XDH")],
+        );
+        assert_eq!(with.considered, without.considered);
+        assert_eq!(with.not_approved, without.not_approved);
+        assert_eq!(with.entries, without.entries);
+        assert_eq!(with.unblocked_count(), without.unblocked_count());
+        assert!(without.comparators.nothing_surfaced());
+        assert_eq!(with.comparators.entries.len(), 1);
+    }
+
     #[test]
     fn the_shortlist_counts_what_is_not_a_drug_instead_of_listing_it() {
         // Measured on the CDKL5 anchor before this existed: of the five
@@ -597,6 +796,7 @@ mod tests {
                 ),
             ],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert_eq!((s.considered, s.not_approved, s.entries.len()), (3, 2, 1));
         assert_eq!(s.entries[0].compound.name(), "Vinorelbine");
@@ -615,6 +815,7 @@ mod tests {
         let cleared = AssembledShortlist::assemble(
             [(approved("Vinorelbine"), vec![Slot::CompoundToTarget])],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert!(cleared.lists_a_drug_whose_safety_check_passed());
         assert_eq!(cleared.unblocked_count(), 1);
@@ -625,6 +826,7 @@ mod tests {
                 vec![Slot::CompoundToTarget, Slot::SafetyDirection],
             )],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert!(!not_cleared.lists_a_drug_whose_safety_check_passed());
         // And this screen does not unblock it, because Slot 4 still blocks.
@@ -635,6 +837,7 @@ mod tests {
         let empty = AssembledShortlist::assemble(
             [(CompoundRef::unresolved("BRD-A47364545"), vec![])],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert!(!empty.lists_a_drug_whose_safety_check_passed());
     }
@@ -653,7 +856,7 @@ mod tests {
             vec![by_tissue.clone(), by_effect.clone()],
             vec![by_effect, by_tissue],
         ] {
-            let s = AssembledShortlist::assemble(order, &fills);
+            let s = AssembledShortlist::assemble(order, &fills, []);
             assert_eq!(s.entries.len(), 1, "one entry per drug");
             assert_eq!(s.entries[0].blocked_by, vec![Slot::CompoundToTarget]);
             assert_eq!(s.unblocked_count(), 1);
@@ -669,6 +872,7 @@ mod tests {
         let s = AssembledShortlist::assemble(
             [(approved("Sirolimus"), vec![])],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert_eq!(s.entries.len(), 1);
         assert!(!s.entries[0].unblocked_by_this_screen);
@@ -692,6 +896,7 @@ mod tests {
                 (approved("Allopurinol"), vec![Slot::CompoundToTarget]),
             ],
             &[Slot::CompoundToTarget],
+            [],
         );
         assert_eq!(s.entries.len(), 2, "one entry per drug");
         // Both are blocked by one slot now, so the tie breaks by name — and
@@ -714,6 +919,7 @@ mod tests {
                 ),
             ],
             &[Slot::CompoundToTarget, Slot::TissueContext],
+            [],
         );
         assert_eq!(s.unblocked_count(), 1);
         let marked: Vec<&str> = s

@@ -11,6 +11,7 @@ sequence_similarity:
     source: ensembl
     accession: ENSG00000008086
     queried: "2026-10-22T00:00:00Z"
+    locus: ~
 structural_similarity:
   status: unscored
   reason: Foldseek not run against AlphaFold structures (binary absent or --structures not supplied)

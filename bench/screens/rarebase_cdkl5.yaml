@@ -1,0 +1,57 @@
+# The CDKL5 anchor's Slot 2 measurement, as a loaded input rather than a
+# constant in the binary (`D-079`).
+#
+# This file is what `ScreenLibrary::builtin()` parses, so there is exactly one
+# copy of the number, and it is what `--screens` loads -- which is how a
+# `--no-curated` run can be handed this measurement explicitly instead of
+# having it withheld along with everything else that was compiled in
+# (`D-044`).
+#
+# The screen is Rarebase's unpublished Function(TM) screen. It is internally
+# sourced and externally unverifiable, which is why every row must name the
+# document and the place inside it that carries its number (`D-057`): the
+# other two hand-entered anchor measurements in this project had no source
+# anywhere, and nothing required them to have one.
+entries:
+  - compound: Allopurinol
+    target_symbol: CDKL2
+    target_ncbi_gene_id: 8999
+    # log2(2.53) to full double precision. The document states the ratio;
+    # the pipeline's unit is the log, and
+    # `the_builtin_screen_states_the_ratio_its_document_states` asserts these
+    # are the same number, because a hand-typed log is a transcription error
+    # nothing else would catch.
+    log2_fold_change: 1.3391373849195853
+    # An RNA-seq readout, so this reaches `EvidenceCeiling::ExpressionProxy`
+    # for a kinase and not a functional fill (`D-044`, `docs/decisions.md`
+    # D-010).
+    measurand: transcript
+    # CDKL2's and CDKL5's GTEx v8 medians in Brain_Cortex, one dataset and one
+    # tissue, read from `.dr-cache/gtex/2026-10-24`.
+    #
+    # `transferred`, and that is the point of recording it: the 2.53x was
+    # measured in iPSC-derived NGN2 neurons and these levels are adult
+    # post-mortem bulk cortex. The arithmetic runs either way; what the state
+    # adds is that the transfer is stated next to the number instead of
+    # assumed by whoever reads it. Its 1.12x of reference must never be quoted
+    # as a context-matched result.
+    levels:
+      levels: known
+      baseline: 3.57879
+      reference: 8.11125
+      units: tpm
+      source: GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24)
+      context_match: transferred
+    padj: 0.059
+    cell_model: Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)
+    dose: "10 uM"
+    timepoint: "24 h"
+    tissues:
+      - brain
+    source_kind: direct_cell_screen
+    # Unpublished, so no PMID. The source is the document below.
+    pmid: null
+    dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059"
+    source_document:
+      document: data/Edited Potential N=1 Drug Repurposing Study of Allopurinol in CDKL5 Deficiency Disorder.pdf
+      locus: Figure 1 caption (model, 10 uM, 24 h and the 2.53-fold figure)

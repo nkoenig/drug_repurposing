@@ -70,6 +70,18 @@ struct Cli {
     #[arg(long, global = true)]
     no_curated: bool,
 
+    /// Measured screen rows to load, in the layout of
+    /// `bench/screens/rarebase_cdkl5.yaml` (`D-079`). Repeatable.
+    ///
+    /// A loaded file is a separate input from the curated rows compiled into
+    /// the binary, so `--no-curated --screens <path>` is a run whose screen
+    /// evidence is stated on the command line rather than held by the
+    /// program. Every row must name the document and the place inside it that
+    /// carries its number, and a file with a row that does not is refused
+    /// (`D-057`). A row the run already holds is counted and dropped.
+    #[arg(long, global = true)]
+    screens: Vec<PathBuf>,
+
     /// Rank the seven paralog dimensions under the weight vector in this JSON
     /// file instead of the designed one (`D-072`).
     ///
@@ -912,6 +924,27 @@ async fn execute_with(
             CuratedEvidence::Withheld
         );
     }
+    // Resolved here and passed down, for `D-028`'s reason: Engine S used to
+    // build this three layers in from `curated` alone, where no path on the
+    // command line could reach it (`D-079`).
+    let screen_inputs = dr_layer2::signature::ScreenInputs::resolve(curated, &cli.screens)
+        .with_context(|| {
+            format!(
+                "loading screen file(s) {}",
+                cli.screens
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+    if matches!(
+        cli.command,
+        Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+    ) {
+        eprintln!("{}", screen_inputs.provenance());
+    }
+
     // The same fact as `curated`, in the vocabulary the evidence store records
     // runs in. Derived here rather than inside the store so there is one place
     // the flag becomes an arm (`D-072`).
@@ -1035,6 +1068,7 @@ async fn execute_with(
                     l1_inputs,
                     &route,
                     cell_lines,
+                    screen_inputs.library(),
                 )
                 .await?;
                 render_layer2(&l2, cli.format, out)?;
@@ -1052,7 +1086,7 @@ async fn execute_with(
                 } else {
                     L1000Index::default()
                 };
-                let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
+                let screens = screen_inputs.library();
                 let rep = dr_layer2::run_for_target(
                     fetcher,
                     &target,
@@ -1060,7 +1094,7 @@ async fn execute_with(
                     &tissues,
                     None,
                     &l1000_index,
-                    &screens,
+                    screens,
                     sigcom_limit,
                     curated,
                     // This arm has no Layer 1 report to take a class from and
@@ -1102,6 +1136,7 @@ async fn execute_with(
                     &ema,
                     cell_lines,
                     &transfer,
+                    screen_inputs.library(),
                 )
                 .await?;
                 recording.case(None, &l3).await?;
@@ -1306,6 +1341,7 @@ async fn execute_with(
                                 &ema,
                                 cell_lines,
                                 &transfer,
+                                screen_inputs.library(),
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -3654,6 +3690,58 @@ fn render_proposed_screen(
                     dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
                 )?;
             }
+            // The drugs this case put in the disease gene's pathway, which is
+            // a different population from the shortlist above and is printed
+            // as one (`D-079`). On the blinded CDKL5 anchor this block is
+            // where allopurinol appears for CDKL2's screen; the shortlist
+            // cannot hold it, because nothing considered it for CDKL2.
+            let c = &a.comparators;
+            if !c.nothing_surfaced() {
+                let by_kind = if c.not_approved_by_kind.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " [{}]",
+                        c.not_approved_by_kind
+                            .iter()
+                            .map(|(k, n)| format!("{n} {k}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                writeln!(
+                    out,
+                    "    Pathway:   {} approved comparator(s) on this case's pathway, of {} \
+                     record(s) surfaced; {} did not clear invariant 7 and are not \
+                     listed{by_kind}",
+                    c.entries.len(),
+                    c.considered,
+                    c.not_approved
+                )?;
+                for e in c.entries.iter().take(SHOWN) {
+                    writeln!(
+                        out,
+                        "                 {} -- acts on {}: {}",
+                        e.compound,
+                        e.pathway_nodes.join(", "),
+                        e.mechanisms.join("; ")
+                    )?;
+                }
+                if c.entries.len() > SHOWN {
+                    writeln!(
+                        out,
+                        "                 ({} of {} shown, by name; the rest are in \
+                         --format json)",
+                        SHOWN,
+                        c.entries.len()
+                    )?;
+                }
+                writeln!(
+                    out,
+                    "               NOTE: {}",
+                    dr_core::screen::PATHWAY_COMPARATORS_ON_A_SCREEN
+                )?;
+            }
         }
     }
     for lead in &ps.transfer_leads {
@@ -3922,10 +4010,12 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                     writeln!(
                         out,
                         "    proposed screens: {} | {} approved drug(s) waiting, {} unblocked by \
-                         one of them | {} considered record(s) did not clear invariant 7{}",
+                         one of them | {} approved pathway comparator(s) | {} considered \
+                         record(s) did not clear invariant 7{}",
                         e.screens.screens,
                         e.screens.drugs_waiting,
                         e.screens.unblocked_by_a_screen,
+                        e.screens.comparators,
                         e.screens.not_approved,
                         if e.screens.shortlist_not_assembled > 0 {
                             format!(
@@ -4015,11 +4105,12 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 writeln!(
                     out,
                     "  screens         {} proposed | {} (entry, drug) pair(s) waiting | {} \
-                     unblocked by one screen | {} considered record(s) did not clear \
-                     invariant 7",
+                     unblocked by one screen | {} (entry, comparator) pair(s) | {} considered \
+                     record(s) did not clear invariant 7",
                     total.screens,
                     total.drugs_waiting,
                     total.unblocked_by_a_screen,
+                    total.comparators,
                     total.not_approved
                 )?;
                 if total.drugs_waiting > 0 {
@@ -4038,6 +4129,17 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                         out,
                         "                  {}",
                         dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
+                    )?;
+                }
+                if total.comparators > 0 {
+                    // A separate population, said so where it is printed
+                    // (`D-079`): these are drugs on the disease gene's own
+                    // pathway, counted apart from the shortlist because they
+                    // are waiting on nothing.
+                    writeln!(
+                        out,
+                        "                  {}",
+                        dr_core::screen::PATHWAY_COMPARATORS_ON_A_SCREEN
                     )?;
                 }
                 if total.shortlist_not_assembled > 0 {
