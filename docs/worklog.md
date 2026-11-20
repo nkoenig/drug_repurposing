@@ -6,7 +6,27 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — the withheld record now carries the safety verdict it was hedging about
+## 2026-11-20 (latest) — the Engine P allowlist is gone, and it had been hiding allopurinol
+
+**What was done.** Layer 3 ran its Engine P counter-evidence audit only for the names `OXYPURINOL` and `D-RIBOSE`, and asked openFDA and PubTator about exactly those two. `D-077` audits every comparator, and the A/B says what that was costing.
+
+**Measured by a controlled A/B, one UTC cache date, only the binary differing.** An instrument note worth keeping: the cache keys its date in **UTC**, so a fetch made before 16:00 local lands in the next day's directory — both arms ran against the same one, and the generated set replayed **100% cached in both arms, 16 of 16 entries, 0 failed**.
+
+**Nothing a reader scores moved.** Abstention 16 of 16 (5 no target, 11 all withheld), 13 positives scored, 19 negatives rejected, 0 false positives, 0 unlabeled emissions, recall @1 0.0%, and the entire screen block identical (19 screens, 466 pairs waiting, 288 unblocked, 1,510 not clearing invariant 7). The screen figures *cannot* move: an Engine P record carries the disease gene as its target, and a shortlist is filtered by its own screen's target.
+
+**What moved is the tally this repository tells readers to quote.** Over the 11 `AllWithheld` entries: considered **1,991 → 2,111**, eligible **481 → 530**, not clearing invariant 7 **1,510 → 1,581**. Five entries changed (BM-M016 and BM-M025 both 13 → 43, BM-M020 770 → 821, BM-M030 149 → 152, BM-M032 574 → 580). **And the binding claim survives the wider population:** over the eligible set, Slot 1 blocks 0 of 530, Slot 2 **530 of 530**, Slot 3 **530 of 530**, Slot 4 fails 203 of 530 (38.3%, against 38.9% before) — so `D-031`'s "closing either alone moves emissions from 0 to 0" now holds over candidates this gate used to skip.
+
+**`D-071`'s claim, re-measured.** In the blinded CDKL5 run `ALLOPURINOL` is now a withheld record against XDH — identity resolved as `Approved`, **Slot 4 passed**, blocked by Slots 2 and 3 — where the report previously held **no record of it at all**. `ALLOPURINOL SODIUM` sits beside it with its own UNII, as a separate Open Targets drug. **No emission changed anywhere.** Engine P fills no Slot 2, so this can add records and can never add an emission, which is asserted in a test as well as measured.
+
+**Cost.** +240 requests on the generated set (+3.1%), **every one a cache hit**, 3m04s → 3m14s: the comparators were already fetched by other engines in the same run. Across all five runs the change caused 138 new cache entries (69 openFDA labels, 69 PubTator `CAUSE` queries), almost all from the anchors.
+
+**What the wider audit did NOT find.** `evaluate_counter_evidence` still reads only the four hand-written audits (`D-061`), so **27 of the 28 new records carry zero counter-evidence items**. What this bought is the record, not a new contradiction: the skip is gone and the silence is now an explicit "nothing found" instead of an absence. Auditing over fetched relations is `OQ-28`.
+
+**Found by the measurement, and left open as `OQ-36`.** The ADSS1 anchor's 23 Engine P records are **16 distinct compounds** — seven drugs appear twice, each reached through both IMPDH1 and IMPDH2, paralogs for which Open Targets lists the same inhibitors. The withheld list has always counted records rather than drugs, and the abstention tally counts records, so `considered` double-counts those seven. `D-019`'s population error in a new place; not fixed here, because each of the three fixes costs something a decision has to choose. **Quote the distinct count when asking how many drugs were considered.**
+
+---
+
+## 2026-11-20 — the withheld record now carries the safety verdict it was hedging about
 
 **What was done.** `D-075`'s sentence had to tell the reader that a discounted hazard match "is not shown here", because `WithheldCandidate` carried no `SafetyVerdict` at all. `D-076` carries it, and the sentence now points at it.
 
