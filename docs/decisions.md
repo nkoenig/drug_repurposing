@@ -1022,6 +1022,39 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-076 — A withheld candidate carries the verdict its Slot 4 state came from
+
+**2026-11-20 · Status: built; report-only, no gate changed and no metric moved · Closes the hedge `D-075` had to write · Opens nothing**
+
+### What this answers
+
+`D-075` prints, under any shortlist showing a drug whose Slot 4 passed, what that passage does and does not cover. It had to say the discounted match "is not shown here", because **`WithheldCandidate` carried no `SafetyVerdict` at all**: `slots.safety_direction` says whether Slot 4 blocked and cannot say what the pass was built from. A hazard match the label's own indication accounts for is `SafetyFlagKind::DiscountedClinicalSetting` and **never blocks** (`D-039`), so a withheld drug can have a label that warns about the very phenotype being treated and a Slot 4 that passed — dantrolene's shape — and no part of the report said so. A sentence that has to hedge about its own report is the report's defect, not the sentence's.
+
+### Decision 1 — three states, because a report written before this field makes no claim either way
+
+`WithheldSafety` is `NotRecorded | NotEvaluated | Evaluated { risk, flags }`, and **not** an `Option`. The evidence store embeds whole `Layer3Report`s and `crates/store/tests/fixtures/adss1.json` holds 15 withheld records with no `safety` key at all, so the serde default is reached in practice. `NotRecorded` is that default: "this report does not say". `NotEvaluated` is the different claim that no verdict was reached, which means Slot 4 is `Unfilled` and fails closed (`D-020`). Defaulting to an empty `Evaluated` would have read as a label the pass looked at and found nothing on — `D-023`'s rule, and `D-034`'s failure mode.
+
+### Decision 2 — the tier and the flags, not the evidence and not the verdict bit
+
+`supporting` is left out because a run considers hundreds of candidates — 574 on BM-M032 — and copying every evidence record onto each would inflate every report and every stored run for a field a reader skims. `direction_check_passed` is left out because `slots.safety_direction` already reports it, and two statements of one fact drift (`D-035`).
+
+### Decision 3 — one writer for the flag ordering
+
+`render_safety_flags` prints blocking flags first and labelled, and is now the only place that decides that, used by both the verdict view and the withheld record. The ordering **is** `D-042`'s decision — the report must name the flag that actually blocked and not the nearest string — so two copies of it would be two chances to lose it.
+
+### What this measured, and what it did not
+
+**Report-only: no gate changed, nothing was re-run, and no figure in this repository moves.** Two tested invariants rather than two restatements: over every withheld candidate of the offline Layer 3 run, `safety == NotEvaluated` **iff** `slots.safety_direction.is_unfilled()`, and none is `NotRecorded` — a run that wrote the report records what it found; and a pre-`D-076` record, with the shapes copied from the store fixture rather than invented, loads as `NotRecorded`, keeps `flags()` empty and `risk()` `None`, and is **not** `NotEvaluated` although its Slot 4 ran and failed. The clozapine record now carries `RiskTier::High` and a blocking flag, which is what `D-042` asked a reader to be able to see. `cargo test --workspace` is 1,036 passed, 0 failed, 7 ignored.
+
+**NOT verified:** what this looks like on a live population. The field is exercised by the offline run and by fixtures only; the next live run is the first time a reader will see it over hundreds of records, and that run is `OQ-31`'s A/B rather than this record's.
+
+### Reverses if
+
+- Report size becomes a problem. Then carry only the flags that are not `Informational`, and say in the report that the rest were dropped — never drop them silently, which is `D-039`'s own rule.
+- A reader needs the label section a flag came from. That is a different field on `SafetyFlag` and a different ask; `D-039`'s conjunction is decided on the section, so the section is the next thing a reader of a discounted match will want.
+
+---
+
 ## D-075 — `OQ-35` resolved without a rule: proportionality is the reader's judgement, and the output says what Slot 4 asked
 
 **2026-11-19 · Status: decided; one sentence added to the screen output, coupled to a predicate by test · Resolves `OQ-35` · Adds no data source, changes no gate, moves no metric**

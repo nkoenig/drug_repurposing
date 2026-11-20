@@ -789,6 +789,19 @@ fn a_shortlisted_drug_with_a_passing_safety_slot_carries_what_that_slot_asked() 
         table.contains("nothing asked whether the drug's own risk is proportionate"),
         "{table}"
     );
+    // And the note points at the withheld record rather than hedging, so the
+    // record has to carry it (`D-076`): this fixture's withheld candidate has
+    // a passing Slot 4 and a label that names the phenotype, discounted
+    // because its own indication accounts for it.
+    assert!(
+        table.contains("is listed on that drug's withheld record"),
+        "{table}"
+    );
+    assert!(table.contains("      safety: risk Low"), "{table}");
+    assert!(
+        table.contains("- [clinical setting, discounted] myopathy named in this label's own"),
+        "{table}"
+    );
 
     // With Slot 4 among its blockers there is no clearance to qualify, and the
     // note is not printed at a drug the system has not cleared.

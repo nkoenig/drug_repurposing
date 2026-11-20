@@ -49,7 +49,8 @@ use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
 use dr_core::candidate::{
-    Candidate, CandidateBuilder, SafetyVerdict, Slot, SlotFailure, SlotReport,
+    Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict, Slot,
+    SlotFailure, SlotReport,
 };
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
@@ -121,6 +122,77 @@ pub struct VerifiedCandidate {
     pub rests_on_inference: bool,
 }
 
+/// The safety reading a withheld candidate's Slot 4 state came from (`D-076`).
+///
+/// `slots.safety_direction` says whether Slot 4 blocked and cannot say what
+/// the pass was built from. A hazard match the label's own indication accounts
+/// for never blocks (`SafetyFlagKind::DiscountedClinicalSetting`, `D-039`), so
+/// a withheld drug can have a label that warns about the very phenotype being
+/// treated and a Slot 4 that passed — dantrolene's shape. Before this field no
+/// part of the report said so, which is what `D-075`'s sentence had to hedge
+/// around.
+///
+/// Carries the tier and the flags and **not** `supporting` or
+/// `direction_check_passed`: the first would copy every evidence record onto
+/// each of a run's hundreds of withheld candidates, and the second is already
+/// what `slots.safety_direction` reports — two statements of one fact drift
+/// (`D-035`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithheldSafety {
+    /// This record predates `D-076`. Whether a verdict existed is unknown,
+    /// which is not the claim that none was reached (`D-023`).
+    #[default]
+    NotRecorded,
+    /// No verdict was produced for this (compound, target) pair, so Slot 4 is
+    /// `Unfilled` and fails closed (`D-020`).
+    NotEvaluated,
+    /// What the safety pass recorded.
+    Evaluated {
+        risk: RiskTier,
+        flags: Vec<SafetyFlag>,
+    },
+}
+
+impl WithheldSafety {
+    /// From the verdict the builder was given, if it was given one.
+    pub fn of(verdict: Option<&SafetyVerdict>) -> Self {
+        match verdict {
+            None => Self::NotEvaluated,
+            Some(v) => Self::Evaluated {
+                risk: v.risk,
+                flags: v.flags.clone(),
+            },
+        }
+    }
+
+    /// Every flag the pass recorded, blocking and reported alike. Empty for
+    /// both no-verdict states, which the variant keeps apart from a verdict
+    /// that recorded no flags.
+    pub fn flags(&self) -> &[SafetyFlag] {
+        match self {
+            Self::Evaluated { flags, .. } => flags,
+            Self::NotRecorded | Self::NotEvaluated => &[],
+        }
+    }
+
+    pub fn risk(&self) -> Option<RiskTier> {
+        match self {
+            Self::Evaluated { risk, .. } => Some(*risk),
+            Self::NotRecorded | Self::NotEvaluated => None,
+        }
+    }
+
+    /// Hazard matches the label's own indication accounts for (`D-039`). They
+    /// never block, so a reader shown a passing Slot 4 and no mention of them
+    /// would conclude the label is silent about the phenotype.
+    pub fn discounted(&self) -> impl Iterator<Item = &SafetyFlag> {
+        self.flags()
+            .iter()
+            .filter(|f| f.kind == SafetyFlagKind::DiscountedClinicalSetting)
+    }
+}
+
 /// Audit record for a candidate that Layer 3 withheld or rejected (`ARCHITECTURE.md` §5 & §6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WithheldCandidate {
@@ -138,6 +210,12 @@ pub struct WithheldCandidate {
     /// `unwrap_or(true)` on an absent verdict and so reported a pass for the
     /// one case `D-034` existed to catch.
     pub slots: SlotReport,
+    /// What the safety pass recorded for this pair (`D-076`). A serde default
+    /// of [`WithheldSafety::NotRecorded`] rather than an empty verdict,
+    /// because the evidence store embeds whole reports and a report written
+    /// before this field carries no claim about safety either way (`D-023`).
+    #[serde(default)]
+    pub safety: WithheldSafety,
     pub isoform_resolution: IsoformResolution,
     pub rationale: String,
     pub counter_evidence: CounterEvidenceReport,
@@ -490,6 +568,7 @@ pub fn verify_case(
                         source_engine: format!("Engine S ({:?})", sh.source_kind),
                         build_error: err.to_string(),
                         slots,
+                        safety: WithheldSafety::of(safety.as_ref()),
                         isoform_resolution: iso,
                         rationale: tissue_eval.rationale,
                         counter_evidence: counter,
@@ -639,6 +718,7 @@ pub fn verify_case(
                         source_engine: "Engine L (Literature)".into(),
                         build_error: err.to_string(),
                         slots,
+                        safety: WithheldSafety::of(safety.as_ref()),
                         isoform_resolution: iso,
                         rationale,
                         counter_evidence: counter,
@@ -755,6 +835,7 @@ pub fn verify_case(
                         source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
                         build_error: err.to_string(),
                         slots,
+                        safety: WithheldSafety::of(safety.as_ref()),
                         isoform_resolution: IsoformResolution::Resolved {
                             accession: l1.disease_gene.accession().clone(),
                             symbol: d.pathway_node_symbol.clone(),
@@ -807,6 +888,7 @@ pub fn verify_case(
                     source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
                     build_error: err.to_string(),
                     slots,
+                    safety: WithheldSafety::of(safety.as_ref()),
                     isoform_resolution: IsoformResolution::Unresolved {
                         symbol_queried: l1.disease_gene.symbol().to_string(),
                         reason: "Knowledge-graph disease-node prediction carries no target gene or isoform".into(),
@@ -995,6 +1077,48 @@ mod tests {
             m.insert(unresolved.to_string(), CompoundRef::unresolved(unresolved));
         }
         m
+    }
+
+    #[test]
+    fn a_withheld_record_written_before_d076_loads_and_says_safety_is_unrecorded() {
+        // `crates/store/tests/fixtures/adss1.json` holds 15 such records --
+        // the evidence store embeds whole reports -- and none of them carries
+        // a `safety` key. It must load as "not recorded" rather than as a
+        // verdict with no flags, which would read as a label the pass found
+        // nothing on (`D-023`).
+        // The shapes are copied from that fixture rather than invented, so
+        // this test fails if the record format moves under it.
+        let old = r#"{
+            "compound": "sirolimus",
+            "compound_ref": {"name": "sirolimus", "resolved_as": "SIROLIMUS",
+                "status": {"status": "approved", "pathway": "abbreviated_new_drug",
+                           "application_number": "ANDA201676",
+                           "accession": {"unii": "W36ZG6FT64"}}},
+            "target": {"accession": {"namespace": "ncbi_gene", "id": 159},
+                       "symbol": "ADSS2", "prior_symbols": []},
+            "source_engine": "Engine S (L1000)",
+            "build_error": "missing slots",
+            "slots": {"target_justification": {"state": "filled"},
+                      "compound_to_target": {"state": "unfilled"},
+                      "tissue_context": {"state": "unfilled"},
+                      "safety_direction": {"state": "filled_but_failed",
+                                           "failure": "direction_check_not_passed"}},
+            "isoform_resolution": {"status": "resolved",
+                "accession": {"namespace": "ncbi_gene", "id": 159}, "symbol": "ADSS2",
+                "method": "l1000_probe_gene_id", "note": "probe resolved"},
+            "rationale": "no measured effect",
+            "counter_evidence": {"items": [], "literature": {"state": "not_searched"}}
+        }"#;
+        let wc: WithheldCandidate = serde_json::from_str(old).unwrap();
+        assert_eq!(wc.safety, WithheldSafety::NotRecorded);
+        assert!(wc.safety.flags().is_empty());
+        assert_eq!(wc.safety.risk(), None);
+        // Slot 4 ran and failed in that record, so the two no-verdict states
+        // are telling different truths here: a check happened, and this report
+        // does not say what it found. Defaulting to `NotEvaluated` would have
+        // asserted that none ran (`D-034`).
+        assert!(!wc.slots.safety_direction.is_unfilled());
+        assert_ne!(wc.safety, WithheldSafety::NotEvaluated);
     }
 
     #[test]
@@ -1318,6 +1442,34 @@ mod tests {
             "a failed direction check is a slot-4 event, not an absence (D-037)"
         );
         assert!(cloz.slots.state(Slot::CompoundToTarget).is_unfilled());
+        // And the verdict Slot 4's state came from travels with the record
+        // (`D-076`), so a reader can see which flag failed it rather than
+        // taking the state's word for it (`D-042`).
+        assert_eq!(cloz.safety.risk(), Some(RiskTier::High));
+        assert!(
+            cloz.safety.flags().iter().any(|f| f.blocks()),
+            "{:?}",
+            cloz.safety
+        );
+        // The invariant the field has to keep: no verdict carried iff Slot 4
+        // is unfilled. Anything else means the record and the slot report
+        // disagree about whether a check ran (`D-034`).
+        for w in &l3.withheld_candidates {
+            assert_eq!(
+                w.safety == WithheldSafety::NotEvaluated,
+                w.slots.safety_direction.is_unfilled(),
+                "{}: {:?} against slot4 {}",
+                w.compound,
+                w.safety,
+                w.slots.safety_direction
+            );
+            assert_ne!(
+                w.safety,
+                WithheldSafety::NotRecorded,
+                "{}: a report this run wrote records what it found",
+                w.compound
+            );
+        }
 
         let oxy = l3
             .withheld_candidates

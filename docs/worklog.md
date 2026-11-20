@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (latest) — `OQ-35` answered without a rule, and the screen output now says what Slot 4 asked
+## 2026-11-20 (latest) — the withheld record now carries the safety verdict it was hedging about
+
+**What was done.** `D-075`'s sentence had to tell the reader that a discounted hazard match "is not shown here", because `WithheldCandidate` carried no `SafetyVerdict` at all. `D-076` carries it, and the sentence now points at it.
+
+**Why it mattered.** `slots.safety_direction` says whether Slot 4 blocked and cannot say what the pass was built from. A hazard match the label's own indication accounts for never blocks (`D-039`), so a withheld drug can have a label that warns about the very phenotype being treated **and** a Slot 4 that passed — dantrolene's shape — and nothing in the report said so.
+
+**Built.** `WithheldSafety` is three states, not an `Option`: `NotRecorded` (the serde default, reached in practice — the store fixture holds 15 withheld records with no `safety` key), `NotEvaluated` (no verdict, so Slot 4 is unfilled and fails closed, `D-020`), `Evaluated { risk, flags }`. It carries the tier and every flag and **not** `supporting` (574 withheld candidates on BM-M032 would each copy their evidence records) and **not** `direction_check_passed` (the slot report already says it). `render_safety_flags` is now the one writer of the blocking-first ordering, which is `D-042`'s decision and not a formatting choice.
+
+**Verified.** Two invariants, tested rather than restated: over every withheld candidate of the offline Layer 3 run, `NotEvaluated` holds **iff** Slot 4 is unfilled, and none is `NotRecorded`; and a pre-`D-076` record — shapes copied from the store fixture, not invented — loads as `NotRecorded`, keeps `flags()` empty and `risk()` `None`, and is **not** `NotEvaluated` even though its Slot 4 ran and failed. Clozapine's record now shows `RiskTier::High` and its blocking flag. `cargo test --workspace` is **1,036 passed, 0 failed, 7 ignored**, clippy clean under `-D warnings`.
+
+**NOT verified.** Report-only: no gate changed, nothing was re-run, no figure moves. What this looks like over hundreds of records on a live run is unmeasured here.
+
+---
+
+## 2026-11-19 — `OQ-35` answered without a rule, and the screen output now says what Slot 4 asked
 
 **What was done.** `D-074` surfaced a question and `D-075` answers it. On the CDKL5 anchor the two approved drugs blocked only by what the proposed screen would measure are a glioma-surgery photosensitiser and a vinca-alkaloid chemotherapeutic, and both cleared Slot 4 — correctly, because Slot 4 asks whether the label warns about the phenotype being treated in a section that blocks (`D-039`), and neither does.
 

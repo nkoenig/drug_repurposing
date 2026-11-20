@@ -3716,18 +3716,30 @@ fn render_safety_verdict(
                 "Direction check passed: {} | Risk tier: {:?}",
                 verdict.direction_check_passed, verdict.risk
             )?;
-            // Blocking flags first and labelled, so the reason for a failure
-            // cannot be read off a discounted match (`D-042`).
-            for f in verdict.flags.iter().filter(|f| f.blocks()) {
-                writeln!(out, "  ! [{}] {f}", f.kind.label())?;
-            }
-            for f in verdict.flags.iter().filter(|f| !f.blocks()) {
-                writeln!(out, "  - [{}] {f}", f.kind.label())?;
-            }
+            render_safety_flags(&verdict.flags, "  ", out)?;
             for s in &verdict.supporting {
                 writeln!(out, "  + [{}] {}", s.provenance.citation(), s.statement)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Flags from a safety pass: blocking first and labelled, so the reason for a
+/// failure cannot be read off a discounted match (`D-042`).
+///
+/// One writer for both the verdict view and a withheld candidate's, because
+/// the ordering *is* `D-042`'s decision and two copies of it drift.
+fn render_safety_flags(
+    flags: &[dr_core::candidate::SafetyFlag],
+    indent: &str,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    for f in flags.iter().filter(|f| f.blocks()) {
+        writeln!(out, "{indent}! [{}] {f}", f.kind.label())?;
+    }
+    for f in flags.iter().filter(|f| !f.blocks()) {
+        writeln!(out, "{indent}- [{}] {f}", f.kind.label())?;
     }
     Ok(())
 }
@@ -4259,6 +4271,26 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                 )?;
                 writeln!(out, "      slots: {}", wc.slots)?;
                 writeln!(out, "      why: {}", wc.rationale)?;
+                // What Slot 4's state was built from (`D-076`). A passing
+                // Slot 4 can sit on a label that warns about the phenotype,
+                // if the label's own indication accounts for the match
+                // (`D-039`), and nothing used to say so.
+                match &wc.safety {
+                    dr_layer3::WithheldSafety::NotRecorded => writeln!(
+                        out,
+                        "      safety: not recorded -- this report predates `D-076`, so whether \
+                         a verdict existed is unknown"
+                    )?,
+                    dr_layer3::WithheldSafety::NotEvaluated => writeln!(
+                        out,
+                        "      safety: not evaluated -- no verdict for this pair, so slot 4 \
+                         fails closed (`D-020`)"
+                    )?,
+                    dr_layer3::WithheldSafety::Evaluated { risk, flags } => {
+                        writeln!(out, "      safety: risk {risk:?}")?;
+                        render_safety_flags(flags, "      ", out)?;
+                    }
+                }
                 // Only when it blocks, so an approved drug withheld on
                 // evidence grounds does not get a line implying otherwise.
                 if let Some(reason) = wc.compound_ref.status().rejection_reason() {

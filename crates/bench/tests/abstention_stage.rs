@@ -123,6 +123,16 @@ fn withheld(compound: &str, slots: SlotReport, approved: bool) -> WithheldCandid
         target: known::cdkl2().unwrap(),
         source_engine: "test".into(),
         build_error: "withheld".into(),
+        // Slot 4 is unfilled exactly when no verdict was reached, so the
+        // fixture derives this rather than pinning a constant (`D-076`).
+        safety: if slots.safety_direction.is_unfilled() {
+            dr_layer3::WithheldSafety::NotEvaluated
+        } else {
+            dr_layer3::WithheldSafety::Evaluated {
+                risk: dr_core::candidate::RiskTier::Low,
+                flags: vec![],
+            }
+        },
         slots,
         isoform_resolution: dr_layer3::isoform::IsoformResolution::Unresolved {
             symbol_queried: "CDKL2".into(),

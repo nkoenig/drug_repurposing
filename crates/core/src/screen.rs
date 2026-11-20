@@ -438,9 +438,9 @@ pub const SLOT2_RESULT_REQUIREMENTS: &[&str] = &[
 /// those differ: a hazard match the label's own indication accounts for is
 /// `SafetyFlagKind::DiscountedClinicalSetting`, which never blocks (`D-039`),
 /// so a cleared label may warn about the very phenotype being treated —
-/// dantrolene's shape. A withheld candidate carries no `SafetyVerdict`, so
-/// such a match is not visible on a shortlisted drug at all, and this sentence
-/// must not imply it was absent.
+/// dantrolene's shape. Since `D-076` the withheld record of each shortlisted
+/// drug carries the tier and every flag, so the sentence can point there
+/// instead of hedging.
 ///
 /// What it does rule out is proportionality: `RiskTier` is set from hazard
 /// matches rather than from what kind of drug it is. On the CDKL5 anchor the
@@ -449,8 +449,8 @@ pub const SLOT2_RESULT_REQUIREMENTS: &[&str] = &[
 /// Slot 4 has.
 pub const SLOT4_ON_A_SHORTLISTED_DRUG: &str = "a passing safety_direction means only that the phenotype-hazard check found nothing \
      blocking on the drug's label; a match the label's own indication accounts for does not \
-     block and is not shown here (`D-039`), and nothing asked whether the drug's own risk is \
-     proportionate to a quality-of-life indication (`D-075`)";
+     block and is listed on that drug's withheld record (`D-039`, `D-076`), and nothing asked \
+     whether the drug's own risk is proportionate to a quality-of-life indication (`D-075`)";
 
 /// The assay that would read a class's functional readout.
 ///
