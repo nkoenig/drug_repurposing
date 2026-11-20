@@ -331,6 +331,11 @@ impl AssembledShortlist {
         let mut not_approved = 0usize;
         let mut not_approved_by_kind: BTreeMap<String, usize> = BTreeMap::new();
         let mut entries: Vec<ShortlistEntry> = Vec::new();
+        // Each entry's identity, held beside it rather than re-derived for
+        // every entry on every record: the scan below is linear, and deriving
+        // a key inside it made the dedup quadratic in allocations as well as
+        // in comparisons.
+        let mut keys: Vec<String> = Vec::new();
         for (compound, mut blocked_by) in considered {
             total += 1;
             if !compound.is_emittable() {
@@ -344,9 +349,16 @@ impl AssembledShortlist {
             blocked_by.dedup();
             let unblocked_by_this_screen =
                 !blocked_by.is_empty() && blocked_by.iter().all(|s| fills.contains(s));
-            if let Some(existing) = entries
-                .iter_mut()
-                .find(|e| e.compound.name().eq_ignore_ascii_case(compound.name()))
+            // One rule for "the same drug", shared with the counts built from
+            // this list (`D-078`): the accession where the label agrees with
+            // the name, never a bare name. Matching on the name merged two
+            // products that share one, and kept apart two records of one
+            // product that two sources spell differently.
+            let identity = compound.identity_key();
+            if let Some(existing) = keys
+                .iter()
+                .position(|k| *k == identity)
+                .map(|i| &mut entries[i])
             {
                 // The same drug reaches a target through more than one engine.
                 // Keep the record closest to emittable rather than whichever
@@ -365,6 +377,7 @@ impl AssembledShortlist {
                 }
                 continue;
             }
+            keys.push(identity);
             entries.push(ShortlistEntry {
                 compound,
                 blocked_by,
@@ -525,14 +538,41 @@ mod tests {
         assert_eq!(r.reach, TranscriptReach::Undetermined);
     }
 
+    /// An approved drug with **its own** accession.
+    ///
+    /// One accession for every name would make this fixture assert that two
+    /// drugs are one drug, which is what the shortlist's dedup now reads
+    /// (`D-078`): identity is an accession, so a fixture that shares one is
+    /// not a fixture about two drugs. A name is deliberately **not** enough
+    /// to mint one — invariant 7 says no constructor makes an approved status
+    /// out of a name — so a new drug here names its own value rather than
+    /// deriving it.
+    ///
+    /// Each value is one this repository already holds for that compound,
+    /// not one typed from memory: sirolimus and allopurinol in
+    /// `crates/store/tests/fixtures/adss1.json` and
+    /// `crates/layer3/tests/fixtures/openfda/allopurinol.json`, metformin in
+    /// `crates/core/tests/a_screen_states_what_its_result_must_carry.rs`,
+    /// clozapine in `crates/layer3/tests/fixtures/openfda/clozapine.json`, and
+    /// vinorelbine as the CDKL5 anchor's own run resolved it. Nothing here
+    /// asserts on a value; what the tests need is that two drugs do not share
+    /// one.
     fn approved(name: &str) -> CompoundRef {
         use crate::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
+        let unii = match name.to_ascii_uppercase().as_str() {
+            "SIROLIMUS" => "W36ZG6FT64",
+            "ALLOPURINOL" => "63CZ7GJN5I",
+            "METFORMIN" => "786Z46389E",
+            "CLOZAPINE" => "J60AR2IKIC",
+            "VINORELBINE" => "253GQW851Q",
+            other => panic!("name {other}'s own accession rather than borrowing another drug's"),
+        };
         CompoundRef::new(
             name,
             RegulatoryStatus::Approved {
                 pathway: ApprovalPathway::NewDrug,
                 application_number: "NDA021083".into(),
-                accession: CompoundAccession::unii("W36ZG6FT64").unwrap(),
+                accession: CompoundAccession::unii(unii).unwrap(),
             },
         )
     }

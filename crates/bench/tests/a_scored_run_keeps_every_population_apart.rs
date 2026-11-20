@@ -68,13 +68,30 @@ fn evidence(id: &str) -> Evidence {
     }
 }
 
+/// An approved drug with an accession of its own.
+///
+/// One accession for every name would make this fixture say that all of its
+/// drugs are the same drug, which the tally's drug count now reads
+/// (`D-078`) — and deriving one from the name is the constructor invariant 7
+/// forbids, so each is named. Allopurinol's and cytarabine's are the values
+/// already in `crates/layer3/tests/fixtures/openfda/`; the rest are plainly
+/// synthetic, and nothing here asserts on a value.
 fn approved(name: &str) -> CompoundRef {
+    let unii = match name {
+        "Allopurinol" => "63CZ7GJN5I",
+        "Cytarabine" => "04079A1RDZ",
+        "Clozapine" => "J60AR2IKIC",
+        "Ganaxolone" => "GANAX00001",
+        "Emitted" => "EMITTED001",
+        "Withheld" => "WITHHELD01",
+        other => panic!("give {other} its own accession in this fixture's table"),
+    };
     CompoundRef::new(
         name,
         RegulatoryStatus::Approved {
             pathway: ApprovalPathway::AbbreviatedNewDrug,
             application_number: "ANDA075798".into(),
-            accession: CompoundAccession::unii("63CZ7GJN5I").unwrap(),
+            accession: CompoundAccession::unii(unii).unwrap(),
         },
     )
 }

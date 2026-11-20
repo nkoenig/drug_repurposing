@@ -26,7 +26,7 @@
 //! Both are fixed here, and both are asserted below.
 
 use dr_bench::classify_abstention;
-use dr_bench::metrics::AbstentionStage;
+use dr_bench::metrics::{AbstentionStage, DrugCounts};
 use dr_core::candidate::{Slot, SlotFailure, SlotReport, SlotState};
 use dr_core::compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 use dr_core::gene::known;
@@ -99,15 +99,42 @@ fn slot4_failed(failure: SlotFailure) -> SlotReport {
 
 /// Allopurinol's real identity, from its cached SPL label: an approved drug,
 /// so it counts toward the eligible population.
-fn approved_drug(name: &str) -> CompoundRef {
+/// An approved drug carrying the accession it is given.
+///
+/// Every name sharing one accession would make this fixture assert that all
+/// its drugs are the same drug, which is what the tally's drug count now
+/// reads (`D-078`). Deriving one from the name instead is worse: it is the
+/// constructor invariant 7 forbids, and it collides on exactly the pair this
+/// work exists to keep apart, since `MYCOPHENOLATE SODIUM` and `MYCOPHENOLATE
+/// MOFETIL` share their first ten characters. So a caller names the value.
+fn approved_drug_with_unii(name: &str, unii: &str) -> CompoundRef {
     CompoundRef::new(
         name,
         RegulatoryStatus::Approved {
             pathway: ApprovalPathway::AbbreviatedNewDrug,
             application_number: "ANDA075798".into(),
-            accession: CompoundAccession::unii("63CZ7GJN5I").unwrap(),
+            accession: CompoundAccession::unii(unii).unwrap(),
         },
     )
+}
+
+/// The default for a fixture that only needs *an* approved drug: a plainly
+/// synthetic accession, distinct per test name, named here rather than
+/// derived.
+fn approved_drug(name: &str) -> CompoundRef {
+    let unii = match name {
+        "A" => "AAAAAAAAA1",
+        "B" => "BBBBBBBBB2",
+        "Risky" => "RISKY00001",
+        // Likewise already in the tree, in
+        // `crates/layer3/tests/fixtures/openfda/clozapine.json`.
+        "Clozapine" => "J60AR2IKIC",
+        // Not from memory: the value this repository already carries for
+        // allopurinol, in `crates/layer3/tests/fixtures/openfda/allopurinol.json`.
+        "Allopurinol" | "ALLOPURINOL" => "63CZ7GJN5I",
+        other => panic!("give {other} its own accession in this fixture's table"),
+    };
+    approved_drug_with_unii(name, unii)
 }
 
 fn withheld(compound: &str, slots: SlotReport, approved: bool) -> WithheldCandidate {
@@ -142,6 +169,66 @@ fn withheld(compound: &str, slots: SlotReport, approved: bool) -> WithheldCandid
 /// about *evidence*, since an unapproved compound's slot tally says nothing.
 fn drug(compound: &str, slots: SlotReport) -> WithheldCandidate {
     withheld(compound, slots, true)
+}
+
+/// A withheld record for an approved drug whose accession the caller names —
+/// the one question that needs two records to *share* an identity (`D-078`).
+fn drug_with_unii(compound: &str, unii: &str, slots: SlotReport) -> WithheldCandidate {
+    // Built as unresolved and then given its identity, so a caller naming its
+    // own accession does not also have to be in `approved_drug`'s table.
+    let mut w = withheld(compound, slots, false);
+    w.compound_ref = approved_drug_with_unii(compound, unii);
+    w
+}
+
+/// A `WithheldCandidate` is a **record**, not a drug: one compound reaches a
+/// target through more than one engine, and on the ADSS1 anchor seven drugs
+/// each arrive through both IMPDH1 and IMPDH2. `OQ-36` was opened because the
+/// tally reported only records, and a reader asking how many drugs were
+/// considered was handed one (`D-019`). Both counts are reported now, keyed by
+/// accession, so the same drug under two spellings counts once and two
+/// accessions count twice.
+#[test]
+fn the_tally_counts_records_and_drugs_apart() {
+    let allopurinol = "63CZ7GJN5I";
+    let sirolimus = "W36ZG6FT64";
+    let r = report(
+        1,
+        1,
+        vec!["seizure".into()],
+        vec![
+            drug_with_unii(
+                "ALLOPURINOL",
+                allopurinol,
+                unfilled(&[Slot::CompoundToTarget]),
+            ),
+            // The same drug, spelled as another source spells it: one record
+            // more, no drug more.
+            drug_with_unii("Allopurinol", allopurinol, unfilled(&[Slot::TissueContext])),
+            drug_with_unii("Sirolimus", sirolimus, unfilled(&[Slot::CompoundToTarget])),
+            // Not a drug, so it is a record in `considered` and in neither
+            // eligible count (invariant 7).
+            withheld("BRD-K18135438", unfilled(&[Slot::CompoundToTarget]), false),
+        ],
+    );
+    match classify_abstention(&r) {
+        AbstentionStage::AllWithheld {
+            considered,
+            eligible,
+            drugs,
+            ..
+        } => {
+            assert_eq!((considered, eligible), (4, 3));
+            assert_eq!(
+                drugs,
+                DrugCounts::Counted {
+                    considered: 3,
+                    eligible: 2
+                }
+            );
+        }
+        other => panic!("expected AllWithheld, got {other:?}"),
+    }
 }
 
 #[test]
@@ -388,6 +475,10 @@ fn the_stage_labels_are_distinct() {
         AbstentionStage::AllWithheld {
             considered: 1,
             eligible: 1,
+            drugs: DrugCounts::Counted {
+                considered: 1,
+                eligible: 1,
+            },
             slots: Default::default(),
             eligible_slots: Default::default(),
             hazard_keywords_missing: false,

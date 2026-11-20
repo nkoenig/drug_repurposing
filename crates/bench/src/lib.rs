@@ -11,8 +11,9 @@
 //!
 //! Scoring is deterministic and offline: [`score_all`] takes reports that were
 //! already produced and computes metrics, so a refactor's effect on the numbers
-//! is reproducible without touching the network. [`run_live`] is the thin
-//! wrapper that produces those reports against live sources.
+//! is reproducible without touching the network. The reports themselves come
+//! from `dr layer3`, which `dr bench run --live` drives per entry; nothing in
+//! this crate fetches.
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
@@ -29,11 +30,11 @@ use chrono::{DateTime, Utc};
 use dr_layer3::Layer3Report;
 use labels::{BenchmarkEntry, LabeledSet};
 use metrics::{
-    AbstentionStage, BenchmarkMetrics, EntryStatus, PairOutcome, RunOutcome, ScoredEntry,
-    ScoredPair, ScreenSummary, SlotTally, aggregate,
+    AbstentionStage, BenchmarkMetrics, DrugCounts, EntryStatus, PairOutcome, RunOutcome,
+    ScoredEntry, ScoredPair, ScreenSummary, SlotTally, aggregate,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Default cutoff for "the baseline ranked this poorly".
 ///
@@ -158,11 +159,35 @@ pub fn classify_abstention(report: &dr_layer3::Layer3Report) -> AbstentionStage 
         .filter(|w| w.compound_ref.is_emittable())
         .collect();
 
+    // Records and drugs are different counts, and `OQ-36` was opened because
+    // the report carried only the first (`D-078`). Keyed by accession where
+    // there is one, so one drug reached through two engines or two pathway
+    // nodes counts once (invariant 7). One pass, because the eligible
+    // population is a subset and deriving its keys twice is work for nothing.
+    let mut considered_drugs: BTreeSet<String> = BTreeSet::new();
+    let mut eligible_drugs: BTreeSet<String> = BTreeSet::new();
+    for w in &report.withheld_candidates {
+        let key = w.compound_ref.identity_key();
+        if w.compound_ref.is_emittable() {
+            eligible_drugs.insert(key.clone());
+        }
+        considered_drugs.insert(key);
+    }
+
     AbstentionStage::AllWithheld {
         considered: report.withheld_candidates.len(),
         eligible: eligible.len(),
-        slots: SlotTally::of(report.withheld_candidates.iter().map(|w| &w.slots)),
-        eligible_slots: SlotTally::of(eligible.iter().map(|w| &w.slots)),
+        drugs: DrugCounts::Counted {
+            considered: considered_drugs.len(),
+            eligible: eligible_drugs.len(),
+        },
+        // Boxed because these two are most of this variant's size and a
+        // `Box` serializes exactly as the value does, so the report's shape
+        // is unchanged and the size lint has nothing to complain about.
+        slots: Box::new(SlotTally::of(
+            report.withheld_candidates.iter().map(|w| &w.slots),
+        )),
+        eligible_slots: Box::new(SlotTally::of(eligible.iter().map(|w| &w.slots))),
         hazard_keywords_missing: report.hazard_keywords.is_empty(),
     }
 }

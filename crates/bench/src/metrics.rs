@@ -242,6 +242,34 @@ impl SlotTally {
 /// The three variants are three different claims about the world, and only
 /// the first is a statement about the disease. [`AbstentionStage::NoCompound`]
 /// says our engines had nothing to offer a target we believed in;
+/// How many distinct drugs an `AllWithheld` abstention's records are
+/// (`D-078`, closing `OQ-36`).
+///
+/// A `WithheldCandidate` is one **record**, not one drug: the same compound
+/// reaches a target through more than one engine, and since `D-077` through
+/// more than one pathway node — on the ADSS1 anchor seven drugs each arrive
+/// through both IMPDH1 and IMPDH2, paralogs for which Open Targets lists the
+/// same inhibitors. The record counts answer "how many records" and these
+/// answer "how many drugs", which is `D-019`'s question and usually the one a
+/// reader means. Keyed by
+/// [`dr_core::compound::CompoundRef::identity_key`].
+///
+/// One state rather than two `Option`s, for `D-076`'s reason: a report either
+/// carries these counts or does not, and a `Some`/`None` mixture was a shape
+/// nothing produces. `NotCarried` is the serde default, because a drug count
+/// of 0 beside a non-zero record count is a measurement nobody made (`D-023`)
+/// -- the argument that also keeps `Layer3Report::layer1_targets` undefaulted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DrugCounts {
+    #[default]
+    NotCarried,
+    Counted {
+        considered: usize,
+        eligible: usize,
+    },
+}
+
 /// [`AbstentionStage::AllWithheld`] says we had candidates and the four-slot
 /// contract rejected every one, which may be the contract working or may be a
 /// gap in our own tables.
@@ -261,14 +289,17 @@ pub enum AbstentionStage {
         /// a slot tally over all of `considered` is partly a tally over things
         /// that are not drugs — on BM-M011 that was 43 of 59.
         eligible: usize,
+        /// How many **drugs** those records are (`D-078`, closing `OQ-36`).
+        #[serde(default)]
+        drugs: DrugCounts,
         /// The slot tally over every candidate considered. Useful for
         /// comparing runs; **not** the figure that says what evidence is
         /// missing.
-        slots: SlotTally,
+        slots: Box<SlotTally>,
         /// The slot tally over the eligible population only. This is the one
         /// that answers "what would it take to emit something", because every
         /// candidate in it is a drug a clinician could prescribe.
-        eligible_slots: SlotTally,
+        eligible_slots: Box<SlotTally>,
         /// No hazard keyword could be derived for this disease, so Slot 4
         /// could not be evaluated for **any** compound and fails closed
         /// (`D-020`, `OQ-6`). When this is true the abstention says more about
@@ -347,8 +378,10 @@ pub struct ScoredEntry {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScreenSummary {
     pub screens: usize,
-    /// Distinct approved drugs on those shortlists. Distinct by name, because
-    /// a drug reaching two of the entry's targets is one drug (`D-019`).
+    /// Distinct approved drugs on those shortlists, by
+    /// [`dr_core::compound::CompoundRef::identity_key`] — a drug reaching two
+    /// of the entry's targets is one drug (`D-019`, `D-078`). That key is the
+    /// rule for every "distinct drug" figure in this file.
     pub drugs_waiting: usize,
     /// Of those, the ones every blocking slot of which one of these screens
     /// would fill. The figure that says what running them buys.
@@ -377,7 +410,10 @@ impl ScreenSummary {
                 Shortlist::Assembled(a) => {
                     out.not_approved += a.not_approved;
                     for e in &a.entries {
-                        let key = e.compound.name().to_ascii_uppercase();
+                        // One statement of what counts as the same drug,
+                        // shared with the abstention tally (`D-078`): the
+                        // accession where there is one, never a bare name.
+                        let key = e.compound.identity_key();
                         if e.unblocked_by_this_screen {
                             unblocked.insert(key.clone());
                         }
@@ -392,10 +428,10 @@ impl ScreenSummary {
     }
 
     /// Sums two entries' counts. `drugs_waiting` and `unblocked_by_a_screen`
-    /// are distinct by name **within** an entry, so a sum over entries counts a
-    /// drug once per entry it waits in: a run total is a count of
-    /// `(entry, drug)` pairs and not of distinct drugs (`D-019`). Say which
-    /// wherever it is printed.
+    /// are distinct **within** an entry by the key named on `drugs_waiting`,
+    /// so a sum over entries counts a drug once per entry it waits in: a run
+    /// total is a count of `(entry, drug)` pairs and not of distinct drugs
+    /// (`D-019`). Say which wherever it is printed.
     pub fn add(&mut self, other: &Self) {
         self.screens += other.screens;
         self.drugs_waiting += other.drugs_waiting;
