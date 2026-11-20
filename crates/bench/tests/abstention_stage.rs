@@ -144,6 +144,66 @@ fn drug(compound: &str, slots: SlotReport) -> WithheldCandidate {
     withheld(compound, slots, true)
 }
 
+/// An approved drug with a named accession, for the one question that needs
+/// two records to share an identity (`D-078`).
+fn drug_with_unii(compound: &str, unii: &str, slots: SlotReport) -> WithheldCandidate {
+    let mut w = withheld(compound, slots, true);
+    w.compound_ref = CompoundRef::new(
+        compound,
+        RegulatoryStatus::Approved {
+            pathway: ApprovalPathway::AbbreviatedNewDrug,
+            application_number: "ANDA075798".into(),
+            accession: CompoundAccession::unii(unii).unwrap(),
+        },
+    );
+    w
+}
+
+/// A `WithheldCandidate` is a **record**, not a drug: one compound reaches a
+/// target through more than one engine, and on the ADSS1 anchor seven drugs
+/// each arrive through both IMPDH1 and IMPDH2. `OQ-36` was opened because the
+/// tally reported only records, and a reader asking how many drugs were
+/// considered was handed one (`D-019`). Both counts are reported now, keyed by
+/// accession, so the same drug under two spellings counts once and two
+/// accessions count twice.
+#[test]
+fn the_tally_counts_records_and_drugs_apart() {
+    let allopurinol = "63CZ7GJN5I";
+    let sirolimus = "W36ZG6FT64";
+    let r = report(
+        1,
+        1,
+        vec!["seizure".into()],
+        vec![
+            drug_with_unii(
+                "ALLOPURINOL",
+                allopurinol,
+                unfilled(&[Slot::CompoundToTarget]),
+            ),
+            // The same drug, spelled as another source spells it: one record
+            // more, no drug more.
+            drug_with_unii("Allopurinol", allopurinol, unfilled(&[Slot::TissueContext])),
+            drug_with_unii("Sirolimus", sirolimus, unfilled(&[Slot::CompoundToTarget])),
+            // Not a drug, so it is a record in `considered` and in neither
+            // eligible count (invariant 7).
+            withheld("BRD-K18135438", unfilled(&[Slot::CompoundToTarget]), false),
+        ],
+    );
+    match classify_abstention(&r) {
+        AbstentionStage::AllWithheld {
+            considered,
+            eligible,
+            considered_compounds,
+            eligible_compounds,
+            ..
+        } => {
+            assert_eq!((considered, considered_compounds), (4, 3));
+            assert_eq!((eligible, eligible_compounds), (3, 2));
+        }
+        other => panic!("expected AllWithheld, got {other:?}"),
+    }
+}
+
 #[test]
 fn no_target_is_distinguished_from_everything_downstream() {
     let r = report(0, 0, vec!["seizure".into()], vec![]);
@@ -388,6 +448,8 @@ fn the_stage_labels_are_distinct() {
         AbstentionStage::AllWithheld {
             considered: 1,
             eligible: 1,
+            considered_compounds: 1,
+            eligible_compounds: 1,
             slots: Default::default(),
             eligible_slots: Default::default(),
             hazard_keywords_missing: false,

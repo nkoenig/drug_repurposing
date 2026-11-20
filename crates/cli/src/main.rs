@@ -4350,15 +4350,23 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
         AbstentionStage::AllWithheld {
             considered,
             eligible,
+            considered_compounds,
+            eligible_compounds,
             slots,
             eligible_slots,
             hazard_keywords_missing,
         } => {
+            // Records and drugs, both named, because one compound reaches a
+            // target through more than one engine and every figure here used
+            // to be a record count a reader would read as a drug count
+            // (`D-078`, `D-019`).
             let mut s = format!(
-                "{considered} compound(s) considered, all rejected. {} of them are not approved \
-                 drugs and were never eligible (invariant 7), leaving {eligible} eligible.\n      \
-                 slots over the {eligible} ELIGIBLE: {}\n      \
-                 slots over all {considered} considered: {}",
+                "{considered} candidate record(s) over {considered_compounds} distinct drug(s), \
+                 all rejected. {} record(s) are not approved drugs and were never eligible \
+                 (invariant 7), leaving {eligible} record(s) over {eligible_compounds} drug(s) \
+                 eligible.\n      \
+                 slots over the {eligible} ELIGIBLE record(s): {}\n      \
+                 slots over all {considered} considered record(s): {}",
                 stage.not_approved(),
                 tally_line(eligible_slots),
                 tally_line(slots),

@@ -17,6 +17,8 @@ fn the_abstention_line_shows_both_states_and_both_populations() {
     let stage = AbstentionStage::AllWithheld {
         considered: 59,
         eligible: 16,
+        considered_compounds: 57,
+        eligible_compounds: 15,
         slots: SlotTally {
             population: 59,
             compound_to_target: SlotCounts {
@@ -44,11 +46,23 @@ fn the_abstention_line_shows_both_states_and_both_populations() {
     // The failure that used to be invisible.
     assert!(text.contains("slot4 0/36"), "{text}");
     // The population that used to be silently folded in.
-    assert!(text.contains("43 of them are not approved drugs"), "{text}");
-    assert!(text.contains("16 eligible"), "{text}");
+    assert!(
+        text.contains("43 record(s) are not approved drugs"),
+        "{text}"
+    );
+    // Records and drugs, both named: a reader asking how many drugs were
+    // considered must not be handed a count of records (`D-078`).
+    assert!(
+        text.contains("59 candidate record(s) over 57 distinct drug(s)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("16 record(s) over 15 drug(s) eligible"),
+        "{text}"
+    );
     // Both tallies, each labelled with which population it is over.
-    assert!(text.contains("over the 16 ELIGIBLE"), "{text}");
-    assert!(text.contains("over all 59 considered"), "{text}");
+    assert!(text.contains("over the 16 ELIGIBLE record(s)"), "{text}");
+    assert!(text.contains("over all 59 considered record(s)"), "{text}");
     assert!(text.contains("(unfilled/failed)"), "{text}");
     assert!(
         text.contains("0 slot2 failure(s) contradicted by the literature"),

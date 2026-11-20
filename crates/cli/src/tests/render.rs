@@ -1004,6 +1004,10 @@ fn every_abstention_stage_explains_itself() {
     let ours = describe_abstention(&AbstentionStage::AllWithheld {
         considered: 3,
         eligible: 1,
+        // Three records over two drugs: one compound reached this target
+        // through two engines (`D-078`).
+        considered_compounds: 2,
+        eligible_compounds: 1,
         slots: SlotTally::default(),
         eligible_slots: SlotTally::default(),
         hazard_keywords_missing: true,

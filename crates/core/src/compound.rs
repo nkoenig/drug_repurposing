@@ -594,6 +594,35 @@ impl CompoundRef {
         &self.name
     }
 
+    /// What counts as *the same drug* when a count is over drugs rather than
+    /// over records (`D-078`, `OQ-36`).
+    ///
+    /// The accession, because identity is an accession and not a string
+    /// (invariant 7): one drug reached through two engines, or written
+    /// `ALLOPURINOL` by one source and `Allopurinol` by another, is one drug.
+    ///
+    /// **Except when the matched label calls it something else**, which is
+    /// measured and not hypothetical: on the ADSS1 anchor, `MYCOPHENOLATE
+    /// SODIUM` and `MYCOPHENOLATE MOFETIL HYDROCHLORIDE` both resolved to
+    /// mycophenolate mofetil's UNII `9242ECW6R0`, and `ALLOPURINOL SODIUM` to
+    /// allopurinol's `63CZ7GJN5I` — separate products carrying a base's
+    /// accession, which is the `unii[0]`-on-a-combination family of defect
+    /// (`OQ-38`). Keying on that accession would merge products the resolver
+    /// mismatched, so a record whose label name differs from the name we
+    /// searched for keys on its **own** name instead. That over-counts a
+    /// genuine synonym and never merges two different products, which is the
+    /// direction a reader deciding what to screen can live with.
+    ///
+    /// The uppercased name is also the key when nothing resolved. That is a
+    /// fallback and **not** an identity claim: two unresolved names could be
+    /// one substance and this cannot tell.
+    pub fn identity_key(&self) -> String {
+        match self.status.accession() {
+            Some(a) if !self.name_differs_from_label() => a.to_string(),
+            _ => self.name.to_ascii_uppercase(),
+        }
+    }
+
     pub fn status(&self) -> &RegulatoryStatus {
         &self.status
     }
@@ -630,6 +659,53 @@ impl std::fmt::Display for CompoundRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_that_names_another_product_does_not_lend_it_its_identity() {
+        // Measured on the ADSS1 anchor: openFDA matched mycophenolate
+        // mofetil's label for `MYCOPHENOLATE SODIUM`, so three products
+        // carried one UNII (`OQ-38`). Keying a drug count on that accession
+        // would report them as one drug.
+        let base = CompoundRef::new(
+            "MYCOPHENOLATE MOFETIL",
+            RegulatoryStatus::Approved {
+                pathway: ApprovalPathway::NewDrug,
+                application_number: "NDA050722".into(),
+                accession: CompoundAccession::unii("9242ECW6R0").unwrap(),
+            },
+        )
+        .resolved_as("MYCOPHENOLATE MOFETIL");
+        let salt = CompoundRef::new(
+            "MYCOPHENOLATE SODIUM",
+            RegulatoryStatus::Approved {
+                pathway: ApprovalPathway::NewDrug,
+                application_number: "NDA050722".into(),
+                accession: CompoundAccession::unii("9242ECW6R0").unwrap(),
+            },
+        )
+        .resolved_as("MYCOPHENOLATE MOFETIL");
+        assert_ne!(base.identity_key(), salt.identity_key());
+        assert_eq!(salt.identity_key(), "MYCOPHENOLATE SODIUM");
+
+        // A different spelling of the same product, with the label agreeing,
+        // is one drug: that is what the accession is for.
+        let spelled = CompoundRef::new(
+            "Mycophenolate mofetil",
+            RegulatoryStatus::Approved {
+                pathway: ApprovalPathway::NewDrug,
+                application_number: "NDA050722".into(),
+                accession: CompoundAccession::unii("9242ECW6R0").unwrap(),
+            },
+        )
+        .resolved_as("mycophenolate mofetil");
+        assert_eq!(base.identity_key(), spelled.identity_key());
+
+        // Nothing resolved: the name is a fallback and not an identity.
+        assert_eq!(
+            CompoundRef::unresolved("brd-k18135438").identity_key(),
+            "BRD-K18135438"
+        );
+    }
 
     #[test]
     fn a_unii_is_ten_uppercase_alphanumerics() {

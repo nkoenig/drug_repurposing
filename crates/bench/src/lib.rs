@@ -158,9 +158,24 @@ pub fn classify_abstention(report: &dr_layer3::Layer3Report) -> AbstentionStage 
         .filter(|w| w.compound_ref.is_emittable())
         .collect();
 
+    // Records and drugs are different counts, and `OQ-36` was opened because
+    // the report carried only the first (`D-078`). Keyed by accession where
+    // there is one, so one drug reached through two engines or two pathway
+    // nodes counts once (invariant 7).
+    let distinct = |cands: &[&dr_layer3::WithheldCandidate]| -> usize {
+        cands
+            .iter()
+            .map(|w| w.compound_ref.identity_key())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let all: Vec<&dr_layer3::WithheldCandidate> = report.withheld_candidates.iter().collect();
+
     AbstentionStage::AllWithheld {
         considered: report.withheld_candidates.len(),
         eligible: eligible.len(),
+        considered_compounds: distinct(&all),
+        eligible_compounds: distinct(&eligible),
         slots: SlotTally::of(report.withheld_candidates.iter().map(|w| &w.slots)),
         eligible_slots: SlotTally::of(eligible.iter().map(|w| &w.slots)),
         hazard_keywords_missing: report.hazard_keywords.is_empty(),

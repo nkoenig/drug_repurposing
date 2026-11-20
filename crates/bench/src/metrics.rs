@@ -135,6 +135,11 @@ impl EntryStatus {
 /// arrived as `true`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+// One of these exists per scored entry -- 32 in the largest run this
+// repository has -- and most of its size is the two slot tallies `D-037` added
+// deliberately. Boxing to satisfy the size lint would buy nothing and would
+// put an indirection between every reader and the counts.
+#[allow(clippy::large_enum_variant)]
 pub enum RunOutcome {
     Emitted { count: usize },
     Abstained { stage: AbstentionStage },
@@ -247,6 +252,7 @@ impl SlotTally {
 /// gap in our own tables.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum AbstentionStage {
     /// Layer 1 ranked no target at all: the variant gate blocked it, or no
     /// paralog survived scoring.
@@ -261,6 +267,21 @@ pub enum AbstentionStage {
         /// a slot tally over all of `considered` is partly a tally over things
         /// that are not drugs — on BM-M011 that was 43 of 59.
         eligible: usize,
+        /// Distinct drugs among `considered` (`D-078`, closing `OQ-36`).
+        ///
+        /// A `WithheldCandidate` is one **record**, not one drug: the same
+        /// compound reaches a target through more than one engine, and on the
+        /// ADSS1 anchor seven drugs each reached it through both IMPDH1 and
+        /// IMPDH2 — paralogs for which Open Targets lists the same
+        /// inhibitors. So `considered` answers "how many records" and this
+        /// answers "how many drugs", which is `D-019`'s question and the one
+        /// a reader usually means. Keyed by
+        /// [`dr_core::compound::CompoundRef::identity_key`].
+        #[serde(default)]
+        considered_compounds: usize,
+        /// The same count over the eligible population.
+        #[serde(default)]
+        eligible_compounds: usize,
         /// The slot tally over every candidate considered. Useful for
         /// comparing runs; **not** the figure that says what evidence is
         /// missing.
@@ -377,7 +398,10 @@ impl ScreenSummary {
                 Shortlist::Assembled(a) => {
                     out.not_approved += a.not_approved;
                     for e in &a.entries {
-                        let key = e.compound.name().to_ascii_uppercase();
+                        // One statement of what counts as the same drug,
+                        // shared with the abstention tally (`D-078`): the
+                        // accession where there is one, never a bare name.
+                        let key = e.compound.identity_key();
                         if e.unblocked_by_this_screen {
                             unblocked.insert(key.clone());
                         }

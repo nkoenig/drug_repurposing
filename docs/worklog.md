@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — the Engine P allowlist is gone, and it had been hiding allopurinol
+## 2026-11-20 (latest) — records and drugs are now counted apart, and the resolver was handing out borrowed identities
+
+**What was done.** `D-077` left `OQ-36` open: a `WithheldCandidate` is a record and not a drug, the abstention tally counted records, and every population figure this repository publishes about that tally reads as a drug count. `D-078` reports both counts and names which is which.
+
+**Built.** `considered_compounds` and `eligible_compounds` on `AbstentionStage::AllWithheld`, serde-defaulted so older reports still load, computed by `CompoundRef::identity_key()` — one rule for "the same drug", now shared with `ScreenSummary`, which had been deduping shortlists on bare names. The report line reads `43 candidate record(s) over 28 distinct drug(s) … leaving 18 record(s) over 12 drug(s) eligible`, and every slot tally says `record(s)` out loud.
+
+**Measured, same UTC cache date as `D-077`'s A/B, warm, 16 of 16, 0 failed.** Every scored figure identical to the merged arm (abstention 16/16, 13 positives, 19 negatives, 0 false positives, recall @1 0.0%) and the screen block identical too (19 screens, 466 pairs waiting, 288 unblocked, 1,510 not clearing invariant 7). Added: **considered 2,111 records over 2,030 drugs** (+4.0%), **eligible 530 records over 500 drugs** (+6.0%). The gap sits where `D-077` widened the audit — the two Rett entries are 43 records over 28 drugs each, BM-M020 is 821 over 798, and four of the eleven entries have no duplicates at all. **`D-077`'s conclusion survives either count:** Slot 2 and Slot 3 each block 100% of the eligible population, 530 records and 500 drugs alike.
+
+**And the detour found a defect worth more than the counting (`OQ-38`).** Keying on the accession alone merged products that are not the same drug: `MYCOPHENOLATE SODIUM` and `MYCOPHENOLATE MOFETIL HYDROCHLORIDE` both carry mycophenolate mofetil's UNII **9242ECW6R0**, and `ALLOPURINOL SODIUM` carries allopurinol's **63CZ7GJN5I**, because the openFDA query matched the base product's label and the identity was read off it. That is the `unii[0]`-on-a-combination trap one step over. `CompoundRef` already records the discrepancy and nothing acted on it, so `identity_key()` now uses the accession **only when the label agrees with the name we searched for** — which over-counts a true synonym and never merges two products. The size of it: keying on the accession alone moved the published screen totals 466 → 459 and 288 → 281, and the label-agreement rule restores both. **The emission half is untouched:** an emitted candidate can still carry another product's accession and approval, which has not bitten only because Slots 2 and 3 block every eligible candidate — the masking `D-034` records.
+
+**NOT verified.** Nothing about emissions changed and nothing was re-run beyond the one 16-entry set; the drug counts are as good as the resolution behind them, which `OQ-38` is now open about. `cargo test --workspace` is **1,040 passed, 0 failed, 7 ignored**, clippy clean under `-D warnings`.
+
+---
+
+## 2026-11-20 — the Engine P allowlist is gone, and it had been hiding allopurinol
 
 **What was done.** Layer 3 ran its Engine P counter-evidence audit only for the names `OXYPURINOL` and `D-RIBOSE`, and asked openFDA and PubTator about exactly those two. `D-077` audits every comparator, and the A/B says what that was costing.
 
