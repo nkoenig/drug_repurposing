@@ -12,14 +12,15 @@ use dr_core::ids::{Accession, Pmid};
 /// identity rejections that are not slots at all.
 #[test]
 fn the_abstention_line_shows_both_states_and_both_populations() {
-    use dr_bench::metrics::{SlotCounts, SlotTally};
+    use dr_bench::metrics::{DrugCounts, SlotCounts, SlotTally};
 
-    let stage = AbstentionStage::AllWithheld {
+    // One fixture, two values: the `None` case is its own stage rather than
+    // a mutation of this one half way through the test (`D-078`).
+    let stage_with = |drugs: DrugCounts| AbstentionStage::AllWithheld {
         considered: 59,
         eligible: 16,
-        considered_compounds: 57,
-        eligible_compounds: 15,
-        slots: SlotTally {
+        drugs,
+        slots: Box::new(SlotTally {
             population: 59,
             compound_to_target: SlotCounts {
                 unfilled: 59,
@@ -30,17 +31,21 @@ fn the_abstention_line_shows_both_states_and_both_populations() {
                 failed: 36,
             },
             ..Default::default()
-        },
-        eligible_slots: SlotTally {
+        }),
+        eligible_slots: Box::new(SlotTally {
             population: 16,
             tissue_context: SlotCounts {
                 unfilled: 16,
                 failed: 0,
             },
             ..Default::default()
-        },
+        }),
         hazard_keywords_missing: false,
     };
+    let stage = stage_with(DrugCounts::Counted {
+        considered: 57,
+        eligible: 15,
+    });
     let text = describe_abstention(&stage);
 
     // The failure that used to be invisible.
@@ -57,9 +62,17 @@ fn the_abstention_line_shows_both_states_and_both_populations() {
         "{text}"
     );
     assert!(
-        text.contains("16 record(s) over 15 drug(s) eligible"),
+        text.contains("16 record(s) over 15 distinct drug(s) eligible"),
         "{text}"
     );
+    // A report written before those counts says so rather than printing a
+    // zero nobody measured (`D-023`, `D-078`).
+    let older = describe_abstention(&stage_with(DrugCounts::NotCarried));
+    assert!(
+        older.contains("over a drug count this report does not carry"),
+        "{older}"
+    );
+    assert!(!older.contains("0 distinct drug(s)"), "{older}");
     // Both tallies, each labelled with which population it is over.
     assert!(text.contains("over the 16 ELIGIBLE record(s)"), "{text}");
     assert!(text.contains("over all 59 considered record(s)"), "{text}");

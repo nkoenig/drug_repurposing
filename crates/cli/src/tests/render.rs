@@ -1006,10 +1006,14 @@ fn every_abstention_stage_explains_itself() {
         eligible: 1,
         // Three records over two drugs: one compound reached this target
         // through two engines (`D-078`).
-        considered_compounds: 2,
-        eligible_compounds: 1,
-        slots: SlotTally::default(),
-        eligible_slots: SlotTally::default(),
+        // Three records over two drugs: one compound reached this target
+        // through two engines (`D-078`).
+        drugs: DrugCounts::Counted {
+            considered: 2,
+            eligible: 1,
+        },
+        slots: Box::new(SlotTally::default()),
+        eligible_slots: Box::new(SlotTally::default()),
         hazard_keywords_missing: true,
     });
     assert!(

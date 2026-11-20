@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Parser, Subcommand, ValueEnum};
 use dr_bench::labels::LabeledSet;
-use dr_bench::metrics::{AbstentionStage, EntryStatus, PairOutcome, RunOutcome, SlotTally};
+use dr_bench::metrics::{
+    AbstentionStage, DrugCounts, EntryStatus, PairOutcome, RunOutcome, SlotTally,
+};
 use dr_bench::{Baselines, BenchmarkReport, EntryRun};
 use dr_core::evidence::{CuratedEvidence, Direction};
 use dr_core::provenance::DbSource;
@@ -3603,9 +3605,9 @@ fn render_proposed_screen(
             };
             writeln!(
                 out,
-                "    Shortlist: {} approved drug(s), of {} considered for this target; {} did \
-                 not clear invariant 7 and are not listed{by_kind}; {} would be unblocked by \
-                 this screen alone",
+                "    Shortlist: {} approved drug(s), of {} record(s) considered for this \
+                 target; {} record(s) did not clear invariant 7 and are not listed{by_kind}; \
+                 {} would be unblocked by this screen alone",
                 a.entries.len(),
                 a.considered,
                 a.not_approved,
@@ -3920,7 +3922,7 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                     writeln!(
                         out,
                         "    proposed screens: {} | {} approved drug(s) waiting, {} unblocked by \
-                         one of them | {} considered compound(s) did not clear invariant 7{}",
+                         one of them | {} considered record(s) did not clear invariant 7{}",
                         e.screens.screens,
                         e.screens.drugs_waiting,
                         e.screens.unblocked_by_a_screen,
@@ -4013,7 +4015,7 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                 writeln!(
                     out,
                     "  screens         {} proposed | {} (entry, drug) pair(s) waiting | {} \
-                     unblocked by one screen | {} considered compound(s) did not clear \
+                     unblocked by one screen | {} considered record(s) did not clear \
                      invariant 7",
                     total.screens,
                     total.drugs_waiting,
@@ -4350,8 +4352,7 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
         AbstentionStage::AllWithheld {
             considered,
             eligible,
-            considered_compounds,
-            eligible_compounds,
+            drugs,
             slots,
             eligible_slots,
             hazard_keywords_missing,
@@ -4359,12 +4360,25 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
             // Records and drugs, both named, because one compound reaches a
             // target through more than one engine and every figure here used
             // to be a record count a reader would read as a drug count
-            // (`D-078`, `D-019`).
+            // (`D-078`, `D-019`). A report written before those counts says
+            // so rather than printing a zero nobody measured (`D-023`).
+            let (considered_drugs, eligible_drugs) = match drugs {
+                DrugCounts::Counted {
+                    considered,
+                    eligible,
+                } => (
+                    format!("{considered} distinct drug(s)"),
+                    format!("{eligible} distinct drug(s)"),
+                ),
+                DrugCounts::NotCarried => {
+                    let s = "a drug count this report does not carry".to_string();
+                    (s.clone(), s)
+                }
+            };
             let mut s = format!(
-                "{considered} candidate record(s) over {considered_compounds} distinct drug(s), \
-                 all rejected. {} record(s) are not approved drugs and were never eligible \
-                 (invariant 7), leaving {eligible} record(s) over {eligible_compounds} drug(s) \
-                 eligible.\n      \
+                "{considered} candidate record(s) over {considered_drugs}, all rejected. {} \
+                 record(s) are not approved drugs and were never eligible (invariant 7), \
+                 leaving {eligible} record(s) over {eligible_drugs} eligible.\n      \
                  slots over the {eligible} ELIGIBLE record(s): {}\n      \
                  slots over all {considered} considered record(s): {}",
                 stage.not_approved(),
