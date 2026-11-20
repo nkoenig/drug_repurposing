@@ -1,0 +1,597 @@
+//! What a proposed wet-lab screen should measure, and what that measurement
+//! would reach (`D-074`).
+//!
+//! `proposed_screens` is the output this system actually produces. Every
+//! benchmark figure in this repository emits zero candidates, and `D-073`
+//! measured that no corroboration between the available sources can change
+//! that, so the screen proposal — which names the measurement that would — is
+//! the part a reader acts on.
+//!
+//! It named one assay for every case. `D-044` built [`GeneClass`] to say what
+//! "working" means for a gene and [`Measurand::ceiling_for`] to say how close
+//! a measurement gets to showing it, and the proposal read neither: for a
+//! kinase it recommended an abundance readout without saying that abundance is
+//! a proxy for a kinase, while for a transcription factor the functional
+//! readout is reachable from the same libraries and nothing said that either.
+//!
+//! Both arms are derived from the class here so that the two statements cannot
+//! drift: an arm states its [`Measurand`] in the vocabulary Slot 2 requires
+//! (`D-043`) and the ceiling is computed from it by existing code rather than
+//! restated alongside it.
+//!
+//! This module **plans**; it does not gate. A screen whose abundance arm tops
+//! out at [`EvidenceCeiling::ExpressionProxy`] is the screen to run anyway —
+//! abundance is the quantity the paralog-upregulation route asks for, and
+//! `D-044` measured that gating on the ceiling withdraws both anchors.
+
+use serde::{Deserialize, Serialize};
+
+use std::collections::BTreeMap;
+
+use crate::candidate::Slot;
+use crate::compound::CompoundRef;
+use crate::evidence::Measurand;
+use crate::gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
+use crate::tissue::Tissue;
+
+/// One arm of a screen: what it measures, and the assay that measures it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenArm {
+    /// What this arm measures, in the vocabulary Slot 2 requires (`D-043`).
+    /// The ceiling it reaches is computed from this and the gene class and is
+    /// deliberately not a field: two statements of one fact drift, which is
+    /// how `D-033` happened twice.
+    pub measurand: Measurand,
+    /// The assay, in the words it would be ordered in.
+    pub assay: String,
+}
+
+impl ScreenArm {
+    /// How close a result from this arm would get to showing the product
+    /// works, for a gene of `class` (`D-044`).
+    pub fn ceiling(&self, class: GeneClass) -> EvidenceCeiling {
+        self.measurand.ceiling_for(class)
+    }
+
+    /// Whether a magnitude from this arm could fill Slot 2 at all.
+    pub const fn fills_slot2(&self) -> bool {
+        self.measurand.can_fill_slot2()
+    }
+}
+
+/// The cell model a screen should run in, and the tissue category that chose
+/// it.
+///
+/// `basis` is [`Option`] rather than a defaulted [`Tissue`] because a case
+/// naming no tissue this table covers gets the generic model, and such a
+/// screen **cannot promise Slot 3**: tissue context is a match between two
+/// categories (invariant 6), and there is no category here to match.
+///
+/// `resolved` is kept beside it so the two ways of having no basis stay apart
+/// (`D-023`): a case whose labels resolved to a tissue this table has no model
+/// for is short a model, and a case whose labels resolved to nothing is short
+/// a tissue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellModel {
+    pub resolved: Vec<Tissue>,
+    pub basis: Option<Tissue>,
+    pub model: String,
+}
+
+/// What a field carries when it comes from a report written before `D-074`.
+/// Not an empty string and not a plausible value: an old record made a
+/// different recommendation, under a field these types do not read.
+pub const NOT_RECORDED: &str = "(not recorded)";
+
+impl CellModel {
+    /// The state of a screen deserialized from a report written before
+    /// `D-074`. Not the generic model — that is a recommendation, and this is
+    /// the absence of one.
+    pub fn not_recorded() -> Self {
+        Self {
+            resolved: Vec::new(),
+            basis: None,
+            model: NOT_RECORDED.into(),
+        }
+    }
+
+    /// Choose a model from the case's target tissues.
+    ///
+    /// Resolution goes through [`crate::tissue::resolve_all`] for `D-032`'s
+    /// reason: the substring version of this function tested
+    /// `contains("cortex")`, which GTEx's `Kidney_Cortex` satisfies, so a
+    /// kidney case was recommended cortical neurons.
+    pub fn for_tissues(target_tissues: &[String]) -> Self {
+        let resolved = crate::tissue::resolve_all(target_tissues);
+        for (tissue, model) in Self::TABLE {
+            if resolved.contains(tissue) {
+                return Self {
+                    resolved,
+                    basis: Some(*tissue),
+                    model: (*model).into(),
+                };
+            }
+        }
+        Self {
+            resolved,
+            basis: None,
+            model: "Patient-derived iPSC differentiated into disease-relevant primary cell type"
+                .into(),
+        }
+    }
+
+    /// Tissue category to cell model, in priority order. A case naming both
+    /// brain and skeletal muscle gets the brain model, because the disease
+    /// gene's own tissue is listed first in every case file this repository
+    /// holds; the basis field says which one was used, so a reader can
+    /// disagree with the choice rather than having to guess it was made.
+    const TABLE: &'static [(Tissue, &'static str)] = &[
+        (
+            Tissue::Brain,
+            "Human iPSC-derived NGN2 glutamatergic cortical neurons",
+        ),
+        (
+            Tissue::SkeletalMuscle,
+            "Human iPSC-derived skeletal myotubes / primary myoblasts",
+        ),
+        (Tissue::Heart, "Human iPSC-derived cardiomyocytes"),
+        (
+            Tissue::PeripheralNerve,
+            "Human iPSC-derived peripheral sensory / motor neurons",
+        ),
+    ];
+
+    /// Whether a result from this model can satisfy Slot 3 for the case it was
+    /// proposed for.
+    pub const fn can_satisfy_tissue_context(&self) -> bool {
+        self.basis.is_some()
+    }
+}
+
+/// The two arms of a screen for one gene, both derived from its class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenReadouts {
+    /// The class every field below was derived from, so a reader can check the
+    /// derivation instead of trusting it.
+    pub class: GeneClass,
+    /// The arm that fills Slot 2: a magnitude on how much gene product is
+    /// present, which is the quantity the paralog-upregulation route asks for.
+    /// Present for every class, including the ones for which it is a proxy.
+    pub abundance: ScreenArm,
+    /// The arm that would reach [`EvidenceCeiling::Functional`]. [`None`] only
+    /// when the class is undetermined, which is a statement about our
+    /// classification and not a claim that no such assay exists (`D-023`).
+    pub functional: Option<ScreenArm>,
+    /// Whether the functional arm reads out on the same platform as the
+    /// abundance arm — the difference between a second analysis of one
+    /// experiment and a second experiment.
+    pub reach: TranscriptReach,
+}
+
+impl ScreenReadouts {
+    pub fn for_class(class: GeneClass) -> Self {
+        let abundance = ScreenArm {
+            measurand: Measurand::TranscriptAndProtein,
+            assay: "isoform-specific qPCR or bulk RNA-seq plus isoform-specific Western blot, \
+                    with a viability control"
+                .into(),
+        };
+        let functional = functional_assay(class).map(|assay| ScreenArm {
+            measurand: Measurand::Activity,
+            assay: assay.into(),
+        });
+        Self {
+            class,
+            abundance,
+            functional,
+            reach: class.transcript_reach(),
+        }
+    }
+
+    /// The state of a screen deserialized from a report written before
+    /// `D-074`. That report recommended one assay for every gene and recorded
+    /// no class, so neither arm can be reconstructed: the measurand is
+    /// [`Measurand::Unspecified`], which fills no slot, and the ceiling is
+    /// [`EvidenceCeiling::Undetermined`] rather than a guess.
+    pub fn not_recorded() -> Self {
+        Self {
+            class: GeneClass::Unclassified,
+            abundance: ScreenArm {
+                measurand: Measurand::Unspecified,
+                assay: NOT_RECORDED.into(),
+            },
+            functional: None,
+            reach: TranscriptReach::Undetermined,
+        }
+    }
+
+    /// What the abundance arm alone would reach. [`EvidenceCeiling::ExpressionProxy`]
+    /// for every determined class, because how much product exists is not what
+    /// any of these classes' functional readout asks.
+    pub fn abundance_ceiling(&self) -> EvidenceCeiling {
+        self.abundance.ceiling(self.class)
+    }
+
+    /// One sentence saying why the functional arm is in the screen, in the
+    /// terms the class makes available. [`None`] when the class is
+    /// undetermined, where there is nothing to say and a guess would be worse
+    /// than silence.
+    pub fn why_functional(&self) -> Option<String> {
+        let arm = self.functional.as_ref()?;
+        let same_platform = match self.reach {
+            TranscriptReach::Reaches => {
+                " It reads out from the same libraries as the abundance arm, so it is an extra \
+                 analysis and not an extra experiment."
+            }
+            TranscriptReach::ReachesOnlyViaPathwayArm => {
+                " It reaches the abundance arm's platform only through this class's \
+                 transcriptional arm."
+            }
+            TranscriptReach::DoesNotReach => {
+                " No transcriptional readout reaches it, so it is a second experiment."
+            }
+            TranscriptReach::Undetermined => "",
+        };
+        Some(format!(
+            "For a {}, working means {}, which the abundance arm cannot show: it reaches \
+             {} at best. The arm that shows it measures {}.{}",
+            self.class.label(),
+            self.class.working_means(),
+            EvidenceCeiling::ExpressionProxy,
+            arm.assay,
+            same_platform
+        ))
+    }
+}
+
+/// Approved drugs this run already considered for a screen's target, with what
+/// blocks each one today.
+///
+/// Two states rather than a possibly-empty list, for `D-023`'s reason: Engine S
+/// proposes a screen before any compound has been resolved, so an empty vector
+/// at that point would read as "no drug is waiting on this measurement" when
+/// what it means is that nobody has looked.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shortlist {
+    /// The approval gate has not been applied. Filled by Layer 3, which is
+    /// where invariant 7's resolution happens.
+    #[default]
+    NotAssembled,
+    Assembled(AssembledShortlist),
+}
+
+impl Shortlist {
+    /// The entries, or an empty slice when nothing was assembled. Callers that
+    /// need to tell the two apart must match on the enum; this is for printing
+    /// a list whose header already says which state it is in.
+    pub fn entries(&self) -> &[ShortlistEntry] {
+        match self {
+            Self::NotAssembled => &[],
+            Self::Assembled(a) => &a.entries,
+        }
+    }
+}
+
+/// A shortlist that has been through the approval gate, reported with its own
+/// denominators (`D-019`: a tally has a population).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssembledShortlist {
+    /// Every compound this run considered for the target, before the gate.
+    pub considered: usize,
+    /// How many of those are not emittable drugs (invariant 7). A screen
+    /// shortlist is a list of things a bench can buy and dose, so these are
+    /// counted and not listed.
+    pub not_approved: usize,
+    /// The same number split by state, keyed by [`RegulatoryStatus::kind`].
+    /// Six states are six different claims and this one number would
+    /// otherwise flatten them: measured on the CDKL5 anchor, one of the seven
+    /// is `ambiguous_combination` — `Adenosine`, whose only matching SPL label
+    /// is a two-ingredient topical product. Adenosine **is** an approved drug;
+    /// what failed is our query, not its approval, and a bare "not approved"
+    /// would have said the opposite (`D-023`).
+    #[serde(default)]
+    pub not_approved_by_kind: BTreeMap<String, usize>,
+    /// The approved drugs, closest to emittable first. **The order is a stated
+    /// basis and not a score**: fewest blocking slots first, then by name. A
+    /// position in this list is not a rank (`D-042`), and there is no
+    /// confidence to sort by, because a drug on this list has an unfilled slot
+    /// by definition.
+    pub entries: Vec<ShortlistEntry>,
+}
+
+/// One drug on a screen's shortlist.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShortlistEntry {
+    /// The resolved identity and regulatory standing (invariant 7). Never a
+    /// bare name: the previous shortlist was a `Vec<String>` and could not
+    /// express that an entry was a screening-library id rather than a drug,
+    /// which is how `D-036` happened.
+    pub compound: CompoundRef,
+    /// The slots that block this drug today, in contract order.
+    pub blocked_by: Vec<Slot>,
+    /// Whether this screen's result is the only thing between this drug and
+    /// emission — every slot that blocks it is one this screen fills.
+    pub unblocked_by_this_screen: bool,
+}
+
+impl AssembledShortlist {
+    /// Assemble from what a run already holds: one `(compound, blocking
+    /// slots)` pair per candidate considered for this target, and the slots
+    /// this screen would fill.
+    ///
+    /// Drops the compounds invariant 7 refuses and counts them, keeps one
+    /// entry per compound, and orders by the basis
+    /// [`AssembledShortlist::entries`] documents.
+    pub fn assemble(
+        considered: impl IntoIterator<Item = (CompoundRef, Vec<Slot>)>,
+        fills: &[Slot],
+    ) -> Self {
+        let mut total = 0usize;
+        let mut not_approved = 0usize;
+        let mut not_approved_by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        let mut entries: Vec<ShortlistEntry> = Vec::new();
+        for (compound, mut blocked_by) in considered {
+            total += 1;
+            if !compound.is_emittable() {
+                not_approved += 1;
+                *not_approved_by_kind
+                    .entry(compound.status().kind().to_string())
+                    .or_default() += 1;
+                continue;
+            }
+            blocked_by.sort_unstable();
+            blocked_by.dedup();
+            let unblocked_by_this_screen =
+                !blocked_by.is_empty() && blocked_by.iter().all(|s| fills.contains(s));
+            if let Some(existing) = entries
+                .iter_mut()
+                .find(|e| e.compound.name().eq_ignore_ascii_case(compound.name()))
+            {
+                // The same drug reaches a target through more than one engine.
+                // Keep the record closest to emittable rather than whichever
+                // engine ran last.
+                if blocked_by.len() < existing.blocked_by.len() {
+                    existing.blocked_by = blocked_by;
+                    existing.unblocked_by_this_screen = unblocked_by_this_screen;
+                }
+                continue;
+            }
+            entries.push(ShortlistEntry {
+                compound,
+                blocked_by,
+                unblocked_by_this_screen,
+            });
+        }
+        entries.sort_by(|a, b| {
+            a.blocked_by
+                .len()
+                .cmp(&b.blocked_by.len())
+                .then_with(|| a.compound.name().cmp(b.compound.name()))
+        });
+        Self {
+            considered: total,
+            not_approved,
+            not_approved_by_kind,
+            entries,
+        }
+    }
+
+    /// How many entries this screen alone would unblock. The figure that says
+    /// what running it buys.
+    pub fn unblocked_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.unblocked_by_this_screen)
+            .count()
+    }
+}
+
+/// What a screen result has to carry before it can become a
+/// [`crate::evidence::MeasuredEffect`], and therefore before it can fill
+/// Slot 2.
+///
+/// These are the required arguments of `MeasuredEffect::new` stated for a
+/// reader who is designing the experiment rather than calling the
+/// constructor. **Adding a required argument there means adding a line
+/// here** — `crates/core/tests/a_screen_states_what_its_result_must_carry.rs`
+/// fails if the two drift on the fields it can see.
+pub const SLOT2_RESULT_REQUIREMENTS: &[&str] = &[
+    "a magnitude with its direction, not a rank, z-score, p-value or enrichment statistic (`D-033`)",
+    "what it is a fold of: baseline and reference levels measured in the same system (`D-044`)",
+    "the condition it was measured at: dose, timepoint and cell system (`D-048`)",
+    "what was measured: transcript, protein or activity (`D-043`)",
+];
+
+/// The assay that would read a class's functional readout.
+///
+/// [`None`] for [`GeneClass::Unclassified`]: a readout we could not derive is
+/// not an abundance readout, and must not quietly become one.
+fn functional_assay(class: GeneClass) -> Option<&'static str> {
+    Some(match class {
+        GeneClass::TranscriptionFactorOrChromatin => {
+            "the controlled gene program, by RNA-seq of the target genes"
+        }
+        GeneClass::KinaseOrPhosphatase => {
+            "phospho-occupancy on a named substrate, by phospho-specific immunoassay or targeted \
+             phosphoproteomics"
+        }
+        GeneClass::MetabolicEnzyme => "pathway flux or the metabolite pool, by targeted LC-MS",
+        GeneClass::StructuralOrScaffold => {
+            "complex stoichiometry at the correct location, by co-immunoprecipitation or imaging"
+        }
+        GeneClass::TransporterOrChannel => {
+            "conductance or solute flux, by electrophysiology or a transport assay"
+        }
+        GeneClass::Receptor => "downstream pathway activation after a ligand challenge",
+        GeneClass::Unclassified => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kinase_screen_names_the_assay_the_abundance_arm_cannot_replace() {
+        // CDKL2, the project's own primary target.
+        let r = ScreenReadouts::for_class(GeneClass::KinaseOrPhosphatase);
+        assert_eq!(r.abundance_ceiling(), EvidenceCeiling::ExpressionProxy);
+        assert!(r.abundance.fills_slot2(), "abundance still fills Slot 2");
+        let f = r
+            .functional
+            .as_ref()
+            .expect("a kinase has a functional arm");
+        assert_eq!(f.measurand, Measurand::Activity);
+        assert_eq!(f.ceiling(r.class), EvidenceCeiling::Functional);
+        assert!(f.assay.contains("phospho-occupancy"));
+        assert_eq!(r.reach, TranscriptReach::DoesNotReach);
+        assert!(r.why_functional().unwrap().contains("second experiment"));
+    }
+
+    #[test]
+    fn a_transcription_factor_reaches_its_functional_readout_on_the_same_platform() {
+        // The case that makes the per-class derivation worth having: the same
+        // assay list would have been printed for this gene and for a kinase.
+        let r = ScreenReadouts::for_class(GeneClass::TranscriptionFactorOrChromatin);
+        assert_eq!(r.reach, TranscriptReach::Reaches);
+        assert!(
+            r.why_functional()
+                .unwrap()
+                .contains("not an extra experiment")
+        );
+        // Abundance of the factor itself is still a proxy: the functional
+        // readout is a different measurement on the same platform, not the
+        // same measurement.
+        assert_eq!(r.abundance_ceiling(), EvidenceCeiling::ExpressionProxy);
+    }
+
+    #[test]
+    fn an_unclassified_gene_gets_no_functional_arm_and_no_invented_one() {
+        let r = ScreenReadouts::for_class(GeneClass::Unclassified);
+        assert!(r.functional.is_none());
+        assert!(r.why_functional().is_none());
+        // Not a quiet `Functional`, and not a quiet `ExpressionProxy` either.
+        assert_eq!(r.abundance_ceiling(), EvidenceCeiling::Undetermined);
+        assert_eq!(r.reach, TranscriptReach::Undetermined);
+    }
+
+    fn approved(name: &str) -> CompoundRef {
+        use crate::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
+        CompoundRef::new(
+            name,
+            RegulatoryStatus::Approved {
+                pathway: ApprovalPathway::NewDrug,
+                application_number: "NDA021083".into(),
+                accession: CompoundAccession::unii("W36ZG6FT64").unwrap(),
+            },
+        )
+    }
+
+    #[test]
+    fn the_shortlist_counts_what_is_not_a_drug_instead_of_listing_it() {
+        // Measured on the CDKL5 anchor before this existed: of the five
+        // compounds the screen listed as drugs to screen, two were Broad
+        // screening-library ids, one was a tool compound and one was a
+        // cytotoxic chemotherapeutic. `D-036` made a candidate a resolved,
+        // approved drug and left this output a `Vec<String>`.
+        let s = AssembledShortlist::assemble(
+            [
+                (
+                    CompoundRef::unresolved("BRD-A47364545"),
+                    vec![Slot::CompoundToTarget],
+                ),
+                (approved("Vinorelbine"), vec![Slot::CompoundToTarget]),
+                (
+                    CompoundRef::unresolved("oncrasin-1"),
+                    vec![Slot::CompoundToTarget],
+                ),
+            ],
+            &[Slot::CompoundToTarget],
+        );
+        assert_eq!((s.considered, s.not_approved, s.entries.len()), (3, 2, 1));
+        assert_eq!(s.entries[0].compound.name(), "Vinorelbine");
+        // And the two are reported by state, because "we could not resolve it"
+        // and "it is not a drug" are different claims (`D-023`).
+        assert_eq!(s.not_approved_by_kind.get("unresolved"), Some(&2));
+        assert_eq!(s.not_approved_by_kind.get("ambiguous_combination"), None);
+    }
+
+    #[test]
+    fn one_entry_per_drug_and_the_order_is_the_stated_basis() {
+        // The ADSS1 anchor's shortlist spent one of its five slots on a repeat
+        // of another, because it was `hits.iter().take(5)`.
+        let s = AssembledShortlist::assemble(
+            [
+                (
+                    approved("Sirolimus"),
+                    vec![Slot::CompoundToTarget, Slot::TissueContext],
+                ),
+                (approved("Sirolimus"), vec![Slot::CompoundToTarget]),
+                (approved("Allopurinol"), vec![Slot::CompoundToTarget]),
+            ],
+            &[Slot::CompoundToTarget],
+        );
+        assert_eq!(s.entries.len(), 2, "one entry per drug");
+        // Both are blocked by one slot now, so the tie breaks by name — and
+        // Sirolimus kept the record closest to emittable, not the one the last
+        // engine happened to write.
+        assert_eq!(s.entries[0].compound.name(), "Allopurinol");
+        assert_eq!(s.entries[1].blocked_by, vec![Slot::CompoundToTarget]);
+        assert_eq!(s.unblocked_count(), 2);
+    }
+
+    #[test]
+    fn a_drug_blocked_by_something_this_screen_does_not_measure_is_not_marked() {
+        let s = AssembledShortlist::assemble(
+            [
+                (approved("Allopurinol"), vec![Slot::CompoundToTarget]),
+                (approved("Clozapine"), vec![Slot::SafetyDirection]),
+                (
+                    approved("Metformin"),
+                    vec![Slot::CompoundToTarget, Slot::SafetyDirection],
+                ),
+            ],
+            &[Slot::CompoundToTarget, Slot::TissueContext],
+        );
+        assert_eq!(s.unblocked_count(), 1);
+        let marked: Vec<&str> = s
+            .entries
+            .iter()
+            .filter(|e| e.unblocked_by_this_screen)
+            .map(|e| e.compound.name())
+            .collect();
+        assert_eq!(marked, vec!["Allopurinol"]);
+        // A safety failure is not a measurement this screen can supply, so
+        // running it would leave Clozapine exactly where it is.
+        assert_eq!(s.entries[0].blocked_by.len(), 1);
+    }
+
+    #[test]
+    fn a_kidney_case_is_not_recommended_cortical_neurons() {
+        // `D-032`: the substring version of this table tested
+        // `contains("cortex")`, and GTEx spells a kidney tissue
+        // `Kidney_Cortex`.
+        let m = CellModel::for_tissues(&["Kidney_Cortex".into()]);
+        assert_eq!(m.resolved, vec![Tissue::Kidney]);
+        assert_eq!(m.basis, None);
+        assert!(!m.model.contains("neuron"), "{}", m.model);
+        assert!(
+            !m.can_satisfy_tissue_context(),
+            "the table has no kidney model, so this screen cannot promise Slot 3"
+        );
+    }
+
+    #[test]
+    fn a_case_with_no_resolvable_tissue_cannot_promise_slot_3() {
+        let m = CellModel::for_tissues(&[]);
+        assert_eq!(m.basis, None);
+        assert!(m.resolved.is_empty(), "short a tissue, not short a model");
+        assert!(!m.can_satisfy_tissue_context());
+
+        let brain = CellModel::for_tissues(&["central nervous system".into()]);
+        assert_eq!(brain.basis, Some(Tissue::Brain));
+        assert!(brain.can_satisfy_tissue_context());
+        assert!(brain.model.contains("NGN2"));
+    }
+}

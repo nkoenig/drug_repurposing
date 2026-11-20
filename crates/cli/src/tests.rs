@@ -657,15 +657,13 @@ fn adss1_layer2_report() -> Layer2Report {
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
                 transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
-            proposed_screen: Some(ProposedScreen {
-                target: g_adss2.clone(),
-                direction: Direction::Up,
-                recommended_cell_model: "Myotubes".into(),
-                recommended_readout: "qPCR".into(),
-                rationale: "confirm in muscle".into(),
-                shortlist_compounds: vec!["pinitol".into()],
-                transfer_leads: vec![],
-            }),
+            proposed_screen: Some(ProposedScreen::new(
+                g_adss2.clone(),
+                Direction::Up,
+                dr_core::GeneClass::MetabolicEnzyme,
+                &["Muscle_Skeletal".into()],
+                "confirm in muscle".into(),
+            )),
         },
         slot2_effects: vec![eff],
         counter_literature: dr_layer2::literature::CounterLiterature::NotSearched,
@@ -927,14 +925,40 @@ fn adss1_layer3_report() -> Layer3Report {
             rationale: "no measured effect".into(),
             counter_evidence: ce,
         }],
-        proposed_screens: vec![ProposedScreen {
-            target: adss2,
-            direction: Direction::Up,
-            recommended_cell_model: "Myotubes".into(),
-            recommended_readout: "qPCR".into(),
-            rationale: "confirm in muscle".into(),
-            shortlist_compounds: vec!["sirolimus".into()],
-            transfer_leads: vec![],
+        proposed_screens: vec![{
+            let mut ps = ProposedScreen::new(
+                adss2,
+                Direction::Up,
+                dr_core::GeneClass::MetabolicEnzyme,
+                &["Muscle_Skeletal".into()],
+                "confirm in muscle".into(),
+            );
+            // One approved drug waiting only on what this screen measures, and
+            // one compound that is not a drug: the second is counted and not
+            // listed (invariant 7), which is what the old `Vec<String>`
+            // shortlist could not express.
+            ps.assemble_shortlist([
+                (
+                    dr_core::compound::CompoundRef::new(
+                        "Sirolimus",
+                        dr_core::compound::RegulatoryStatus::Approved {
+                            pathway: dr_core::compound::ApprovalPathway::NewDrug,
+                            application_number: "NDA021083".into(),
+                            accession: dr_core::compound::CompoundAccession::unii("W36ZG6FT64")
+                                .unwrap(),
+                        },
+                    ),
+                    vec![
+                        dr_core::Slot::CompoundToTarget,
+                        dr_core::Slot::TissueContext,
+                    ],
+                ),
+                (
+                    dr_core::compound::CompoundRef::unresolved("BRD-K18135438"),
+                    vec![dr_core::Slot::CompoundToTarget],
+                ),
+            ]);
+            ps
         }],
     }
 }

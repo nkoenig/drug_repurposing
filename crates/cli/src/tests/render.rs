@@ -748,7 +748,7 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
         }
     }
     for ps in &mut report.proposed_screens {
-        ps.shortlist_compounds.clear();
+        ps.shortlist = dr_core::screen::Shortlist::NotAssembled;
     }
     let table = render_to_string(|w| render_layer3(&report, Format::Table, w));
     assert!(
@@ -756,7 +756,10 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
         "{table}"
     );
     assert!(!table.contains("contrasts_with"), "{table}");
-    assert!(!table.contains("Shortlist compounds"), "{table}");
+    // An unassembled shortlist says so rather than printing an empty list,
+    // because the two are different claims (`D-023`).
+    assert!(table.contains("Shortlist: not assembled"), "{table}");
+    assert!(!table.contains("blocked by:"), "{table}");
     // Oxypurinol did not resolve, so the report says it may not be emitted.
     assert!(table.contains("not a drug we may emit"), "{table}");
 
@@ -844,6 +847,28 @@ fn the_bench_report_shows_every_pair_outcome_and_the_differentiating_pair() {
     assert!(table.contains("ours: NOT SURFACED"), "{table}");
     assert!(
         table.contains("unlabeled emissions (1): Metformin"),
+        "{table}"
+    );
+    // What the run proposed measuring, per entry and over the run (`D-074`).
+    // A run that emits nothing and proposes nothing is not the same result as
+    // one that emits nothing and names a measurement.
+    assert!(
+        table.contains(
+            "proposed screens: 1 | 1 approved drug(s) waiting, 1 unblocked by one of them"
+        ),
+        "{table}"
+    );
+    assert!(
+        table.contains(
+            "screens         2 proposed | 2 (entry, drug) pair(s) waiting | 2 unblocked by one \
+             screen"
+        ),
+        "{table}"
+    );
+    // The run total sums per-entry counts that are each distinct by name, so it
+    // counts pairs and not drugs. Saying which is the whole of `D-019`.
+    assert!(
+        table.contains("a drug is counted once per entry it waits in, so these are pairs"),
         "{table}"
     );
     assert!(

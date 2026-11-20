@@ -475,6 +475,25 @@ impl RegulatoryStatus {
 
     /// Why this status blocks emission, for the withheld record. `None` when it
     /// does not.
+    /// The state's own name, identical to its serde tag.
+    ///
+    /// For grouping a tally by state without re-listing the states somewhere
+    /// else: six states are six different claims (invariant 7), so a count
+    /// that flattens them to "not approved" is `D-019`'s population error and
+    /// `D-023`'s unmeasured-is-not-zero at once — `AmbiguousCombination` is a
+    /// claim about our query, `MarketedUnderMonograph` is a claim about the
+    /// compound, and they must not share a number without saying so.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Approved { .. } => "approved",
+            Self::ApprovedOutsideUs { .. } => "approved_outside_us",
+            Self::MarketedUnderMonograph { .. } => "marketed_under_monograph",
+            Self::MarketedWithoutApproval { .. } => "marketed_without_approval",
+            Self::AmbiguousCombination { .. } => "ambiguous_combination",
+            Self::Unresolved { .. } => "unresolved",
+        }
+    }
+
     pub fn rejection_reason(&self) -> Option<String> {
         match self {
             Self::Approved { .. } | Self::ApprovedOutsideUs { .. } => None,

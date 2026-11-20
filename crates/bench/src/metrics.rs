@@ -332,6 +332,77 @@ pub struct ScoredEntry {
     /// behaving differently from one emitting two.
     #[serde(default)]
     pub unlabeled_emissions: Vec<String>,
+    /// What this entry proposed measuring (`D-074`).
+    #[serde(default)]
+    pub screens: ScreenSummary,
+}
+
+/// What a run proposed measuring for one entry, in counts.
+///
+/// `BenchmarkReport` carried no screens at all, so an entry that abstained and
+/// proposed two screens with four drugs waiting on them read identically to one
+/// that proposed none — `D-050`'s class, in the output `D-073` leaves as the
+/// deliverable. Counts rather than the screens themselves: the screens are in
+/// the Layer 3 report, and a benchmark report is a scoreboard.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenSummary {
+    pub screens: usize,
+    /// Distinct approved drugs on those shortlists. Distinct by name, because
+    /// a drug reaching two of the entry's targets is one drug (`D-019`).
+    pub drugs_waiting: usize,
+    /// Of those, the ones every blocking slot of which one of these screens
+    /// would fill. The figure that says what running them buys.
+    pub unblocked_by_a_screen: usize,
+    /// Compounds considered for those targets that are not approved drugs, so
+    /// are counted and not listed (invariant 7).
+    pub not_approved: usize,
+    /// Screens whose shortlist was never assembled. Not the same as a screen
+    /// with nothing waiting on it (`D-023`); non-zero here means Layer 3 did
+    /// not apply the gate, which is a defect and not a finding.
+    pub shortlist_not_assembled: usize,
+}
+
+impl ScreenSummary {
+    pub fn of(screens: &[dr_layer2::signature::ProposedScreen]) -> Self {
+        use dr_core::screen::Shortlist;
+        let mut out = Self {
+            screens: screens.len(),
+            ..Default::default()
+        };
+        let mut waiting: std::collections::BTreeSet<String> = Default::default();
+        let mut unblocked: std::collections::BTreeSet<String> = Default::default();
+        for ps in screens {
+            match &ps.shortlist {
+                Shortlist::NotAssembled => out.shortlist_not_assembled += 1,
+                Shortlist::Assembled(a) => {
+                    out.not_approved += a.not_approved;
+                    for e in &a.entries {
+                        let key = e.compound.name().to_ascii_uppercase();
+                        if e.unblocked_by_this_screen {
+                            unblocked.insert(key.clone());
+                        }
+                        waiting.insert(key);
+                    }
+                }
+            }
+        }
+        out.drugs_waiting = waiting.len();
+        out.unblocked_by_a_screen = unblocked.len();
+        out
+    }
+
+    /// Sums two entries' counts. `drugs_waiting` and `unblocked_by_a_screen`
+    /// are distinct by name **within** an entry, so a sum over entries counts a
+    /// drug once per entry it waits in: a run total is a count of
+    /// `(entry, drug)` pairs and not of distinct drugs (`D-019`). Say which
+    /// wherever it is printed.
+    pub fn add(&mut self, other: &Self) {
+        self.screens += other.screens;
+        self.drugs_waiting += other.drugs_waiting;
+        self.unblocked_by_a_screen += other.unblocked_by_a_screen;
+        self.not_approved += other.not_approved;
+        self.shortlist_not_assembled += other.shortlist_not_assembled;
+    }
 }
 
 /// Aggregate scores over the labeled set.
@@ -565,7 +636,75 @@ mod tests {
             status,
             pairs,
             unlabeled_emissions: vec![],
+            screens: ScreenSummary::default(),
         }
+    }
+
+    #[test]
+    fn a_screen_summary_counts_one_drug_once_and_an_unassembled_shortlist_apart() {
+        use dr_core::compound::{
+            ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus,
+        };
+        use dr_core::{Direction, GeneClass, Slot};
+        use dr_layer2::signature::ProposedScreen;
+
+        let approved = |name: &str| {
+            CompoundRef::new(
+                name,
+                RegulatoryStatus::Approved {
+                    pathway: ApprovalPathway::NewDrug,
+                    application_number: "NDA021083".into(),
+                    accession: CompoundAccession::unii("W36ZG6FT64").unwrap(),
+                },
+            )
+        };
+        let screen = |target: &str, id: u32, considered: Vec<(CompoundRef, Vec<Slot>)>| {
+            let mut ps = ProposedScreen::new(
+                dr_core::gene::GeneRef::new(dr_core::ids::Accession::NcbiGene(id), target),
+                Direction::Up,
+                GeneClass::MetabolicEnzyme,
+                &["Muscle_Skeletal".into()],
+                "confirm".into(),
+            );
+            ps.assemble_shortlist(considered);
+            ps
+        };
+
+        // The same drug reaches both of the entry's targets. One drug.
+        let a = screen(
+            "ADSS2",
+            159,
+            vec![
+                (approved("Sirolimus"), vec![Slot::CompoundToTarget]),
+                (CompoundRef::unresolved("BRD-K18135438"), vec![]),
+            ],
+        );
+        let b = screen(
+            "ADSS1",
+            122622,
+            vec![(approved("sirolimus"), vec![Slot::SafetyDirection])],
+        );
+        let s = ScreenSummary::of(&[a, b]);
+        assert_eq!(s.screens, 2);
+        assert_eq!(s.drugs_waiting, 1, "one drug, two shortlists");
+        // Blocked by safety on the second target, so a screen does not unblock
+        // it there; it does on the first, and one of them is enough.
+        assert_eq!(s.unblocked_by_a_screen, 1);
+        assert_eq!(s.not_approved, 1);
+        assert_eq!(s.shortlist_not_assembled, 0);
+
+        // An unassembled shortlist is counted apart from a screen with nothing
+        // waiting on it (`D-023`).
+        let bare = ProposedScreen::new(
+            dr_core::gene::GeneRef::new(dr_core::ids::Accession::NcbiGene(159), "ADSS2"),
+            Direction::Up,
+            GeneClass::MetabolicEnzyme,
+            &["Muscle_Skeletal".into()],
+            "confirm".into(),
+        );
+        let s = ScreenSummary::of(&[bare]);
+        assert_eq!(s.shortlist_not_assembled, 1);
+        assert_eq!((s.drugs_waiting, s.not_approved), (0, 0));
     }
 
     #[test]
