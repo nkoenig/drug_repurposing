@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-19 (latest) — the screen proposal, which `D-073` leaves as the deliverable, measured and rebuilt
+## 2026-11-19 (latest) — `OQ-35` answered without a rule, and the screen output now says what Slot 4 asked
+
+**What was done.** `D-074` surfaced a question and `D-075` answers it. On the CDKL5 anchor the two approved drugs blocked only by what the proposed screen would measure are a glioma-surgery photosensitiser and a vinca-alkaloid chemotherapeutic, and both cleared Slot 4 — correctly, because Slot 4 asks whether the label warns about the phenotype being treated in a section that blocks (`D-039`), and neither does.
+
+**Decided.** Proportionality does **not** enter Slot 4. A drug-class keyword list is the shape `D-039` measured dead twice and is what invariants 6 and 7 forbid; an ATC- or indication-derived signal needs a source this repository does not hold, and a gate we cannot source fails in an unknown direction. The judgement stays with the clinician, where `D-001` already puts it.
+
+**Built, because the decision was not true of the output yet.** A drug marked `<= this screen is the only thing missing` read as one experiment from a recommendation. `dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG` now prints under the shortlist exactly when `lists_a_drug_whose_safety_check_passed()` holds, and says that a passing `safety_direction` means the label does not warn about this case's phenotype — not that the drug's own risk is proportionate to a quality-of-life indication. **That is `D-035` with the sign reversed**: there a gate failed closed and the report could not say so; here a gate passed narrowly and the report presented it as a clearance.
+
+**Verified.** Two tests couple the sentence to the predicate instead of restating it: the core test asserts true for a drug whose Slot 4 passed, false when Slot 4 blocks, false for a list with no drug on it; the render test asserts the sentence appears on the ADSS1 fixture and **disappears** when Slot 4 is pushed onto every entry's blockers. `cargo test --workspace` is **1,033 passed, 0 failed, 7 ignored**, clippy clean under `-D warnings`.
+
+**NOT verified, and a named limit.** Nothing here measures the world: no run was repeated, no gate changed, no figure moves. A note is not a gate, and nothing establishes that a reader reads it. And **the system cannot detect the trigger that reopens this** — the decision reopens if such a drug reaches emission, but `vinorelbine` is `Approved { pathway: NewDrug }`, the same status allopurinol holds, and `RiskTier` comes from hazard matches rather than from what kind of drug it is. A human has to notice.
+
+---
+
+## 2026-11-19 — the screen proposal, which `D-073` leaves as the deliverable, measured and rebuilt
 
 **What was done.** `D-073` stopped with the conclusion that the system's abstention is not a software defect and that what changes a case is a new measurement. The output that names the measurement is `proposed_screens`, so it stopped being a side channel and became the part of the report a reader acts on — and it had never been measured. It is measured here and rebuilt (`D-074`).
 

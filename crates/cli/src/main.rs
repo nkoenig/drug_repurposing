@@ -3641,6 +3641,17 @@ fn render_proposed_screen(
                     a.entries.len()
                 )?;
             }
+            // What a cleared Slot 4 on a listed drug does and does not
+            // establish (`D-075`). Printed only when a listed drug carries a
+            // passing one, because that is when the mark above reads as a
+            // clearance.
+            if a.lists_a_drug_whose_safety_check_passed() {
+                writeln!(
+                    out,
+                    "               NOTE: {}",
+                    dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
+                )?;
+            }
         }
     }
     for lead in &ps.transfer_leads {

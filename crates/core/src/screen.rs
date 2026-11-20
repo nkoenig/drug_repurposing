@@ -385,6 +385,19 @@ impl AssembledShortlist {
             .filter(|e| e.unblocked_by_this_screen)
             .count()
     }
+
+    /// Whether any listed drug's Slot 4 passed, i.e. whether the reader is
+    /// being shown a drug this system has cleared on safety.
+    ///
+    /// True is exactly the case where [`SLOT4_ON_A_SHORTLISTED_DRUG`] has to
+    /// be printed (`D-075`): a slot absent from `blocked_by` is one that is
+    /// filled and passed, so the entry carries a safety result and the mark
+    /// saying this screen is the only thing missing reads as a clearance.
+    pub fn lists_a_drug_whose_safety_check_passed(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| !e.blocked_by.contains(&Slot::SafetyDirection))
+    }
 }
 
 /// What a screen result has to carry before it can become a
@@ -402,6 +415,22 @@ pub const SLOT2_RESULT_REQUIREMENTS: &[&str] = &[
     "the condition it was measured at: dose, timepoint and cell system (`D-048`)",
     "what was measured: transcript, protein or activity (`D-043`)",
 ];
+
+/// What a passing Slot 4 on a shortlisted drug does and does not establish
+/// (`D-075`, resolving `OQ-35`).
+///
+/// Printed whenever [`AssembledShortlist::lists_a_drug_whose_safety_check_passed`]
+/// holds, because a drug marked as needing only this screen otherwise reads as
+/// cleared for use. Slot 4 asks whether the label warns about the phenotype
+/// being treated (`D-039`); it has never asked whether the drug's own risk is
+/// proportionate to a quality-of-life indication, and `RiskTier` is set from
+/// hazard matches rather than from what kind of drug it is. On the CDKL5
+/// anchor the two drugs this sentence is about are a glioma-surgery
+/// photosensitiser and a vinca-alkaloid chemotherapeutic, and both passed
+/// correctly by the rule Slot 4 has.
+pub const SLOT4_ON_A_SHORTLISTED_DRUG: &str = "a passing safety_direction means this label does not warn about this case's phenotype in a \
+     section that blocks (`D-039`); it does not mean the drug's own risk is proportionate to a \
+     quality-of-life indication, which nothing in this system asks (`D-075`)";
 
 /// The assay that would read a class's functional readout.
 ///
@@ -515,6 +544,39 @@ mod tests {
         // and "it is not a drug" are different claims (`D-023`).
         assert_eq!(s.not_approved_by_kind.get("unresolved"), Some(&2));
         assert_eq!(s.not_approved_by_kind.get("ambiguous_combination"), None);
+    }
+
+    #[test]
+    fn a_listed_drug_whose_safety_slot_is_not_blocking_is_one_the_system_cleared() {
+        // The predicate behind `SLOT4_ON_A_SHORTLISTED_DRUG` (`D-075`). A slot
+        // absent from `blocked_by` is filled and passed, so Vinorelbine here
+        // carries a passing Slot 4 -- which is what happened on the CDKL5
+        // anchor, correctly by the rule Slot 4 has.
+        let cleared = AssembledShortlist::assemble(
+            [(approved("Vinorelbine"), vec![Slot::CompoundToTarget])],
+            &[Slot::CompoundToTarget],
+        );
+        assert!(cleared.lists_a_drug_whose_safety_check_passed());
+        assert_eq!(cleared.unblocked_count(), 1);
+
+        let not_cleared = AssembledShortlist::assemble(
+            [(
+                approved("Vinorelbine"),
+                vec![Slot::CompoundToTarget, Slot::SafetyDirection],
+            )],
+            &[Slot::CompoundToTarget],
+        );
+        assert!(!not_cleared.lists_a_drug_whose_safety_check_passed());
+        // And this screen does not unblock it, because Slot 4 still blocks.
+        assert_eq!(not_cleared.unblocked_count(), 0);
+
+        // An empty list clears nobody: there is no drug to qualify a note
+        // about, which is not the same as having nothing to say (`D-023`).
+        let empty = AssembledShortlist::assemble(
+            [(CompoundRef::unresolved("BRD-A47364545"), vec![])],
+            &[Slot::CompoundToTarget],
+        );
+        assert!(!empty.lists_a_drug_whose_safety_check_passed());
     }
 
     #[test]
