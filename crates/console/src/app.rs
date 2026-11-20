@@ -1,0 +1,574 @@
+//! The window: a top bar, the run history on the left, and the wizard, an
+//! inspected run or a comparison in the centre (Halyard's left-rail and
+//! top-bar shell, with its reduced 1100px reading column).
+
+use crate::bg::Task;
+use crate::compare::Comparison;
+use crate::config::Config;
+use crate::history::{self, RunSummary};
+use crate::inspect::{InspectAction, Inspector};
+use crate::theme::{self, Palette, radius, space};
+use crate::widgets::{self, Tone, badge, muted};
+use crate::wizard::{Wizard, WizardAction};
+use crate::workspace::Workspace;
+use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder};
+
+pub enum View {
+    Wizard,
+    Inspect(Box<Inspector>),
+    Compare(Box<Comparison>),
+}
+
+struct ExportDialog {
+    case_report_id: i64,
+    file_name: String,
+    lines: Result<Vec<String>, String>,
+    csv: Option<String>,
+    status: Option<String>,
+}
+
+pub struct ConsoleApp {
+    pub config: Config,
+    pub wizard: Wizard,
+    pub history: Vec<RunSummary>,
+    history_error: Option<String>,
+    history_task: Option<Task<Result<Vec<RunSummary>, String>>>,
+    pub filter: String,
+    pub view: View,
+    export: Option<ExportDialog>,
+    notice: Option<(Tone, String)>,
+    /// Whether to write the config file. Off in tests, which must not touch
+    /// the user's real settings.
+    persist: bool,
+    theme_installed: bool,
+}
+
+impl ConsoleApp {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let config = Config::load();
+        let mut app = Self::with_config(config, true);
+        theme::install(ctx, app.config.theme.egui());
+        app.theme_installed = true;
+        if Config::path().is_none() {
+            app.notice = Some((Tone::Warn, "This machine reports no configuration folder, so the workspace and theme are not remembered between launches.".into()));
+        }
+        app
+    }
+
+    /// An app over `config`. The theme is installed on the first frame, so a
+    /// test harness that owns its own context gets it too.
+    pub fn with_config(config: Config, persist: bool) -> Self {
+        let wizard = Wizard::new(config.workspace.clone());
+        let mut app = Self {
+            config,
+            wizard,
+            history: Vec::new(),
+            history_error: None,
+            history_task: None,
+            filter: String::new(),
+            view: View::Wizard,
+            export: None,
+            notice: None,
+            persist,
+            theme_installed: false,
+        };
+        app.reload_history_now();
+        app
+    }
+
+    pub fn workspace(&self) -> Option<Workspace> {
+        self.wizard
+            .workspace
+            .clone()
+            .or_else(|| self.config.workspace.clone().map(Workspace::new))
+    }
+
+    fn save_config(&mut self) {
+        if self.persist
+            && let Err(e) = self.config.save()
+        {
+            self.notice = Some((Tone::Warn, format!("Settings could not be saved: {e}")));
+        }
+    }
+
+    /// Read the history synchronously: a store read takes milliseconds, and
+    /// the list must be current the moment a run ends.
+    pub fn reload_history_now(&mut self) {
+        let Some(ws) = self.workspace() else {
+            self.history.clear();
+            return;
+        };
+        match crate::bg::block_on(history::load(&ws.store_path())) {
+            Ok(h) => {
+                self.history = h;
+                self.history_error = None;
+            }
+            Err(e) => self.history_error = Some(e),
+        }
+    }
+
+    fn reload_history(&mut self, ctx: &egui::Context) {
+        if let Some(ws) = self.workspace() {
+            let path = ws.store_path();
+            self.history_task = Some(Task::spawn(ctx, move || async move {
+                history::load(&path).await
+            }));
+        }
+    }
+
+    pub fn open_run(&mut self, run_id: i64) {
+        let (Some(ws), Some(run)) = (
+            self.workspace(),
+            self.history
+                .iter()
+                .find(|r| r.row.run_id == run_id)
+                .cloned(),
+        ) else {
+            self.notice = Some((
+                Tone::Warn,
+                format!("Run {run_id} is not in this workspace's history."),
+            ));
+            return;
+        };
+        self.view = View::Inspect(Box::new(Inspector::open(run, &ws.store_path())));
+    }
+
+    pub fn view_is_inspect(&self) -> bool {
+        matches!(self.view, View::Inspect(_))
+    }
+
+    /// Open the comparison of two recorded runs.
+    pub fn compare_runs(&mut self, a: i64, b: i64) {
+        let Some(ws) = self.workspace() else { return };
+        let find = |id: i64| self.history.iter().find(|r| r.row.run_id == id).cloned();
+        if let (Some(ra), Some(rb)) = (find(a), find(b)) {
+            self.view = View::Compare(Box::new(Comparison::open(ra, rb, &ws.store_path())));
+        }
+    }
+
+    /// Everything inside the window; the eframe `App` calls this, and tests
+    /// drive it directly.
+    pub fn show(&mut self, ui: &mut Ui) {
+        if !self.theme_installed {
+            // The fonts and styles take effect from the next frame, so this
+            // one is skipped rather than drawn half-themed.
+            theme::install(ui.ctx(), self.config.theme.egui());
+            self.theme_installed = true;
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(t) = &mut self.history_task
+            && let Some(r) = t.take()
+        {
+            match r {
+                Ok(h) => {
+                    self.history = h;
+                    self.history_error = None;
+                }
+                Err(e) => self.history_error = Some(e),
+            }
+            self.history_task = None;
+        }
+        let p = Palette::current(ui.ctx());
+        egui::Panel::top("top-bar")
+            .exact_size(56.0)
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::symmetric(space::S4 as i8, 0)),
+            )
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::left("history")
+            .resizable(true)
+            .default_size(300.0)
+            .size_range(240.0..=460.0)
+            .frame(
+                Frame::new()
+                    .fill(p.surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::same(space::S3 as i8)),
+            )
+            .show(ui, |ui| self.history_panel(ui));
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
+                left: 40,
+                right: 40,
+                top: 28,
+                bottom: 16,
+            }))
+            .show(ui, |ui| {
+                // Halyard's reduced reading width, as a cap: `set_max_width`
+                // also widens a narrower column, past the window's edge.
+                let w = ui.available_width().min(1100.0);
+                ui.set_max_width(w);
+                if let Some((tone, msg)) = self.notice.clone() {
+                    widgets::callout(ui, tone, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(msg.as_str());
+                            if widgets::ghost(ui, true, "Dismiss").clicked() {
+                                self.notice = None;
+                            }
+                        });
+                    });
+                    ui.add_space(space::S3);
+                }
+                self.central(ui);
+            });
+        self.export_dialog(ui.ctx());
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let p = Palette::current(ui.ctx());
+        ui.horizontal_centered(|ui| {
+            brand_mark(ui, 22.0);
+            ui.label(
+                RichText::new("Evidence Console")
+                    .family(theme::sans_semibold())
+                    .size(16.0)
+                    .color(p.fg),
+            );
+            if let Some(ws) = self.workspace() {
+                ui.add_space(space::S4);
+                ui.label(widgets::mono(ws.root.display().to_string()).color(p.fg_muted));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match self.config.theme {
+                    crate::config::ThemeChoice::Dark => "Light theme",
+                    crate::config::ThemeChoice::Light => "Dark theme",
+                };
+                if widgets::ghost(ui, true, label).clicked() {
+                    self.config.theme = self.config.theme.toggled();
+                    ui.ctx().set_theme(self.config.theme.egui());
+                    self.save_config();
+                }
+            });
+        });
+    }
+
+    fn history_panel(&mut self, ui: &mut Ui) {
+        let p = Palette::current(ui.ctx());
+        let new_run = matches!(self.view, View::Wizard);
+        let r = ui.add_sized(
+            [ui.available_width(), 36.0],
+            egui::Button::new(
+                RichText::new("+  New run")
+                    .family(theme::sans_medium())
+                    .color(p.accent),
+            )
+            .fill(if new_run {
+                p.accent_soft
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(Stroke::new(1.0, p.accent))
+            .corner_radius(CornerRadius::same(radius::MD)),
+        );
+        if r.clicked() {
+            // A finished run's results give way to a fresh wizard; a run that
+            // is still going is shown rather than replaced.
+            if !self.wizard.is_running() && self.wizard.step == crate::wizard::Step::Results {
+                self.wizard.restart();
+            }
+            self.view = View::Wizard;
+        }
+        ui.add_space(space::S2);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text("filter: case, gene, arm…")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(space::S2);
+        if let Some(e) = &self.history_error {
+            widgets::callout(ui, Tone::Bad, |ui| {
+                ui.label(format!("The evidence store could not be read: {e}"));
+            });
+        }
+        if self.workspace().is_none() {
+            ui.label(muted("Choose a workspace to see its past runs."));
+            return;
+        }
+        if self.history.is_empty() && self.history_error.is_none() {
+            ui.label(muted(
+                "No runs recorded yet. Every run the wizard makes appears here.",
+            ));
+            return;
+        }
+        let today = chrono::Local::now().date_naive();
+        let selected = match &self.view {
+            View::Inspect(i) => Some(i.run.row.run_id),
+            _ => None,
+        };
+        let mut open = None;
+        let filtered: Vec<&RunSummary> = self
+            .history
+            .iter()
+            .filter(|r| r.matches(&self.filter))
+            .collect();
+        if filtered.is_empty() {
+            ui.label(muted("No run matches that filter."));
+        }
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (day, runs) in history::by_day(filtered) {
+                    ui.add_space(space::S2);
+                    widgets::section(ui, &history::day_heading(day, today));
+                    for run in runs {
+                        if history_row(ui, run, selected == Some(run.row.run_id)).clicked() {
+                            open = Some(run.row.run_id);
+                        }
+                    }
+                }
+            });
+        if let Some(id) = open {
+            self.open_run(id);
+        }
+    }
+
+    fn central(&mut self, ui: &mut Ui) {
+        let store = self.workspace().map(|w| w.store_path());
+        match &mut self.view {
+            View::Wizard => {
+                if let Some(a) = self.wizard.show(ui) {
+                    self.wizard_action(a, ui.ctx());
+                }
+            }
+            View::Inspect(insp) => {
+                let Some(store) = store else { return };
+                if let Some(a) = insp.show(ui, &store, &self.history) {
+                    self.inspect_action(a);
+                }
+            }
+            View::Compare(c) => c.show(ui),
+        }
+    }
+
+    fn wizard_action(&mut self, a: WizardAction, ctx: &egui::Context) {
+        match a {
+            WizardAction::WorkspaceChosen(root) => {
+                self.config.workspace = Some(root);
+                self.save_config();
+                self.reload_history(ctx);
+            }
+            WizardAction::RunEnded { .. } => self.reload_history_now(),
+            WizardAction::OpenRun(id) => {
+                self.reload_history_now();
+                self.open_run(id);
+            }
+            WizardAction::ComparePrevious { run_id, case_id } => {
+                self.reload_history_now();
+                let previous = self
+                    .history
+                    .iter()
+                    .filter(|r| {
+                        r.row.run_id < run_id && r.cases.iter().any(|c| c.case_id == case_id)
+                    })
+                    .map(|r| r.row.run_id)
+                    .max();
+                match previous {
+                    Some(prev) => self.compare_runs(prev, run_id),
+                    None => {
+                        self.notice = Some((
+                            Tone::Neutral,
+                            format!(
+                                "There is no earlier run of {case_id} in this workspace to compare with."
+                            ),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    fn inspect_action(&mut self, a: InspectAction) {
+        let View::Inspect(insp) = &self.view else {
+            return;
+        };
+        match a {
+            InspectAction::CompareWith(other) => {
+                let this = insp.run.row.run_id;
+                self.compare_runs(other.0.min(this), other.0.max(this));
+            }
+            InspectAction::RunAgain => {
+                let (Some(ws), Some(view)) = (self.workspace(), insp.view()) else {
+                    return;
+                };
+                let crate::history::Inputs::Recorded(spec) = &insp.run.inputs else {
+                    return;
+                };
+                let (spec, case) = (spec.as_ref().clone(), view.report.case.clone());
+                match self.wizard.prefill(&spec, &case, &ws) {
+                    Ok(()) => self.view = View::Wizard,
+                    Err(e) => self.notice = Some((Tone::Bad, e)),
+                }
+            }
+            InspectAction::Export { case_report_id } => {
+                let Some(ws) = self.workspace() else { return };
+                let lines = crate::bg::block_on(async {
+                    let store = dr_store::EvidenceStore::open_existing(ws.store_path())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let all = store.disclosure().await.map_err(|e| e.to_string())?;
+                    let d = all
+                        .into_iter()
+                        .find(|d| d.case_report_id == case_report_id)
+                        .ok_or("the case report is not in the store")?;
+                    Ok::<_, String>(crate::export::disclosure_lines(&d))
+                });
+                let csv = insp
+                    .view()
+                    .map(|v| crate::export::candidates_csv(&v.report));
+                let case_id = insp
+                    .view()
+                    .map(|v| v.report.case.case_id.clone())
+                    .unwrap_or_default();
+                self.export = Some(ExportDialog {
+                    case_report_id,
+                    file_name: format!("{case_id}-run{}-candidates.csv", insp.run.row.run_id),
+                    lines,
+                    csv,
+                    status: None,
+                });
+            }
+        }
+    }
+
+    fn export_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.export else { return };
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique(("export", d.case_report_id))).show(ctx, |ui| {
+            ui.set_width(520.0);
+            widgets::title(ui, "Before you export");
+            ui.label("This file will hold the following about the person this case is about. Field names and counts only; the values are in the file.");
+            ui.add_space(space::S2);
+            match &d.lines {
+                Ok(lines) if lines.is_empty() => {
+                    ui.label(muted("Nothing beyond the candidates."));
+                }
+                Ok(lines) => {
+                    for l in lines {
+                        ui.label(format!("• {l}"));
+                    }
+                }
+                Err(e) => {
+                    widgets::callout(ui, Tone::Bad, |ui| {
+                        ui.label(format!("What the file holds could not be checked: {e}. Export is not offered."));
+                    });
+                }
+            }
+            ui.add_space(space::S2);
+            ui.label(muted("Who may read a stored run is not decided yet (OQ-32). Share it only inside the research team."));
+            if let Some(s) = &d.status {
+                ui.label(s.as_str());
+            }
+            ui.add_space(space::S3);
+            ui.horizontal(|ui| {
+                let can = d.lines.is_ok() && d.csv.is_some();
+                if widgets::primary(ui, can, "I understand. Save CSV…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().set_file_name(&d.file_name).save_file() {
+                        match std::fs::write(&path, d.csv.as_deref().unwrap_or_default()) {
+                            Ok(()) => {
+                                d.status = Some(format!("Saved to {}", path.display()));
+                            }
+                            Err(e) => d.status = Some(format!("Could not save: {e}")),
+                        }
+                    }
+                if widgets::ghost(ui, true, "Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.export = None;
+        }
+    }
+}
+
+impl eframe::App for ConsoleApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+/// One history row: case, time, arm and verdict, as a single click target.
+fn history_row(ui: &mut Ui, run: &RunSummary, selected: bool) -> egui::Response {
+    let p = Palette::current(ui.ctx());
+    let label = format!(
+        "{} {} {} {}",
+        run.title(),
+        run.time(),
+        run.arm_label(),
+        run.verdict().label()
+    );
+    let inner = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        let hovered = ui.response().hovered();
+        Frame::new()
+            .fill(if selected {
+                p.surface3
+            } else if hovered {
+                p.surface
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if selected {
+                    p.border_strong
+                } else {
+                    egui::Color32::TRANSPARENT
+                },
+            ))
+            .corner_radius(CornerRadius::same(radius::MD))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(run.title())
+                            .family(theme::sans_medium())
+                            .color(p.fg),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(widgets::mono(run.time()).color(p.fg_dim));
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    badge(
+                        ui,
+                        run.arm_label(),
+                        if run.is_blind_test() {
+                            Tone::Warn
+                        } else {
+                            Tone::Neutral
+                        },
+                    );
+                    let v = run.verdict();
+                    badge(ui, v.label(), v.tone());
+                });
+            });
+    });
+    let r = inner.response;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    r.on_hover_text(format!(
+        "Run {} · cache {}",
+        run.row.run_id, run.row.cache_date
+    ))
+}
+
+/// The app's mark in the top bar: the four slots, filled.
+fn brand_mark(ui: &mut Ui, size: f32) {
+    let p = Palette::current(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+    let tile = size * 0.42;
+    let gap = size * 0.16;
+    for (i, j) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let min = rect.min + egui::vec2(i * (tile + gap), j * (tile + gap));
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(min, egui::vec2(tile, tile)),
+            CornerRadius::same(2),
+            p.accent_bg,
+        );
+    }
+}

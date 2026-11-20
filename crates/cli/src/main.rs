@@ -21,6 +21,7 @@ use dr_layer2::{Layer2Config, Layer2Report, TargetCompoundReport};
 use dr_layer3::Layer3Report;
 use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
+#[cfg(test)]
 use dr_sources::hgnc;
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
 use dr_sources::pubtator::{self, EntityId};
@@ -166,22 +167,6 @@ struct Cli {
     command: Command,
 }
 
-/// Create the dimension-2 working directory, and say plainly when Foldseek is
-/// missing rather than letting the dimension quietly report `Unscored`.
-fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
-    let Some(dir) = dir else { return Ok(None) };
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating structure working directory {}", dir.display()))?;
-    if !dr_sources::foldseek::is_available() {
-        eprintln!(
-            "warning: --structures was given but the `foldseek` binary is not on PATH. \
-             Dimension 2 (structural similarity) will report Unscored rather than being \
-             estimated. Install from https://github.com/steineggerlab/foldseek."
-        );
-    }
-    Ok(Some(dir.to_path_buf()))
-}
-
 /// The figure route (`D-068`), with a line on stderr saying whether its
 /// readings can count.
 fn figure_route(cli: &Cli) -> Result<dr_layer2::figure::FigureRoute> {
@@ -252,68 +237,6 @@ fn parse_transfer_threshold(
 ) -> std::result::Result<dr_core::transfer::TransferThreshold, String> {
     let v: f64 = raw.parse().map_err(|e| format!("{raw}: {e}"))?;
     dr_core::transfer::TransferThreshold::new(v).map_err(|e| e.to_string())
-}
-
-/// Load L1000's cell-line register if a path was given. A bad path fails the
-/// run rather than reading as "no tumour lines".
-fn load_cell_info(
-    path: Option<&Path>,
-) -> Result<Option<dr_sources::l1000_cells::CellLineRegister>> {
-    let Some(path) = path else { return Ok(None) };
-    let reg = dr_sources::l1000_cells::CellLineRegister::from_path(path)
-        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))?;
-    Ok(Some(reg))
-}
-
-/// Load EMA's centralised medicines report if a path was given.
-fn load_ema(path: Option<&Path>) -> Result<Option<dr_sources::ema::EmaRegister>> {
-    let Some(path) = path else { return Ok(None) };
-    let reg = dr_sources::ema::EmaRegister::from_xlsx(path)
-        .with_context(|| format!("loading EMA medicines report {}", path.display()))?;
-    Ok(Some(reg))
-}
-
-/// Load the weight vector a run ranks under, or the designed one.
-///
-/// Failing loudly on a bad path for `load_redundancy`'s reason: falling back
-/// to the designed vector would silently produce a run whose figures are
-/// shares of a different scale than the one the caller asked for, which is the
-/// whole defect `D-072` exists to close.
-fn load_weights(path: Option<&Path>) -> Result<dr_rank::WeightVector> {
-    let Some(path) = path else {
-        return Ok(dr_rank::WeightVector::designed());
-    };
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading weight vector {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("parsing weight vector {}", path.display()))
-}
-
-/// Load the redundancy library if a path was given.
-///
-/// Failing loudly rather than falling back to `None` on a bad path: a silent
-/// fallback would report every pair `Unscored` with the reason "dataset not
-/// loaded", which is indistinguishable from not passing the flag at all. The
-/// user asked for dimension 7; a typo in the path should say so.
-fn load_redundancy(
-    path: Option<&Path>,
-) -> Result<Option<dr_sources::paralog_redundancy::ParalogRedundancyLibrary>> {
-    let Some(path) = path else { return Ok(None) };
-    // Two formats, picked by extension: the Flister 2024 TSV emitted by
-    // bench/extract/paralog_redundancy_flister2024.py, or Dede 2020's raw
-    // Additional file 3.
-    use dr_sources::paralog_redundancy::ParalogRedundancyLibrary as Lib;
-    let lib = if path.extension().and_then(|e| e.to_str()) == Some("tsv") {
-        Lib::load_flister_2024_gi(path)
-    } else {
-        Lib::load_dede_2020_zdlfc(path, Utc::now())
-    }
-    .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
-    eprintln!(
-        "redundancy: {} paralog pairs loaded from {}",
-        lib.len(),
-        path.display()
-    );
-    Ok(Some(lib))
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -848,31 +771,29 @@ async fn execute_with(
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
     // `dr bench run` and were then silently dropped: the redundancy table even
     // logged "35108 paralog pairs loaded" before being thrown away.
-    let redundancy = load_redundancy(cli.redundancy.as_deref())?;
-    let structures = prepare_structure_dir(cli.structures.as_deref())?;
+    // Every input below comes from one `dr_run::InputSpec`, resolved by the
+    // same code the desktop console uses (`D-080`), so the two entry points
+    // cannot load a run differently.
+    let mut spec = input_spec(&cli);
+    let resolved = dr_run::Resolved::load(&spec)?;
+    for note in &resolved.notes {
+        eprintln!("{note}");
+    }
     // The scale every composite in this run is a share of. Resolved once and
     // passed down with the other Layer 1 inputs, so one run cannot report
     // figures from two vectors (`D-072`), and announced on stderr for the same
     // reason `--ema` and `--no-curated` are: a figure whose scale is not
     // stated cannot be reproduced.
-    let weights = load_weights(cli.weights.as_deref())?;
+    let weights = resolved.weights.clone();
     if !weights.is_designed() {
         eprintln!("note: weights -- {}", weights.label());
     }
-    let l1_inputs = dr_layer1::Layer1Inputs {
-        redundancy: redundancy.as_ref(),
-        structure_dir: structures.as_deref(),
-        weights: &weights,
-    };
+    let l1_inputs = resolved.layer1_inputs();
     // Same treatment and the same reason (`D-028`). The provenance line always
     // prints, including when the file is absent: "no non-US approval found"
     // and "no non-US register loaded" are different claims, and a report that
     // cannot tell them apart asserts the first from the second (`D-023`).
-    let ema_register = load_ema(cli.ema.as_deref())?;
-    let ema = match ema_register.as_ref() {
-        Some(r) => dr_sources::ema::EmaLookup::Register(r),
-        None => dr_sources::ema::EmaLookup::NotConfigured,
-    };
+    let ema = resolved.ema_lookup();
     // A store query runs no engine and consults no register, so the register
     // provenance lines would describe inputs it never used.
     let querying_store = matches!(cli.command, Command::Store { .. });
@@ -882,15 +803,8 @@ async fn execute_with(
     // Both resolved here and threaded down for `D-028`'s reason. The two
     // lines always print, because "no transfer admitted" means something
     // different under each setting (`D-067`).
-    let cell_register = load_cell_info(cli.l1000_cell_info.as_deref())?;
-    let cell_lines = match cell_register.as_ref() {
-        Some(r) => dr_sources::l1000_cells::CellLines::Register(r),
-        None => dr_sources::l1000_cells::CellLines::NotLoaded,
-    };
-    let transfer = match cli.transfer_threshold {
-        Some(at_least) => dr_core::transfer::TransferPolicy::Threshold { at_least },
-        None => dr_core::transfer::TransferPolicy::NotSet,
-    };
+    let cell_lines = resolved.cell_lines();
+    let transfer = resolved.transfer;
     if matches!(
         cli.command,
         Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
@@ -901,25 +815,13 @@ async fn execute_with(
     // Resolved once, next to the other two global inputs and for the same
     // reason: a run mode that reaches some commands and not others reports
     // different answers for the same case without saying so (`D-028`).
-    let curated = if cli.no_curated {
-        CuratedEvidence::Withheld
-    } else {
-        CuratedEvidence::Admitted
-    };
+    let curated = resolved.curated;
     if cli.no_curated {
         eprintln!(
             "note: {} -- hand-entered anchor measurements are not available to this run",
             CuratedEvidence::Withheld
         );
     }
-    // The same fact as `curated`, in the vocabulary the evidence store records
-    // runs in. Derived here rather than inside the store so there is one place
-    // the flag becomes an arm (`D-072`).
-    let store_arm = if cli.no_curated {
-        dr_rank::Arm::Blinded
-    } else {
-        dr_rank::Arm::Curated
-    };
 
     // Built once, next to `curated`, and passed down every path for `D-028`'s
     // reason. `Off` costs nothing and is what the benchmarks measured.
@@ -1083,29 +985,17 @@ async fn execute_with(
             } => {
                 let case = CaseInput::from_yaml_file(&case_file)
                     .with_context(|| format!("loading case {}", case_file.display()))?;
-                let config = Layer2Config {
-                    max_targets,
-                    sigcom_limit,
-                    curated,
-                    ..Layer2Config::default()
-                };
-                let recording =
-                    Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
-                        .await?;
-                let (_l1, _l2, l3) = dr_layer3::run_live_case(
-                    fetcher,
-                    Path::new("."),
-                    &case,
-                    &config,
-                    l1_inputs,
-                    &route,
-                    &ema,
-                    cell_lines,
-                    &transfer,
-                )
-                .await?;
-                recording.case(None, &l3).await?;
-                recording.finish().await?;
+                // The Layer 2 configuration is `dr_run::layer2_config(&spec)`,
+                // built from these two and the arm, as the console builds it.
+                spec.max_targets = max_targets;
+                spec.sigcom_limit = sigcom_limit;
+                let before = fetcher.traffic();
+                let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
+                let run =
+                    dr_run::run_case(fetcher, &spec, &resolved, &case, &route, &mut |_| {}).await?;
+                recording.case(None, &run.layer3, Some(&run.layer1)).await?;
+                recording.finish(fetcher.traffic().since(before)).await?;
+                let l3 = run.layer3;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -1275,9 +1165,7 @@ async fn execute_with(
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
                     let run_failed_before = fetcher.failures();
-                    let recording =
-                        Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
-                            .await?;
+                    let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -1348,7 +1236,7 @@ async fn execute_with(
                             );
                         }
                         match &outcome {
-                            Ok(l3) => recording.case(Some(&entry.entry_id), l3).await?,
+                            Ok(l3) => recording.case(Some(&entry.entry_id), l3, None).await?,
                             Err(e) => {
                                 recording
                                     .failure(
@@ -1361,7 +1249,9 @@ async fn execute_with(
                         }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
-                    recording.finish().await?;
+                    recording
+                        .finish(fetcher.traffic().since(run_traffic_before))
+                        .await?;
 
                     // The run-level figure a reader needs next to any metric
                     // (`D-032`): how much of this was live rather than replayed.
@@ -2993,21 +2883,7 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
 }
 
 async fn resolve_gene_for_cli(fetcher: &Fetcher, symbol: &str) -> Result<dr_core::GeneRef> {
-    let url = hgnc::urls::fetch_symbol(symbol);
-    let resp = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await?;
-    let docs = hgnc::parse_fetch(&resp.body)?;
-    if let Some(doc) = docs.into_iter().next() {
-        return Ok(doc.to_gene_ref()?);
-    }
-    let prev_url = hgnc::urls::fetch_prev_symbol(symbol);
-    let prev_resp = fetcher
-        .get(&CacheKey::today(DbSource::Hgnc, &prev_url))
-        .await?;
-    let prev_docs = hgnc::parse_fetch(&prev_resp.body)?;
-    if let Some(doc) = prev_docs.into_iter().next() {
-        return Ok(doc.to_gene_ref()?);
-    }
-    anyhow::bail!("could not resolve gene symbol {symbol:?} in HGNC")
+    Ok(dr_run::resolve_gene(fetcher, symbol).await?.gene)
 }
 
 fn render_target_compound_report(
@@ -4397,73 +4273,46 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
     }
 }
 
-/// Where this run's Layer 3 reports are recorded (`D-069`). A state rather
-/// than an `Option`, and announced on stderr either way, so "nothing was
-/// recorded" and "the run was not asked to record" stay different (`D-023`).
-enum Recording {
-    Off,
-    On {
-        store: dr_store::EvidenceStore,
-        run: dr_store::RunId,
-    },
+/// The run this command line describes, as the data the console also builds
+/// (`D-080`). `workspace` is empty, so every path stays relative to the
+/// current directory exactly as it always has.
+fn input_spec(cli: &Cli) -> dr_run::InputSpec {
+    let mut spec = dr_run::InputSpec::new(
+        PathBuf::new(),
+        cli.cache.clone(),
+        if cli.no_curated {
+            dr_run::EvidenceArm::BlindTest
+        } else {
+            dr_run::EvidenceArm::AllHeld
+        },
+    );
+    spec.structures = cli.structures.clone();
+    spec.redundancy = cli.redundancy.clone();
+    spec.ema = cli.ema.clone();
+    spec.weights = cli.weights.clone();
+    spec.l1000_cell_info = cli.l1000_cell_info.clone();
+    spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
+    spec.extract = cli.extract;
+    spec
 }
 
-impl Recording {
-    async fn begin(
-        path: Option<&Path>,
-        cache: &Path,
-        arm: dr_rank::Arm,
-        weights: &dr_rank::WeightVector,
-    ) -> Result<Self> {
-        let Some(path) = path else {
-            eprintln!("evidence store: not recording (--store)");
-            return Ok(Self::Off);
-        };
-        let store = dr_store::EvidenceStore::open(path).await?;
-        let now = chrono::Utc::now();
-        let run = store
-            .begin_run(&dr_store::RunMeta {
-                started_at: now,
-                command: command_line(),
-                dr_version: env!("CARGO_PKG_VERSION").to_string(),
-                cache_dir: cache.display().to_string(),
-                cache_date: now.date_naive(),
-                arm,
-                weights: weights.clone(),
-            })
-            .await?;
-        eprintln!(
+/// Begin recording to the evidence store, and say so on stderr either way
+/// (`D-023`).
+async fn begin_recording(
+    store: Option<&Path>,
+    spec: &dr_run::InputSpec,
+    weights: &dr_rank::WeightVector,
+) -> Result<dr_run::Recording> {
+    let recording = dr_run::Recording::begin(store, spec, command_line(), weights).await?;
+    match (&recording, recording.run_id(), recording.store_path()) {
+        (dr_run::Recording::On { .. }, Some(run), Some(path)) => eprintln!(
             "evidence store: recording run {} to {}",
             run.0,
-            store.path().display()
-        );
-        Ok(Self::On { store, run })
+            path.display()
+        ),
+        _ => eprintln!("evidence store: not recording (--store)"),
     }
-
-    /// A write that fails fails the command: a run asked to record that
-    /// silently did not would leave a store that looks complete.
-    async fn case(&self, entry_id: Option<&str>, report: &Layer3Report) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store.record_case(*run, entry_id, report).await?;
-        }
-        Ok(())
-    }
-
-    async fn failure(&self, entry_id: Option<&str>, case_id: &str, error: &str) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store
-                .record_case_failure(*run, entry_id, case_id, error)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn finish(&self) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store.finish_run(*run, chrono::Utc::now()).await?;
-        }
-        Ok(())
-    }
+    Ok(recording)
 }
 
 /// The command line as given, each argument quoted when it holds whitespace.

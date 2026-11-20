@@ -19,6 +19,7 @@ dr-bench = { path = "../bench" }
 dr-rank = { path = "../rank" }
 dr-sources = { path = "../sources" }
 dr-store = { path = "../store" }
+dr-run = { path = "../run" }
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true

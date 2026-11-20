@@ -1,0 +1,106 @@
+//! What the console remembers between launches, in the user's config folder
+//! (`%APPDATA%\dr-console` on Windows). Never inside a workspace, so it can
+//! never be committed with one.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    /// Halyard's default.
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeChoice {
+    pub fn egui(self) -> egui::Theme {
+        match self {
+            Self::Dark => egui::Theme::Dark,
+            Self::Light => egui::Theme::Light,
+        }
+    }
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Config {
+    /// The last workspace chosen in wizard step 1.
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub theme: ThemeChoice,
+}
+
+impl Config {
+    /// Where the config file lives, or `None` when the platform reports no
+    /// home directory (then nothing is remembered, which is stated in the UI).
+    pub fn path() -> Option<PathBuf> {
+        directories::ProjectDirs::from("", "", "dr-console")
+            .map(|d| d.config_dir().join("config.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .map(|p| Self::load_from(&p))
+            .unwrap_or_default()
+    }
+
+    /// A missing or unreadable file is the default configuration: the worst
+    /// case is being asked for the workspace again.
+    pub fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Save, reporting failure rather than hiding it: a workspace the app
+    /// says it will remember and then does not is a small lie.
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("no configuration folder on this machine")?;
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(self).expect("config serializes"),
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_config_reads_back_and_a_bad_one_is_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/config.json");
+        let c = Config {
+            workspace: Some("/w".into()),
+            theme: ThemeChoice::Light,
+        };
+        c.save_to(&path).unwrap();
+        assert_eq!(Config::load_from(&path), c);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(Config::load_from(&path), Config::default());
+        assert_eq!(
+            Config::load_from(&dir.path().join("absent.json")),
+            Config::default()
+        );
+        // Halyard's default theme is dark.
+        assert_eq!(Config::default().theme, ThemeChoice::Dark);
+        assert!(Config::path().is_some_and(|p| p.ends_with("config.json")));
+    }
+}

@@ -1,0 +1,293 @@
+//! The console driven headlessly, as a user would click it: no GPU, no
+//! network, no real workspace. A temporary workspace holds the CDKL5 case
+//! file, an HGNC answer for CDKL5 in the cache under today's date (so the
+//! gene lookup is a replay), and an evidence store holding the CDKL5 anchor's
+//! real Layer 3 report.
+
+use dr_console::ConsoleApp;
+use dr_console::app::View;
+use dr_console::config::Config;
+use dr_console::wizard::{CaseSource, Choice, EvidenceStep, Step};
+use dr_console::workspace::Workspace;
+use dr_core::provenance::DbSource;
+use dr_layer3::Layer3Report;
+use dr_run::{EvidenceArm, InputSpec};
+use dr_sources::cache::{Cache, CacheKey};
+use dr_sources::hgnc;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn fixture_report() -> Layer3Report {
+    let p = repo().join("crates/store/tests/fixtures/cdkl5_n1.json");
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// A workspace with one case, a warm HGNC answer and one recorded run.
+fn workspace(with_run: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path());
+    std::fs::create_dir_all(ws.shared_cases_dir()).unwrap();
+    std::fs::copy(
+        repo().join("cases/cdkl5_n1.yaml"),
+        ws.shared_cases_dir().join("cdkl5_n1.yaml"),
+    )
+    .unwrap();
+    let body = std::fs::read_to_string(
+        repo().join("crates/layer1/tests/fixtures/cdkl5/hgnc_symbol_CDKL5.json"),
+    )
+    .unwrap();
+    Cache::new(ws.cache_dir())
+        .put(
+            &CacheKey::today(DbSource::Hgnc, hgnc::urls::fetch_symbol("CDKL5")),
+            &body,
+        )
+        .unwrap();
+    if with_run {
+        std::fs::create_dir_all(ws.console_dir()).unwrap();
+        let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+        spec.ema = Some("data/ema/ema_medicines.xlsx".into());
+        dr_console::bg::block_on(async {
+            let rec = dr_run::Recording::begin(
+                Some(&ws.store_path()),
+                &spec,
+                "dr layer3 run cases/cdkl5_n1.yaml".into(),
+                &dr_rank::WeightVector::designed(),
+            )
+            .await
+            .unwrap();
+            rec.case(None, &fixture_report(), None).await.unwrap();
+            rec.finish(Default::default()).await.unwrap();
+        });
+    }
+    dir
+}
+
+fn app(ws: Option<&Path>) -> ConsoleApp {
+    ConsoleApp::with_config(
+        Config {
+            workspace: ws.map(Path::to_path_buf),
+            ..Config::default()
+        },
+        false,
+    )
+}
+
+fn harness<'a>(app: ConsoleApp) -> Harness<'a, ConsoleApp> {
+    Harness::builder()
+        .with_size(egui::vec2(1320.0, 860.0))
+        .build_ui_state(|ui, app: &mut ConsoleApp| app.show(ui), app)
+}
+
+/// Background work lands on other threads; step until it has.
+fn settle(h: &mut Harness<'_, ConsoleApp>) {
+    for _ in 0..30 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(3);
+}
+
+fn next_enabled(h: &Harness<'_, ConsoleApp>, label: &str) -> bool {
+    !h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn step_one_will_not_continue_without_a_folder_and_does_with_one() {
+    let dir = workspace(false);
+    let mut h = harness(app(None));
+    settle(&mut h);
+    assert!(!next_enabled(&h, "Next"), "no folder chosen");
+    h.state_mut().wizard.ws_text = dir.path().join("missing").display().to_string();
+    settle(&mut h);
+    assert!(!next_enabled(&h, "Next"), "a folder that does not exist");
+    h.state_mut().wizard.ws_text = dir.path().display().to_string();
+    settle(&mut h);
+    assert!(next_enabled(&h, "Next"));
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    assert_eq!(h.state().wizard.step, Step::Case);
+    assert_eq!(h.state().config.workspace.as_deref(), Some(dir.path()));
+}
+
+#[test]
+fn a_saved_case_resolves_its_gene_before_next_and_an_unknown_tissue_blocks() {
+    let dir = workspace(false);
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    assert_eq!(h.state().wizard.step, Step::Case);
+    assert!(!next_enabled(&h, "Next"), "no case chosen yet");
+    h.state_mut().wizard.case.select_for_test(0);
+    settle(&mut h);
+    let g = h
+        .state()
+        .wizard
+        .case
+        .resolved_gene()
+        .expect("CDKL5 resolved from the cache");
+    assert_eq!(g.approved_symbol, "CDKL5");
+    assert!(g.x_linked);
+    assert!(
+        next_enabled(&h, "Next"),
+        "{:?}",
+        h.state().wizard.case.blocks()
+    );
+
+    // A typed case naming a tissue the vocabulary does not know is refused,
+    // with the tissue named, rather than run with Slot 3 silently unmatched.
+    {
+        let c = &mut h.state_mut().wizard.case;
+        c.source = CaseSource::New;
+        c.form.case_id = "probe".into();
+        c.form.disease_name = "CDKL5 deficiency disorder".into();
+        c.form.gene_symbol = "CDKL5".into();
+        c.form.tissues = "Brain_Cortex, not_a_tissue".into();
+    }
+    settle(&mut h);
+    let why = h.state().wizard.case.blocks().unwrap();
+    assert!(
+        why.contains("consequence"),
+        "consequence must be chosen, not defaulted: {why}"
+    );
+    h.state_mut().wizard.case.form.consequence =
+        Some(dr_layer1::MolecularConsequence::DeletionNoTranscript);
+    h.state_mut().wizard.case.form.zygosity = Some(dr_layer1::Zygosity::Heterozygous);
+    settle(&mut h);
+    // A typed gene is looked up when asked, not on every keystroke.
+    h.get_by_label("Look up").click();
+    settle(&mut h);
+    let why = h.state().wizard.case.blocks().unwrap();
+    assert!(why.contains("not_a_tissue"), "{why}");
+    assert!(!next_enabled(&h, "Next"));
+}
+
+#[test]
+fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen() {
+    let dir = workspace(false);
+    let ws = Workspace::new(dir.path());
+    let mut e = EvidenceStep::default();
+    assert!(e.blocks(&ws, true).unwrap().contains("protein structures"));
+    e.structures.choice = Choice::Skip;
+    e.redundancy.choice = Choice::Skip;
+    e.ema.choice = Choice::Skip;
+    assert!(e.blocks(&ws, true).unwrap().contains("cell-line"));
+    e.cells.choice = Choice::Skip;
+    assert_eq!(e.blocks(&ws, true), None);
+    e.structures.choice = Choice::Use;
+    assert!(e.blocks(&ws, false).unwrap().contains("Foldseek"));
+    // A file that is not there is refused before the run, not during it.
+    e.structures.choice = Choice::Skip;
+    e.ema.choice = Choice::Use;
+    assert!(
+        e.blocks(&ws, true)
+            .unwrap()
+            .contains("EMA register is not at")
+    );
+    // The arm defaults to holding every measurement; the blind test is a
+    // choice the user makes.
+    assert_eq!(EvidenceStep::default().arm, EvidenceArm::AllHeld);
+    // A run built from the step names exactly what was chosen.
+    e.ema.choice = Choice::Skip;
+    let spec = e.spec(&ws);
+    assert_eq!(spec.structures, None);
+    assert_eq!(spec.ema, None);
+    assert!(!spec.extract, "the console never turns paid extraction on");
+}
+
+#[test]
+fn a_recorded_run_is_listed_opens_in_the_inspector_and_can_be_run_again() {
+    let dir = workspace(true);
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    assert_eq!(h.state().history.len(), 1);
+    let row = h.get_by_label_contains("cdkl5_n1");
+    row.click();
+    settle(&mut h);
+    let View::Inspect(insp) = &h.state().view else {
+        panic!("clicking a history row opens the inspector");
+    };
+    let view = insp.view().expect("the stored report reads back");
+    assert_eq!(view.report.emitted_candidates.len(), 1);
+    if let View::Inspect(i) = &mut h.state_mut().view {
+        i.tab = dr_console::inspect::Tab::Candidates;
+    }
+    settle(&mut h);
+    // The fixture records the compound's name as `Allopurinol`.
+    assert!(h.query_by_label("Allopurinol on CDKL2").is_some());
+
+    h.get_by_label("Run again with these inputs").click();
+    settle(&mut h);
+    let w = &h.state().wizard;
+    assert_eq!(w.step, Step::Review, "a repeat opens at Review");
+    assert_eq!(
+        w.evidence.ema.choice,
+        Choice::Use,
+        "the recorded inputs come back"
+    );
+    assert_eq!(w.evidence.structures.choice, Choice::Skip);
+    assert_eq!(w.case.case(), Some(fixture_report().case));
+}
+
+#[test]
+fn export_says_what_the_file_holds_about_the_patient_before_writing_anything() {
+    let dir = workspace(true);
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    let id = h.state().history[0].row.run_id;
+    h.state_mut().open_run(id);
+    settle(&mut h);
+    h.get_by_label("Export…").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Before you export").is_some());
+    assert!(h.query_by_label_contains("HPO term(s)").is_some());
+    assert!(h.query_by_label_contains("The diagnosis").is_some());
+}
+
+#[test]
+fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
+    let dir = workspace(false);
+    let ws = Workspace::new(dir.path());
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    spec.weights = Some("no-such-weights.json".into());
+    let case =
+        dr_layer1::CaseInput::from_yaml_file(ws.shared_cases_dir().join("cdkl5_n1.yaml")).unwrap();
+    let mut run = dr_console::runner::RunHandle::start(
+        spec,
+        case,
+        "cases/cdkl5_n1.yaml".into(),
+        ws.store_path(),
+        egui::Context::default(),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    while !run.pump() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    match run.outcome.take() {
+        Some(dr_console::runner::Outcome::Failed(e)) => assert!(e.contains("weight vector"), "{e}"),
+        _ => panic!("a bad input path fails the run"),
+    }
+    assert!(
+        !ws.store_path().exists(),
+        "nothing was recorded for a run that never started"
+    );
+}
+
+#[test]
+fn a_new_case_is_saved_to_the_private_folder_and_never_to_cases() {
+    let dir = workspace(false);
+    let ws = Workspace::new(dir.path());
+    let case = fixture_report().case;
+    let p = dr_console::wizard::save_private_case(&ws, &case).unwrap();
+    assert!(p.starts_with(ws.console_dir()));
+    assert!(!p.starts_with(ws.shared_cases_dir()));
+    assert_eq!(dr_layer1::CaseInput::from_yaml_file(&p).unwrap(), case);
+}

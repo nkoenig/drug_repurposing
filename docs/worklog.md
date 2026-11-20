@@ -6,7 +6,26 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — records and drugs are now counted apart, and the resolver was handing out borrowed identities
+## 2026-11-20 (latest) — Evidence Console: a desktop app that runs a case step by step and keeps every run inspectable (`D-080`)
+
+**What was asked.** A Rust-native desktop UI, launched from an icon and working on Windows, styled after the human's Halyard project. It walks a run through the pipeline like a wizard and lists past runs on the left for inspection.
+
+**Built.** `crates/console` (`dr-console`, egui/eframe 0.37) with a six-step wizard (Workspace → Case → Evidence → Review → Run → Results), a history panel over the evidence store, a six-tab inspector, a run comparison that checks whether the comparison is clean before showing differences, and an export gated by the disclosure check. `crates/run` (`dr-run`) is the one wiring both binaries use: inputs, resolution, run and recording moved out of `crates/cli/src/main.rs`, and `dr layer3 run` goes through it. The store is at schema 3 (inputs, request counts and Layer 1 report per run), and schema 2 stores migrate in place. A Windows CI job, an install script with desktop and Start-menu shortcuts, and an icon generated from code and embedded on Windows.
+
+**Verified, on Linux, cache date 2026-11-20:**
+- A curated CDKL5 run through the console's runner: 477 requests, all cached, 0 failed. It emitted `ALLOPURINOL` for CDKL2, was recorded with its inputs, counts and Layer 1 report, and read back through the history and the inspector.
+- The blind test: 475 cached, 0 failed, nothing emitted, 2 screens proposed. The comparison view calls the pair clean, with the evidence arm as the only difference.
+- The Layer 1 tab shows CDKL2 0.653 in [0.588, 0.688], decided against 24 and contested by CDKL1, which is the documented anchor figure.
+- A run clicked through the GUI with protein structures skipped scored CDKL2 on 5 of 7 dimensions (0.61) instead of 6 of 7 (0.65), which is `D-028`'s difference reached by an explicit, explained choice.
+- Every screen was rendered off-screen in both themes and looked at. 27 headless tests drive the app with no GPU and no network.
+
+**Fixed along the way:** `pdftotext.rs` read `/dev/urandom` ungated, which failed every PDF conversion on Windows; it now uses `getrandom`. A finished run reported itself as running again once its outcome was taken. A width cap that widened a narrow column instead of capping it.
+
+**NOT verified.** Windows has not been observed: the CI job runs only on `main`, on pull requests and on manual dispatch. Also untested: the install script, the renderer fallback, Remote Desktop, and a window on a real desktop (all rendering was off-screen). The success path of a run needs a warm cache and is an `#[ignore]`d test, not CI. Paper reading by model is deliberately not in the console.
+
+---
+
+## 2026-11-20 — records and drugs are now counted apart, and the resolver was handing out borrowed identities
 
 **What was done.** `D-077` left `OQ-36` open: a `WithheldCandidate` is a record and not a drug, the abstention tally counted records, and every population figure this repository publishes about that tally reads as a drug count. `D-078` reports both counts and names which is which.
 

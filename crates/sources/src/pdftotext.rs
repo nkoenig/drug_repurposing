@@ -99,12 +99,16 @@ impl Workdir {
     /// A new directory under the system temporary directory, named by 128
     /// random bits and created with mode 0700: another user can neither
     /// predict its name nor read what is written in it.
+    ///
+    /// The bits come from the operating system's random source through
+    /// `getrandom`, on every platform. They used to be read from
+    /// `/dev/urandom`, which does not exist on Windows, so this compiled there
+    /// and failed every conversion with a bare I/O error (`D-080`).
     fn create() -> Result<Self, PdfError> {
         let io = |e: std::io::Error| PdfError::Io(e.to_string());
         let mut random = [0u8; 16];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut random))
-            .map_err(io)?;
+        getrandom::fill(&mut random)
+            .map_err(|e| PdfError::Io(format!("no random source for a scratch directory: {e}")))?;
         let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let dir = std::env::temp_dir().join(format!("dr-pdftotext-{name}"));
         // `create`, not `recursive`: it fails if the path exists, so the

@@ -32,7 +32,7 @@ use dr_core::compound::CompoundRef;
 use dr_core::gene::GeneRef;
 use dr_core::provenance::Provenance;
 use dr_layer3::{Layer3Report, VerifiedCandidate, WithheldCandidate};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::{Row, Sqlite, Transaction};
 
@@ -47,7 +47,7 @@ use sqlx::{Row, Sqlite, Transaction};
 /// store written by version 1 is refused rather than migrated: its runs do not
 /// carry the columns, and filling them in from the command string would be
 /// inferring a provenance rather than reading one.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE runs (
@@ -65,7 +65,17 @@ CREATE TABLE runs (
     arm         TEXT NOT NULL CHECK (arm IN ('curated', 'blinded')),
     -- The weight vector every composite in the run's reports is a share of,
     -- as the JSON `dr_rank::WeightVector` serializes to, basis included.
-    weights     TEXT NOT NULL
+    weights     TEXT NOT NULL,
+    -- Schema 3. The run's optional inputs as the caller described them (JSON),
+    -- so a run can be repeated with the same inputs and a reader can see which
+    -- were loaded without parsing `command`. NULL means the writer did not
+    -- describe them, which reads back as "not recorded" and never as "none".
+    inputs      TEXT,
+    -- Schema 3. Request counts (cached, live, absent, failed) as JSON. A
+    -- comparison between two runs is clean only on one cache date with nothing
+    -- failed (`D-032`), and that cannot be checked without them. NULL means
+    -- not recorded.
+    traffic     TEXT
 );
 CREATE TABLE case_reports (
     id                     INTEGER PRIMARY KEY,
@@ -80,7 +90,10 @@ CREATE TABLE case_reports (
     targets_examined       INTEGER,
     emitted                INTEGER,
     withheld               INTEGER,
-    report_json            TEXT
+    report_json            TEXT,
+    -- Schema 3. The case's Layer 1 report (JSON), which the Layer 3 report does
+    -- not carry. NULL means not recorded.
+    layer1_json            TEXT
 );
 CREATE TABLE candidates (
     id                 INTEGER PRIMARY KEY,
@@ -180,6 +193,10 @@ pub struct RunMeta {
     pub arm: dr_rank::Arm,
     /// The weight vector the run's composites are shares of (`D-072`).
     pub weights: dr_rank::WeightVector,
+    /// The run's optional inputs as JSON, in whatever shape the writer
+    /// describes them. `None` is stored as NULL and reads back as "not
+    /// recorded", never as "no optional inputs".
+    pub inputs: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -200,6 +217,7 @@ pub struct RunRow {
     pub finished_at: Option<String>,
     pub command: String,
     pub dr_version: String,
+    pub cache_dir: String,
     pub cache_date: String,
     /// `curated` or `blinded` (`D-044`).
     pub arm: String,
@@ -209,6 +227,12 @@ pub struct RunRow {
     pub failed_cases: i64,
     pub emitted: i64,
     pub withheld: i64,
+    /// The run's inputs as recorded (schema 3); `None` for a run that did not
+    /// record them.
+    pub inputs: Option<String>,
+    /// The run's request counts as recorded (schema 3); `None` when not
+    /// recorded.
+    pub traffic: Option<TrafficRecord>,
 }
 
 /// One candidate as recorded, with the run and case it came from.
@@ -314,6 +338,15 @@ impl EvidenceStore {
                 .await?;
                 tx.commit().await?;
             }
+            // Schema 2 -> 3 adds three nullable columns and changes no existing
+            // row, so a store recorded before them stays readable and its runs
+            // read back with their inputs, traffic and Layer 1 report "not
+            // recorded" rather than being refused.
+            2 => {
+                let mut tx = pool.begin().await?;
+                sqlx::raw_sql(MIGRATE_2_TO_3).execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
             SCHEMA_VERSION => {}
             found => return Err(StoreError::UnknownSchema { path, found }),
         }
@@ -339,8 +372,9 @@ impl EvidenceStore {
 
     pub async fn begin_run(&self, meta: &RunMeta) -> Result<RunId> {
         let id = sqlx::query(
-            "INSERT INTO runs (started_at, command, dr_version, cache_dir, cache_date, arm, weights)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO runs (started_at, command, dr_version, cache_dir, cache_date, arm, weights,
+                               inputs)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(meta.started_at.to_rfc3339())
         .bind(&meta.command)
@@ -349,6 +383,7 @@ impl EvidenceStore {
         .bind(meta.cache_date.to_string())
         .bind(arm_column(meta.arm)?)
         .bind(serde_json::to_string(&meta.weights).map_err(StoreError::Weights)?)
+        .bind(meta.inputs.as_deref())
         .execute(&self.pool)
         .await?
         .last_insert_rowid();
@@ -447,8 +482,8 @@ impl EvidenceStore {
     /// Every run, newest first.
     pub async fn runs(&self) -> Result<Vec<RunRow>> {
         let rows = sqlx::query(
-            "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version, r.cache_date,
-                    r.arm, r.weights,
+            "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version, r.cache_dir,
+                    r.cache_date, r.arm, r.weights, r.inputs, r.traffic,
                     COUNT(c.id) AS cases,
                     COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
                     COALESCE(SUM(c.emitted), 0) AS emitted,
@@ -458,23 +493,79 @@ impl EvidenceStore {
         )
         .fetch_all(&self.pool)
         .await?;
+        Ok(rows.into_iter().map(|r| run_row(&r)).collect())
+    }
+
+    /// One run by id, with the same counts [`runs`](Self::runs) reports.
+    pub async fn run(&self, run: RunId) -> Result<Option<RunRow>> {
+        let row = sqlx::query(RUN_SELECT_ONE)
+            .bind(run.0)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.as_ref().map(run_row))
+    }
+
+    /// Record a run's request counts (schema 3). Called once, when the run
+    /// ends; a run that stopped part-way has none, which reads back as not
+    /// recorded.
+    pub async fn record_traffic(&self, run: RunId, traffic: &TrafficRecord) -> Result<()> {
+        sqlx::query("UPDATE runs SET traffic = ? WHERE id = ?")
+            .bind(serde_json::to_string(traffic)?)
+            .bind(run.0)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Attach a case's Layer 1 report to the case report it belongs to
+    /// (schema 3). The Layer 3 report does not carry the paralog ranking, so
+    /// without this a stored run cannot show it.
+    pub async fn attach_layer1(&self, case_report_id: i64, layer1: &impl Serialize) -> Result<()> {
+        sqlx::query("UPDATE case_reports SET layer1_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(layer1)?)
+            .bind(case_report_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Every case report a run wrote, in the order it wrote them.
+    pub async fn case_reports(&self, run: RunId) -> Result<Vec<CaseReportRow>> {
+        let rows = sqlx::query(
+            "SELECT id, entry_id, case_id, status, error, disease_gene_symbol, layer1_targets,
+                    targets_examined, emitted, withheld, layer1_json IS NOT NULL AS has_layer1
+             FROM case_reports WHERE run_id = ? ORDER BY id",
+        )
+        .bind(run.0)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
-            .into_iter()
-            .map(|r| RunRow {
-                run_id: r.get("id"),
-                started_at: r.get("started_at"),
-                finished_at: r.get("finished_at"),
-                command: r.get("command"),
-                dr_version: r.get("dr_version"),
-                cache_date: r.get("cache_date"),
-                arm: r.get("arm"),
-                weights: r.get("weights"),
-                cases: r.get("cases"),
-                failed_cases: r.get("failed_cases"),
+            .iter()
+            .map(|r| CaseReportRow {
+                case_report_id: r.get("id"),
+                entry_id: r.get("entry_id"),
+                case_id: r.get("case_id"),
+                ran: r.get::<String, _>("status") == "ran",
+                error: r.get("error"),
+                disease_gene_symbol: r.get("disease_gene_symbol"),
+                layer1_targets: r.get("layer1_targets"),
+                targets_examined: r.get("targets_examined"),
                 emitted: r.get("emitted"),
                 withheld: r.get("withheld"),
+                has_layer1: r.get::<i64, _>("has_layer1") != 0,
             })
             .collect())
+    }
+
+    /// The Layer 1 report attached to a case report, if one was recorded.
+    pub async fn layer1_json(&self, case_report_id: i64) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT layer1_json FROM case_reports WHERE id = ?")
+                .bind(case_report_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten(),
+        )
     }
 
     /// Every recorded candidate that cites `pmid`, newest run first.
@@ -691,6 +782,74 @@ impl EvidenceStore {
                 .flatten(),
         )
     }
+}
+
+const MIGRATE_2_TO_3: &str = r#"
+ALTER TABLE runs ADD COLUMN inputs TEXT;
+ALTER TABLE runs ADD COLUMN traffic TEXT;
+ALTER TABLE case_reports ADD COLUMN layer1_json TEXT;
+PRAGMA user_version = 3;
+"#;
+
+const RUN_SELECT_ONE: &str = "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version,
+        r.cache_dir, r.cache_date, r.arm, r.weights, r.inputs, r.traffic,
+        COUNT(c.id) AS cases,
+        COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
+        COALESCE(SUM(c.emitted), 0) AS emitted,
+        COALESCE(SUM(c.withheld), 0) AS withheld
+     FROM runs r LEFT JOIN case_reports c ON c.run_id = r.id
+     WHERE r.id = ? GROUP BY r.id";
+
+fn run_row(r: &sqlx::sqlite::SqliteRow) -> RunRow {
+    let traffic: Option<String> = r.get("traffic");
+    RunRow {
+        run_id: r.get("id"),
+        started_at: r.get("started_at"),
+        finished_at: r.get("finished_at"),
+        command: r.get("command"),
+        dr_version: r.get("dr_version"),
+        cache_dir: r.get("cache_dir"),
+        cache_date: r.get("cache_date"),
+        arm: r.get("arm"),
+        weights: r.get("weights"),
+        cases: r.get("cases"),
+        failed_cases: r.get("failed_cases"),
+        emitted: r.get("emitted"),
+        withheld: r.get("withheld"),
+        inputs: r.get("inputs"),
+        // A traffic column this build cannot parse reads as not recorded:
+        // the counts are an instrument about the run, and a wrong one would
+        // let a dirty comparison pass as clean.
+        traffic: traffic.and_then(|t| serde_json::from_str(&t).ok()),
+    }
+}
+
+/// A run's request counts, as [`EvidenceStore::record_traffic`] stores them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficRecord {
+    pub cached: u64,
+    pub live: u64,
+    /// Answered "no such record" -- a 404 is an answer, not a failure (`D-054`).
+    pub absent: u64,
+    pub failed: u64,
+}
+
+/// One case report a run wrote, without its report body.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CaseReportRow {
+    pub case_report_id: i64,
+    pub entry_id: Option<String>,
+    pub case_id: String,
+    /// False for a case that failed and produced no report.
+    pub ran: bool,
+    pub error: Option<String>,
+    pub disease_gene_symbol: Option<String>,
+    pub layer1_targets: Option<i64>,
+    pub targets_examined: Option<i64>,
+    pub emitted: Option<i64>,
+    pub withheld: Option<i64>,
+    /// Whether a Layer 1 report is attached (schema 3).
+    pub has_layer1: bool,
 }
 
 /// What one stored case report holds about the person it is about.

@@ -1022,6 +1022,65 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-080 — A desktop console that runs a case through the command line's own wiring
+
+**2026-11-20 · Status: built; verified on Linux by real runs on a warm cache; Windows builds only in CI, not yet observed · `D-079` is taken by the open `screens-input-and-pathway-shortlist` branch · No published figure moves**
+
+### What was asked, and the scope it sits in
+
+The human asked for a Rust-native desktop app, opened from a desktop icon and working on Windows, styled after their Halyard project, that walks a run through the pipeline one step at a time and keeps every past run inspectable in a panel on the left. `D-001` scopes this project to an internal research tool with "no hosted UI" and no patient-facing output. A local desktop app for the research team stays inside that: it opens no network port, sends nothing anywhere the command line does not, and shows nothing to a family. It goes past `D-001`'s "CLI and notebook-equivalent is sufficient", and it does so because it was asked for. If it is ever opened by anyone outside the team, `OQ-32` (who may read a stored run) has to be decided first.
+
+### Decision 1 — one wiring for both entry points (`crates/run`)
+
+`D-028` happened because a second entry point resolved its inputs with its own defaults, and `--structures` and `--redundancy` were parsed and then dropped by three commands. A desktop app is a second entry point. So the input loaders moved out of `crates/cli/src/main.rs` into `dr-run`, which both binaries call: an `InputSpec` says what a run is given (every optional input an `Option` of a path), `Resolved::load` turns it into the states that say what was loaded (`EmaLookup::NotConfigured`, `CellLines::NotLoaded`, `TransferPolicy::NotSet`), `run_case` runs it, and `Recording` writes it to the store. `dr layer3 run` now goes through `run_case` too. Layer 3 gained `run_live_case_reporting`, which announces its two stages; `run_live_case` is that function with a callback that does nothing, so a caller showing progress cannot run a different pipeline from one that does not. The source-level guard in `crates/layer2/tests/layer1_inputs_are_threaded.rs` now scans `run` and `console` as well as `layer2` and `layer3`.
+
+### Decision 2 — the store records what a run was given (schema 3)
+
+Schema 3 adds three nullable columns: the run's `InputSpec` as JSON, its request counts (cached, live, absent, failed), and each case's Layer 1 report. A schema 2 store is migrated in place, because the new columns are new facts and nothing is inferred from old ones; its runs read back with all three **not recorded**, never as "no inputs" or "nothing failed" (`D-023`). Version 1 is still refused, for its original reason. Without the inputs, "run again with these inputs" could only be done by parsing a command line; without the counts, whether a comparison is clean (`D-032`) could not be checked at all. The command line records all three as well now.
+
+### Decision 3 — no silent defaults, and paid extraction stays on the command line
+
+Every optional input in the wizard's evidence step starts unchosen, and Next stays disabled until each one is either used or explicitly skipped. Each row states what skipping it costs. A tool the machine lacks (Foldseek on Windows) can only be skipped, and is shown as unavailable rather than left unscored. The hand-entered measurements default to **used**, labelled "Use all evidence we hold". Hiding them is offered as a "blind test" and named for what it checks, which is the situation for a new case that has no screen. The paid model-extraction route (`--extract`) is not offered. It needs a credential and costs money per run, and the console says so and points to the command line.
+
+### Decision 4 — paths resolve from a workspace, never the current directory
+
+The command line's cache default is `./.dr-cache`. A desktop shortcut starts the app in its own folder, so it would have created an empty cache there and quietly re-fetched everything live, which reads as slow rather than broken. Step 1 asks for a workspace folder and resolves every path from it. It refuses a network path or a folder inside OneDrive, Dropbox, Google Drive or iCloud, where SQLite file locking can corrupt the store. A network share mapped to a drive letter is not detected, and the screen says so.
+
+### Decision 5 — patient detail is masked, kept out of the repository, and declared before export
+
+The CDKL5 case is a real patient. The case step masks sex, age at onset, variant, HPO terms, treatments and medications until "Show on screen" is ticked. A case typed into the wizard is saved to `<workspace>/.dr-console/cases/`, never to the committed `cases/`, and `.dr-console/` is gitignored. Export writes nothing until a dialog has listed what the file holds about the person, in field names and counts and never values, using the store's existing disclosure check.
+
+### Look
+
+Halyard's design tokens (`kitefold-labs/halyard/design/halyard-design/tokens.json`) are transcribed into `crates/console/src/theme.rs` with a test pinning the values. The theme is dark by default with a light alternative; the cyan accent darkens to its AA-safe value on light. Badges are mono pills that always carry a text label. The fonts are Halyard's bundled Space Grotesk and JetBrains Mono (SIL OFL), decoded from its WOFF2 files. **Each of Halyard's "400/500/600" files turned out to be one identical variable font**, so egui would have drawn every weight at the font's default (Light). The weights are set on the `wght` axis instead, which egui 0.37 supports. The Latin subset has no "→" or "●", so the UI writes "ALLOPURINOL on CDKL2" and masks with "•••".
+
+### What was measured
+
+All on cache date 2026-11-20 (UTC), from a workspace whose cache held that day's responses, with the paralog screen and the EMA register loaded:
+
+- **A curated CDKL5 run through the console's runner replayed entirely: 477 requests, 477 cached, 0 live, 0 failed.** It emitted `ALLOPURINOL` for CDKL2, and was recorded with its inputs, its counts and its Layer 1 report. The history and the inspector read it back.
+- **The blind test of the same case: 475 cached, 0 failed, nothing emitted, two screens proposed.** The comparison view calls the pair a clean comparison (same cache date, both finished, nothing failed, same case), with only the evidence arm differing and `ALLOPURINOL on CDKL2` only in the curated run. Withheld records 33 vs 34, proposed screens 1 vs 2.
+- **The inspector's Layer 1 tab reproduces the documented anchor figures exactly:** CDKL2 at 0.653 in [0.588, 0.688], decided against 24 and contested by CDKL1 [0.484, 0.684].
+- **A run clicked through the GUI with protein structures skipped scored CDKL2 on 5 of 7 dimensions (composite 0.61) instead of 6 of 7 (0.65).** That is `D-028`'s documented difference, reached by an explicit choice whose cost the evidence step had shown.
+
+### Found while building, and fixed
+
+- **`crates/sources/src/pdftotext.rs` read `/dev/urandom` with no platform gate.** It compiled on Windows and then failed every PDF conversion with a bare I/O error. It now uses `getrandom`, and the existing test pinning 128 random bits passes unchanged.
+- **A finished run reported itself as running again** once the wizard took its outcome to show it, so after a failure the screen would have kept a spinner and a Cancel button. Completion is now tracked separately; a headless test caught it.
+- **`Ui::set_max_width(1100)` widened a column narrower than 1100**, pushing the content and the Next button off the right edge of the window. Seen in the first screenshot.
+
+### Not verified
+
+- **Windows has never been observed.** A `windows-latest` CI job builds the workspace, tests `dr-console`, `dr-run` and `dr-store`, builds the release `.exe` and uploads it with the install script. CI runs only on pushes to `main`, on pull requests and on manual dispatch, so the job has not run yet. Every `cfg(windows)` line (the icon embedding in `build.rs`, `windows_subsystem`) is unexercised. The rest of the test suite drives stand-in shell scripts and Unix file modes, and is Linux-only.
+- **`packaging/windows/install-dr-console.ps1` has never been run.**
+- **The renderer fallback** (Windows starts on wgpu, then relaunches once with OpenGL if that fails) **has never been triggered**, and nothing has been tried over Remote Desktop.
+- **No window has been opened on a desktop.** Every screen was rendered off-screen through wgpu, in both themes, and looked at.
+- **CI does not cover a successful run.** That needs a warm cache, so it is an `#[ignore]`d test that names the workspace it needs. `main.rs` is not covered either, since it needs a window.
+
+**Reverses if:** a second entry point needs a default the command line does not have, which would mean the run belongs in its own spec field rather than in the app. Or `OQ-32` decides a stored run may not sit in a workspace folder, which would move the store and the private cases.
+
+---
+
 ## D-078 — `OQ-36` resolved: records and drugs are counted apart, and a label that names another product does not lend it its identity
 
 **2026-11-20 · Status: built and measured on the same UTC cache date as `D-077`'s A/B · Resolves `OQ-36` · Opens `OQ-38` · No published figure moves**

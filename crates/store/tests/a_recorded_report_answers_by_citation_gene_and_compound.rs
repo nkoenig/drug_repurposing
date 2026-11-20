@@ -25,6 +25,7 @@ fn meta(command: &str) -> RunMeta {
         cache_date: "2026-11-16".parse().unwrap(),
         arm: dr_rank::Arm::Curated,
         weights: dr_rank::WeightVector::designed(),
+        inputs: None,
     }
 }
 
