@@ -3641,6 +3641,17 @@ fn render_proposed_screen(
                     a.entries.len()
                 )?;
             }
+            // What a cleared Slot 4 on a listed drug does and does not
+            // establish (`D-075`). Printed only when a listed drug carries a
+            // passing one, because that is when the mark above reads as a
+            // clearance.
+            if a.lists_a_drug_whose_safety_check_passed() {
+                writeln!(
+                    out,
+                    "               NOTE: {}",
+                    dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
+                )?;
+            }
         }
     }
     for lead in &ps.transfer_leads {
@@ -3997,11 +4008,24 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
                     total.unblocked_by_a_screen,
                     total.not_approved
                 )?;
-                writeln!(
-                    out,
-                    "                  a drug is counted once per entry it waits in, so these \
-                     are pairs and not distinct drugs (D-019)"
-                )?;
+                if total.drugs_waiting > 0 {
+                    writeln!(
+                        out,
+                        "                  a drug is counted once per entry it waits in, so \
+                         these are pairs and not distinct drugs (`D-019`)"
+                    )?;
+                }
+                if total.unblocked_by_a_screen > 0 {
+                    // The unblocked figure counts exactly the drugs whose
+                    // Slot 4 passed, so the scoreboard carries the same
+                    // sentence the shortlist does (`D-075`). One statement,
+                    // two sites.
+                    writeln!(
+                        out,
+                        "                  {}",
+                        dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG
+                    )?;
+                }
                 if total.shortlist_not_assembled > 0 {
                     writeln!(
                         out,

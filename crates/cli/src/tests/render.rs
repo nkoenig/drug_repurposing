@@ -768,6 +768,50 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
     assert!(!table.contains("PROPOSED WET-LAB SCREENS"), "{table}");
 }
 
+/// A shortlisted drug whose Slot 4 passed is a drug this system has cleared on
+/// safety, and the mark saying the screen is the only thing missing reads as a
+/// clearance. `D-075` decided the output says what that clearance covers; this
+/// asserts it is said exactly when there is something to say it about.
+#[test]
+fn a_shortlisted_drug_with_a_passing_safety_slot_carries_what_that_slot_asked() {
+    let report = adss1_layer3_report();
+    let table = render_to_string(|w| render_layer3(&report, Format::Table, w));
+    // Sirolimus is blocked by Slots 2 and 3, so its Slot 4 passed.
+    assert!(
+        table.contains("Sirolimus [UNII:W36ZG6FT64] -- blocked by:"),
+        "{table}"
+    );
+    assert!(
+        table.contains("<= this screen is the only thing missing"),
+        "{table}"
+    );
+    assert!(
+        table.contains("nothing asked whether the drug's own risk is proportionate"),
+        "{table}"
+    );
+
+    // With Slot 4 among its blockers there is no clearance to qualify, and the
+    // note is not printed at a drug the system has not cleared.
+    let mut report = adss1_layer3_report();
+    for ps in &mut report.proposed_screens {
+        if let dr_core::screen::Shortlist::Assembled(a) = &mut ps.shortlist {
+            for e in &mut a.entries {
+                e.blocked_by.push(dr_core::Slot::SafetyDirection);
+                e.unblocked_by_this_screen = false;
+            }
+        }
+    }
+    let table = render_to_string(|w| render_layer3(&report, Format::Table, w));
+    assert!(
+        table.contains("Sirolimus [UNII:W36ZG6FT64] -- blocked by:"),
+        "{table}"
+    );
+    assert!(
+        !table.contains("nothing asked whether the drug's own risk is proportionate"),
+        "{table}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Benchmark
 // ---------------------------------------------------------------------------
@@ -869,6 +913,13 @@ fn the_bench_report_shows_every_pair_outcome_and_the_differentiating_pair() {
     // counts pairs and not drugs. Saying which is the whole of `D-019`.
     assert!(
         table.contains("a drug is counted once per entry it waits in, so these are pairs"),
+        "{table}"
+    );
+    // The unblocked figure counts drugs whose Slot 4 passed, so the scoreboard
+    // carries what that passage covers, in the same words the shortlist uses
+    // (`D-075`).
+    assert!(
+        table.contains("nothing asked whether the drug's own risk is proportionate"),
         "{table}"
     );
     assert!(
