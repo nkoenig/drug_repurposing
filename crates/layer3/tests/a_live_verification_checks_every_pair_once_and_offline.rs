@@ -311,6 +311,12 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
     seed(&cache, "Cytarabine", CYTARABINE_LABEL);
     seed(&cache, "Fixtamol", NO_LABEL);
     seed(&cache, "OXYPURINOL", NO_LABEL);
+    // Febuxostat is the Engine P comparator the two-name allowlist skipped
+    // before any evidence was read (`OQ-31`, `D-077`). Seeded with no label,
+    // because this fixture has no captured openFDA response for it -- so what
+    // this test pins is that the check *runs and leaves a record*, not a claim
+    // about febuxostat's approval status.
+    seed(&cache, "Febuxostat", NO_LABEL);
     let fetcher = Fetcher::new(cache).unwrap();
     let register = ema_fixture();
 
@@ -332,11 +338,12 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
 #[tokio::test]
 async fn every_pair_is_checked_once_and_from_the_cache() {
     let (l3, traffic) = run().await;
-    // Five distinct (compound, target) pairs, two requests each: the label and
+    // Six distinct (compound, target) pairs, two requests each: the label and
     // the PubTator CAUSE relations. Allopurinol's second engine does not cost
-    // a second check, and Febuxostat is never asked about.
+    // a second check. Febuxostat is the sixth, and asking about it is the
+    // whole of `D-077`: the pair it adds is the cost of not deciding by name.
     assert_eq!(traffic.live_fetches, 0, "{traffic:?}");
-    assert_eq!(traffic.cache_hits, 10, "{traffic:?}");
+    assert_eq!(traffic.cache_hits, 12, "{traffic:?}");
     assert_eq!(l3.layer1_targets, 1);
     assert_eq!(l3.targets_examined, 1);
     assert!(l3.hazard_keywords.iter().any(|k| k == "seizure"));
@@ -416,11 +423,34 @@ async fn a_name_neither_register_knows_stays_unresolved() {
         RegulatoryStatus::Unresolved { .. }
     ));
     assert_eq!(oxy.source_engine, "Engine P (Pathway -> XDH)");
-    assert!(
-        l3.withheld_candidates
-            .iter()
-            .all(|w| w.compound != "Febuxostat")
-    );
+}
+
+/// Every Engine P comparator is audited, not the two the code could name
+/// (`D-077`, closing `OQ-31`). This test asserted the opposite until then: it
+/// pinned Febuxostat's absence, which was a property of an allowlist and not
+/// of the evidence (`D-020`), under a name check invariant 7 bans.
+#[tokio::test]
+async fn an_engine_p_comparator_the_code_cannot_name_is_still_audited() {
+    let (l3, _) = run().await;
+    let feb = l3
+        .withheld_candidates
+        .iter()
+        .find(|w| w.compound == "Febuxostat")
+        .expect("audited and recorded, whatever its identity resolves to");
+    assert_eq!(feb.source_engine, "Engine P (Pathway -> XDH)");
+    // Engine P hands the builder a target justification and a safety verdict
+    // and never a `MeasuredEffect`, so Slot 2 blocks every comparator: this
+    // widening can add withheld records and can never add an emission.
+    assert!(feb.slots.compound_to_target.is_unfilled());
+    assert!(!l3.emitted_candidates.iter().any(|v| {
+        v.candidate
+            .compound()
+            .name()
+            .eq_ignore_ascii_case("febuxostat")
+    }));
+    // The check ran, so the record says what it found rather than nothing
+    // (`D-076`).
+    assert_ne!(feb.safety, dr_layer3::WithheldSafety::NotRecorded);
 }
 
 #[tokio::test]

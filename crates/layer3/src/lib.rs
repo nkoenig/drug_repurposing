@@ -784,68 +784,73 @@ pub fn verify_case(
         }
     }
 
-    // 3. Audit key Engine P comparator compounds (e.g. Oxypurinol, D-ribose) that were not
-    // already emitted via a paralog Slot-2 MeasuredEffect, surfacing Sekine 2023 counter-evidence.
+    // 3. Audit **every** Engine P comparator that was not already emitted via a
+    // paralog Slot-2 MeasuredEffect (`D-077`, closing `OQ-31`). This loop used
+    // to run only for the names `OXYPURINOL` and `D-RIBOSE`: a compound
+    // recognised by the shape of its name is what invariant 7 bans, and a
+    // check skipped before any evidence is read leaves no trace, so every
+    // other comparator's absence from the withheld list was a property of
+    // that list and not of the evidence (`D-020`). Engine P fills no Slot 2 --
+    // the builder here is given a target justification and a safety verdict
+    // and nothing else -- so widening it can add withheld records and can
+    // never add an emission.
     if let Some(pr) = &l2.pathway_report {
         for d in &pr.drug_candidates {
             let comp_upper = d.compound.to_ascii_uppercase();
             if seen_emitted.iter().any(|(c, _)| c == &comp_upper) {
                 continue;
             }
-            if comp_upper == "OXYPURINOL" || comp_upper == "D-RIBOSE" {
-                let counter = evaluate_counter_evidence(
-                    &d.compound,
-                    &d.pathway_node_symbol,
-                    Direction::Down,
-                    // Engine L never queries a pathway node's relations, so
-                    // this pair has no literature search; the report says so
-                    // rather than reading as a clean one (`D-061`).
-                    &CounterLiterature::NotSearched,
-                    &[],
-                );
-                let safety = safety_map
-                    .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
-                    .cloned();
-                let compound_ref = resolve_compound(compound_map, &d.compound);
-                let mut builder =
-                    CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
-                        .target_justification(d.to_evidence(l1.disease_gene.symbol()));
-                if let Some(s4) = safety.clone() {
-                    builder = builder.safety(s4);
-                }
-                let slots = builder.slot_report();
-                if let Err(err) = builder.build() {
-                    let why = if let Some(first_ce) = counter.items.first() {
-                        format!(
-                            "Pathway comparator on {} ({}): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: {}",
-                            d.pathway_node_symbol, d.mechanism_of_action, first_ce.summary
-                        )
-                    } else {
-                        format!(
-                            "Pathway comparator on {} ({}): bypasses {} via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
-                            d.pathway_node_symbol,
-                            d.mechanism_of_action,
-                            l1.disease_gene.symbol()
-                        )
-                    };
-                    withheld_candidates.push(WithheldCandidate {
-                        compound: d.compound.clone(),
-                        compound_ref: compound_ref.clone(),
-                        target: l1.disease_gene.clone(),
-                        source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
-                        build_error: err.to_string(),
-                        slots,
-                        safety: WithheldSafety::of(safety.as_ref()),
-                        isoform_resolution: IsoformResolution::Resolved {
-                            accession: l1.disease_gene.accession().clone(),
-                            symbol: d.pathway_node_symbol.clone(),
-                            method: isoform::IsoformMethod::InlinePubTatorGeneAccession,
-                            note: format!("Open Targets pathway node {}", d.pathway_node_ensembl),
-                        },
-                        rationale: why,
-                        counter_evidence: counter,
-                    });
-                }
+            let counter = evaluate_counter_evidence(
+                &d.compound,
+                &d.pathway_node_symbol,
+                Direction::Down,
+                // Engine L never queries a pathway node's relations, so
+                // this pair has no literature search; the report says so
+                // rather than reading as a clean one (`D-061`).
+                &CounterLiterature::NotSearched,
+                &[],
+            );
+            let safety = safety_map
+                .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
+                .cloned();
+            let compound_ref = resolve_compound(compound_map, &d.compound);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
+                .target_justification(d.to_evidence(l1.disease_gene.symbol()));
+            if let Some(s4) = safety.clone() {
+                builder = builder.safety(s4);
+            }
+            let slots = builder.slot_report();
+            if let Err(err) = builder.build() {
+                let why = if let Some(first_ce) = counter.items.first() {
+                    format!(
+                        "Pathway comparator on {} ({}): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: {}",
+                        d.pathway_node_symbol, d.mechanism_of_action, first_ce.summary
+                    )
+                } else {
+                    format!(
+                        "Pathway comparator on {} ({}): bypasses {} via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+                        d.pathway_node_symbol,
+                        d.mechanism_of_action,
+                        l1.disease_gene.symbol()
+                    )
+                };
+                withheld_candidates.push(WithheldCandidate {
+                    compound: d.compound.clone(),
+                    compound_ref: compound_ref.clone(),
+                    target: l1.disease_gene.clone(),
+                    source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
+                    build_error: err.to_string(),
+                    slots,
+                    safety: WithheldSafety::of(safety.as_ref()),
+                    isoform_resolution: IsoformResolution::Resolved {
+                        accession: l1.disease_gene.accession().clone(),
+                        symbol: d.pathway_node_symbol.clone(),
+                        method: isoform::IsoformMethod::InlinePubTatorGeneAccession,
+                        note: format!("Open Targets pathway node {}", d.pathway_node_ensembl),
+                    },
+                    rationale: why,
+                    counter_evidence: counter,
+                });
             }
         }
     }
@@ -980,11 +985,12 @@ pub async fn verify_live(
         }
     }
     if let Some(pr) = &l2.pathway_report {
+        // Every comparator, not two names (`D-077`). The audit below cannot
+        // read a label this loop did not fetch, and an unchecked compound
+        // resolves to `Unresolved` -- which invariant 7 refuses for the right
+        // reason under a claim nobody established.
         for d in &pr.drug_candidates {
-            let cu = d.compound.to_ascii_uppercase();
-            if cu == "OXYPURINOL" || cu == "D-RIBOSE" {
-                pairs_to_check.push((d.compound.clone(), d.pathway_node_symbol.clone()));
-            }
+            pairs_to_check.push((d.compound.clone(), d.pathway_node_symbol.clone()));
         }
     }
     if let Some(kg) = &l2.kg_prior_report {
