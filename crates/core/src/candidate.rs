@@ -209,8 +209,9 @@ impl SlotReport {
             .collect()
     }
 
-    /// Unfilled only. This is the narrow question [`CandidateBuilder::missing`]
-    /// used to answer under a name that read like the broad one.
+    /// Unfilled only: the narrow question, under a name that says so. A
+    /// report wants [`CandidateBuilder::slot_report`], because a slot that
+    /// ran and failed is blocked and not empty (`D-037`).
     pub fn unfilled(&self) -> Vec<Slot> {
         self.all()
             .into_iter()
@@ -408,6 +409,53 @@ pub struct SafetyVerdict {
     /// phenotype we are treating fails here (clozapine for epilepsy).
     pub direction_check_passed: bool,
     pub supporting: Vec<Evidence>,
+}
+
+/// What a withheld candidate's Slot 4 state was built from (`D-076`).
+///
+/// A [`SlotReport`] says whether Slot 4 blocked; it cannot say what the pass
+/// found. A hazard match the label's own indication accounts for is
+/// [`SafetyFlagKind::DiscountedClinicalSetting`] and **never blocks**
+/// (`D-039`), so a withheld drug can carry a label that warns about the very
+/// phenotype being treated *and* a Slot 4 that passed — dantrolene's shape —
+/// and a report without this cannot show it.
+///
+/// **Two states, not three.** "No verdict was reached" is not stored here:
+/// [`SlotReport::safety_direction`] is `Unfilled` exactly when the builder was
+/// given no verdict, and one bit written twice drifts, which is the reason
+/// this type also omits `direction_check_passed` (`D-035`). `NotRecorded`
+/// means "no verdict is carried here", which is true both of a candidate no
+/// pass reached and of a report written before this field existed — so the
+/// serde default asserts nothing either way, unlike a default that would
+/// claim a check ran (`D-034`) or that Layer 1 abstained.
+///
+/// Carries the tier and the flags and **not** `supporting`: a run holds
+/// hundreds of withheld candidates, and the evidence records behind each
+/// verdict would be copied onto every one of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+// Internally tagged, like every other state in these reports (`SlotState` as
+// `{"state": ...}`, `RegulatoryStatus` and `IsoformResolution` as
+// `{"status": ...}`): one key says which state a consumer has.
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WithheldSafety {
+    #[default]
+    NotRecorded,
+    Evaluated {
+        risk: RiskTier,
+        flags: Vec<SafetyFlag>,
+    },
+}
+
+impl WithheldSafety {
+    /// Every flag the pass recorded, blocking and reported alike; empty when
+    /// no verdict is carried. What a reader of a withheld record needs, since
+    /// a discounted match is a flag and not a state (`D-039`).
+    pub fn flags(&self) -> &[SafetyFlag] {
+        match self {
+            Self::Evaluated { flags, .. } => flags,
+            Self::NotRecorded => &[],
+        }
+    }
 }
 
 impl SafetyVerdict {
@@ -669,6 +717,23 @@ impl CandidateBuilder {
                     failure: SlotFailure::DirectionCheckNotPassed,
                 },
                 Some(_) => SlotState::Filled,
+            },
+        }
+    }
+
+    /// The safety reading to record on a withheld candidate (`D-076`), taken
+    /// from the same verdict [`CandidateBuilder::slot_report`] projects.
+    ///
+    /// One owner for both projections. A caller that assembled this itself
+    /// could disagree with the slot report about whether a check ran, and
+    /// then the agreement would be kept by a reader's diligence — which is
+    /// what `D-037` replaced `missing()` to stop doing.
+    pub fn withheld_safety(&self) -> WithheldSafety {
+        match &self.safety {
+            None => WithheldSafety::NotRecorded,
+            Some(v) => WithheldSafety::Evaluated {
+                risk: v.risk,
+                flags: v.flags.clone(),
             },
         }
     }

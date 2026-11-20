@@ -130,6 +130,11 @@ fn withheld(name: &str, slots: SlotReport, emittable: bool) -> WithheldCandidate
         target: known::cdkl2().unwrap(),
         source_engine: "test".into(),
         build_error: "withheld".into(),
+        // This fixture models no safety pass, and nothing here asserts on the
+        // reading. Inventing an `Evaluated` with no flags for a slot that
+        // failed would be a verdict with no blocking reason -- `D-035`'s
+        // clozapine fixture again.
+        safety: dr_core::WithheldSafety::NotRecorded,
         slots,
         isoform_resolution: IsoformResolution::Unresolved {
             symbol_queried: "CDKL2".into(),

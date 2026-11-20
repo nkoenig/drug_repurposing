@@ -921,6 +921,16 @@ fn adss1_layer3_report() -> Layer3Report {
                 tissue_context: dr_core::SlotState::Filled,
                 safety_direction: dr_core::SlotState::Filled,
             },
+            // A passing Slot 4 sitting on a label that *does* warn about the
+            // phenotype, with the match discounted because the drug's own
+            // indication accounts for it (`D-039`). This is the case `D-076`
+            // made visible, so the fixture carries it.
+            safety: dr_core::WithheldSafety::Evaluated {
+                risk: dr_core::candidate::RiskTier::Low,
+                flags: vec![dr_core::candidate::SafetyFlag::discounted(
+                    "myopathy named in this label's own indications",
+                )],
+            },
             build_error: "missing slots".into(),
             rationale: "no measured effect".into(),
             counter_evidence: ce,

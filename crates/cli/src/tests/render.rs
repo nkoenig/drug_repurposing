@@ -768,6 +768,25 @@ fn layer3_with_nothing_emitted_says_so_and_omits_empty_details() {
     assert!(!table.contains("PROPOSED WET-LAB SCREENS"), "{table}");
 }
 
+/// An emitted candidate's safety flags are printed by the same writer as a
+/// withheld one's, so a flag that only *reports* something keeps the `-` glyph
+/// instead of the `!` the blocking ones get (`D-042`). The loop this replaced
+/// marked every flag `!`, and allopurinol emits carrying two `TargetCeiling`
+/// flags.
+#[test]
+fn an_emitted_candidate_marks_a_reported_flag_apart_from_a_blocking_one() {
+    let report = adss1_layer3_report();
+    let table = render_to_string(|w| render_layer3(&report, Format::Table, w));
+    assert!(
+        table.contains("- [informational] caution lactic acidosis"),
+        "{table}"
+    );
+    assert!(
+        !table.contains("! [informational]"),
+        "a reported flag must not wear the blocking glyph:\n{table}"
+    );
+}
+
 /// A shortlisted drug whose Slot 4 passed is a drug this system has cleared on
 /// safety, and the mark saying the screen is the only thing missing reads as a
 /// clearance. `D-075` decided the output says what that clearance covers; this
@@ -787,6 +806,19 @@ fn a_shortlisted_drug_with_a_passing_safety_slot_carries_what_that_slot_asked() 
     );
     assert!(
         table.contains("nothing asked whether the drug's own risk is proportionate"),
+        "{table}"
+    );
+    // And the note points at the withheld record rather than hedging, so the
+    // record has to carry it (`D-076`): this fixture's withheld candidate has
+    // a passing Slot 4 and a label that names the phenotype, discounted
+    // because its own indication accounts for it.
+    assert!(
+        table.contains("is listed on that drug's withheld record"),
+        "{table}"
+    );
+    assert!(table.contains("      safety: risk Low"), "{table}");
+    assert!(
+        table.contains("- [clinical setting, discounted] myopathy named in this label's own"),
         "{table}"
     );
 

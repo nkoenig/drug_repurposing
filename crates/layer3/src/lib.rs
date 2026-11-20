@@ -49,7 +49,7 @@ use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
 use dr_core::candidate::{
-    Candidate, CandidateBuilder, SafetyVerdict, Slot, SlotFailure, SlotReport,
+    Candidate, CandidateBuilder, SafetyVerdict, Slot, SlotFailure, SlotReport, WithheldSafety,
 };
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
@@ -138,9 +138,36 @@ pub struct WithheldCandidate {
     /// `unwrap_or(true)` on an absent verdict and so reported a pass for the
     /// one case `D-034` existed to catch.
     pub slots: SlotReport,
+    /// What the safety pass recorded for this pair (`D-076`), from the same
+    /// builder that produced `slots`. Defaults to
+    /// [`WithheldSafety::NotRecorded`] -- "no verdict is carried here" --
+    /// which is what a report written before this field says, and what a
+    /// candidate no pass reached says.
+    #[serde(default)]
+    pub safety: WithheldSafety,
     pub isoform_resolution: IsoformResolution,
     pub rationale: String,
     pub counter_evidence: CounterEvidenceReport,
+}
+
+impl WithheldCandidate {
+    /// One line saying what Slot 4's state rests on.
+    ///
+    /// It takes both fields, which is why it lives here rather than on
+    /// [`WithheldSafety`]: the reading says what the pass found, and
+    /// `slots.safety_direction` says whether a pass happened at all, so
+    /// "nothing is carried" means different things depending on it (`D-076`).
+    pub fn safety_summary(&self) -> String {
+        match &self.safety {
+            WithheldSafety::Evaluated { risk, .. } => format!("risk {risk:?}"),
+            WithheldSafety::NotRecorded if self.slots.safety_direction.is_unfilled() => {
+                "no verdict for this pair, so slot 4 fails closed (`D-020`)".to_string()
+            }
+            WithheldSafety::NotRecorded => {
+                "not carried by this report, which predates `D-076`".to_string()
+            }
+        }
+    }
 }
 
 /// Full Layer 3 verification report for a case.
@@ -292,6 +319,16 @@ pub fn build_drugmech_path(
 /// drug record came back for that name. Screening-library identifiers
 /// (`BRD-A32241587`), tool compounds, metabolites and dietary supplements all
 /// land here, and so does a drug approved outside the US.
+/// How many Engine K (TxGNN) predictions Layer 3 audits.
+///
+/// Named once because two sites must agree on it: the loop that asks for a
+/// direction check and the loop that writes the audit record. If they ever
+/// disagreed, `safety_map.get()` would miss and the record would say "no
+/// verdict for this pair" about a pair nobody asked about -- `D-020`'s shape,
+/// stated as a finding. Rank 4's absence from the withheld list is a property
+/// of this number, which is the same thing `D-077` says about a name list.
+const KG_PREDICTIONS_AUDITED: usize = 3;
+
 fn resolve_compound(map: &BTreeMap<String, CompoundRef>, name: &str) -> CompoundRef {
     map.get(&name.to_ascii_uppercase())
         .cloned()
@@ -399,12 +436,10 @@ pub fn verify_case(
                 &tr.counter_literature,
                 &direct_measurements(tr, &sh.compound),
             );
-            let safety = safety_map
-                .get(&(
-                    sh.compound.to_ascii_uppercase(),
-                    tr.target.symbol().to_string(),
-                ))
-                .cloned();
+            let safety = safety_map.get(&(
+                sh.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            ));
             let tissue_eval = evaluate_tissue_context(
                 &sh.compound,
                 &tr.target,
@@ -450,11 +485,12 @@ pub fn verify_case(
                 (Some(s3), None) => builder = builder.tissue_context(s3),
                 (None, _) => {}
             }
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 builder = builder.safety(s4);
             }
 
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
 
             match builder.build() {
                 Ok(cand) => {
@@ -490,6 +526,7 @@ pub fn verify_case(
                         source_engine: format!("Engine S ({:?})", sh.source_kind),
                         build_error: err.to_string(),
                         slots,
+                        safety: safety_reading,
                         isoform_resolution: iso,
                         rationale: tissue_eval.rationale,
                         counter_evidence: counter,
@@ -508,12 +545,10 @@ pub fn verify_case(
                 &tr.counter_literature,
                 &direct_measurements(tr, &lh.compound),
             );
-            let safety = safety_map
-                .get(&(
-                    lh.compound.to_ascii_uppercase(),
-                    tr.target.symbol().to_string(),
-                ))
-                .cloned();
+            let safety = safety_map.get(&(
+                lh.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            ));
 
             let compound_ref = resolve_compound(compound_map, &lh.compound);
             let mut builder = CandidateBuilder::new(compound_ref.clone(), tr.target.clone());
@@ -592,7 +627,7 @@ pub fn verify_case(
                 }
             }
 
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 // The reason must be a flag that actually blocked (`D-042`).
                 // Reading this list positionally made clozapine's report
                 // explain its failure with the one match that had been
@@ -604,6 +639,7 @@ pub fn verify_case(
             }
 
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
 
             match builder.build() {
                 Ok(cand) => {
@@ -639,6 +675,7 @@ pub fn verify_case(
                         source_engine: "Engine L (Literature)".into(),
                         build_error: err.to_string(),
                         slots,
+                        safety: safety_reading,
                         isoform_resolution: iso,
                         rationale,
                         counter_evidence: counter,
@@ -704,67 +741,72 @@ pub fn verify_case(
         }
     }
 
-    // 3. Audit key Engine P comparator compounds (e.g. Oxypurinol, D-ribose) that were not
-    // already emitted via a paralog Slot-2 MeasuredEffect, surfacing Sekine 2023 counter-evidence.
+    // 3. Audit **every** Engine P comparator that was not already emitted via a
+    // paralog Slot-2 MeasuredEffect (`D-077`, closing `OQ-31`). This loop used
+    // to run only for the names `OXYPURINOL` and `D-RIBOSE`: a compound
+    // recognised by the shape of its name is what invariant 7 bans, and a
+    // check skipped before any evidence is read leaves no trace, so every
+    // other comparator's absence from the withheld list was a property of
+    // that list and not of the evidence (`D-020`). Engine P fills no Slot 2 --
+    // the builder here is given a target justification and a safety verdict
+    // and nothing else -- so widening it can add withheld records and can
+    // never add an emission.
     if let Some(pr) = &l2.pathway_report {
         for d in &pr.drug_candidates {
             let comp_upper = d.compound.to_ascii_uppercase();
             if seen_emitted.iter().any(|(c, _)| c == &comp_upper) {
                 continue;
             }
-            if comp_upper == "OXYPURINOL" || comp_upper == "D-RIBOSE" {
-                let counter = evaluate_counter_evidence(
-                    &d.compound,
-                    &d.pathway_node_symbol,
-                    Direction::Down,
-                    // Engine L never queries a pathway node's relations, so
-                    // this pair has no literature search; the report says so
-                    // rather than reading as a clean one (`D-061`).
-                    &CounterLiterature::NotSearched,
-                    &[],
-                );
-                let safety = safety_map
-                    .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
-                    .cloned();
-                let compound_ref = resolve_compound(compound_map, &d.compound);
-                let mut builder =
-                    CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
-                        .target_justification(d.to_evidence(l1.disease_gene.symbol()));
-                if let Some(s4) = safety.clone() {
-                    builder = builder.safety(s4);
-                }
-                let slots = builder.slot_report();
-                if let Err(err) = builder.build() {
-                    let why = if let Some(first_ce) = counter.items.first() {
-                        format!(
-                            "Pathway comparator on {} ({}): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: {}",
-                            d.pathway_node_symbol, d.mechanism_of_action, first_ce.summary
-                        )
-                    } else {
-                        format!(
-                            "Pathway comparator on {} ({}): bypasses {} via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
-                            d.pathway_node_symbol,
-                            d.mechanism_of_action,
-                            l1.disease_gene.symbol()
-                        )
-                    };
-                    withheld_candidates.push(WithheldCandidate {
-                        compound: d.compound.clone(),
-                        compound_ref: compound_ref.clone(),
-                        target: l1.disease_gene.clone(),
-                        source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
-                        build_error: err.to_string(),
-                        slots,
-                        isoform_resolution: IsoformResolution::Resolved {
-                            accession: l1.disease_gene.accession().clone(),
-                            symbol: d.pathway_node_symbol.clone(),
-                            method: isoform::IsoformMethod::InlinePubTatorGeneAccession,
-                            note: format!("Open Targets pathway node {}", d.pathway_node_ensembl),
-                        },
-                        rationale: why,
-                        counter_evidence: counter,
-                    });
-                }
+            let counter = evaluate_counter_evidence(
+                &d.compound,
+                &d.pathway_node_symbol,
+                Direction::Down,
+                // Engine L never queries a pathway node's relations, so
+                // this pair has no literature search; the report says so
+                // rather than reading as a clean one (`D-061`).
+                &CounterLiterature::NotSearched,
+                &[],
+            );
+            let safety = safety_map.get(&(comp_upper.clone(), d.pathway_node_symbol.clone()));
+            let compound_ref = resolve_compound(compound_map, &d.compound);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
+                .target_justification(d.to_evidence(l1.disease_gene.symbol()));
+            if let Some(s4) = safety.cloned() {
+                builder = builder.safety(s4);
+            }
+            let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
+            if let Err(err) = builder.build() {
+                let why = if let Some(first_ce) = counter.items.first() {
+                    format!(
+                        "Pathway comparator on {} ({}): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: {}",
+                        d.pathway_node_symbol, d.mechanism_of_action, first_ce.summary
+                    )
+                } else {
+                    format!(
+                        "Pathway comparator on {} ({}): bypasses {} via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+                        d.pathway_node_symbol,
+                        d.mechanism_of_action,
+                        l1.disease_gene.symbol()
+                    )
+                };
+                withheld_candidates.push(WithheldCandidate {
+                    compound: d.compound.clone(),
+                    compound_ref: compound_ref.clone(),
+                    target: l1.disease_gene.clone(),
+                    source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
+                    build_error: err.to_string(),
+                    slots,
+                    safety: safety_reading,
+                    isoform_resolution: IsoformResolution::Resolved {
+                        accession: l1.disease_gene.accession().clone(),
+                        symbol: d.pathway_node_symbol.clone(),
+                        method: isoform::IsoformMethod::InlinePubTatorGeneAccession,
+                        note: format!("Open Targets pathway node {}", d.pathway_node_ensembl),
+                    },
+                    rationale: why,
+                    counter_evidence: counter,
+                });
             }
         }
     }
@@ -773,21 +815,20 @@ pub fn verify_case(
     // through CandidateBuilder to prove that KG-only predictions are blocked by BOTH
     // Slot 2 (`CompoundToTarget` unfilled) and Slot 4 (`DirectionCheckFailed` when they cause the phenotype).
     if let Some(kg) = &l2.kg_prior_report {
-        for row in kg.top_indications.iter().take(3) {
+        for row in kg.top_indications.iter().take(KG_PREDICTIONS_AUDITED) {
             let comp_upper = row.drug.to_ascii_uppercase();
-            let safety = safety_map
-                .get(&(comp_upper, l1.disease_gene.symbol().to_string()))
-                .cloned();
+            let safety = safety_map.get(&(comp_upper, l1.disease_gene.symbol().to_string()));
             let compound_ref = resolve_compound(compound_map, &row.drug);
             let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone());
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 builder = builder.safety(s4);
             }
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
             if let Err(err) = builder.build() {
                 let dir_failed = slots.safety_direction.failure().is_some();
                 let reason = if dir_failed
-                    && let Some(s4) = &safety
+                    && let Some(s4) = safety
                     && let Some(why) = s4.failure_reason()
                 {
                     format!(
@@ -807,6 +848,7 @@ pub fn verify_case(
                     source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
                     build_error: err.to_string(),
                     slots,
+                    safety: safety_reading,
                     isoform_resolution: IsoformResolution::Unresolved {
                         symbol_queried: l1.disease_gene.symbol().to_string(),
                         reason: "Knowledge-graph disease-node prediction carries no target gene or isoform".into(),
@@ -898,15 +940,16 @@ pub async fn verify_live(
         }
     }
     if let Some(pr) = &l2.pathway_report {
+        // Every comparator, not two names (`D-077`). The audit below cannot
+        // read a label this loop did not fetch, and an unchecked compound
+        // resolves to `Unresolved` -- which invariant 7 refuses for the right
+        // reason under a claim nobody established.
         for d in &pr.drug_candidates {
-            let cu = d.compound.to_ascii_uppercase();
-            if cu == "OXYPURINOL" || cu == "D-RIBOSE" {
-                pairs_to_check.push((d.compound.clone(), d.pathway_node_symbol.clone()));
-            }
+            pairs_to_check.push((d.compound.clone(), d.pathway_node_symbol.clone()));
         }
     }
     if let Some(kg) = &l2.kg_prior_report {
-        for row in kg.top_indications.iter().take(3) {
+        for row in kg.top_indications.iter().take(KG_PREDICTIONS_AUDITED) {
             pairs_to_check.push((row.drug.clone(), l1.disease_gene.symbol().to_string()));
         }
     }
@@ -942,6 +985,7 @@ pub async fn verify_live(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+    use dr_core::candidate::{RiskTier, SafetyFlag};
     use dr_core::candidate::{Slot, SlotFailure, SlotState};
     use dr_core::evidence::{
         ClaimType, Confidence, Evidence, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
@@ -995,6 +1039,67 @@ mod tests {
             m.insert(unresolved.to_string(), CompoundRef::unresolved(unresolved));
         }
         m
+    }
+
+    #[test]
+    fn a_withheld_record_written_before_d076_loads_and_says_safety_is_unrecorded() {
+        // `crates/store/tests/fixtures/adss1.json` holds 15 such records --
+        // the evidence store embeds whole reports -- and none of them carries
+        // a `safety` key. It must load as "not recorded" rather than as a
+        // verdict with no flags, which would read as a label the pass found
+        // nothing on (`D-023`).
+        // The shapes are copied from that fixture rather than invented, so
+        // this test fails if the record format moves under it.
+        let old = r#"{
+            "compound": "sirolimus",
+            "compound_ref": {"name": "sirolimus", "resolved_as": "SIROLIMUS",
+                "status": {"status": "approved", "pathway": "abbreviated_new_drug",
+                           "application_number": "ANDA201676",
+                           "accession": {"unii": "W36ZG6FT64"}}},
+            "target": {"accession": {"namespace": "ncbi_gene", "id": 159},
+                       "symbol": "ADSS2", "prior_symbols": []},
+            "source_engine": "Engine S (L1000)",
+            "build_error": "missing slots",
+            "slots": {"target_justification": {"state": "filled"},
+                      "compound_to_target": {"state": "unfilled"},
+                      "tissue_context": {"state": "unfilled"},
+                      "safety_direction": {"state": "filled_but_failed",
+                                           "failure": "direction_check_not_passed"}},
+            "isoform_resolution": {"status": "resolved",
+                "accession": {"namespace": "ncbi_gene", "id": 159}, "symbol": "ADSS2",
+                "method": "l1000_probe_gene_id", "note": "probe resolved"},
+            "rationale": "no measured effect",
+            "counter_evidence": {"items": [], "literature": {"state": "not_searched"}}
+        }"#;
+        let wc: WithheldCandidate = serde_json::from_str(old).unwrap();
+        assert_eq!(wc.safety, WithheldSafety::NotRecorded);
+        // That record's Slot 4 ran and failed, so "nothing is carried" here
+        // means the report does not say what the pass found -- not that no
+        // pass happened, which is the other thing `NotRecorded` can mean and
+        // which the slot report is what distinguishes (`D-076`).
+        assert!(!wc.slots.safety_direction.is_unfilled());
+        assert_eq!(
+            wc.safety_summary(),
+            "not carried by this report, which predates `D-076`"
+        );
+
+        // The wire shape is internally tagged like the rest of these reports,
+        // and an internally tagged enum is the one serde form with runtime
+        // failure modes, so it is round-tripped rather than assumed.
+        let evaluated = WithheldSafety::Evaluated {
+            risk: RiskTier::Low,
+            flags: vec![SafetyFlag::discounted("indication accounts for it")],
+        };
+        let json = serde_json::to_string(&evaluated).unwrap();
+        assert!(json.contains(r#""state":"evaluated""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<WithheldSafety>(&json).unwrap(),
+            evaluated
+        );
+        assert_eq!(
+            serde_json::to_string(&WithheldSafety::NotRecorded).unwrap(),
+            r#"{"state":"not_recorded"}"#
+        );
     }
 
     #[test]
@@ -1318,6 +1423,27 @@ mod tests {
             "a failed direction check is a slot-4 event, not an absence (D-037)"
         );
         assert!(cloz.slots.state(Slot::CompoundToTarget).is_unfilled());
+        // And the verdict Slot 4's state came from travels with the record
+        // (`D-076`), so a reader can see which flag failed it rather than
+        // taking the state's word for it (`D-042`).
+        let WithheldSafety::Evaluated { risk, flags } = &cloz.safety else {
+            panic!("clozapine's pass ran, so its reading is carried: {cloz:?}");
+        };
+        assert_eq!(*risk, RiskTier::High);
+        assert!(flags.iter().any(|f| f.blocks()), "{flags:?}");
+        // What the field adds over `slots` is the flags, never the fact that a
+        // pass happened: this run carries a reading for every candidate whose
+        // Slot 4 was reached, and for none of the others.
+        for w in &l3.withheld_candidates {
+            assert_eq!(
+                w.safety == WithheldSafety::NotRecorded,
+                w.slots.safety_direction.is_unfilled(),
+                "{}: {:?} against slot4 {}",
+                w.compound,
+                w.safety,
+                w.slots.safety_direction
+            );
+        }
 
         let oxy = l3
             .withheld_candidates

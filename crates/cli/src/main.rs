@@ -3716,18 +3716,30 @@ fn render_safety_verdict(
                 "Direction check passed: {} | Risk tier: {:?}",
                 verdict.direction_check_passed, verdict.risk
             )?;
-            // Blocking flags first and labelled, so the reason for a failure
-            // cannot be read off a discounted match (`D-042`).
-            for f in verdict.flags.iter().filter(|f| f.blocks()) {
-                writeln!(out, "  ! [{}] {f}", f.kind.label())?;
-            }
-            for f in verdict.flags.iter().filter(|f| !f.blocks()) {
-                writeln!(out, "  - [{}] {f}", f.kind.label())?;
-            }
+            render_safety_flags(&verdict.flags, "  ", out)?;
             for s in &verdict.supporting {
                 writeln!(out, "  + [{}] {}", s.provenance.citation(), s.statement)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Flags from a safety pass: blocking first and labelled, so the reason for a
+/// failure cannot be read off a discounted match (`D-042`).
+///
+/// One writer for both the verdict view and a withheld candidate's, because
+/// the ordering *is* `D-042`'s decision and two copies of it drift.
+fn render_safety_flags(
+    flags: &[dr_core::candidate::SafetyFlag],
+    indent: &str,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    for f in flags.iter().filter(|f| f.blocks()) {
+        writeln!(out, "{indent}! [{}] {f}", f.kind.label())?;
+    }
+    for f in flags.iter().filter(|f| !f.blocks()) {
+        writeln!(out, "{indent}- [{}] {f}", f.kind.label())?;
     }
     Ok(())
 }
@@ -4214,9 +4226,12 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     c.safety().direction_check_passed,
                     c.safety().risk
                 )?;
-                for flag in &c.safety().flags {
-                    writeln!(out, "      ! safety flag [{}]: {flag}", flag.kind.label())?;
-                }
+                // `!` for the flags that block and `-` for the ones that are
+                // only reported, through the one writer of that ordering
+                // (`D-042`). This loop used to mark every flag `!`, so the
+                // two `TargetCeiling` flags allopurinol emits with read as
+                // reasons it nearly failed.
+                render_safety_flags(&c.safety().flags, "      ", out)?;
                 writeln!(
                     out,
                     "    DrugMechDB Path ({}):\n      {}",
@@ -4259,6 +4274,13 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                 )?;
                 writeln!(out, "      slots: {}", wc.slots)?;
                 writeln!(out, "      why: {}", wc.rationale)?;
+                // What Slot 4's state was built from (`D-076`). A passing
+                // Slot 4 can sit on a label that warns about the phenotype,
+                // if the label's own indication accounts for the match
+                // (`D-039`), and nothing used to say so. The words are the
+                // record's own, like every other state printed here.
+                writeln!(out, "      safety: {}", wc.safety_summary())?;
+                render_safety_flags(wc.safety.flags(), "      ", out)?;
                 // Only when it blocks, so an approved drug withheld on
                 // evidence grounds does not get a line implying otherwise.
                 if let Some(reason) = wc.compound_ref.status().rejection_reason() {
