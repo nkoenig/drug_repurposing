@@ -449,8 +449,10 @@ async fn an_engine_p_comparator_the_code_cannot_name_is_still_audited() {
             .eq_ignore_ascii_case("febuxostat")
     }));
     // The check ran, so the record says what it found rather than nothing
-    // (`D-076`).
-    assert_ne!(feb.safety, dr_layer3::WithheldSafety::NotRecorded);
+    // (`D-076`) -- this fixture seeds no label for it, so what it found is a
+    // `CheckNotPerformed` flag and a Slot 4 that fails closed (`D-034`).
+    assert_ne!(feb.safety, dr_core::WithheldSafety::NotRecorded);
+    assert!(feb.safety.flags().iter().any(|f| f.blocks()), "{feb:?}");
 }
 
 #[tokio::test]

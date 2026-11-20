@@ -925,7 +925,7 @@ fn adss1_layer3_report() -> Layer3Report {
             // phenotype, with the match discounted because the drug's own
             // indication accounts for it (`D-039`). This is the case `D-076`
             // made visible, so the fixture carries it.
-            safety: dr_layer3::WithheldSafety::Evaluated {
+            safety: dr_core::WithheldSafety::Evaluated {
                 risk: dr_core::candidate::RiskTier::Low,
                 flags: vec![dr_core::candidate::SafetyFlag::discounted(
                     "myopathy named in this label's own indications",

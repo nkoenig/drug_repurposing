@@ -49,8 +49,7 @@ use direction::{
     DirectionError, OnSidesLibrary, derive_phenotype_hazard_keywords, run_direction_check,
 };
 use dr_core::candidate::{
-    Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict, Slot,
-    SlotFailure, SlotReport,
+    Candidate, CandidateBuilder, SafetyVerdict, Slot, SlotFailure, SlotReport, WithheldSafety,
 };
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
@@ -122,77 +121,6 @@ pub struct VerifiedCandidate {
     pub rests_on_inference: bool,
 }
 
-/// The safety reading a withheld candidate's Slot 4 state came from (`D-076`).
-///
-/// `slots.safety_direction` says whether Slot 4 blocked and cannot say what
-/// the pass was built from. A hazard match the label's own indication accounts
-/// for never blocks (`SafetyFlagKind::DiscountedClinicalSetting`, `D-039`), so
-/// a withheld drug can have a label that warns about the very phenotype being
-/// treated and a Slot 4 that passed — dantrolene's shape. Before this field no
-/// part of the report said so, which is what `D-075`'s sentence had to hedge
-/// around.
-///
-/// Carries the tier and the flags and **not** `supporting` or
-/// `direction_check_passed`: the first would copy every evidence record onto
-/// each of a run's hundreds of withheld candidates, and the second is already
-/// what `slots.safety_direction` reports — two statements of one fact drift
-/// (`D-035`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WithheldSafety {
-    /// This record predates `D-076`. Whether a verdict existed is unknown,
-    /// which is not the claim that none was reached (`D-023`).
-    #[default]
-    NotRecorded,
-    /// No verdict was produced for this (compound, target) pair, so Slot 4 is
-    /// `Unfilled` and fails closed (`D-020`).
-    NotEvaluated,
-    /// What the safety pass recorded.
-    Evaluated {
-        risk: RiskTier,
-        flags: Vec<SafetyFlag>,
-    },
-}
-
-impl WithheldSafety {
-    /// From the verdict the builder was given, if it was given one.
-    pub fn of(verdict: Option<&SafetyVerdict>) -> Self {
-        match verdict {
-            None => Self::NotEvaluated,
-            Some(v) => Self::Evaluated {
-                risk: v.risk,
-                flags: v.flags.clone(),
-            },
-        }
-    }
-
-    /// Every flag the pass recorded, blocking and reported alike. Empty for
-    /// both no-verdict states, which the variant keeps apart from a verdict
-    /// that recorded no flags.
-    pub fn flags(&self) -> &[SafetyFlag] {
-        match self {
-            Self::Evaluated { flags, .. } => flags,
-            Self::NotRecorded | Self::NotEvaluated => &[],
-        }
-    }
-
-    pub fn risk(&self) -> Option<RiskTier> {
-        match self {
-            Self::Evaluated { risk, .. } => Some(*risk),
-            Self::NotRecorded | Self::NotEvaluated => None,
-        }
-    }
-
-    /// Hazard matches the label's own indication accounts for (`D-039`). They
-    /// never block, so a reader shown a passing Slot 4 and no mention of them
-    /// would conclude the label is silent about the phenotype.
-    pub fn discounted(&self) -> impl Iterator<Item = &SafetyFlag> {
-        self.flags()
-            .iter()
-            .filter(|f| f.kind == SafetyFlagKind::DiscountedClinicalSetting)
-    }
-}
-
 /// Audit record for a candidate that Layer 3 withheld or rejected (`ARCHITECTURE.md` §5 & §6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WithheldCandidate {
@@ -210,15 +138,36 @@ pub struct WithheldCandidate {
     /// `unwrap_or(true)` on an absent verdict and so reported a pass for the
     /// one case `D-034` existed to catch.
     pub slots: SlotReport,
-    /// What the safety pass recorded for this pair (`D-076`). A serde default
-    /// of [`WithheldSafety::NotRecorded`] rather than an empty verdict,
-    /// because the evidence store embeds whole reports and a report written
-    /// before this field carries no claim about safety either way (`D-023`).
+    /// What the safety pass recorded for this pair (`D-076`), from the same
+    /// builder that produced `slots`. Defaults to
+    /// [`WithheldSafety::NotRecorded`] -- "no verdict is carried here" --
+    /// which is what a report written before this field says, and what a
+    /// candidate no pass reached says.
     #[serde(default)]
     pub safety: WithheldSafety,
     pub isoform_resolution: IsoformResolution,
     pub rationale: String,
     pub counter_evidence: CounterEvidenceReport,
+}
+
+impl WithheldCandidate {
+    /// One line saying what Slot 4's state rests on.
+    ///
+    /// It takes both fields, which is why it lives here rather than on
+    /// [`WithheldSafety`]: the reading says what the pass found, and
+    /// `slots.safety_direction` says whether a pass happened at all, so
+    /// "nothing is carried" means different things depending on it (`D-076`).
+    pub fn safety_summary(&self) -> String {
+        match &self.safety {
+            WithheldSafety::Evaluated { risk, .. } => format!("risk {risk:?}"),
+            WithheldSafety::NotRecorded if self.slots.safety_direction.is_unfilled() => {
+                "no verdict for this pair, so slot 4 fails closed (`D-020`)".to_string()
+            }
+            WithheldSafety::NotRecorded => {
+                "not carried by this report, which predates `D-076`".to_string()
+            }
+        }
+    }
 }
 
 /// Full Layer 3 verification report for a case.
@@ -370,6 +319,16 @@ pub fn build_drugmech_path(
 /// drug record came back for that name. Screening-library identifiers
 /// (`BRD-A32241587`), tool compounds, metabolites and dietary supplements all
 /// land here, and so does a drug approved outside the US.
+/// How many Engine K (TxGNN) predictions Layer 3 audits.
+///
+/// Named once because two sites must agree on it: the loop that asks for a
+/// direction check and the loop that writes the audit record. If they ever
+/// disagreed, `safety_map.get()` would miss and the record would say "no
+/// verdict for this pair" about a pair nobody asked about -- `D-020`'s shape,
+/// stated as a finding. Rank 4's absence from the withheld list is a property
+/// of this number, which is the same thing `D-077` says about a name list.
+const KG_PREDICTIONS_AUDITED: usize = 3;
+
 fn resolve_compound(map: &BTreeMap<String, CompoundRef>, name: &str) -> CompoundRef {
     map.get(&name.to_ascii_uppercase())
         .cloned()
@@ -477,12 +436,10 @@ pub fn verify_case(
                 &tr.counter_literature,
                 &direct_measurements(tr, &sh.compound),
             );
-            let safety = safety_map
-                .get(&(
-                    sh.compound.to_ascii_uppercase(),
-                    tr.target.symbol().to_string(),
-                ))
-                .cloned();
+            let safety = safety_map.get(&(
+                sh.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            ));
             let tissue_eval = evaluate_tissue_context(
                 &sh.compound,
                 &tr.target,
@@ -528,11 +485,12 @@ pub fn verify_case(
                 (Some(s3), None) => builder = builder.tissue_context(s3),
                 (None, _) => {}
             }
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 builder = builder.safety(s4);
             }
 
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
 
             match builder.build() {
                 Ok(cand) => {
@@ -568,7 +526,7 @@ pub fn verify_case(
                         source_engine: format!("Engine S ({:?})", sh.source_kind),
                         build_error: err.to_string(),
                         slots,
-                        safety: WithheldSafety::of(safety.as_ref()),
+                        safety: safety_reading,
                         isoform_resolution: iso,
                         rationale: tissue_eval.rationale,
                         counter_evidence: counter,
@@ -587,12 +545,10 @@ pub fn verify_case(
                 &tr.counter_literature,
                 &direct_measurements(tr, &lh.compound),
             );
-            let safety = safety_map
-                .get(&(
-                    lh.compound.to_ascii_uppercase(),
-                    tr.target.symbol().to_string(),
-                ))
-                .cloned();
+            let safety = safety_map.get(&(
+                lh.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            ));
 
             let compound_ref = resolve_compound(compound_map, &lh.compound);
             let mut builder = CandidateBuilder::new(compound_ref.clone(), tr.target.clone());
@@ -671,7 +627,7 @@ pub fn verify_case(
                 }
             }
 
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 // The reason must be a flag that actually blocked (`D-042`).
                 // Reading this list positionally made clozapine's report
                 // explain its failure with the one match that had been
@@ -683,6 +639,7 @@ pub fn verify_case(
             }
 
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
 
             match builder.build() {
                 Ok(cand) => {
@@ -718,7 +675,7 @@ pub fn verify_case(
                         source_engine: "Engine L (Literature)".into(),
                         build_error: err.to_string(),
                         slots,
-                        safety: WithheldSafety::of(safety.as_ref()),
+                        safety: safety_reading,
                         isoform_resolution: iso,
                         rationale,
                         counter_evidence: counter,
@@ -810,16 +767,15 @@ pub fn verify_case(
                 &CounterLiterature::NotSearched,
                 &[],
             );
-            let safety = safety_map
-                .get(&(comp_upper.clone(), d.pathway_node_symbol.clone()))
-                .cloned();
+            let safety = safety_map.get(&(comp_upper.clone(), d.pathway_node_symbol.clone()));
             let compound_ref = resolve_compound(compound_map, &d.compound);
             let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone())
                 .target_justification(d.to_evidence(l1.disease_gene.symbol()));
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 builder = builder.safety(s4);
             }
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
             if let Err(err) = builder.build() {
                 let why = if let Some(first_ce) = counter.items.first() {
                     format!(
@@ -841,7 +797,7 @@ pub fn verify_case(
                     source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
                     build_error: err.to_string(),
                     slots,
-                    safety: WithheldSafety::of(safety.as_ref()),
+                    safety: safety_reading,
                     isoform_resolution: IsoformResolution::Resolved {
                         accession: l1.disease_gene.accession().clone(),
                         symbol: d.pathway_node_symbol.clone(),
@@ -859,21 +815,20 @@ pub fn verify_case(
     // through CandidateBuilder to prove that KG-only predictions are blocked by BOTH
     // Slot 2 (`CompoundToTarget` unfilled) and Slot 4 (`DirectionCheckFailed` when they cause the phenotype).
     if let Some(kg) = &l2.kg_prior_report {
-        for row in kg.top_indications.iter().take(3) {
+        for row in kg.top_indications.iter().take(KG_PREDICTIONS_AUDITED) {
             let comp_upper = row.drug.to_ascii_uppercase();
-            let safety = safety_map
-                .get(&(comp_upper, l1.disease_gene.symbol().to_string()))
-                .cloned();
+            let safety = safety_map.get(&(comp_upper, l1.disease_gene.symbol().to_string()));
             let compound_ref = resolve_compound(compound_map, &row.drug);
             let mut builder = CandidateBuilder::new(compound_ref.clone(), l1.disease_gene.clone());
-            if let Some(s4) = safety.clone() {
+            if let Some(s4) = safety.cloned() {
                 builder = builder.safety(s4);
             }
             let slots = builder.slot_report();
+            let safety_reading = builder.withheld_safety();
             if let Err(err) = builder.build() {
                 let dir_failed = slots.safety_direction.failure().is_some();
                 let reason = if dir_failed
-                    && let Some(s4) = &safety
+                    && let Some(s4) = safety
                     && let Some(why) = s4.failure_reason()
                 {
                     format!(
@@ -893,7 +848,7 @@ pub fn verify_case(
                     source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
                     build_error: err.to_string(),
                     slots,
-                    safety: WithheldSafety::of(safety.as_ref()),
+                    safety: safety_reading,
                     isoform_resolution: IsoformResolution::Unresolved {
                         symbol_queried: l1.disease_gene.symbol().to_string(),
                         reason: "Knowledge-graph disease-node prediction carries no target gene or isoform".into(),
@@ -994,7 +949,7 @@ pub async fn verify_live(
         }
     }
     if let Some(kg) = &l2.kg_prior_report {
-        for row in kg.top_indications.iter().take(3) {
+        for row in kg.top_indications.iter().take(KG_PREDICTIONS_AUDITED) {
             pairs_to_check.push((row.drug.clone(), l1.disease_gene.symbol().to_string()));
         }
     }
@@ -1030,6 +985,7 @@ pub async fn verify_live(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+    use dr_core::candidate::{RiskTier, SafetyFlag};
     use dr_core::candidate::{Slot, SlotFailure, SlotState};
     use dr_core::evidence::{
         ClaimType, Confidence, Evidence, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
@@ -1117,14 +1073,33 @@ mod tests {
         }"#;
         let wc: WithheldCandidate = serde_json::from_str(old).unwrap();
         assert_eq!(wc.safety, WithheldSafety::NotRecorded);
-        assert!(wc.safety.flags().is_empty());
-        assert_eq!(wc.safety.risk(), None);
-        // Slot 4 ran and failed in that record, so the two no-verdict states
-        // are telling different truths here: a check happened, and this report
-        // does not say what it found. Defaulting to `NotEvaluated` would have
-        // asserted that none ran (`D-034`).
+        // That record's Slot 4 ran and failed, so "nothing is carried" here
+        // means the report does not say what the pass found -- not that no
+        // pass happened, which is the other thing `NotRecorded` can mean and
+        // which the slot report is what distinguishes (`D-076`).
         assert!(!wc.slots.safety_direction.is_unfilled());
-        assert_ne!(wc.safety, WithheldSafety::NotEvaluated);
+        assert_eq!(
+            wc.safety_summary(),
+            "not carried by this report, which predates `D-076`"
+        );
+
+        // The wire shape is internally tagged like the rest of these reports,
+        // and an internally tagged enum is the one serde form with runtime
+        // failure modes, so it is round-tripped rather than assumed.
+        let evaluated = WithheldSafety::Evaluated {
+            risk: RiskTier::Low,
+            flags: vec![SafetyFlag::discounted("indication accounts for it")],
+        };
+        let json = serde_json::to_string(&evaluated).unwrap();
+        assert!(json.contains(r#""state":"evaluated""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<WithheldSafety>(&json).unwrap(),
+            evaluated
+        );
+        assert_eq!(
+            serde_json::to_string(&WithheldSafety::NotRecorded).unwrap(),
+            r#"{"state":"not_recorded"}"#
+        );
     }
 
     #[test]
@@ -1451,29 +1426,22 @@ mod tests {
         // And the verdict Slot 4's state came from travels with the record
         // (`D-076`), so a reader can see which flag failed it rather than
         // taking the state's word for it (`D-042`).
-        assert_eq!(cloz.safety.risk(), Some(RiskTier::High));
-        assert!(
-            cloz.safety.flags().iter().any(|f| f.blocks()),
-            "{:?}",
-            cloz.safety
-        );
-        // The invariant the field has to keep: no verdict carried iff Slot 4
-        // is unfilled. Anything else means the record and the slot report
-        // disagree about whether a check ran (`D-034`).
+        let WithheldSafety::Evaluated { risk, flags } = &cloz.safety else {
+            panic!("clozapine's pass ran, so its reading is carried: {cloz:?}");
+        };
+        assert_eq!(*risk, RiskTier::High);
+        assert!(flags.iter().any(|f| f.blocks()), "{flags:?}");
+        // What the field adds over `slots` is the flags, never the fact that a
+        // pass happened: this run carries a reading for every candidate whose
+        // Slot 4 was reached, and for none of the others.
         for w in &l3.withheld_candidates {
             assert_eq!(
-                w.safety == WithheldSafety::NotEvaluated,
+                w.safety == WithheldSafety::NotRecorded,
                 w.slots.safety_direction.is_unfilled(),
                 "{}: {:?} against slot4 {}",
                 w.compound,
                 w.safety,
                 w.slots.safety_direction
-            );
-            assert_ne!(
-                w.safety,
-                WithheldSafety::NotRecorded,
-                "{}: a report this run wrote records what it found",
-                w.compound
             );
         }
 

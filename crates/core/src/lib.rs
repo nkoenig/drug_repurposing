@@ -33,7 +33,7 @@ pub mod transfer;
 
 pub use candidate::{
     BuildError, Candidate, CandidateBuilder, RiskTier, SafetyFlag, SafetyFlagKind, SafetyVerdict,
-    Slot, SlotFailure, SlotReport, SlotState,
+    Slot, SlotFailure, SlotReport, SlotState, WithheldSafety,
 };
 pub use compound::{
     ApprovalPathway, CompoundAccession, CompoundRef, NonUsJurisdiction, RegulatoryStatus,
