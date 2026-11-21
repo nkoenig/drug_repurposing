@@ -258,8 +258,10 @@ fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
     // Row 5 of the real gold set: nabumetone on utrophin protein.
+    // A Windows checkout has CRLF line endings.
     let full = std::fs::read_to_string(common::repo().join("bench/extract/effect_size_gold.yaml"))
-        .unwrap();
+        .unwrap()
+        .replace("\r\n", "\n");
     let start = full.find("  - n: 5\n").unwrap();
     let end = full.find("  - n: 6\n").unwrap();
     let gold = format!("rows:\n{}", &full[start..end]);
