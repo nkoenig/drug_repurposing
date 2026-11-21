@@ -1,7 +1,7 @@
-//! The Models screen: sign in to a provider, choose the model that reads
-//! papers, and score it on the gold set (`D-081`).
+//! The Models screen: sign in to Claude Code or the Codex CLI, choose the
+//! model that reads papers, and score it on the gold set (`D-081`).
 
-use crate::accounts::{Accounts, KeyHome};
+use crate::accounts::{Accounts, Status, login_command};
 use crate::score::ScoreRun;
 use crate::theme::space;
 use crate::widgets::{self, Tone, badge, card, kv, mono, muted, section};
@@ -18,8 +18,25 @@ pub struct ModelsAction {
     pub score: bool,
 }
 
+/// Model names offered for a tool. Full names rather than aliases such as
+/// `opus`: a gold-set score belongs to one model, and an alias can move.
+/// Codex offers none here; its model is typed.
+pub fn suggested_models(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::ClaudeCode => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        _ => &[],
+    }
+}
+
+/// The Models screen's own state: the model name being typed per tool.
+#[derive(Default)]
+pub struct ModelsState {
+    typed: std::collections::BTreeMap<Provider, String>,
+}
+
 pub fn show(
     ui: &mut Ui,
+    state: &mut ModelsState,
     accounts: &mut Accounts,
     chosen: Option<&ReaderModel>,
     ws: Option<&Workspace>,
@@ -28,95 +45,125 @@ pub fn show(
     let mut action = ModelsAction::default();
     let ctx = ui.ctx().clone();
     widgets::headline(ui, "Models for reading papers");
-    ui.label(muted("Sign in with an API key from the provider's developer console. A Claude, ChatGPT or Gemini subscription does not let another app use its models; an API key does, and each reading is billed to that API account. The key is kept in this computer's keychain and is never written to the workspace, a run's record or its command line."));
+    ui.label(muted("The console reads papers through Claude Code or the Codex CLI, signed in to your own Claude or ChatGPT account. Signing in runs the tool's login, which opens your browser. The console never sees a password or a key, and each reading counts against that account's usage."));
     ui.add_space(space::S3);
-    for provider in Provider::ALL {
+    for provider in Provider::CLI {
+        let (bin, status, checking, logging_in, output, error) = match accounts.get(provider) {
+            Some(a) => (
+                a.bin.clone(),
+                a.status.clone(),
+                a.is_checking(),
+                a.is_logging_in(),
+                a.login_output(),
+                a.error.clone(),
+            ),
+            None => continue,
+        };
         let mut sign_in = false;
         let mut sign_out = false;
-        let (signed_in, checking, home, models, notice, error) = {
-            let a = accounts.get(provider);
-            (
-                a.is_signed_in(),
-                a.is_checking(),
-                a.home,
-                a.models.clone(),
-                a.notice.clone(),
-                a.error.clone(),
-            )
-        };
-        if signed_in && models.is_none() && !checking {
-            accounts.ensure_models(provider, &ctx);
-        }
+        let mut cancel = false;
+        let mut check = false;
         card(ui, |ui| {
             let p = crate::theme::Palette::current(ui.ctx());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(provider.label()).family(crate::theme::sans_medium()));
-                if signed_in {
-                    badge(ui, "signed in", Tone::Good);
-                } else {
-                    badge(ui, "not signed in", Tone::Neutral);
-                }
-                if checking {
+                match (&bin, &status) {
+                    (None, _) => badge(ui, "not installed", Tone::Neutral),
+                    (_, Some(Status::SignedIn { .. })) => badge(ui, "signed in", Tone::Good),
+                    (_, Some(Status::SignedOut)) => badge(ui, "not signed in", Tone::Neutral),
+                    (_, None) => badge(ui, "checking", Tone::Neutral),
+                };
+                if checking || logging_in {
                     ui.spinner();
                 }
             });
-            if signed_in {
-                ui.label(muted(match home {
-                    Some(KeyHome::ThisSession) => "Key held for this session only.",
-                    _ => "Key kept in the keychain.",
-                }));
-                if let Some(models) = &models {
+            let Some(bin) = &bin else {
+                ui.label(muted(format!(
+                    "The `{}` command-line tool is not on this computer's PATH.",
+                    provider.cli_binary().unwrap_or("")
+                )));
+                ui.hyperlink_to("How to install it", provider.key_page());
+                return;
+            };
+            ui.label(muted(format!("Uses {}", bin.display())));
+            match &status {
+                Some(Status::SignedIn { plan }) => {
+                    if let Some(plan) = plan {
+                        kv(ui, "Account", RichText::new(plan));
+                    }
                     let current = chosen
                         .filter(|r| r.provider == provider)
                         .map(|r| r.model.clone());
-                    let mut pick = current.clone();
-                    egui::ComboBox::from_id_salt(("reader-model", provider.slug()))
-                        .selected_text(
-                            current
-                                .clone()
-                                .unwrap_or_else(|| "choose a model to read with".into()),
+                    let typed = state
+                        .typed
+                        .entry(provider)
+                        .or_insert_with(|| current.clone().unwrap_or_default());
+                    ui.horizontal(|ui| {
+                        ui.label("Model");
+                        ui.add(
+                            TextEdit::singleline(typed)
+                                .hint_text("the model's full name")
+                                .desired_width(260.0),
+                        );
+                        let suggestions = suggested_models(provider);
+                        if !suggestions.is_empty() {
+                            egui::ComboBox::from_id_salt(("reader-model", provider.slug()))
+                                .selected_text("choose")
+                                .show_ui(ui, |ui| {
+                                    for m in suggestions {
+                                        if ui.selectable_label(false, *m).clicked() {
+                                            *typed = (*m).to_string();
+                                        }
+                                    }
+                                });
+                        }
+                        let t = typed.trim().to_string();
+                        let is_current = current.as_deref() == Some(t.as_str());
+                        if widgets::primary(
+                            ui,
+                            !t.is_empty() && !is_current,
+                            "Read with this model",
                         )
-                        .width(360.0)
-                        .show_ui(ui, |ui| {
-                            for m in models {
-                                let text = match &m.display_name {
-                                    Some(d) => format!("{} · {d}", m.id),
-                                    None => m.id.clone(),
-                                };
-                                ui.selectable_value(&mut pick, Some(m.id.clone()), text);
-                            }
-                        });
-                    if pick != current
-                        && let Some(m) = pick
+                        .clicked()
+                        {
+                            action.chose = Some(ReaderModel::new(provider, t));
+                        }
+                    });
+                    if widgets::ghost(
+                        ui,
+                        !logging_in,
+                        &format!(
+                            "Sign {} out on this computer",
+                            provider.cli_binary().unwrap_or("")
+                        ),
+                    )
+                    .clicked()
                     {
-                        action.chose = Some(ReaderModel::new(provider, m));
+                        sign_out = true;
                     }
                 }
-                if widgets::ghost(ui, true, "Sign out").clicked() {
-                    sign_out = true;
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(accounts_typed(accounts, provider))
-                            .password(true)
-                            .hint_text("paste an API key")
-                            .desired_width(360.0),
-                    );
-                    if widgets::primary(ui, !checking, "Sign in").clicked() {
-                        sign_in = true;
+                _ => {
+                    ui.horizontal(|ui| {
+                        if logging_in {
+                            ui.label("Finish signing in in your browser.");
+                            if widgets::ghost(ui, true, "Cancel").clicked() {
+                                cancel = true;
+                            }
+                        } else if widgets::primary(ui, status.is_some(), "Sign in").clicked() {
+                            sign_in = true;
+                        }
+                        if widgets::ghost(ui, !checking, "Check again").clicked() {
+                            check = true;
+                        }
+                    });
+                    for line in output.iter().rev().take(6).rev() {
+                        ui.label(mono(line.clone()));
                     }
-                });
-                ui.horizontal(|ui| {
                     ui.label(muted(format!(
-                        "The command line reads {}.",
-                        provider.env_var()
+                        "If no browser opens, run `{}` in a terminal, then press Check again.",
+                        login_command(provider)
                     )));
-                    ui.hyperlink_to("Get a key", provider.key_page());
-                });
-            }
-            if let Some(n) = &notice {
-                ui.label(RichText::new(n).color(p.warning));
+                }
             }
             if let Some(e) = &error {
                 ui.label(RichText::new(e).color(p.danger));
@@ -126,7 +173,13 @@ pub fn show(
             accounts.sign_in(provider, &ctx);
         }
         if sign_out {
-            accounts.sign_out(provider);
+            accounts.sign_out(provider, &ctx);
+        }
+        if cancel {
+            accounts.cancel_sign_in(provider);
+        }
+        if check {
+            accounts.refresh(provider, &ctx);
         }
         ui.add_space(space::S3);
     }
@@ -140,7 +193,7 @@ pub fn show(
             return;
         };
         kv(ui, "Model", mono(reader.to_string()));
-        let signed_in = accounts.key(reader.provider).is_some();
+        let signed_in = accounts.is_signed_in(reader.provider);
         let Some(ws) = ws else {
             ui.label(muted(
                 "Choose a workspace to see this model's gold-set score.",
@@ -178,7 +231,7 @@ pub fn show(
                 let rows = ScoreRun::gold_rows(ws);
                 match &rows {
                     Ok(n) => {
-                        ui.label(muted(format!("Scoring reads {n} gold rows: up to {n} model calls, billed to the {} API account. Rows already read by this model are served from the cache and cost nothing.", reader.provider.label())));
+                        ui.label(muted(format!("Scoring reads {n} gold rows: up to {n} model calls on your {} account. Rows this model has already read are served from the cache.", reader.provider.label())));
                     }
                     Err(e) => {
                         ui.label(muted(format!(
@@ -225,13 +278,4 @@ pub fn show(
         }
     });
     action
-}
-
-fn accounts_typed(accounts: &mut Accounts, provider: Provider) -> &mut String {
-    &mut accounts
-        .accounts
-        .iter_mut()
-        .find(|a| a.provider == provider)
-        .expect("every provider has an account")
-        .typed
 }

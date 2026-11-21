@@ -31,7 +31,8 @@ const OPENAI_MODELS: &str = "https://api.openai.com/v1/models";
 const GOOGLE_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const ANTHROPIC_MODELS: &str = "https://api.anthropic.com/v1/models";
 
-/// Who serves the model.
+/// Who serves the model, and how it is reached: a provider's API with a key,
+/// or a provider's own command-line tool signed in to the person's account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
@@ -39,10 +40,27 @@ pub enum Provider {
     #[serde(rename = "openai")]
     OpenAi,
     Google,
+    /// Claude Code (`claude`), signed in to a Claude account (`D-081`).
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    /// The Codex CLI (`codex`), signed in to a ChatGPT account (`D-081`).
+    Codex,
 }
 
 impl Provider {
+    /// Reached through an API key.
     pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Google];
+    /// Reached through a signed-in command-line tool.
+    pub const CLI: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+
+    /// The command-line tool this provider runs, if it is one.
+    pub const fn cli_binary(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode => Some("claude"),
+            Self::Codex => Some("codex"),
+            _ => None,
+        }
+    }
 
     /// The product people know the account by, then the company.
     pub const fn label(self) -> &'static str {
@@ -50,6 +68,8 @@ impl Provider {
             Self::Anthropic => "Claude (Anthropic)",
             Self::OpenAi => "ChatGPT (OpenAI)",
             Self::Google => "Gemini (Google)",
+            Self::ClaudeCode => "Claude (Claude Code)",
+            Self::Codex => "ChatGPT (Codex CLI)",
         }
     }
 
@@ -58,6 +78,8 @@ impl Provider {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
             Self::Google => "google",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
         }
     }
 
@@ -67,6 +89,8 @@ impl Provider {
             Self::Anthropic => "ANTHROPIC_API_KEY",
             Self::OpenAi => "OPENAI_API_KEY",
             Self::Google => "GEMINI_API_KEY",
+            // Signed in through the tool itself; no key.
+            Self::ClaudeCode | Self::Codex => "",
         }
     }
 
@@ -78,11 +102,16 @@ impl Provider {
             Self::Anthropic => "https://console.anthropic.com/settings/keys",
             Self::OpenAi => "https://platform.openai.com/api-keys",
             Self::Google => "https://aistudio.google.com/apikey",
+            Self::ClaudeCode => "https://docs.claude.com/en/docs/claude-code/setup",
+            Self::Codex => "https://github.com/openai/codex",
         }
     }
 
     pub fn from_slug(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.slug() == s)
+        Self::ALL
+            .into_iter()
+            .chain(Self::CLI)
+            .find(|p| p.slug() == s)
     }
 
     /// Readings cache under their own source per provider, so one provider's
@@ -114,7 +143,9 @@ impl std::str::FromStr for ReaderModel {
             .split_once(':')
             .ok_or_else(|| format!("expected provider:model, got {s:?}"))?;
         let provider = Provider::from_slug(p.trim()).ok_or_else(|| {
-            format!("unknown provider {p:?}: expected anthropic, openai or google")
+            format!(
+                "unknown provider {p:?}: expected anthropic, openai, google, claude-code or codex"
+            )
         })?;
         let model = m.trim();
         if model.is_empty() {
@@ -159,6 +190,22 @@ impl ReaderModel {
                 // Not kept at OpenAI after answering: a passage can come
                 // from a paper the team is reviewing for a patient.
                 "store": false
+            }),
+            // What the tool is given. The tool's own framing is not in it, so
+            // the fingerprint also names the provider, which is the tool.
+            Provider::ClaudeCode => json!({
+                "model": self.model,
+                "system": anthropic::SYSTEM_PROMPT,
+                "schema": anthropic::response_schema(),
+                "args": CLAUDE_CODE_ARGS,
+                "user": request.user_message()
+            }),
+            Provider::Codex => json!({
+                "model": self.model,
+                "developer_instructions": anthropic::SYSTEM_PROMPT,
+                "schema": nullable_by_type(),
+                "args": CODEX_ARGS,
+                "user": request.user_message()
             }),
             Provider::Google => json!({
                 "systemInstruction": { "parts": [{ "text": anthropic::SYSTEM_PROMPT }] },
@@ -250,6 +297,9 @@ pub async fn extract(
             return anthropic::extract_with_model(fetcher, &reader.model, api_key, request, as_of)
                 .await;
         }
+        Provider::ClaudeCode | Provider::Codex => {
+            return cli::extract(fetcher, reader, request, as_of).await;
+        }
         Provider::OpenAi => OPENAI_ENDPOINT.to_string(),
         Provider::Google => format!("{GOOGLE_BASE}/models/{}:generateContent", reader.model),
     };
@@ -291,6 +341,7 @@ async fn extract_at(
 
 fn auth_headers(provider: Provider, key: &str) -> Vec<(&'static str, String)> {
     match provider {
+        Provider::ClaudeCode | Provider::Codex => vec![],
         Provider::Anthropic => vec![
             ("x-api-key", key.to_string()),
             ("anthropic-version", anthropic::API_VERSION.to_string()),
@@ -305,6 +356,8 @@ fn auth_headers(provider: Provider, key: &str) -> Vec<(&'static str, String)> {
 pub fn parse_response(provider: Provider, body: &str) -> Result<RawProposal, ModelError> {
     let text = match provider {
         Provider::Anthropic => return anthropic::parse_response(body),
+        Provider::ClaudeCode => cli::claude_code_text(body)?,
+        Provider::Codex => body.to_string(),
         Provider::OpenAi => openai_text(body)?,
         Provider::Google => google_text(body)?,
     };
@@ -470,6 +523,238 @@ fn google_text(body: &str) -> Result<String, ModelError> {
     Ok(text)
 }
 
+/// Claude Code's flags for one reading: print mode, no tools, no session
+/// saved, no settings or MCP servers from the machine, structured output.
+/// The model, system prompt and schema are added per call.
+pub const CLAUDE_CODE_ARGS: &[&str] = &[
+    "-p",
+    "--output-format",
+    "json",
+    "--tools",
+    "",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+];
+
+/// Codex's flags for one reading: non-interactive, read-only sandbox, no
+/// session saved, prompt on stdin. The model, instructions, schema and
+/// output file are added per call.
+pub const CODEX_ARGS: &[&str] = &[
+    "exec",
+    "--ephemeral",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "--color",
+    "never",
+];
+
+/// Running a signed-in command-line tool as the reader (`D-081`).
+pub mod cli {
+    use super::*;
+
+    /// Where `provider`'s tool is, if it is on `PATH`.
+    pub fn find(provider: Provider) -> Option<std::path::PathBuf> {
+        let name = provider.cli_binary()?;
+        let path = std::env::var_os("PATH")?;
+        let exts: Vec<String> = if cfg!(windows) {
+            std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+                .split(';')
+                .map(str::to_ascii_lowercase)
+                .collect()
+        } else {
+            vec![String::new()]
+        };
+        std::env::split_paths(&path).find_map(|dir| {
+            exts.iter()
+                .map(|e| dir.join(format!("{name}{e}")))
+                .find(|p| p.is_file())
+        })
+    }
+
+    pub(super) async fn extract(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        request: &ExtractionRequest<'_>,
+        as_of: Option<NaiveDate>,
+    ) -> Result<(RawProposal, CachedResponse), ModelError> {
+        extract_with(fetcher, reader, request, as_of, find(reader.provider)).await
+    }
+
+    /// [`extract`] with the tool at `bin`, or none installed.
+    pub(super) async fn extract_with(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        request: &ExtractionRequest<'_>,
+        as_of: Option<NaiveDate>,
+        bin: Option<std::path::PathBuf>,
+    ) -> Result<(RawProposal, CachedResponse), ModelError> {
+        let body = reader.body(request);
+        let read_key = reader.cache_key(&body, as_of);
+        let write_key = reader.cache_key(&body, None);
+        let parse = |b: &str| parse_response(reader.provider, b);
+        if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+            return Ok((parse(&hit.body)?, hit));
+        }
+        if as_of.is_some()
+            && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+        {
+            return Ok((parse(&hit.body)?, hit));
+        }
+        let bin = bin.ok_or_else(|| {
+            unavailable(
+                reader.provider,
+                format!(
+                    "the `{}` command-line tool is not installed",
+                    reader.provider.cli_binary().unwrap_or("")
+                ),
+            )
+        })?;
+        let output = run(&bin, reader, &request.user_message()).await?;
+        // Parsed before it is kept: a failed run is never cached.
+        let proposal = parse(&output)?;
+        let cached = fetcher.store(&write_key, &output)?;
+        Ok((proposal, cached))
+    }
+
+    fn unavailable(provider: Provider, why: String) -> ModelError {
+        ModelError::ToolUnavailable {
+            provider: provider.label().into(),
+            why,
+        }
+    }
+
+    /// Run the tool once and return what is cached: Claude Code's JSON
+    /// result, or Codex's final message.
+    async fn run(
+        bin: &std::path::Path,
+        reader: &ReaderModel,
+        user: &str,
+    ) -> Result<String, ModelError> {
+        use tokio::io::AsyncWriteExt;
+        let provider = reader.provider;
+        // An empty folder, so the tool reads no project file and no
+        // instructions from wherever the app was started.
+        let dir = tempfile::tempdir().map_err(|e| ModelError::Unparseable {
+            reason: format!("creating a working folder: {e}"),
+        })?;
+        let out_file = dir.path().join("last-message.json");
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.current_dir(dir.path());
+        match provider {
+            Provider::ClaudeCode => {
+                cmd.args(CLAUDE_CODE_ARGS)
+                    .arg("--model")
+                    .arg(&reader.model)
+                    .arg("--system-prompt")
+                    .arg(anthropic::SYSTEM_PROMPT)
+                    .arg("--json-schema")
+                    .arg(anthropic::response_schema().to_string());
+            }
+            Provider::Codex => {
+                let schema = dir.path().join("schema.json");
+                std::fs::write(&schema, nullable_by_type().to_string()).map_err(|e| {
+                    ModelError::Unparseable {
+                        reason: format!("writing the schema: {e}"),
+                    }
+                })?;
+                let instructions = serde_json::to_string(anthropic::SYSTEM_PROMPT)
+                    .expect("a string always serializes");
+                cmd.args(CODEX_ARGS)
+                    .arg("--model")
+                    .arg(&reader.model)
+                    .arg("-c")
+                    .arg(format!("developer_instructions={instructions}"))
+                    .arg("--output-schema")
+                    .arg(&schema)
+                    .arg("--output-last-message")
+                    .arg(&out_file)
+                    .arg("-");
+            }
+            _ => unreachable!("only command-line providers run a tool"),
+        }
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| {
+            unavailable(
+                provider,
+                format!("`{}` could not start: {e}", bin.display()),
+            )
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(user.as_bytes()).await;
+        }
+        let out = tokio::time::timeout(anthropic::TIMEOUT, child.wait_with_output())
+            .await
+            .map_err(|_| ModelError::Unparseable {
+                reason: format!(
+                    "{} did not answer within {:?}",
+                    provider.label(),
+                    anthropic::TIMEOUT
+                ),
+            })?
+            .map_err(|e| ModelError::Unparseable {
+                reason: format!("running {}: {e}", provider.label()),
+            })?;
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        match provider {
+            Provider::ClaudeCode => {
+                if !out.status.success() && stdout.trim().is_empty() {
+                    return Err(failed(provider, &out.stderr));
+                }
+                Ok(stdout)
+            }
+            _ => {
+                if !out.status.success() {
+                    return Err(failed(provider, &out.stderr));
+                }
+                std::fs::read_to_string(&out_file).map_err(|e| ModelError::Unparseable {
+                    reason: format!("reading Codex's final message: {e}"),
+                })
+            }
+        }
+    }
+
+    fn failed(provider: Provider, stderr: &[u8]) -> ModelError {
+        let text: String = String::from_utf8_lossy(stderr).chars().take(400).collect();
+        ModelError::Unparseable {
+            reason: format!("{} failed: {}", provider.label(), text.trim()),
+        }
+    }
+
+    /// The proposal in Claude Code's `--output-format json` result.
+    pub(super) fn claude_code_text(body: &str) -> Result<String, ModelError> {
+        let v: serde_json::Value =
+            serde_json::from_str(body).map_err(|e| ModelError::Unparseable {
+                reason: format!("Claude Code's result: {e}"),
+            })?;
+        if v["is_error"].as_bool() == Some(true) || v["subtype"].as_str() != Some("success") {
+            return Err(ModelError::Refused {
+                category: v["subtype"].as_str().unwrap_or("error").to_string(),
+                explanation: v["result"]
+                    .as_str()
+                    .unwrap_or("no explanation")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            });
+        }
+        match &v["structured_output"] {
+            serde_json::Value::Object(_) => Ok(v["structured_output"].to_string()),
+            _ => v["result"]
+                .as_str()
+                .filter(|t| !t.trim().is_empty())
+                .map(str::to_string)
+                .ok_or(ModelError::NoTextBlock),
+        }
+    }
+}
+
 /// A model a signed-in account can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
@@ -486,6 +771,9 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Not cached. A model list is not evidence and holds no answer.
 pub async fn list_models(provider: Provider, api_key: &str) -> Result<Vec<ModelInfo>, String> {
     let base = match provider {
+        Provider::ClaudeCode | Provider::Codex => {
+            return Err(format!("{} lists no models", provider.label()));
+        }
         Provider::Anthropic => ANTHROPIC_MODELS.to_string(),
         Provider::OpenAi => OPENAI_MODELS.to_string(),
         Provider::Google => format!("{GOOGLE_BASE}/models"),
@@ -534,6 +822,7 @@ async fn list_models_at(
     };
     let mut out = Vec::new();
     match provider {
+        Provider::ClaudeCode | Provider::Codex => {}
         Provider::Anthropic => {
             let mut after: Option<String> = None;
             loop {
@@ -890,6 +1179,220 @@ mod tests {
             assert!(again.from_cache, "{provider:?}");
             assert_eq!(seen.hits(), 1);
         }
+    }
+
+    #[test]
+    fn a_claude_code_result_is_read_from_its_structured_output() {
+        let proposal: serde_json::Value = serde_json::from_str(PROPOSAL).unwrap();
+        let ok = json!({"type":"result","subtype":"success","is_error":false,
+            "result": "", "structured_output": proposal});
+        let p = parse_response(Provider::ClaudeCode, &ok.to_string()).unwrap();
+        assert_eq!(p.agent, "Nabumetone");
+        // Without structured output, the result text is the answer.
+        let text = json!({"type":"result","subtype":"success","is_error":false,"result": PROPOSAL});
+        assert!(parse_response(Provider::ClaudeCode, &text.to_string()).is_ok());
+        let err =
+            json!({"type":"result","subtype":"error_max_turns","is_error":true,"result":"stopped"});
+        assert!(matches!(
+            parse_response(Provider::ClaudeCode, &err.to_string()),
+            Err(ModelError::Refused { category, .. }) if category == "error_max_turns"
+        ));
+        let empty = json!({"type":"result","subtype":"success","is_error":false,"result":""});
+        assert!(matches!(
+            parse_response(Provider::ClaudeCode, &empty.to_string()),
+            Err(ModelError::NoTextBlock)
+        ));
+        // Codex caches its final message, which is the proposal itself.
+        assert!(parse_response(Provider::Codex, PROPOSAL).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_cached_reading_by_a_command_line_tool_runs_no_tool() {
+        let (_tmp, root) = scratch("reader-cli-cache");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let req = request();
+        for provider in Provider::CLI {
+            let reader = ReaderModel::new(provider, "some-model");
+            let body = match provider {
+                Provider::ClaudeCode => json!({"type":"result","subtype":"success",
+                    "is_error":false,"structured_output":
+                    serde_json::from_str::<serde_json::Value>(PROPOSAL).unwrap()})
+                .to_string(),
+                _ => PROPOSAL.to_string(),
+            };
+            fetcher
+                .cache()
+                .put(&reader.cache_key_for(&req, None), &body)
+                .unwrap();
+            let (p, hit) = extract(&fetcher, &reader, None, &req, None).await.unwrap();
+            assert!(hit.from_cache, "{provider:?}");
+            assert_eq!(p.system, "C2C12 myotubes");
+            assert!(reader.provider.cli_binary().is_some());
+            assert_eq!(
+                reader.to_string().parse::<ReaderModel>().unwrap(),
+                reader,
+                "{provider:?} round-trips"
+            );
+        }
+        // A command-line reading is a different question from an API one.
+        let api = ReaderModel::scored_default();
+        let cli = ReaderModel::new(Provider::ClaudeCode, anthropic::MODEL);
+        assert_ne!(api.fingerprint(), cli.fingerprint());
+        assert_ne!(
+            api.cache_key_for(&req, None).query,
+            cli.cache_key_for(&req, None).query
+        );
+        assert!(list_models(Provider::Codex, "").await.is_err());
+    }
+
+    /// An executable shell script standing in for a tool.
+    #[cfg(unix)]
+    fn stand_in(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_line_tool_is_run_once_and_its_answer_cached() {
+        let (tmp, root) = scratch("reader-cli-run");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let req = request();
+        let result = json!({"type":"result","subtype":"success","is_error":false,
+            "structured_output": serde_json::from_str::<serde_json::Value>(PROPOSAL).unwrap()})
+        .to_string();
+        // The stand-in records its arguments and what it was sent.
+        let log = tmp.path().join("claude.log");
+        let claude = stand_in(
+            tmp.path(),
+            "claude",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\ncat >> '{}'\nprintf '%s' '{result}'",
+                log.display(),
+                log.display()
+            ),
+        );
+        let reader = ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5");
+        let (p, resp) = cli::extract_with(&fetcher, &reader, &req, None, Some(claude.clone()))
+            .await
+            .unwrap();
+        assert_eq!(p.agent, "Nabumetone");
+        assert!(!resp.from_cache);
+        let seen = std::fs::read_to_string(&log).unwrap();
+        for arg in [
+            "-p",
+            "--json-schema",
+            "--system-prompt",
+            "claude-haiku-5-5",
+            "--no-session-persistence",
+        ] {
+            assert!(seen.lines().any(|l| l == arg), "{arg} missing from {seen}");
+        }
+        assert!(
+            seen.contains("Candidate gene mention: utrophin"),
+            "the passage goes on stdin"
+        );
+        // Asked again, the cache answers and the tool is not run.
+        std::fs::remove_file(&log).unwrap();
+        let (_, again) = cli::extract_with(&fetcher, &reader, &req, None, Some(claude))
+            .await
+            .unwrap();
+        assert!(again.from_cache);
+        assert!(!log.exists());
+
+        // Codex writes its final message to the file it is given.
+        let codex = stand_in(
+            tmp.path(),
+            "codex",
+            &format!(
+                "cat > /dev/null\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --output-last-message ]; then out=\"$2\"; fi; shift; done\nprintf '%s' '{PROPOSAL}' > \"$out\""
+            ),
+        );
+        let reader = ReaderModel::new(Provider::Codex, "gpt-test");
+        let (p, _) = cli::extract_with(&fetcher, &reader, &req, None, Some(codex))
+            .await
+            .unwrap();
+        assert_eq!(p.system, "C2C12 myotubes");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_that_fails_or_is_missing_is_an_error_and_nothing_is_cached() {
+        let (tmp, root) = scratch("reader-cli-fail");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let req = request();
+        let reader = ReaderModel::new(Provider::Codex, "gpt-test");
+        let failing = stand_in(
+            tmp.path(),
+            "codex",
+            "cat > /dev/null\necho 'not signed in' >&2\nexit 3",
+        );
+        let err = cli::extract_with(&fetcher, &reader, &req, None, Some(failing))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not signed in"), "{err}");
+        let missing = cli::extract_with(&fetcher, &reader, &req, None, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(missing, ModelError::ToolUnavailable { .. }),
+            "{missing}"
+        );
+        assert!(
+            fetcher
+                .cache()
+                .get(&reader.cache_key_for(&req, None))
+                .unwrap()
+                .is_none(),
+            "a failed run is never cached"
+        );
+        let claude = ReaderModel::new(Provider::ClaudeCode, "m");
+        let refused = stand_in(
+            tmp.path(),
+            "claude",
+            "cat > /dev/null\nprintf '%s' '{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"result\":\"stopped\"}'",
+        );
+        assert!(matches!(
+            cli::extract_with(&fetcher, &claude, &req, None, Some(refused)).await,
+            Err(ModelError::Refused { .. })
+        ));
+    }
+
+    #[test]
+    fn every_provider_names_itself_and_parses_back_from_its_slug() {
+        for p in Provider::ALL.into_iter().chain(Provider::CLI) {
+            assert_eq!(Provider::from_slug(p.slug()), Some(p));
+            assert!(!p.label().is_empty());
+            assert!(p.key_page().starts_with("https://"));
+            assert_eq!(p.env_var().is_empty(), p.cli_binary().is_some(), "{p:?}");
+        }
+        assert_eq!(Provider::from_slug("gemini-cli"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_that_cannot_start_or_exits_silently_is_an_error() {
+        let (tmp, root) = scratch("reader-cli-start");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let req = request();
+        let reader = ReaderModel::new(Provider::ClaudeCode, "m");
+        let nowhere = tmp.path().join("no-such-claude");
+        assert!(matches!(
+            cli::extract_with(&fetcher, &reader, &req, None, Some(nowhere)).await,
+            Err(ModelError::ToolUnavailable { .. })
+        ));
+        let silent = stand_in(
+            tmp.path(),
+            "claude",
+            "cat > /dev/null\necho 'session expired' >&2\nexit 1",
+        );
+        let err = cli::extract_with(&fetcher, &reader, &req, None, Some(silent))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("session expired"), "{err}");
     }
 
     #[test]

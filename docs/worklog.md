@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-21 (latest) — Papers are read by a chosen model, and only a measured one fills Slot 2 (`D-081`)
+## 2026-11-21 (latest) — The console signs in through Claude Code or the Codex CLI, not with an API key (`D-081`)
+
+**Done.** The Models screen finds `claude` and `codex` on `PATH`, shows whether each is signed in, signs in by running the tool's own browser login, and signs out through the tool. Readings run the tool once (`claude -p --json-schema …`, `codex exec --output-schema …`) with the same prompt and schema as every reader, and are cached per tool. API keys and the keychain are gone from the console; the command line keeps them. Gemini is left out: its CLI no longer serves personal Google accounts and cannot constrain its answer to a schema.
+
+**Verified.** `cargo test --workspace`: 1,117 passed, 0 failed, 11 ignored. Clippy is clean, and line coverage is 95.05%. The real Claude Code read gold row 5 through `dr --reader claude-code:claude-haiku-5-5 extract score --rows 5`; the reading was verified and agreed with the hand-read row. The real `claude auth status --json` is read correctly, and the email it reports is not kept. Status, login, logout and reading for both tools are tested against stand-in scripts.
+
+**Not verified.** The console's browser login has not been completed from the app: started without a terminal, `claude auth login` printed nothing within ten seconds. Codex is not installed here and has never run. A Claude Code reader is unmeasured until its 40 gold rows are scored.
+
+---
+
+## 2026-11-21 — Papers are read by a chosen model, and only a measured one fills Slot 2 (`D-081`)
 
 **Done.** `dr_sources::reader` asks Claude, ChatGPT or Gemini the extraction question under one prompt and schema. `ReadingTrust` gates Slot 2 on a gold-set score: every row attempted, 0 false positives, at least 10 proposals, and 60% true-reading precision. The same gate applies on the command line (`--reader`, `--reader-trust`, `extract score --write-trust`) and in the console. The console gains **Models** (API keys in the OS keychain, model choice, gold-set scoring), paper reading as an evidence-step input, and **Papers** (read one paper statement by statement and record agree or disagree, which fills no slot). `--extract` without a trust file now fills nothing.
 

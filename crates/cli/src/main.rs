@@ -855,7 +855,7 @@ async fn execute_with(
     .context("building the extraction http client")?;
     let extract_key = if cli.extract {
         let k = api_key.clone();
-        if k.is_none() {
+        if k.is_none() && cli.reader.provider.cli_binary().is_none() {
             eprintln!(
                 "note: --extract without {} -- cached readings only; \
                  an uncached sentence reports as unread, not as an absent effect size",
@@ -1376,7 +1376,11 @@ async fn execute_with(
                 // Absent is not fatal: every reading already cached is
                 // served from disk, so a re-score after a change to the
                 // scorer costs nothing and needs no credential.
-                if api_key.is_none() {
+                if let Some(tool) = cli.reader.provider.cli_binary() {
+                    eprintln!(
+                        "reading with the `{tool}` command-line tool, signed in to your account"
+                    );
+                } else if api_key.is_none() {
                     eprintln!(
                         "{} is not set: scoring cached readings only. \
                          A row with no cached reading will report as not attempted.",
@@ -1420,7 +1424,7 @@ async fn execute_with(
                 }
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
-                render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+                render_extraction_scorecard(&cli.reader, &card, &set, verbose, cli.format, out)?;
                 if let Some(path) = write_trust {
                     let text = std::fs::read(&gold)
                         .with_context(|| format!("reading {}", gold.display()))?;
@@ -2288,12 +2292,20 @@ fn render_extraction_dry_run(
 }
 
 fn render_extraction_scorecard(
+    reader: &dr_sources::reader::ReaderModel,
     card: &dr_bench::extract_gold::Scorecard,
     set: &dr_bench::extract_gold::GoldSet,
     verbose: bool,
     format: Format,
     out: &mut dyn Write,
 ) -> Result<()> {
+    // The API reader prints its bare model id, as every recorded scorecard
+    // has; a command-line or other provider's reader prints which it is.
+    let reader_name = if reader.provider == dr_sources::reader::Provider::Anthropic {
+        reader.model.clone()
+    } else {
+        reader.to_string()
+    };
     if matches!(format, Format::Json) {
         let rows: Vec<serde_json::Value> = card
             .scores
@@ -2309,7 +2321,7 @@ fn render_extraction_scorecard(
             })
             .collect();
         let doc = serde_json::json!({
-            "model": dr_sources::anthropic::MODEL,
+            "model": reader_name,
             "baseline": {
                 "rows": card.baseline.rows,
                 "usable": card.baseline.usable,
@@ -2343,11 +2355,7 @@ fn render_extraction_scorecard(
     }
 
     let b = card.baseline;
-    writeln!(
-        out,
-        "EXTRACTION SCORECARD  {}",
-        dr_sources::anthropic::MODEL
-    )?;
+    writeln!(out, "EXTRACTION SCORECARD  {}", reader_name)?;
     writeln!(
         out,
         "  gold set        {} rows, {} usable ({} wrong)",

@@ -51,6 +51,7 @@ pub struct ConsoleApp {
     pub scoring: Option<crate::score::ScoreRun>,
     /// The Papers screen, kept between visits.
     pub papers: crate::papers::PaperReview,
+    models: crate::models::ModelsState,
 }
 
 impl ConsoleApp {
@@ -68,13 +69,13 @@ impl ConsoleApp {
     /// An app over `config`. The theme is installed on the first frame, so a
     /// test harness that owns its own context gets it too.
     pub fn with_config(config: Config, persist: bool) -> Self {
-        // A test never touches the machine's keychain.
-        let keys: Box<dyn crate::accounts::KeyStore> = if persist {
-            Box::new(crate::accounts::SystemKeychain)
+        // A test never runs the machine's own command-line tools.
+        let tools: std::sync::Arc<dyn crate::accounts::Tools> = if persist {
+            std::sync::Arc::new(crate::accounts::SystemTools)
         } else {
-            Box::new(crate::accounts::MemoryKeys::default())
+            std::sync::Arc::new(crate::accounts::NoTools)
         };
-        let accounts = crate::accounts::Accounts::new(keys, crate::accounts::network_lister());
+        let accounts = crate::accounts::Accounts::new(tools);
         Self::with_accounts(config, persist, accounts)
     }
 
@@ -90,6 +91,7 @@ impl ConsoleApp {
             accounts,
             scoring: None,
             papers: crate::papers::PaperReview::default(),
+            models: crate::models::ModelsState::default(),
             config,
             wizard,
             history: Vec::new(),
@@ -179,7 +181,7 @@ impl ConsoleApp {
     /// Everything inside the window; the eframe `App` calls this, and tests
     /// drive it directly.
     pub fn show(&mut self, ui: &mut Ui) {
-        self.accounts.poll();
+        self.accounts.poll(ui.ctx());
         self.papers.poll(self.workspace().as_ref());
         if let Some(s) = &mut self.scoring {
             s.pump();
@@ -188,17 +190,13 @@ impl ConsoleApp {
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        // The wizard learns whether its reader is signed in, and holds that
-        // provider's key for the run it starts.
-        let key = self
+        // The wizard learns whether its reader's tool is signed in.
+        self.wizard.evidence.reader_signed_in = self
             .wizard
             .evidence
             .reader
             .as_ref()
-            .and_then(|r| self.accounts.key(r.provider))
-            .map(str::to_string);
-        self.wizard.evidence.reader_signed_in = key.is_some();
-        self.wizard.reader_key = key;
+            .is_some_and(|r| self.accounts.is_signed_in(r.provider));
         if self.theme_installed {
             for a in self.wizard.poll(ui.ctx()) {
                 self.wizard_action(a, ui.ctx());
@@ -442,6 +440,7 @@ impl ConsoleApp {
                 let ws = self.workspace();
                 let a = crate::models::show(
                     ui,
+                    &mut self.models,
                     &mut self.accounts,
                     self.config.reader.as_ref(),
                     ws.as_ref(),
@@ -457,13 +456,12 @@ impl ConsoleApp {
             View::Papers => {
                 let ws = self.workspace();
                 let reader = self.config.reader.clone();
-                let key = reader
+                let signed_in = reader
                     .as_ref()
-                    .and_then(|r| self.accounts.key(r.provider))
-                    .map(str::to_string);
+                    .is_some_and(|r| self.accounts.is_signed_in(r.provider));
                 if self
                     .papers
-                    .show(ui, ws.as_ref(), reader.as_ref(), key.as_deref())
+                    .show(ui, ws.as_ref(), reader.as_ref(), signed_in)
                 {
                     self.view = View::Models;
                 }
@@ -483,8 +481,7 @@ impl ConsoleApp {
         let (Some(ws), Some(reader)) = (self.workspace(), self.config.reader.clone()) else {
             return;
         };
-        let key = self.accounts.key(reader.provider).map(str::to_string);
-        match crate::score::ScoreRun::start(&ws, reader, key, ctx.clone()) {
+        match crate::score::ScoreRun::start(&ws, reader, ctx.clone()) {
             Ok(s) => self.scoring = Some(s),
             Err(e) => self.notice = Some((Tone::Bad, format!("Scoring could not start: {e}"))),
         }

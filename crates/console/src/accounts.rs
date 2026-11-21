@@ -1,276 +1,392 @@
 //! Signing in to a model provider for reading papers (`D-081`).
 //!
-//! A subscription login (claude.ai, ChatGPT, Gemini) does not let another app
-//! call the models; an API key from the provider's developer console does, and
-//! is billed to that API account. So "signing in" here is pasting a key, which
-//! is checked by listing the models it can use and then kept in the operating
-//! system's keychain. It is never written to the config file, the evidence
-//! store, a run's recorded inputs or its command line.
+//! The console reads through each provider's own command-line tool -- Claude
+//! Code (`claude`) or the Codex CLI (`codex`) -- signed in to the person's
+//! Claude or ChatGPT account. Signing in runs the tool's own login, which
+//! opens a browser; the console never sees a password, a token or a key. It
+//! asks the tool whether it is signed in, and keeps nothing the tool reports
+//! about the account beyond the plan's name.
 
 use crate::bg::Task;
-use dr_sources::reader::{ModelInfo, Provider};
+use dr_sources::reader::Provider;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// Where a key is kept between launches.
-pub trait KeyStore: Send {
-    fn load(&self, provider: Provider) -> Result<Option<String>, String>;
-    fn save(&self, provider: Provider, key: &str) -> Result<(), String>;
-    fn forget(&self, provider: Provider) -> Result<(), String>;
+/// What a tool says about its sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    SignedIn {
+        /// The plan or method the tool names ("max", "Logged in using
+        /// ChatGPT"), when it names one. Never the account's email.
+        plan: Option<String>,
+    },
+    SignedOut,
 }
 
-/// The operating system's keychain.
-pub struct SystemKeychain;
+/// A login the tool is running.
+pub trait Login: Send {
+    /// What the tool has printed so far: often the URL it opened.
+    fn output(&self) -> Vec<String>;
+    /// Whether the tool has exited.
+    fn finished(&mut self) -> bool;
+    fn cancel(&mut self);
+}
 
-/// The keychain entry's service name. One entry per provider.
-pub const SERVICE: &str = "dr-console";
+/// The command-line tools, as the console uses them.
+pub trait Tools: Send + Sync {
+    fn find(&self, provider: Provider) -> Option<PathBuf>;
+    fn status(&self, provider: Provider, bin: &Path) -> Result<Status, String>;
+    fn login(&self, provider: Provider, bin: &Path) -> Result<Box<dyn Login>, String>;
+    fn logout(&self, provider: Provider, bin: &Path) -> Result<(), String>;
+}
 
-impl SystemKeychain {
-    fn entry(provider: Provider) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, provider.slug()).map_err(|e| e.to_string())
+/// The tools installed on this machine.
+pub struct SystemTools;
+
+/// No tools at all: what a test runs against unless it supplies its own.
+pub struct NoTools;
+
+impl Tools for NoTools {
+    fn find(&self, _: Provider) -> Option<PathBuf> {
+        None
+    }
+    fn status(&self, _: Provider, _: &Path) -> Result<Status, String> {
+        Err("no tools".into())
+    }
+    fn login(&self, _: Provider, _: &Path) -> Result<Box<dyn Login>, String> {
+        Err("no tools".into())
+    }
+    fn logout(&self, _: Provider, _: &Path) -> Result<(), String> {
+        Err("no tools".into())
     }
 }
 
-impl KeyStore for SystemKeychain {
-    fn load(&self, provider: Provider) -> Result<Option<String>, String> {
-        match Self::entry(provider)?.get_password() {
-            Ok(k) => Ok(Some(k)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
+/// The terminal command that signs `provider` in, for when no browser opens.
+pub fn login_command(provider: Provider) -> &'static str {
+    match provider {
+        Provider::ClaudeCode => "claude auth login",
+        Provider::Codex => "codex login",
+        _ => "",
+    }
+}
+
+fn run(bin: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("`{}` could not run: {e}", bin.display()))
+}
+
+/// Claude Code's `auth status --json`, read for whether it is signed in and
+/// the plan. The email it also reports is not kept.
+pub fn claude_status(json: &str) -> Result<Status, String> {
+    let v: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("Claude Code's status did not parse: {e}"))?;
+    Ok(if v["loggedIn"].as_bool() == Some(true) {
+        Status::SignedIn {
+            plan: v["subscriptionType"]
+                .as_str()
+                .or(v["authMethod"].as_str())
+                .map(str::to_string),
         }
-    }
-
-    fn save(&self, provider: Provider, key: &str) -> Result<(), String> {
-        Self::entry(provider)?
-            .set_password(key)
-            .map_err(|e| e.to_string())
-    }
-
-    fn forget(&self, provider: Provider) -> Result<(), String> {
-        match Self::entry(provider)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-}
-
-/// Keys held in memory only, for tests.
-#[derive(Default)]
-pub struct MemoryKeys(std::sync::Mutex<std::collections::BTreeMap<Provider, String>>);
-
-impl KeyStore for MemoryKeys {
-    fn load(&self, provider: Provider) -> Result<Option<String>, String> {
-        Ok(self.0.lock().unwrap().get(&provider).cloned())
-    }
-    fn save(&self, provider: Provider, key: &str) -> Result<(), String> {
-        self.0.lock().unwrap().insert(provider, key.to_string());
-        Ok(())
-    }
-    fn forget(&self, provider: Provider) -> Result<(), String> {
-        self.0.lock().unwrap().remove(&provider);
-        Ok(())
-    }
-}
-
-/// How a signed-in key is held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyHome {
-    /// In the keychain: it survives a restart.
-    Keychain,
-    /// The keychain refused it, so it lasts until the app closes.
-    ThisSession,
-}
-
-/// Lists a provider's models with a key; the network call in production, a
-/// canned answer in tests.
-pub type ModelLister = std::sync::Arc<
-    dyn Fn(
-            Provider,
-            String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ModelInfo>, String>>>>
-        + Send
-        + Sync,
->;
-
-pub fn network_lister() -> ModelLister {
-    std::sync::Arc::new(|p, k| {
-        Box::pin(async move { dr_sources::reader::list_models(p, &k).await })
+    } else {
+        Status::SignedOut
     })
 }
 
-/// A model list being fetched, and the key being checked by it, if any.
-type Pending = (Task<Result<Vec<ModelInfo>, String>>, Option<String>);
+impl Tools for SystemTools {
+    fn find(&self, provider: Provider) -> Option<PathBuf> {
+        dr_sources::reader::cli::find(provider)
+    }
 
-/// One provider's sign-in state.
-pub struct Account {
-    pub provider: Provider,
-    key: Option<String>,
-    pub home: Option<KeyHome>,
-    /// The key field, cleared once a key is accepted.
-    pub typed: String,
-    /// The models the key can use, once listed.
-    pub models: Option<Vec<ModelInfo>>,
-    /// A key being checked (on sign-in) or a model list being fetched.
-    pending: Option<Pending>,
-    pub error: Option<String>,
-    pub notice: Option<String>,
+    fn status(&self, provider: Provider, bin: &Path) -> Result<Status, String> {
+        match provider {
+            Provider::ClaudeCode => {
+                let out = run(bin, &["auth", "status", "--json"])?;
+                claude_status(&String::from_utf8_lossy(&out.stdout))
+            }
+            Provider::Codex => {
+                // Exits 0 when signed in.
+                let out = run(bin, &["login", "status"])?;
+                Ok(if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    Status::SignedIn {
+                        plan: text.lines().next().map(|l| l.trim().to_string()),
+                    }
+                } else {
+                    Status::SignedOut
+                })
+            }
+            _ => Err(format!("{} is not a command-line tool", provider.label())),
+        }
+    }
+
+    fn login(&self, provider: Provider, bin: &Path) -> Result<Box<dyn Login>, String> {
+        let args: &[&str] = match provider {
+            Provider::ClaudeCode => &["auth", "login", "--claudeai"],
+            Provider::Codex => &["login"],
+            _ => return Err(format!("{} is not a command-line tool", provider.label())),
+        };
+        let mut child = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("`{}` could not start: {e}", bin.display()))?;
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let streams: Vec<Box<dyn std::io::Read + Send>> = [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for stream in streams {
+            let lines = lines.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(stream)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    let clean = strip_ansi(&line);
+                    if !clean.trim().is_empty() {
+                        lines.lock().unwrap().push(clean);
+                    }
+                }
+            });
+        }
+        Ok(Box::new(ChildLogin { child, lines }))
+    }
+
+    fn logout(&self, provider: Provider, bin: &Path) -> Result<(), String> {
+        let args: &[&str] = match provider {
+            Provider::ClaudeCode => &["auth", "logout"],
+            Provider::Codex => &["logout"],
+            _ => return Err(format!("{} is not a command-line tool", provider.label())),
+        };
+        let out = run(bin, args)?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
 }
 
-impl std::fmt::Debug for Account {
-    /// Never prints the key.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Account")
-            .field("provider", &self.provider)
-            .field("signed_in", &self.key.is_some())
-            .field("home", &self.home)
-            .finish()
+struct ChildLogin {
+    child: std::process::Child,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+impl Login for ChildLogin {
+    fn output(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
     }
+    fn finished(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+    fn cancel(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for ChildLogin {
+    fn drop(&mut self) {
+        if !self.finished() {
+            self.cancel();
+        }
+    }
+}
+
+/// Terminal colour codes out of a tool's output.
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// One tool's state.
+pub struct Account {
+    pub provider: Provider,
+    /// Where the tool is, or `None` when it is not installed.
+    pub bin: Option<PathBuf>,
+    /// The last status read; `None` until the first check returns.
+    pub status: Option<Status>,
+    checking: Option<Task<Result<Status, String>>>,
+    login: Option<Box<dyn Login>>,
+    last_check: Option<Instant>,
+    pub error: Option<String>,
 }
 
 impl Account {
     pub fn is_signed_in(&self) -> bool {
-        self.key.is_some()
+        matches!(self.status, Some(Status::SignedIn { .. }))
     }
-
-    pub fn key(&self) -> Option<&str> {
-        self.key.as_deref()
-    }
-
     pub fn is_checking(&self) -> bool {
-        self.pending.is_some()
+        self.checking.is_some()
+    }
+    pub fn is_logging_in(&self) -> bool {
+        self.login.is_some()
+    }
+    /// What the running login has printed.
+    pub fn login_output(&self) -> Vec<String> {
+        self.login.as_ref().map(|l| l.output()).unwrap_or_default()
     }
 }
 
-/// Every provider's account.
+/// While a login runs, how often the tool is asked whether it has finished.
+const LOGIN_POLL: Duration = Duration::from_secs(2);
+
+/// Every command-line tool's account.
 pub struct Accounts {
     pub accounts: Vec<Account>,
-    store: Box<dyn KeyStore>,
-    lister: ModelLister,
+    tools: Arc<dyn Tools>,
 }
 
 impl Accounts {
-    /// Read whatever keys the store holds. A keychain that cannot be read is
-    /// reported on that provider, not treated as signed out silently.
-    pub fn new(store: Box<dyn KeyStore>, lister: ModelLister) -> Self {
-        let accounts = Provider::ALL
+    /// Find each tool. Status is read in the background on the first poll.
+    pub fn new(tools: Arc<dyn Tools>) -> Self {
+        let accounts = Provider::CLI
             .into_iter()
-            .map(|provider| {
-                let (key, error) = match store.load(provider) {
-                    Ok(k) => (k, None),
-                    Err(e) => (None, Some(format!("The keychain could not be read: {e}"))),
-                };
-                Account {
-                    provider,
-                    home: key.as_ref().map(|_| KeyHome::Keychain),
-                    key,
-                    typed: String::new(),
-                    models: None,
-                    pending: None,
-                    error,
-                    notice: None,
-                }
+            .map(|provider| Account {
+                provider,
+                bin: tools.find(provider),
+                status: None,
+                checking: None,
+                login: None,
+                last_check: None,
+                error: None,
             })
             .collect();
-        Self {
-            accounts,
-            store,
-            lister,
+        Self { accounts, tools }
+    }
+
+    pub fn get(&self, provider: Provider) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.provider == provider)
+    }
+
+    fn get_mut(&mut self, provider: Provider) -> Option<&mut Account> {
+        self.accounts.iter_mut().find(|a| a.provider == provider)
+    }
+
+    /// Whether `provider` can read now. An API provider never can here.
+    pub fn is_signed_in(&self, provider: Provider) -> bool {
+        self.get(provider).is_some_and(Account::is_signed_in)
+    }
+
+    /// Ask the tool again.
+    pub fn refresh(&mut self, provider: Provider, ctx: &egui::Context) {
+        let tools = self.tools.clone();
+        let Some(a) = self.get_mut(provider) else {
+            return;
+        };
+        let Some(bin) = a.bin.clone() else { return };
+        if a.checking.is_some() {
+            return;
         }
+        a.last_check = Some(Instant::now());
+        a.checking = Some(Task::spawn(ctx, move || async move {
+            tools.status(provider, &bin)
+        }));
     }
 
-    pub fn get(&self, provider: Provider) -> &Account {
-        self.accounts
-            .iter()
-            .find(|a| a.provider == provider)
-            .expect("every provider has an account")
-    }
-
-    fn get_mut(&mut self, provider: Provider) -> &mut Account {
-        self.accounts
-            .iter_mut()
-            .find(|a| a.provider == provider)
-            .expect("every provider has an account")
-    }
-
-    pub fn key(&self, provider: Provider) -> Option<&str> {
-        self.get(provider).key()
-    }
-
-    /// Check the typed key by listing its models. It is kept only if the
-    /// provider accepts it.
+    /// Run the tool's login, which opens a browser.
     pub fn sign_in(&mut self, provider: Provider, ctx: &egui::Context) {
-        let lister = self.lister.clone();
-        let a = self.get_mut(provider);
-        let key = a.typed.trim().to_string();
-        if key.is_empty() {
-            a.error = Some("Paste an API key first.".into());
+        let tools = self.tools.clone();
+        let Some(a) = self.get_mut(provider) else {
             return;
-        }
+        };
+        let Some(bin) = a.bin.clone() else { return };
         a.error = None;
-        a.notice = None;
-        let k = key.clone();
-        a.pending = Some((Task::spawn(ctx, move || lister(provider, k)), Some(key)));
-    }
-
-    /// List the models of a key already held, once.
-    pub fn ensure_models(&mut self, provider: Provider, ctx: &egui::Context) {
-        let lister = self.lister.clone();
-        let a = self.get_mut(provider);
-        if a.models.is_some() || a.pending.is_some() {
-            return;
+        match tools.login(provider, &bin) {
+            Ok(l) => a.login = Some(l),
+            Err(e) => a.error = Some(e),
         }
-        let Some(key) = a.key.clone() else { return };
-        a.pending = Some((Task::spawn(ctx, move || lister(provider, key)), None));
+        ctx.request_repaint();
     }
 
-    /// Forget the key here and in the keychain.
-    pub fn sign_out(&mut self, provider: Provider) {
-        let result = self.store.forget(provider);
-        let a = self.get_mut(provider);
-        a.key = None;
-        a.home = None;
-        a.models = None;
-        a.pending = None;
-        a.typed.clear();
-        a.notice = None;
-        a.error = result
+    pub fn cancel_sign_in(&mut self, provider: Provider) {
+        if let Some(a) = self.get_mut(provider)
+            && let Some(mut l) = a.login.take()
+        {
+            l.cancel();
+        }
+    }
+
+    /// Sign the tool out on this computer.
+    pub fn sign_out(&mut self, provider: Provider, ctx: &egui::Context) {
+        let tools = self.tools.clone();
+        let Some(a) = self.get_mut(provider) else {
+            return;
+        };
+        let Some(bin) = a.bin.clone() else { return };
+        a.error = tools
+            .logout(provider, &bin)
             .err()
-            .map(|e| format!("Signed out here, but the keychain entry could not be removed: {e}"));
+            .map(|e| format!("Sign-out failed: {e}"));
+        self.refresh(provider, ctx);
     }
 
-    /// Take finished checks. Call every frame.
-    pub fn poll(&mut self) {
-        for i in 0..self.accounts.len() {
-            let provider = self.accounts[i].provider;
-            let Some((task, _)) = &mut self.accounts[i].pending else {
-                continue;
-            };
-            let Some(result) = task.take() else { continue };
-            let (_, new_key) = self.accounts[i].pending.take().expect("checked above");
-            match (result, new_key) {
-                (Ok(models), Some(key)) => {
-                    let saved = self.store.save(provider, &key);
-                    let a = &mut self.accounts[i];
-                    a.key = Some(key);
-                    a.typed.clear();
-                    a.models = Some(models);
-                    match saved {
-                        Ok(()) => a.home = Some(KeyHome::Keychain),
-                        Err(e) => {
-                            a.home = Some(KeyHome::ThisSession);
-                            a.notice = Some(format!(
-                                "Signed in for this session only: the keychain refused the key ({e})."
-                            ));
-                        }
-                    }
-                }
-                (Ok(models), None) => self.accounts[i].models = Some(models),
-                (Err(e), Some(_)) => {
-                    self.accounts[i].error = Some(format!("Not signed in. {e}"));
-                }
-                (Err(e), None) => {
-                    self.accounts[i].error = Some(format!("The model list could not be read. {e}"));
+    /// Take finished checks, and while a login runs, check again until it
+    /// is signed in or the tool exits. Call every frame.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let mut again = Vec::new();
+        for a in &mut self.accounts {
+            if let Some(t) = &mut a.checking
+                && let Some(r) = t.take()
+            {
+                a.checking = None;
+                match r {
+                    Ok(s) => a.status = Some(s),
+                    Err(e) => a.error = Some(e),
                 }
             }
+            if a.bin.is_some() && a.last_check.is_none() {
+                again.push(a.provider);
+            }
+            let signed_in = a.is_signed_in();
+            if let Some(l) = &mut a.login {
+                if signed_in {
+                    // Signed in: the tool's login has done its work.
+                    a.login = None;
+                } else if l.finished() {
+                    a.login = None;
+                    again.push(a.provider);
+                } else {
+                    if a.last_check.is_none_or(|t| t.elapsed() >= LOGIN_POLL) {
+                        again.push(a.provider);
+                    }
+                    ctx.request_repaint_after(LOGIN_POLL);
+                }
+            }
+        }
+        for p in again {
+            self.refresh(p, ctx);
         }
     }
 }
@@ -280,25 +396,202 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "touches the real keychain of the machine running it"]
-    fn the_system_keychain_keeps_and_forgets_a_key() {
-        let k = SystemKeychain;
-        k.save(Provider::Google, "dr-console-test-key").unwrap();
+    fn claude_codes_status_is_read_without_its_email() {
+        let s = claude_status(
+            r#"{"loggedIn":true,"authMethod":"claude.ai","email":"someone@example.com","subscriptionType":"max"}"#,
+        )
+        .unwrap();
         assert_eq!(
-            k.load(Provider::Google).unwrap().as_deref(),
-            Some("dr-console-test-key")
+            s,
+            Status::SignedIn {
+                plan: Some("max".into())
+            }
         );
-        k.forget(Provider::Google).unwrap();
-        assert_eq!(k.load(Provider::Google).unwrap(), None);
+        assert!(!format!("{s:?}").contains("example.com"));
+        assert_eq!(
+            claude_status(r#"{"loggedIn":false}"#).unwrap(),
+            Status::SignedOut
+        );
+        assert!(claude_status("not json").is_err());
     }
 
     #[test]
-    fn an_account_never_prints_its_key() {
-        let keys = MemoryKeys::default();
-        keys.save(Provider::OpenAi, "sk-secret").unwrap();
-        let a = Accounts::new(Box::new(keys), network_lister());
-        let shown = format!("{:?}", a.get(Provider::OpenAi));
-        assert!(!shown.contains("sk-secret"), "{shown}");
-        assert!(shown.contains("signed_in: true"));
+    fn with_no_tools_nothing_is_found_and_nothing_runs() {
+        let p = Provider::ClaudeCode;
+        let bin = Path::new("/nowhere");
+        assert!(NoTools.find(p).is_none());
+        assert!(NoTools.status(p, bin).is_err());
+        assert!(NoTools.login(p, bin).is_err());
+        assert!(NoTools.logout(p, bin).is_err());
+        assert!(SystemTools.status(Provider::Anthropic, bin).is_err());
+        assert!(SystemTools.login(Provider::Anthropic, bin).is_err());
+        assert!(SystemTools.logout(Provider::Anthropic, bin).is_err());
+        assert!(
+            SystemTools.status(p, bin).is_err(),
+            "a tool that cannot run"
+        );
+        let a = Accounts::new(Arc::new(NoTools));
+        assert!(a.accounts.iter().all(|x| x.bin.is_none()));
+    }
+
+    #[test]
+    fn colour_codes_are_taken_out_of_a_tools_output() {
+        assert_eq!(
+            strip_ansi("\u{1b}[1mOpen\u{1b}[0m https://x"),
+            "Open https://x"
+        );
+    }
+
+    /// A stand-in tool whose sign-in is a file next to it.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path, provider: Provider) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let state = dir.join(format!("{}.signed-in", provider.slug()));
+        let st = state.display();
+        let script = match provider {
+            Provider::ClaudeCode => format!(
+                "case \"$1 $2\" in\n\
+                 'auth status') if [ -f '{st}' ]; then echo '{{\"loggedIn\":true,\"subscriptionType\":\"max\",\"email\":\"x@example.com\"}}'; else echo '{{\"loggedIn\":false}}'; fi;;\n\
+                 'auth login') echo 'Opening \x1b[1mhttps://claude.ai/oauth/authorize\x1b[0m'; touch '{st}';;\n\
+                 'auth logout') rm -f '{st}';;\n\
+                 esac"
+            ),
+            _ => format!(
+                "case \"$1 $2\" in\n\
+                 'login status') if [ -f '{st}' ]; then echo 'Logged in using ChatGPT'; else exit 1; fi;;\n\
+                 'login ') echo 'Starting local login server'; touch '{st}';;\n\
+                 'logout ') echo 'nothing to remove' >&2; exit 1;;\n\
+                 esac"
+            ),
+        };
+        let p = dir.join(provider.cli_binary().unwrap());
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// The system tools, found in one folder.
+    #[cfg(unix)]
+    struct In(PathBuf);
+
+    #[cfg(unix)]
+    impl Tools for In {
+        fn find(&self, p: Provider) -> Option<PathBuf> {
+            Some(self.0.join(p.cli_binary()?))
+        }
+        fn status(&self, p: Provider, bin: &Path) -> Result<Status, String> {
+            SystemTools.status(p, bin)
+        }
+        fn login(&self, p: Provider, bin: &Path) -> Result<Box<dyn Login>, String> {
+            SystemTools.login(p, bin)
+        }
+        fn logout(&self, p: Provider, bin: &Path) -> Result<(), String> {
+            SystemTools.logout(p, bin)
+        }
+    }
+
+    #[cfg(unix)]
+    fn settle(a: &mut Accounts, ctx: &egui::Context, until: impl Fn(&Accounts) -> bool) {
+        for _ in 0..200 {
+            a.poll(ctx);
+            if until(a) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_tool_signs_in_reports_its_plan_and_signs_out_through_its_own_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        for p in Provider::CLI {
+            stand_in(dir.path(), p);
+        }
+        let ctx = egui::Context::default();
+        let mut a = Accounts::new(Arc::new(In(dir.path().to_path_buf())));
+        settle(&mut a, &ctx, |a| {
+            a.accounts.iter().all(|x| x.status.is_some())
+        });
+        assert!(!a.is_signed_in(Provider::ClaudeCode));
+        assert!(!a.is_signed_in(Provider::Codex));
+        assert!(
+            !a.is_signed_in(Provider::Anthropic),
+            "an API provider never signs in here"
+        );
+
+        for p in Provider::CLI {
+            a.sign_in(p, &ctx);
+            settle(&mut a, &ctx, |a| a.is_signed_in(p));
+            assert!(a.is_signed_in(p), "{p:?}");
+            assert!(!a.get(p).unwrap().is_logging_in());
+        }
+        assert_eq!(
+            a.get(Provider::ClaudeCode).unwrap().status,
+            Some(Status::SignedIn {
+                plan: Some("max".into())
+            }),
+            "the plan, and not the email"
+        );
+        assert_eq!(
+            a.get(Provider::Codex).unwrap().status,
+            Some(Status::SignedIn {
+                plan: Some("Logged in using ChatGPT".into())
+            })
+        );
+
+        a.sign_out(Provider::ClaudeCode, &ctx);
+        settle(&mut a, &ctx, |a| !a.is_signed_in(Provider::ClaudeCode));
+        assert!(!a.is_signed_in(Provider::ClaudeCode));
+        a.sign_out(Provider::Codex, &ctx);
+        assert!(
+            a.get(Provider::Codex)
+                .unwrap()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("nothing to remove"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_that_keeps_running_shows_its_output_until_cancelled() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("claude");
+        std::fs::write(
+            &p,
+            "#!/bin/sh\ncase \"$1 $2\" in\n'auth status') echo '{\"loggedIn\":false}';;\n'auth login') echo 'Visit https://claude.ai/oauth/authorize'; sleep 30;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = egui::Context::default();
+        let mut a = Accounts::new(Arc::new(In(dir.path().to_path_buf())));
+        a.sign_in(Provider::ClaudeCode, &ctx);
+        settle(&mut a, &ctx, |a| {
+            !a.get(Provider::ClaudeCode)
+                .unwrap()
+                .login_output()
+                .is_empty()
+        });
+        let acct = a.get(Provider::ClaudeCode).unwrap();
+        assert!(acct.is_logging_in());
+        assert_eq!(
+            acct.login_output(),
+            ["Visit https://claude.ai/oauth/authorize"]
+        );
+        a.cancel_sign_in(Provider::ClaudeCode);
+        assert!(!a.get(Provider::ClaudeCode).unwrap().is_logging_in());
+        assert_eq!(login_command(Provider::Codex), "codex login");
+    }
+
+    #[test]
+    #[ignore = "runs the real Claude Code on this machine"]
+    fn the_real_claude_code_reports_its_status() {
+        let bin = SystemTools
+            .find(Provider::ClaudeCode)
+            .expect("claude is installed");
+        let s = SystemTools.status(Provider::ClaudeCode, &bin).unwrap();
+        assert!(matches!(s, Status::SignedIn { .. } | Status::SignedOut));
     }
 }

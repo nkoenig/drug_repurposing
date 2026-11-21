@@ -40,7 +40,6 @@ fn a_curated_cdkl5_run_emits_allopurinol_is_recorded_and_reads_back() {
         case,
         case_file,
         ws.store_path(),
-        None,
         egui::Context::default(),
     )
     .unwrap();
@@ -137,7 +136,6 @@ fn a_blind_test_abstains_with_a_proposed_screen_and_compares_cleanly_with_the_cu
         case,
         case_file,
         ws.store_path(),
-        None,
         egui::Context::default(),
     )
     .unwrap();

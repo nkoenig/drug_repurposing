@@ -58,19 +58,18 @@ Known limits on Windows:
 
 ## Reading papers with a model
 
-**Models** in the top bar signs in to Claude (Anthropic), ChatGPT (OpenAI) or
-Gemini (Google) with an API key from the provider's developer console. A
-subscription login cannot be used by another app. The key is checked by listing
-the models it can use, then kept in the operating system's keychain. It is never
-written to the workspace or a run's record. Each reading is billed to that API
-account.
+**Models** in the top bar signs in through Claude Code (`claude`) or the Codex
+CLI (`codex`), using your own Claude or ChatGPT account. **Sign in** runs the
+tool's login, which opens your browser. The console never sees a password or a
+key. If no browser opens, run `claude auth login` or `codex login` in a terminal
+and press **Check again**. **Sign out** signs that tool out on this computer.
 
-Choose the model there. A model's readings fill Slot 2 only once it has been
-scored on `bench/extract/effect_size_gold.yaml` and cleared the bar (`D-081`).
-That score is written to `<workspace>/.dr-console/reader-trust/`. Until then,
-readings are shown in the report and fill nothing. **Score on the gold set**
-makes that measurement: up to one model call per row, and rows already read are
-free.
+Type or pick the model's full name. A model's readings fill Slot 2 only once it
+has been scored on `bench/extract/effect_size_gold.yaml` and cleared the bar
+(`D-081`). The score is written to `<workspace>/.dr-console/reader-trust/`.
+Until then, readings are shown in the report and fill nothing. **Score on the
+gold set** makes that measurement: up to one model call per row on your account.
+Rows already read are served from the cache.
 
 The wizard's evidence step then offers paper reading as one more input that
 needs a choice. **Papers** reads one paper statement by statement, and records

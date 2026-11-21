@@ -94,6 +94,9 @@ pub enum ModelError {
     /// No credential for a provider other than Anthropic (`D-081`).
     #[error("{env} is not set; reading with {provider} needs it")]
     NoKeyFor { provider: String, env: String },
+    /// A command-line reader that cannot run here (`D-081`).
+    #[error("{provider} cannot read here: {why}")]
+    ToolUnavailable { provider: String, why: String },
     #[error(transparent)]
     Fetch(#[from] FetchError),
     /// The API returned 200 with `stop_reason: refusal`. A distinct state

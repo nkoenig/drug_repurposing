@@ -1,22 +1,25 @@
-//! `D-081`: signing in to a model provider, choosing the model that reads
-//! papers, and reading and reviewing one paper with it, headlessly. No key
-//! here reaches a network: the model list is canned and the reading is
-//! served from the cache.
+//! `D-081`: signing in to Claude Code or the Codex CLI, choosing the model
+//! that reads papers, and reading and reviewing one paper with it,
+//! headlessly. The tools here are stand-ins and every reading comes from the
+//! cache, so no test runs a real tool or reaches a network.
 
 mod common;
 
 use common::{harness, seeded, settle};
 use dr_console::ConsoleApp;
-use dr_console::accounts::{Accounts, KeyStore, MemoryKeys, ModelLister};
+use dr_console::accounts::{Accounts, Login, Status, Tools};
 use dr_console::app::View;
 use dr_console::config::Config;
 use dr_console::papers::{self, Verdict};
+use dr_console::wizard::{Choice, Step};
 use dr_console::workspace::Workspace;
 use dr_core::provenance::DbSource;
 use dr_sources::cache::{Cache, CacheKey};
-use dr_sources::reader::{ModelInfo, Provider, ReaderModel};
+use dr_sources::reader::{Provider, ReaderModel};
 use egui_kittest::kittest::Queryable;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const ARTICLE: &str =
     include_str!("../../layer2/tests/fixtures/utrn/biocjson_22028826_trimmed.json");
@@ -26,153 +29,226 @@ fn has(h: &egui_kittest::Harness<'_, ConsoleApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
-/// A provider that accepts the key "good" and refuses anything else.
-fn canned() -> ModelLister {
-    Arc::new(|_p, key| {
-        Box::pin(async move {
-            if key == "good" {
-                Ok(vec![
-                    ModelInfo {
-                        id: "model-a".into(),
-                        display_name: Some("Model A".into()),
-                    },
-                    ModelInfo {
-                        id: "model-b".into(),
-                        display_name: None,
-                    },
-                ])
-            } else {
-                Err("ChatGPT (OpenAI) refused the key (HTTP 401 Unauthorized)".into())
-            }
-        })
-    })
+/// Stand-ins for `claude` and `codex`. Only the listed tools are installed;
+/// a login signs in at once, or never finishes when `hangs`.
+#[derive(Clone, Default)]
+struct FakeTools {
+    installed: Vec<Provider>,
+    signed_in: Arc<Mutex<BTreeMap<Provider, bool>>>,
+    hangs: bool,
+    logout_fails: bool,
 }
 
-fn app_with(ws: &std::path::Path, keys: MemoryKeys, reader: Option<ReaderModel>) -> ConsoleApp {
+struct FakeLogin {
+    finished: bool,
+}
+
+impl Login for FakeLogin {
+    fn output(&self) -> Vec<String> {
+        vec!["Opening https://claude.ai/oauth/authorize in your browser".into()]
+    }
+    fn finished(&mut self) -> bool {
+        self.finished
+    }
+    fn cancel(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Tools for FakeTools {
+    fn find(&self, p: Provider) -> Option<PathBuf> {
+        self.installed
+            .contains(&p)
+            .then(|| PathBuf::from(format!("/fake/{}", p.cli_binary().unwrap())))
+    }
+    fn status(&self, p: Provider, _: &Path) -> Result<Status, String> {
+        Ok(
+            if self
+                .signed_in
+                .lock()
+                .unwrap()
+                .get(&p)
+                .copied()
+                .unwrap_or(false)
+            {
+                Status::SignedIn {
+                    plan: Some("max".into()),
+                }
+            } else {
+                Status::SignedOut
+            },
+        )
+    }
+    fn login(&self, p: Provider, _: &Path) -> Result<Box<dyn Login>, String> {
+        if !self.hangs {
+            self.signed_in.lock().unwrap().insert(p, true);
+        }
+        Ok(Box::new(FakeLogin {
+            finished: !self.hangs,
+        }))
+    }
+    fn logout(&self, p: Provider, _: &Path) -> Result<(), String> {
+        if self.logout_fails {
+            return Err("not signed in".into());
+        }
+        self.signed_in.lock().unwrap().insert(p, false);
+        Ok(())
+    }
+}
+
+fn claude_signed_in() -> FakeTools {
+    let t = FakeTools {
+        installed: vec![Provider::ClaudeCode],
+        ..FakeTools::default()
+    };
+    t.signed_in
+        .lock()
+        .unwrap()
+        .insert(Provider::ClaudeCode, true);
+    t
+}
+
+fn app_with(ws: Option<&Path>, tools: FakeTools, reader: Option<ReaderModel>) -> ConsoleApp {
     ConsoleApp::with_accounts(
         Config {
-            workspace: Some(ws.to_path_buf()),
+            workspace: ws.map(Path::to_path_buf),
             reader,
             ..Config::default()
         },
         false,
-        Accounts::new(Box::new(keys), canned()),
+        Accounts::new(Arc::new(tools)),
     )
 }
 
-fn typed(app: &mut ConsoleApp, p: Provider) -> &mut String {
-    &mut app
-        .accounts
-        .accounts
-        .iter_mut()
-        .find(|a| a.provider == p)
-        .unwrap()
-        .typed
+/// A Claude Code reader, and the fixture's reading as Claude Code returns it.
+fn claude_code() -> ReaderModel {
+    ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5")
+}
+
+fn as_claude_code_result(anthropic_message: &str) -> String {
+    let proposal = dr_sources::anthropic::parse_response(anthropic_message).unwrap();
+    serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "structured_output": proposal
+    })
+    .to_string()
+}
+
+fn cache_article(ws: &Workspace, pmid: u32, body: &str) {
+    let p = dr_core::Pmid::new(pmid).unwrap();
+    Cache::new(ws.cache_dir())
+        .put(
+            &CacheKey::today(
+                DbSource::PubTator,
+                dr_sources::pubtator::urls::export_biocjson(&[p], true),
+            ),
+            body,
+        )
+        .unwrap();
 }
 
 #[test]
-fn a_key_is_kept_only_once_the_provider_accepts_it_and_the_chosen_model_reaches_the_wizard() {
+fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
     let (dir, _runs) = seeded();
-    let mut h = harness(app_with(dir.path(), MemoryKeys::default(), None));
-    settle(&mut h);
+    let tools = FakeTools {
+        installed: vec![Provider::ClaudeCode],
+        ..FakeTools::default()
+    };
+    let mut h = harness(app_with(Some(dir.path()), tools, None));
     h.state_mut().view = View::Models;
     settle(&mut h);
-    assert!(has(&h, "NOT SIGNED IN"));
+    assert!(
+        has(&h, "NOT SIGNED IN"),
+        "Claude Code is installed and signed out"
+    );
+    assert!(has(&h, "NOT INSTALLED"), "Codex is not installed");
     assert!(has(&h, "None chosen"));
+    assert!(has(&h, "run `claude auth login` in a terminal"));
 
-    // A refused key is not kept.
-    *typed(h.state_mut(), Provider::OpenAi) = "bad".into();
-    let ctx = h.ctx.clone();
-    h.state_mut().accounts.sign_in(Provider::OpenAi, &ctx);
+    h.get_by_label("Sign in").click();
     settle(&mut h);
-    assert!(h.state().accounts.key(Provider::OpenAi).is_none());
-    assert!(has(&h, "Not signed in. ChatGPT (OpenAI) refused the key"));
+    assert!(h.state().accounts.is_signed_in(Provider::ClaudeCode));
+    assert!(has(&h, "SIGNED IN"));
+    assert!(has(&h, "max"), "the plan the tool reports");
 
-    // An accepted one is, and its models are offered.
-    *typed(h.state_mut(), Provider::OpenAi) = "good".into();
-    h.state_mut().accounts.sign_in(Provider::OpenAi, &ctx);
-    settle(&mut h);
-    assert_eq!(h.state().accounts.key(Provider::OpenAi), Some("good"));
-    assert!(
-        typed(h.state_mut(), Provider::OpenAi).is_empty(),
-        "the field is cleared"
-    );
-    assert!(has(&h, "Key kept in the keychain."));
-    assert_eq!(
-        h.state()
-            .accounts
-            .get(Provider::OpenAi)
-            .models
-            .as_ref()
-            .map(Vec::len),
-        Some(2),
-        "the key's models are offered"
-    );
-    let shown = format!("{:?}", h.state().accounts.get(Provider::OpenAi));
-    assert!(
-        !shown.contains("good"),
-        "an account never prints its key: {shown}"
-    );
-
-    // Choosing a model makes it the wizard's reader, signed in, unmeasured.
-    let reader = ReaderModel::new(Provider::OpenAi, "model-a");
+    let reader = claude_code();
     h.state_mut().choose_reader(reader.clone());
     settle(&mut h);
     assert_eq!(h.state().config.reader, Some(reader.clone()));
     assert_eq!(h.state().wizard.evidence.reader, Some(reader.clone()));
     assert!(h.state().wizard.evidence.reader_signed_in);
-    assert_eq!(h.state().wizard.reader_key.as_deref(), Some("good"));
-    assert!(has(
-        &h,
-        "unmeasured: the gold set has not been scored with this reader"
-    ));
-    // The seeded workspace has no gold set, so scoring is not offered.
+    assert!(has(&h, "unmeasured: the gold set has not been scored"));
     assert!(has(&h, "The gold set cannot be read from this workspace"));
 
-    // Signing out takes the key away from the wizard too.
-    h.state_mut().accounts.sign_out(Provider::OpenAi);
+    h.get_by_label("Sign claude out on this computer").click();
     settle(&mut h);
-    assert!(h.state().accounts.key(Provider::OpenAi).is_none());
+    assert!(!h.state().accounts.is_signed_in(Provider::ClaudeCode));
     assert!(!h.state().wizard.evidence.reader_signed_in);
-    assert!(h.state().wizard.reader_key.is_none());
 }
 
 #[test]
-fn a_key_already_in_the_keychain_is_signed_in_at_launch() {
+fn a_login_still_in_the_browser_shows_its_output_and_can_be_cancelled() {
     let (dir, _runs) = seeded();
-    let keys = MemoryKeys::default();
-    keys.save(Provider::Google, "good").unwrap();
-    let mut h = harness(app_with(
-        dir.path(),
-        keys,
-        Some(ReaderModel::new(Provider::Google, "model-b")),
-    ));
-    settle(&mut h);
-    assert!(h.state().accounts.get(Provider::Google).is_signed_in());
-    assert!(h.state().wizard.evidence.reader_signed_in);
+    let tools = FakeTools {
+        installed: vec![Provider::ClaudeCode, Provider::Codex],
+        hangs: true,
+        logout_fails: true,
+        ..FakeTools::default()
+    };
+    let mut h = harness(app_with(Some(dir.path()), tools, None));
     h.state_mut().view = View::Models;
     settle(&mut h);
-    assert!(has(&h, "Key kept in the keychain."));
-    assert!(has(&h, "google:model-b"));
+    let ctx = h.ctx.clone();
+    h.state_mut().accounts.sign_in(Provider::Codex, &ctx);
+    settle(&mut h);
+    assert!(has(&h, "Finish signing in in your browser."));
+    assert!(has(&h, "Opening https://claude.ai/oauth/authorize"));
+    assert!(has(&h, "run `codex login` in a terminal"));
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(
+        !h.state()
+            .accounts
+            .get(Provider::Codex)
+            .unwrap()
+            .is_logging_in()
+    );
+    assert!(!h.state().accounts.is_signed_in(Provider::Codex));
+
+    // A sign-out the tool refuses is said so.
+    h.state_mut().accounts.sign_out(Provider::Codex, &ctx);
+    settle(&mut h);
+    assert!(has(&h, "Sign-out failed: not signed in"));
+}
+
+#[test]
+fn an_api_reader_cannot_read_in_the_console() {
+    let (dir, _runs) = seeded();
+    let ws = Workspace::new(dir.path());
+    let mut e = dr_console::wizard::EvidenceStep::default();
+    for row in [
+        &mut e.structures,
+        &mut e.redundancy,
+        &mut e.ema,
+        &mut e.cells,
+    ] {
+        row.choice = Choice::Skip;
+    }
+    e.reading = Choice::Use;
+    e.reader = Some(ReaderModel::scored_default());
+    e.reader_signed_in = true;
+    assert!(
+        e.blocks(&ws, true)
+            .unwrap()
+            .contains("reads with an API key, which only the command line uses")
+    );
 }
 
 #[test]
 fn a_paper_is_read_one_statement_at_a_time_and_a_review_is_recorded() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
-    let cache = Cache::new(ws.cache_dir());
-    let pmid = dr_core::Pmid::new(22028826).unwrap();
-    cache
-        .put(
-            &CacheKey::today(
-                DbSource::PubTator,
-                dr_sources::pubtator::urls::export_biocjson(&[pmid], true),
-            ),
-            ARTICLE,
-        )
-        .unwrap();
-    // The reading of the one statement this test asks about, cached under the
-    // exact request the screen sends.
+    cache_article(&ws, 22028826, ARTICLE);
     let doc = dr_sources::bioc::parse_biocjson(ARTICLE).unwrap().remove(0);
     let statements = papers::statements(&doc);
     let (i, s) = statements
@@ -191,15 +267,19 @@ fn a_paper_is_read_one_statement_at_a_time_and_a_review_is_recorded() {
         chemical: &s.chemical,
         gene: &s.gene,
     };
-    let reader = ReaderModel::scored_default();
-    cache
-        .put(&reader.cache_key_for(&request, None), READING)
+    let reader = claude_code();
+    Cache::new(ws.cache_dir())
+        .put(
+            &reader.cache_key_for(&request, None),
+            &as_claude_code_result(READING),
+        )
         .unwrap();
 
-    let keys = MemoryKeys::default();
-    keys.save(Provider::Anthropic, "sk-test").unwrap();
-    let mut h = harness(app_with(dir.path(), keys, Some(reader.clone())));
-    settle(&mut h);
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(reader.clone()),
+    ));
     h.state_mut().view = View::Papers;
     h.state_mut().papers.pmid_text = "22028826".into();
     settle(&mut h);
@@ -207,18 +287,14 @@ fn a_paper_is_read_one_statement_at_a_time_and_a_review_is_recorded() {
     settle(&mut h);
     assert_eq!(h.state().papers.statements, statements);
     assert!(has(&h, "candidate statement(s)"));
-    assert!(has(&h, "Read with claude-opus-5-5"));
-
-    let ctx = h.ctx.clone();
-    h.state_mut()
-        .papers
-        .read(i, &ws, reader.clone(), Some("sk-test".into()), &ctx);
+    h.get_by_label("Read with claude-haiku-5-5").click();
     settle(&mut h);
     assert!(
         has(&h, "the quote is in the article"),
-        "the reading is shown verified"
+        "the reading is verified"
     );
     assert!(has(&h, "1.20-fold"));
+    let _ = i;
 
     h.get_by_label("Agree").click();
     settle(&mut h);
@@ -230,24 +306,20 @@ fn a_paper_is_read_one_statement_at_a_time_and_a_review_is_recorded() {
     assert_eq!(r.reader, reader.to_string());
     assert!(r.outcome.starts_with("verified"), "{}", r.outcome);
     assert!(has(&h, "REVIEWS OF THIS PAPER"));
-    assert!(
-        ws.reviews_path().starts_with(ws.console_dir()),
-        "reviews stay in the gitignored folder"
-    );
+    assert!(ws.reviews_path().starts_with(ws.console_dir()));
 }
 
 #[test]
 fn a_paper_cannot_be_read_without_a_signed_in_reader() {
     let (dir, _runs) = seeded();
     let mut h = harness(app_with(
-        dir.path(),
-        MemoryKeys::default(),
-        Some(ReaderModel::new(Provider::OpenAi, "model-a")),
+        Some(dir.path()),
+        FakeTools::default(),
+        Some(claude_code()),
     ));
-    settle(&mut h);
     h.state_mut().view = View::Papers;
     settle(&mut h);
-    assert!(has(&h, "openai:model-a: not signed in"));
+    assert!(has(&h, "claude-code:claude-haiku-5-5: not signed in"));
 }
 
 /// Scoring a reader from the console makes the command line's measurement
@@ -257,25 +329,26 @@ fn a_paper_cannot_be_read_without_a_signed_in_reader() {
 fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
-    // Row 5 of the real gold set: nabumetone on utrophin protein.
-    // A Windows checkout has CRLF line endings.
+    // Row 5 of the real gold set: nabumetone on utrophin protein. A Windows
+    // checkout has CRLF line endings.
     let full = std::fs::read_to_string(common::repo().join("bench/extract/effect_size_gold.yaml"))
         .unwrap()
         .replace("\r\n", "\n");
     let start = full.find("  - n: 5\n").unwrap();
     let end = full.find("  - n: 6\n").unwrap();
-    let gold = format!("rows:\n{}", &full[start..end]);
     let gold_path = dir.path().join(dr_console::workspace::EXTRACTION_GOLD);
     std::fs::create_dir_all(gold_path.parent().unwrap()).unwrap();
-    std::fs::write(&gold_path, gold).unwrap();
+    std::fs::write(&gold_path, format!("rows:\n{}", &full[start..end])).unwrap();
 
     let cache = Cache::new(ws.cache_dir());
-    let pmid = dr_core::Pmid::new(22028826).unwrap();
     cache
         .put(
             &CacheKey::new(
                 DbSource::PubTator,
-                dr_sources::pubtator::urls::export_biocjson(&[pmid], true),
+                dr_sources::pubtator::urls::export_biocjson(
+                    &[dr_core::Pmid::new(22028826).unwrap()],
+                    true,
+                ),
                 chrono::Utc::now().date_naive(),
             ),
             ARTICLE,
@@ -293,15 +366,19 @@ fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
         chemical: "nabumetone",
         gene: "utrophin",
     };
-    let reader = ReaderModel::scored_default();
+    let reader = claude_code();
     cache
-        .put(&reader.cache_key_for(&request, None), READING)
+        .put(
+            &reader.cache_key_for(&request, None),
+            &as_claude_code_result(READING),
+        )
         .unwrap();
 
-    let keys = MemoryKeys::default();
-    keys.save(Provider::Anthropic, "sk-test").unwrap();
-    let mut h = harness(app_with(dir.path(), keys, Some(reader.clone())));
-    settle(&mut h);
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(reader.clone()),
+    ));
     h.state_mut().view = View::Models;
     settle(&mut h);
     assert!(has(&h, "Scoring reads 1 gold rows"));
@@ -326,8 +403,6 @@ fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
     assert_eq!(path, &ws.reader_trust_path(&reader));
     assert!(label.contains("fewer than the 10"), "{label}");
     assert!(has(&h, "Written to"));
-
-    // The wizard reads the score it wrote: measured, below the bar.
     let trust = ws.reading_trust(&reader).unwrap();
     assert!(!trust.admits());
     assert!(matches!(
@@ -336,79 +411,28 @@ fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
     ));
 }
 
-/// A keychain that refuses everything, as a locked or absent one does.
-struct RefusingKeys;
-
-impl KeyStore for RefusingKeys {
-    fn load(&self, _: Provider) -> Result<Option<String>, String> {
-        Err("no keychain service".into())
-    }
-    fn save(&self, _: Provider, _: &str) -> Result<(), String> {
-        Err("no keychain service".into())
-    }
-    fn forget(&self, _: Provider) -> Result<(), String> {
-        Err("no keychain service".into())
-    }
-}
-
 #[test]
-fn a_keychain_that_refuses_is_said_so_and_a_key_lasts_the_session() {
+fn the_evidence_step_shows_the_reader_its_score_and_its_account() {
     let (dir, _runs) = seeded();
-    let mut h = harness(ConsoleApp::with_accounts(
-        Config {
-            workspace: Some(dir.path().to_path_buf()),
-            ..Config::default()
-        },
-        false,
-        Accounts::new(Box::new(RefusingKeys), canned()),
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(claude_code()),
     ));
-    h.state_mut().view = View::Models;
     settle(&mut h);
-    assert!(has(
-        &h,
-        "The keychain could not be read: no keychain service"
-    ));
-
-    let ctx = h.ctx.clone();
-    h.state_mut().accounts.sign_in(Provider::Google, &ctx);
-    settle(&mut h);
-    assert!(has(&h, "Paste an API key first."));
-
-    *typed(h.state_mut(), Provider::Google) = "good".into();
-    h.state_mut().accounts.sign_in(Provider::Google, &ctx);
-    settle(&mut h);
-    assert_eq!(h.state().accounts.key(Provider::Google), Some("good"));
-    assert!(has(&h, "Key held for this session only."));
-    assert!(has(
-        &h,
-        "Signed in for this session only: the keychain refused the key"
-    ));
-
-    h.state_mut().accounts.sign_out(Provider::Google);
-    settle(&mut h);
-    assert!(h.state().accounts.key(Provider::Google).is_none());
-    assert!(has(&h, "the keychain entry could not be removed"));
-}
-
-#[test]
-fn the_evidence_step_shows_the_reader_its_score_and_the_cost() {
-    let (dir, _runs) = seeded();
-    let keys = MemoryKeys::default();
-    keys.save(Provider::OpenAi, "good").unwrap();
-    let reader = ReaderModel::new(Provider::OpenAi, "model-a");
-    let mut h = harness(app_with(dir.path(), keys, Some(reader)));
-    settle(&mut h);
-    let ws = Workspace::new(dir.path());
-    h.state_mut().wizard.workspace = Some(ws);
-    h.state_mut().wizard.step = dr_console::wizard::Step::Evidence;
-    h.state_mut().wizard.evidence.reading = dr_console::wizard::Choice::Skip;
+    h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));
+    h.state_mut().wizard.step = Step::Evidence;
+    h.state_mut().wizard.evidence.reading = Choice::Skip;
     settle(&mut h);
     assert!(has(&h, "If not used: no paper is read by a model"));
-    h.state_mut().wizard.evidence.reading = dr_console::wizard::Choice::Use;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
-    assert!(has(&h, "openai:model-a"));
+    assert!(has(&h, "claude-code:claude-haiku-5-5"));
     assert!(has(&h, "Sentences per paper"));
-    assert!(has(&h, "billed to the ChatGPT (OpenAI) API account"));
+    assert!(has(
+        &h,
+        "one model call on your Claude (Claude Code) account"
+    ));
     assert!(has(&h, "unmeasured: the gold set has not been scored"));
     h.get_by_label("Models…").click();
     settle(&mut h);
@@ -417,29 +441,16 @@ fn the_evidence_step_shows_the_reader_its_score_and_the_cost() {
 
 /// Every outcome a reading can have is shown for what it is: a refusal by
 /// verification, a model finding no effect size, and a reading that could
-/// not be made at all.
+/// not be made at all. API readers are used so that the uncached one fails
+/// for want of a key rather than starting a real tool.
 #[test]
 fn each_outcome_of_a_reading_is_shown_and_none_reads_as_another() {
     let (dir, runs) = seeded();
     let ws = Workspace::new(dir.path());
-    let cache = Cache::new(ws.cache_dir());
-    let pmid = dr_core::Pmid::new(22028826).unwrap();
-    cache
-        .put(
-            &CacheKey::today(
-                DbSource::PubTator,
-                dr_sources::pubtator::urls::export_biocjson(&[pmid], true),
-            ),
-            ARTICLE,
-        )
-        .unwrap();
+    cache_article(&ws, 22028826, ARTICLE);
     let doc = dr_sources::bioc::parse_biocjson(ARTICLE).unwrap().remove(0);
-    let statements = papers::statements(&doc);
-    // One statement, read by three readers in turn: one whose cached answer
-    // finds no effect size, one whose cached answer invents a quote, and one
-    // with nothing cached and no key.
-    let s0 = statements[0].clone();
-    let reader = ReaderModel::scored_default();
+    let s0 = papers::statements(&doc)[0].clone();
+    let finds_none = ReaderModel::scored_default();
     let inventive = ReaderModel::new(Provider::Anthropic, "claude-inventive");
     let unread = ReaderModel::new(Provider::Anthropic, "claude-uncached");
     let envelope = |proposal: serde_json::Value| {
@@ -449,15 +460,13 @@ fn each_outcome_of_a_reading_is_shown_and_none_reads_as_another() {
         })
         .to_string()
     };
-    let refuse = |s: &papers::Statement| {
-        serde_json::json!({
-            "supports_effect_size": false, "agent": "", "agent_is_a_compound": false,
-            "measured_entity": "", "measured_entity_is_the_gene_product": false,
-            "magnitude": null, "magnitude_kind": "none", "direction": "not_stated",
-            "measurand": "unspecified", "system": "", "condition": "", "quote": "",
-            "rejection_reason": format!("rule 2: the number is not {}'s", s.chemical)
-        })
-    };
+    let none = serde_json::json!({
+        "supports_effect_size": false, "agent": "", "agent_is_a_compound": false,
+        "measured_entity": "", "measured_entity_is_the_gene_product": false,
+        "magnitude": null, "magnitude_kind": "none", "direction": "not_stated",
+        "measurand": "unspecified", "system": "", "condition": "", "quote": "",
+        "rejection_reason": "rule 2: the number is not nabumetone's"
+    });
     let invented = serde_json::json!({
         "supports_effect_size": true, "agent": "nabumetone", "agent_is_a_compound": true,
         "measured_entity": "utrophin protein", "measured_entity_is_the_gene_product": true,
@@ -465,129 +474,66 @@ fn each_outcome_of_a_reading_is_shown_and_none_reads_as_another() {
         "measurand": "protein", "system": "C2C12 myotubes", "condition": "",
         "quote": "nabumetone raised utrophin protein ninefold", "rejection_reason": ""
     });
-    let key_for = |r: &ReaderModel, s: &papers::Statement| {
-        let passage = &doc.passages[s.passage_index];
+    let key_for = |r: &ReaderModel| {
+        let passage = &doc.passages[s0.passage_index];
         r.cache_key_for(
             &dr_sources::anthropic::ExtractionRequest {
                 pmid: 22028826,
                 section: passage.section.as_str(),
                 passage: &passage.text,
-                chemical: &s.chemical,
-                gene: &s.gene,
+                chemical: &s0.chemical,
+                gene: &s0.gene,
             },
             None,
         )
     };
+    let cache = Cache::new(ws.cache_dir());
+    cache.put(&key_for(&finds_none), &envelope(none)).unwrap();
     cache
-        .put(&key_for(&reader, &s0), &envelope(refuse(&s0)))
-        .unwrap();
-    cache
-        .put(&key_for(&inventive, &s0), &envelope(invented))
+        .put(&key_for(&inventive), &envelope(invented))
         .unwrap();
 
-    let mut h = harness(app_with(
-        dir.path(),
-        MemoryKeys::default(),
-        Some(reader.clone()),
-    ));
+    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
     settle(&mut h);
     // Opened from a recorded run, the screen offers the papers that run cites.
     h.state_mut().open_run(runs.curated);
     settle(&mut h);
     h.state_mut().open_papers();
     settle(&mut h);
-    let cited = h
-        .state()
-        .papers
-        .cited
-        .clone()
-        .expect("the run's papers are listed");
+    let cited = h.state().papers.cited.clone().expect("the run's papers");
     assert_eq!(cited.0, runs.curated);
     assert!(!cited.1.is_empty());
     assert!(has(&h, &format!("Run {} cites", runs.curated)));
-    assert!(has(&h, "not signed in"));
+    assert!(has(&h, "none chosen"));
 
     let ctx = h.ctx.clone();
     h.state_mut().papers.open(22028826, &ws, &ctx);
     settle(&mut h);
-    h.state_mut()
-        .papers
-        .read(0, &ws, reader.clone(), None, &ctx);
+    h.state_mut().papers.read(0, &ws, finds_none, &ctx);
     settle(&mut h);
-    assert!(
-        has(&h, "rule 2: the number is not"),
-        "no effect size, with the model's reason"
-    );
-    h.state_mut().papers.read(0, &ws, inventive, None, &ctx);
+    assert!(has(&h, "rule 2: the number is not"));
+    h.state_mut().papers.read(0, &ws, inventive, &ctx);
     settle(&mut h);
-    assert!(
-        has(&h, "verification refused it"),
-        "an invented quote is refused"
-    );
+    assert!(has(&h, "verification refused it"));
     assert!(has(&h, "(checked against the article)"));
-    h.state_mut().papers.read(0, &ws, unread, None, &ctx);
+    h.state_mut().papers.read(0, &ws, unread, &ctx);
     settle(&mut h);
-    assert!(
-        has(&h, "could not read this"),
-        "an uncached read with no key is an error, not a reading"
-    );
-    assert!(
-        papers::describe(&dr_layer2::extract::ExtractionOutcome::NoEffectSize {
-            reason: "r".into()
-        })
-        .starts_with("no effect size")
-    );
+    assert!(has(&h, "could not read this"));
 }
 
-/// A repeated run shows its reader on the review step and in its command.
-#[test]
-fn the_review_step_names_the_reader_and_the_command_carries_it() {
-    let (dir, runs) = seeded();
-    let keys = MemoryKeys::default();
-    keys.save(Provider::OpenAi, "good").unwrap();
-    let reader = ReaderModel::new(Provider::OpenAi, "model-a");
-    let mut h = harness(app_with(dir.path(), keys, Some(reader)));
-    settle(&mut h);
-    h.state_mut().open_run(runs.curated);
-    settle(&mut h);
-    h.get_by_label("Run again with these inputs").click();
-    settle(&mut h);
-    assert_eq!(h.state().wizard.step, dr_console::wizard::Step::Review);
-    h.state_mut().wizard.evidence.reading = dr_console::wizard::Choice::Use;
-    h.state_mut().wizard.evidence.reader = Some(ReaderModel::new(Provider::OpenAi, "model-a"));
-    settle(&mut h);
-    assert!(has(&h, "openai:model-a, up to 3 sentence(s) per paper"));
-    assert!(has(&h, "--extract --reader openai:model-a"));
-}
-
-/// A cached answer that names another paper, and a paper with no body
-/// text, are each said for what they are.
 #[test]
 fn a_missing_paper_and_an_abstract_only_paper_are_said_so() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
-    let cache = Cache::new(ws.cache_dir());
-    let put = |pmid: u32, body: &str| {
-        let p = dr_core::Pmid::new(pmid).unwrap();
-        cache
-            .put(
-                &CacheKey::today(
-                    DbSource::PubTator,
-                    dr_sources::pubtator::urls::export_biocjson(&[p], true),
-                ),
-                body,
-            )
-            .unwrap();
-    };
-    put(1, ARTICLE);
-    put(
+    cache_article(&ws, 1, ARTICLE);
+    cache_article(
+        &ws,
         22028826,
         include_str!("../../layer2/tests/fixtures/pubtator_biocjson_abstract_22028826.json"),
     );
-    let mut h = harness(app_with(dir.path(), MemoryKeys::default(), None));
+    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
     h.state_mut().view = View::Papers;
     settle(&mut h);
-    assert!(has(&h, "none chosen"));
     let ctx = h.ctx.clone();
     h.state_mut().papers.open(1, &ws, &ctx);
     settle(&mut h);
@@ -600,28 +546,49 @@ fn a_missing_paper_and_an_abstract_only_paper_are_said_so() {
     ));
 }
 
+/// A repeated run shows its reader on the review step and in its command.
+#[test]
+fn the_review_step_names_the_reader_and_the_command_carries_it() {
+    let (dir, runs) = seeded();
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(claude_code()),
+    ));
+    settle(&mut h);
+    h.state_mut().open_run(runs.curated);
+    settle(&mut h);
+    h.get_by_label("Run again with these inputs").click();
+    settle(&mut h);
+    assert_eq!(h.state().wizard.step, Step::Review);
+    h.state_mut().wizard.evidence.reading = Choice::Use;
+    h.state_mut().wizard.evidence.reader = Some(claude_code());
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "claude-code:claude-haiku-5-5, up to 3 sentence(s) per paper"
+    ));
+    assert!(has(&h, "--extract --reader claude-code:claude-haiku-5-5"));
+}
+
 /// The Models screen says what is missing before a reader can be scored.
 #[test]
 fn a_reader_cannot_be_scored_signed_out_or_without_a_workspace() {
     let (dir, _runs) = seeded();
-    let reader = ReaderModel::new(Provider::Google, "model-b");
+    let tools = FakeTools {
+        installed: vec![Provider::ClaudeCode],
+        ..FakeTools::default()
+    };
     let mut h = harness(app_with(
-        dir.path(),
-        MemoryKeys::default(),
-        Some(reader.clone()),
+        Some(dir.path()),
+        tools.clone(),
+        Some(claude_code()),
     ));
     h.state_mut().view = View::Models;
     settle(&mut h);
-    assert!(has(&h, "Sign in to Gemini (Google) to score it."));
+    assert!(has(&h, "Sign in to Claude (Claude Code) to score it."));
 
-    let mut h = harness(ConsoleApp::with_accounts(
-        Config {
-            reader: Some(reader),
-            ..Config::default()
-        },
-        false,
-        Accounts::new(Box::new(MemoryKeys::default()), canned()),
-    ));
+    let mut h = harness(app_with(None, tools, Some(claude_code())));
     h.state_mut().view = View::Models;
     settle(&mut h);
     assert!(has(

@@ -39,12 +39,7 @@ impl ScoreRun {
         GoldSet::from_yaml_file(&ws.root.join(EXTRACTION_GOLD)).map(|g| g.rows.len())
     }
 
-    pub fn start(
-        ws: &Workspace,
-        reader: ReaderModel,
-        key: Option<String>,
-        ctx: egui::Context,
-    ) -> Result<Self, String> {
+    pub fn start(ws: &Workspace, reader: ReaderModel, ctx: egui::Context) -> Result<Self, String> {
         let gold_path = ws.root.join(EXTRACTION_GOLD);
         let gold_bytes =
             std::fs::read(&gold_path).map_err(|e| format!("{}: {e}", gold_path.display()))?;
@@ -79,7 +74,7 @@ impl ScoreRun {
                             &fetcher,
                             &model_fetcher,
                             &r,
-                            key.as_deref(),
+                            None,
                             row,
                             None,
                         )

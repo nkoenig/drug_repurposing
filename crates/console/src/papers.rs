@@ -173,14 +173,7 @@ impl PaperReview {
     }
 
     /// Put statement `i` to `reader`.
-    pub fn read(
-        &mut self,
-        i: usize,
-        ws: &Workspace,
-        reader: ReaderModel,
-        key: Option<String>,
-        ctx: &egui::Context,
-    ) {
+    pub fn read(&mut self, i: usize, ws: &Workspace, reader: ReaderModel, ctx: &egui::Context) {
         let (Some(Ok(doc)), Some(s)) = (&self.doc, self.statements.get(i)) else {
             return;
         };
@@ -203,10 +196,9 @@ impl PaperReview {
                 chemical: &s.chemical,
                 gene: &s.gene,
             };
-            let (proposal, _) =
-                dr_sources::reader::extract(&model, &r, key.as_deref(), &request, None)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let (proposal, _) = dr_sources::reader::extract(&model, &r, None, &request, None)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(dr_layer2::extract::verify(
                 &proposal,
                 &doc,
@@ -286,7 +278,7 @@ impl PaperReview {
         ui: &mut Ui,
         ws: Option<&Workspace>,
         reader: Option<&ReaderModel>,
-        key: Option<&str>,
+        signed_in: bool,
     ) -> bool {
         let mut open_models = false;
         widgets::headline(ui, "Read and review a paper");
@@ -331,9 +323,9 @@ impl PaperReview {
                 kv(
                     ui,
                     "Reader",
-                    match (reader, key) {
-                        (Some(r), Some(_)) => mono(r.to_string()),
-                        (Some(r), None) => muted(format!("{r}: not signed in")),
+                    match (reader, signed_in) {
+                        (Some(r), true) => mono(r.to_string()),
+                        (Some(r), false) => muted(format!("{r}: not signed in")),
                         (None, _) => muted("none chosen"),
                     },
                 );
@@ -388,7 +380,7 @@ impl PaperReview {
                         ui.label(s.sentence.as_str());
                         match self.readings.get(&i) {
                             None => {
-                                let can = reader.is_some() && key.is_some();
+                                let can = reader.is_some() && signed_in;
                                 let label = match reader {
                                     Some(r) => format!("Read with {}", r.model),
                                     None => "Read".into(),
@@ -446,7 +438,7 @@ impl PaperReview {
                 }
             });
         if let (Some(i), Some(r)) = (read, reader) {
-            self.read(i, ws, r.clone(), key.map(str::to_string), &ctx);
+            self.read(i, ws, r.clone(), &ctx);
         }
         for (i, v) in verdicts {
             self.record(i, v, ws);

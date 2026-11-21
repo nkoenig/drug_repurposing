@@ -485,9 +485,14 @@ impl EvidenceStep {
                 return Some("Choose the model that reads papers under Models first.".into());
             }
             (Choice::Use, Some(r)) => {
+                if r.provider.cli_binary().is_none() {
+                    return Some(format!(
+                        "{r} reads with an API key, which only the command line uses. Choose Claude Code or Codex under Models."
+                    ));
+                }
                 if !self.reader_signed_in {
                     return Some(format!(
-                        "Sign in to {} under Models first: reading needs its API key.",
+                        "Sign in to {} under Models first.",
                         r.provider.label()
                     ));
                 }
@@ -574,9 +579,6 @@ pub struct Wizard {
     next_run: u64,
     pub result: Option<(Option<i64>, CaseView)>,
     pub error: Option<String>,
-    /// The key for the reader's provider, from the keychain. Set by the app
-    /// every frame; handed to a run that reads papers and to nothing else.
-    pub reader_key: Option<String>,
     /// The case file the run uses (saved there for a typed case).
     case_file: Option<PathBuf>,
 }
@@ -599,7 +601,6 @@ impl Wizard {
             next_run: 1,
             result: None,
             error: None,
-            reader_key: None,
             case_file: None,
         };
         w.recheck();
@@ -1025,12 +1026,7 @@ impl Wizard {
         let spec = self.evidence.spec(&ws);
         let file = relative_to(&file, &ws.root);
         let case_id = case.case_id.clone();
-        let key = if spec.extract {
-            self.reader_key.clone()
-        } else {
-            None
-        };
-        match RunHandle::start(spec, case, file.clone(), ws.store_path(), key, ctx.clone()) {
+        match RunHandle::start(spec, case, file.clone(), ws.store_path(), ctx.clone()) {
             Ok(h) => {
                 self.case_file = Some(file);
                 self.track(h, case_id);
@@ -1615,8 +1611,8 @@ impl Wizard {
                         ui.add(egui::DragValue::new(&mut e.reading_max).range(1..=10));
                     });
                     ui.label(muted(match &e.reader {
-                        Some(r) => format!("Each sentence read is one model call, billed to the {} API account. Readings already cached cost nothing.", r.provider.label()),
-                        None => "Each sentence read is one model call, billed to the provider's API account.".into(),
+                        Some(r) => format!("Each sentence read is one model call on your {} account. Readings already cached are not asked again.", r.provider.label()),
+                        None => "Each sentence read is one model call on the signed-in account.".into(),
                     }));
                 }
                 Choice::Skip => {

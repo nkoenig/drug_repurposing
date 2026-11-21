@@ -1024,19 +1024,23 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ## D-081 — A chosen model reads papers, and its readings fill Slot 2 only once the gold set has measured it
 
-**2026-11-21 · Status: built; Claude Opus 5.5 measured from cached readings; OpenAI and Gemini never called · Supersedes `D-080` Decision 3's "paid extraction stays on the command line" · No published figure moves**
+**2026-11-21 · Status: built; Claude Opus 5.5 measured from cached readings over the API; one gold row read through Claude Code; Codex, OpenAI and Gemini never called · Supersedes `D-080` Decision 3's "paid extraction stays on the command line" · No published figure moves**
 
 ### What was asked
 
-The human asked to sign in to a Claude, Gemini or ChatGPT account from the console and choose the model that reads and parses papers. They chose three things when asked: sign in with API keys kept in the operating system's keychain; a model's readings fill Slot 2 only once it has been scored on the gold set; and the console offers reading inside a run, a screen for reviewing one paper, and scoring a model on the gold set.
+The human asked to sign in to a Claude, Gemini or ChatGPT account from the console and choose the model that reads and parses papers. They chose: a model's readings fill Slot 2 only once it has been scored on the gold set; and the console offers reading inside a run, a screen for reviewing one paper, and scoring a model on the gold set. They then asked that signing in go through each AI's own command-line tool and a browser login, not an API key, and chose Claude Code and the Codex CLI.
 
-### Decision 1 — signing in is an API key, kept in the keychain
+### Decision 1 — the console signs in through Claude Code or the Codex CLI
 
-A Claude, ChatGPT or Gemini subscription does not let another app call the models. An API key from the provider's developer console does, and each call is billed to that API account. The console checks a pasted key by listing the models it can use, and keeps it only if the provider accepts it. It is stored in the operating system's keychain: Windows Credential Manager, macOS Keychain, or the Secret Service on Linux. It is never written to the config file, the workspace, a run's recorded inputs or its command line. The command line reads `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, only the one for the chosen reader, and sends it only to that provider.
+The console reads through each provider's own command-line tool, signed in to the person's account: Claude Code (`claude`) for a Claude account, the Codex CLI (`codex`) for a ChatGPT account. **Sign in** runs the tool's own login (`claude auth login --claudeai`, `codex login`), which opens a browser. The console then asks the tool whether it is signed in (`claude auth status --json`, `codex login status`) until it is. It never sees a password, token or key, and keeps only the plan the tool names, never the account's email. **Sign out** runs the tool's logout, which signs that tool out on the whole computer, and the button says so. When no browser opens, the screen gives the terminal command.
+
+A reading runs the tool once, in an empty folder, with no tools, no saved session and no settings or MCP servers from the machine. The system prompt and schema are the same as every other reader's. Claude Code returns `structured_output` against `--json-schema`; Codex writes its final message to a file under `--output-schema`. A failed run is never cached.
+
+Gemini is left out. Since 18 June 2026 the Gemini CLI no longer serves personal Google accounts, has no non-interactive login, and cannot constrain its answer to a schema. The command line keeps API keys for scripted use: it reads `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, only the chosen reader's, and sends it only to that provider. The console no longer takes API keys.
 
 ### Decision 2 — one task, three wire formats (`dr_sources::reader`)
 
-Every provider gets the same system prompt, the same passage and candidate pair, and a reply constrained to the same schema, returned as the same `RawProposal`. So `verify` checks every model's answer the same way and the gold set scores every model on the same rows. `--reader provider:model` chooses it on the command line and defaults to `anthropic:claude-opus-5-5`. Choosing that model sends the request byte for byte as before, so every reading already cached is still found. Readings cache per provider, and a Gemini request's cache key includes its model, which Gemini names in the URL rather than the body. OpenAI requests set `store: false`. Each key travels in a header, never in a URL, because a failed request's URL is kept in the run's traffic record. The figure reader stays Claude-only: with another reader, figures are not read, and `--figures` with another reader is refused.
+Every provider gets the same system prompt, the same passage and candidate pair, and a reply constrained to the same schema, returned as the same `RawProposal`. So `verify` checks every model's answer the same way and the gold set scores every model on the same rows. `--reader provider:model` chooses it on the command line and defaults to `anthropic:claude-opus-5-5`; `claude-code:<model>` and `codex:<model>` read through the tools. Choosing that model sends the request byte for byte as before, so every reading already cached is still found. Readings cache per provider, and a Gemini request's cache key includes its model, which Gemini names in the URL rather than the body. OpenAI requests set `store: false`. Each key travels in a header, never in a URL, because a failed request's URL is kept in the run's traffic record. The figure reader stays Claude-only: with another reader, figures are not read, and `--figures` with another reader is refused.
 
 ### Decision 3 — a reading fills Slot 2 only from a measured reader
 
@@ -1055,20 +1059,24 @@ A score is tied to the reader's **fingerprint**: provider, model, prompt, schema
 
 ### Decision 4 — the console's three screens
 
-- **Models** signs in to each provider, lists the key's models, records the chosen reader in the config, shows its gold-set score, and scores it on the workspace's gold set. The screen states how many model calls that may take.
+- **Models** shows whether each tool is installed and signed in, signs in and out through it, takes the model's full name (offered for Claude Code; an alias such as `opus` is not offered, because a score belongs to one model and an alias can move), records the chosen reader in the config, shows its gold-set score, and scores it on the workspace's gold set. The screen states how many model calls that may take.
 - **The wizard's evidence step** has paper reading as one more optional input that needs a choice. With it on, the run needs the reader signed in and a usable score file if one exists, and the review step and equivalent command show the reader. The spec records the reader, its trust file and the cap per paper, which `D-080` Decision 2 had left unrecorded. Free copies and figures stay on the command line.
 - **Papers** opens a PMID, or one of the papers the inspected run cites, and lists its candidate statements: the same sentence selection Engine L makes. Any statement can be put to the reader, and the answer goes through `verify` as in a run. A person can record agree or disagree with a note, which is appended to `.dr-console/reviews/readings.jsonl`. **A review fills no slot and changes no run.** Turning reviews into evidence, or into gold-set rows, would need its own decision.
 
 ### What was measured
 
-**Claude Opus 5.5 clears the gate without a new model call.** `dr extract score --as-of 2026-11-06 --write-trust` re-scored the 40 readings cached on 2026-11-06 at no cost. It reproduced `D-053` exactly: 40 attempted, 11 proposed (6 agreed, 3 on an alternate, 2 disagreed), 0 false positives, 54.5% strict and 81.8% true-reading precision. The resulting file names `readings_from: 2026-11-06`.
+**Reading through Claude Code works end to end.** `dr --reader claude-code:claude-haiku-5-5 extract score --rows 5` ran the real `claude` once on gold row 5; the reading was verified against the article and agreed with the hand-read row. A Claude Code reader is a different reader from the API's, with its own fingerprint, so it is unmeasured until its 40 rows are scored.
+
+**Claude Opus 5.5 over the API clears the gate without a new model call.** `dr extract score --as-of 2026-11-06 --write-trust` re-scored the 40 readings cached on 2026-11-06 at no cost. It reproduced `D-053` exactly: 40 attempted, 11 proposed (6 agreed, 3 on an alternate, 2 disagreed), 0 false positives, 54.5% strict and 81.8% true-reading precision. The resulting file names `readings_from: 2026-11-06`.
 
 ### Not verified
 
-- **No OpenAI or Gemini request has been sent.** Both request and response shapes follow each provider's API reference as read on 2026-11-21, and their parsers are tested against documented shapes, not against a response either API sent (`D-038`). Unconfirmed in those docs: OpenAI's usage field names, and whether Gemini's `generateContent` accepts the `x-goog-api-key` header and `responseJsonSchema` for this schema. Neither provider has been scored, so both fill nothing until someone with a key scores them.
+- **The Codex CLI has never been run here**: it is not installed on this machine. Its flags follow its published reference, and it is tested against a stand-in script.
+- **The console's browser login has not been run.** Started without a terminal, `claude auth login` printed nothing within ten seconds, so whether its browser flow completes when started from the app is unconfirmed; the screen gives the terminal command as a fallback. Status, login, logout and reading are tested against stand-in scripts.
+- **No OpenAI or Gemini API request has been sent.** Both request and response shapes follow each provider's API reference as read on 2026-11-21, and their parsers are tested against documented shapes, not against a response either API sent (`D-038`). Unconfirmed in those docs: OpenAI's usage field names, and whether Gemini's `generateContent` accepts the `x-goog-api-key` header and `responseJsonSchema` for this schema. Neither provider has been scored, so both fill nothing until someone with a key scores them.
 - **Listing models was tested against canned lists only.** No provider's real model list has been read.
 - **Scoring from the console has not been run end to end.** The headless tests cover signing in, choosing a model, and reading and reviewing a paper from a cached reading. The scoring screen's logic is the command line's, which is tested, but the screen has not run 40 rows.
-- **The keychain was exercised on Linux only** (gnome-keyring over the Secret Service), by an ignored test that saves, reads back and deletes a key. On Windows it builds against Credential Manager and has not run.
+- **On Windows**, finding `claude.exe` or `claude.cmd` on `PATH` is built and untested.
 
 **Reverses if:** the human sets a different bar, or decides that reviewed readings should count. Each is a change to `ReadingTrust` or a new evidence tier, not to the screen.
 

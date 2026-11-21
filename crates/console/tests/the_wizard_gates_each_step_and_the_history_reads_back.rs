@@ -195,9 +195,13 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     e.reading = Choice::Use;
     assert!(e.blocks(&ws, true).unwrap().contains("under Models"));
     let reader =
-        dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::OpenAi, "gpt-test");
+        dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::Codex, "gpt-test");
     e.reader = Some(reader.clone());
-    assert!(e.blocks(&ws, true).unwrap().contains("Sign in to ChatGPT"));
+    assert!(
+        e.blocks(&ws, true)
+            .unwrap()
+            .contains("Sign in to ChatGPT (Codex CLI)")
+    );
     e.reader_signed_in = true;
     assert_eq!(e.blocks(&ws, true), None);
     let spec = e.spec(&ws);
@@ -209,7 +213,7 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     );
     assert!(
         spec.equivalent_command(Path::new("cases/x.yaml"), None)
-            .contains("--extract --reader openai:gpt-test")
+            .contains("--extract --reader codex:gpt-test")
     );
     // A score taken under another request blocks rather than reading as none.
     let trust = ws.reader_trust_path(&reader);
@@ -342,7 +346,6 @@ fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
         case,
         "cases/cdkl5_n1.yaml".into(),
         ws.store_path(),
-        None,
         egui::Context::default(),
     )
     .unwrap();
