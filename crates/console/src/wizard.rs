@@ -358,7 +358,7 @@ impl Default for EvidenceStep {
             structures: InputRow::new(".dr-console/structures"),
             redundancy: InputRow::new(workspace::PARALOG_SCREEN),
             ema: InputRow::new(workspace::EMA_REGISTER),
-            cells: InputRow::new(""),
+            cells: InputRow::new(workspace::L1000_CELL_INFO),
             threshold: String::new(),
             weights: InputRow {
                 choice: Choice::Skip,
@@ -399,7 +399,7 @@ impl EvidenceStep {
             cells: InputRow::chosen(
                 pick(&spec.l1000_cell_info),
                 spec.l1000_cell_info.as_deref(),
-                "",
+                workspace::L1000_CELL_INFO,
             ),
             threshold: spec
                 .transfer_threshold
@@ -447,8 +447,8 @@ impl EvidenceStep {
                 }
             }
         }
-        if !self.threshold.trim().is_empty() {
-            match self.threshold.trim().parse::<f64>() {
+        if let Some(t) = self.threshold_text() {
+            match t.parse::<f64>() {
                 Ok(v) if dr_core::transfer::TransferThreshold::new(v).is_ok() => {}
                 _ => {
                     return Some(
@@ -456,11 +456,16 @@ impl EvidenceStep {
                     );
                 }
             }
-            if self.cells.choice != Choice::Use {
-                return Some("A transfer threshold needs the L1000 cell-line register.".into());
-            }
         }
         None
+    }
+
+    /// The threshold as typed, only while the register it needs is in use.
+    /// Its field is drawn only then, so a value left in it after choosing
+    /// not to use the register is neither applied nor allowed to block.
+    fn threshold_text(&self) -> Option<&str> {
+        let t = self.threshold.trim();
+        (self.cells.choice == Choice::Use && !t.is_empty()).then_some(t)
     }
 
     pub fn spec(&self, ws: &Workspace) -> InputSpec {
@@ -470,7 +475,7 @@ impl EvidenceStep {
         s.ema = self.ema.value();
         s.l1000_cell_info = self.cells.value();
         s.weights = self.weights.value();
-        s.transfer_threshold = self.threshold.trim().parse().ok();
+        s.transfer_threshold = self.threshold_text().and_then(|t| t.parse().ok());
         s.max_targets = self.max_targets;
         s.sigcom_limit = self.sigcom_limit;
         s

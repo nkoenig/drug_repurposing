@@ -256,9 +256,11 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
         e.redundancy.choice = Choice::Skip;
         e.ema.choice = Choice::Skip;
         e.weights.choice = Choice::Skip;
-        e.cells.choice = Choice::Skip;
         e.threshold = "7".into();
     }
+    let cells = dir.path().join("data/l1000/cellinfo.txt");
+    std::fs::create_dir_all(cells.parent().unwrap()).unwrap();
+    std::fs::write(&cells, "").unwrap();
     settle(&mut h);
     assert!(has(&h, "greater than 0 and at most 1"));
 

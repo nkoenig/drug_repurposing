@@ -191,6 +191,12 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     assert!(e.blocks(&ws, true).unwrap().contains("cell-line"));
     e.cells.choice = Choice::Skip;
     assert_eq!(e.blocks(&ws, true), None);
+    // A threshold typed while the register was in use, then left behind in
+    // a field that is no longer drawn, neither blocks nor reaches the run.
+    e.threshold = "7".into();
+    assert_eq!(e.blocks(&ws, true), None);
+    assert_eq!(e.spec(&ws).transfer_threshold, None);
+    e.threshold.clear();
     e.structures.choice = Choice::Use;
     assert!(e.blocks(&ws, false).unwrap().contains("Foldseek"));
     // A file that is not there is refused before the run, not during it.

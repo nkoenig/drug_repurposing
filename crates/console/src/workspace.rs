@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// Files the pipeline reads when they exist, relative to the workspace.
 pub const EMA_REGISTER: &str = "data/ema/ema_medicines.xlsx";
 pub const PARALOG_SCREEN: &str = "data/benchmark/flister2024/h1299_paralog_gi.tsv";
+pub const L1000_CELL_INFO: &str = "data/benchmark/l1000_meta/GSE92742_Broad_LINCS_cell_info.txt.gz";
 pub const L1000_GENE_INDEX: &str = dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
