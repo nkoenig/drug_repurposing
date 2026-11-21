@@ -631,3 +631,42 @@ fn models_and_papers_lead_back_to_where_they_were_opened() {
     settle(&mut h);
     assert!(matches!(h.state().view, View::Inspect(_)));
 }
+
+/// Each decision on the evidence step has a tooltip, the harder ones a "?",
+/// and a "?" opens what the decision is about and how to choose.
+#[test]
+fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
+    let (dir, _runs) = seeded();
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(claude_code()),
+    ));
+    settle(&mut h);
+    h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));
+    h.state_mut().wizard.step = Step::Evidence;
+    h.state_mut().wizard.evidence.cells.choice = Choice::Use;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
+    settle(&mut h);
+    let helps = h.query_all_by_label("?").count();
+    assert!(
+        helps >= 10,
+        "arm, four inputs, threshold, weights, breadth, reading and model: {helps}"
+    );
+
+    h.get_by_label("Use all evidence we hold").hover();
+    settle(&mut h);
+    assert!(has(&h, "Include the project's hand-entered measurements"));
+
+    h.query_all_by_label("?").next().unwrap().click();
+    settle(&mut h);
+    assert!(has(&h, "Use all evidence, or run a blind test?"));
+    assert!(has(&h, "How to choose"));
+    assert!(has(
+        &h,
+        "Run a blind test to check what the pipeline would find"
+    ));
+    h.get_by_label("Close").click();
+    settle(&mut h);
+    assert!(!has(&h, "How to choose"));
+}

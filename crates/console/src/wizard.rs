@@ -916,12 +916,20 @@ impl Wizard {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match self.step {
                     Step::Workspace | Step::Case | Step::Evidence => {
-                        if widgets::primary(ui, blocked.is_none(), "Next").clicked() {
+                        if widgets::primary(ui, blocked.is_none(), "Next")
+                            .on_hover_text("Go on to the next step")
+                            .clicked()
+                        {
                             action = self.advance();
                         }
                     }
                     Step::Review => {
-                        if widgets::primary(ui, blocked.is_none(), "Run").clicked() {
+                        if widgets::primary(ui, blocked.is_none(), "Run")
+                            .on_hover_text(
+                                "Start the run; it is recorded in the history whatever it finds",
+                            )
+                            .clicked()
+                        {
                             self.start_run(ui.ctx());
                         }
                     }
@@ -932,22 +940,37 @@ impl Wizard {
                             .iter_mut()
                             .find(|r| Some(r.id) == watching && r.handle.is_running());
                         if let Some(r) = going {
-                            if widgets::danger(ui, true, "Cancel run").clicked() {
+                            if widgets::danger(ui, true, "Cancel run")
+                                .on_hover_text(
+                                    "Stop the run; it stays in the history as unfinished",
+                                )
+                                .clicked()
+                            {
                                 r.handle.cancel();
                             }
-                        } else if widgets::secondary(ui, true, "Back to review").clicked() {
+                        } else if widgets::secondary(ui, true, "Back to review")
+                            .on_hover_text("Return to the review to change something and run again")
+                            .clicked()
+                        {
                             self.leave_run_view();
                             self.step = Step::Review;
                         }
                     }
                     Step::Results => {
-                        if widgets::primary(ui, true, "Start another run").clicked() {
+                        if widgets::primary(ui, true, "Start another run")
+                            .on_hover_text("Set up a new run in this workspace")
+                            .clicked()
+                        {
                             self.restart();
                         }
                     }
                 }
                 let back_ok = matches!(self.step, Step::Case | Step::Evidence | Step::Review);
-                if back_ok && widgets::ghost(ui, true, "Back").clicked() {
+                if back_ok
+                    && widgets::ghost(ui, true, "Back")
+                        .on_hover_text("Go back one step")
+                        .clicked()
+                {
                     self.step = Step::ALL[self.step.number() - 2];
                     self.error = None;
                 }
@@ -1047,12 +1070,16 @@ impl Wizard {
                     .font(egui::TextStyle::Monospace)
                     .desired_width(420.0)
                     .hint_text("folder path"),
-            );
-            if widgets::secondary(ui, true, "Browse…").clicked()
+            )
+            .on_hover_text("The folder every path is read from and every run is written to");
+            if widgets::secondary(ui, true, "Browse…")
+                .on_hover_text("Pick the workspace folder")
+                .clicked()
                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
             {
                 self.ws_text = dir.display().to_string();
             }
+            crate::help::button(ui, crate::help::Help::Workspace);
         });
         self.recheck();
         ui.add_space(space::S3);
@@ -1120,8 +1147,11 @@ impl Wizard {
     fn case_step(&mut self, ui: &mut Ui) {
         widgets::headline(ui, "Which case?");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut self.case.source, CaseSource::Saved, "Saved case");
-            ui.radio_value(&mut self.case.source, CaseSource::New, "New case");
+            ui.radio_value(&mut self.case.source, CaseSource::Saved, "Saved case")
+                .on_hover_text("Run a case file already in the workspace");
+            ui.radio_value(&mut self.case.source, CaseSource::New, "New case")
+                .on_hover_text("Type in a new patient's case");
+            crate::help::button(ui, crate::help::Help::CaseSource);
         });
         ui.add_space(space::S3);
         match self.case.source {
@@ -1150,7 +1180,9 @@ impl Wizard {
                                     pick = Some(i);
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text("The case file to run");
                     if let Some(i) = pick {
                         self.case.select(i);
                     }
@@ -1188,7 +1220,9 @@ impl Wizard {
                 if self.case.source == CaseSource::New
                     && !matches!(self.case.gene, GeneState::Resolving(..))
                     && let Some(ws) = self.workspace.clone()
-                    && widgets::secondary(ui, true, "Look up").clicked()
+                    && widgets::secondary(ui, true, "Look up")
+                        .on_hover_text("Resolve the gene symbol to its HGNC record")
+                        .clicked()
                 {
                     self.case.lookup(ui.ctx(), &ws);
                 }
@@ -1244,7 +1278,8 @@ impl Wizard {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 section(ui, "Patient details");
-                ui.checkbox(&mut self.case.reveal, "Show on screen");
+                ui.checkbox(&mut self.case.reveal, "Show on screen")
+                    .on_hover_text("Show this patient's details instead of masking them");
             });
             let mask = |s: String| {
                 if self.case.reveal {
@@ -1329,12 +1364,30 @@ impl Wizard {
                     let field =
                         |ui: &mut Ui, label: &str, v: &mut String, hint: &str, secret: bool| {
                             ui.label(label);
+                            let tip = match label {
+                                "Case id" => "A short name for this case, used in file names",
+                                "Disease" => "The diagnosis, as the clinical report names it",
+                                "Gene symbol" => {
+                                    "The disease gene, looked up in HGNC before the run"
+                                }
+                                "Variant (HGVS)" => "The variant as the genetic report writes it",
+                                "Target tissues" => {
+                                    "Where the disease acts; decides which evidence matches"
+                                }
+                                "HPO terms" => "The patient's phenotypes, as HPO accessions",
+                                "Age at onset" => "When symptoms began",
+                                "Prior treatments" => {
+                                    "Treatments already tried, so they are not suggested blind"
+                                }
+                                _ => "Current medications, checked for interactions",
+                            };
                             ui.add(
                                 TextEdit::singleline(v)
                                     .hint_text(hint)
                                     .password(secret && !reveal)
                                     .desired_width(360.0),
-                            );
+                            )
+                            .on_hover_text(tip);
                             ui.end_row();
                         };
                     field(ui, "Case id", &mut f.case_id, "e.g. smith_n1", false);
@@ -1347,7 +1400,10 @@ impl Wizard {
                     );
                     field(ui, "Gene symbol", &mut f.gene_symbol, "CDKL5", false);
                     field(ui, "Variant (HGVS)", &mut f.variant_hgvs, "optional", true);
-                    ui.label("Consequence");
+                    ui.horizontal(|ui| {
+                        ui.label("Consequence");
+                        crate::help::button(ui, crate::help::Help::Variant);
+                    });
                     egui::ComboBox::from_id_salt("consequence")
                         .selected_text(
                             f.consequence
@@ -1365,9 +1421,14 @@ impl Wizard {
                             ] {
                                 ui.selectable_value(&mut f.consequence, Some(c), format!("{c:?}"));
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text("What the variant does to the gene's product");
                     ui.end_row();
-                    ui.label("Zygosity");
+                    ui.horizontal(|ui| {
+                        ui.label("Zygosity");
+                        crate::help::button(ui, crate::help::Help::Variant);
+                    });
                     egui::ComboBox::from_id_salt("zygosity")
                         .selected_text(
                             f.zygosity
@@ -1383,7 +1444,9 @@ impl Wizard {
                             ] {
                                 ui.selectable_value(&mut f.zygosity, Some(z), format!("{z:?}"));
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text("How many copies of the gene carry the variant");
                     ui.end_row();
                     ui.label("Sex");
                     egui::ComboBox::from_id_salt("sex")
@@ -1398,7 +1461,9 @@ impl Wizard {
                             ui.selectable_value(&mut f.sex, None, "not stated");
                             ui.selectable_value(&mut f.sex, Some(BiologicalSex::Female), "Female");
                             ui.selectable_value(&mut f.sex, Some(BiologicalSex::Male), "Male");
-                        });
+                        })
+                        .response
+                        .on_hover_text("Biological sex, which matters for X-linked genes");
                     ui.end_row();
                     field(
                         ui,
@@ -1432,18 +1497,23 @@ impl Wizard {
         widgets::headline(ui, "What evidence goes in?");
         ui.add_space(space::S2);
         card(ui, |ui| {
-            section(ui, "Hand-entered measurements");
+            ui.horizontal(|ui| {
+                section(ui, "Hand-entered measurements");
+                crate::help::button(ui, crate::help::Help::EvidenceArm);
+            });
             ui.radio_value(
                 &mut self.evidence.arm,
                 EvidenceArm::AllHeld,
                 "Use all evidence we hold",
-            );
+            )
+            .on_hover_text("Include the project's hand-entered measurements");
             ui.label(muted("Includes the measurements entered from this project's own documents, each cited to the document and figure it came from."));
             ui.radio_value(
                 &mut self.evidence.arm,
                 EvidenceArm::BlindTest,
                 "Blind test: hide them",
-            );
+            )
+            .on_hover_text("Hide them, to see what the pipeline finds on its own");
             ui.label(muted("Checks what the pipeline finds without them, which is the situation for a new case that has no such measurement."));
         });
         ui.add_space(space::S3);
@@ -1462,6 +1532,8 @@ impl Wizard {
             input_row(
                 ui,
                 "Protein structures (Foldseek)",
+                "Whether to compare protein structures (dimension 2)",
+                crate::help::Help::Structures,
                 "Dimension 2: structural similarity over the shared domain.",
                 "Dimension 2 is left unscored and every composite is 0.10 of the scale wider.",
                 &mut self.evidence.structures,
@@ -1472,6 +1544,8 @@ impl Wizard {
             input_row(
                 ui,
                 "Paralog screen",
+                "Whether to use measured knockout buffering (dimension 7)",
+                crate::help::Help::ParalogScreen,
                 "Dimension 7: measured double-knockout buffering (AbbVie 36K).",
                 "Dimension 7 is left unscored.",
                 &mut self.evidence.redundancy,
@@ -1482,6 +1556,8 @@ impl Wizard {
             input_row(
                 ui,
                 "EMA register",
+                "Whether to count EU approvals as approvals",
+                crate::help::Help::EmaRegister,
                 "Non-US approvals. Without it a drug approved only abroad stays unresolved.",
                 "A drug approved only outside the US cannot be emitted, and the report says the register was not loaded.",
                 &mut self.evidence.ema,
@@ -1492,6 +1568,8 @@ impl Wizard {
             input_row(
                 ui,
                 "L1000 cell-line register",
+                "Whether to weigh cancer-line signatures for the case's tissue",
+                crate::help::Help::TumourLineTransfer,
                 "Lets a tumour-line signature be weighed for tissue transfer.",
                 "No tumour-line hit can be weighed for transfer.",
                 &mut self.evidence.cells,
@@ -1506,7 +1584,9 @@ impl Wizard {
                         TextEdit::singleline(&mut self.evidence.threshold)
                             .hint_text("not set")
                             .desired_width(80.0),
-                    );
+                    )
+                    .on_hover_text("The smallest carry-over that lets a cancer-line result count");
+                    crate::help::button(ui, crate::help::Help::TumourLineTransfer);
                     ui.label(muted("between 0 and 1; empty leaves transfer unset"));
                 });
             }
@@ -1519,12 +1599,15 @@ impl Wizard {
                     &mut self.evidence.weights.choice,
                     Choice::Skip,
                     "Designed weights",
-                );
+                )
+                .on_hover_text("Score paralogs with the hand-set weights");
                 ui.radio_value(
                     &mut self.evidence.weights.choice,
                     Choice::Use,
                     "Weight file",
-                );
+                )
+                .on_hover_text("Score paralogs with a fitted weight file");
+                crate::help::button(ui, crate::help::Help::Weights);
             });
             if self.evidence.weights.choice == Choice::Use {
                 path_field(ui, &mut self.evidence.weights.path, false, &root);
@@ -1532,9 +1615,12 @@ impl Wizard {
             ui.label(muted("The designed vector is hand-set and has no recorded derivation (OQ-33). There is no slider: adjusting weights until a chosen drug wins is barred."));
             ui.horizontal(|ui| {
                 ui.label("Targets examined");
-                ui.add(egui::DragValue::new(&mut self.evidence.max_targets).range(1..=10));
+                ui.add(egui::DragValue::new(&mut self.evidence.max_targets).range(1..=10))
+                    .on_hover_text("How many top-ranked genes to search for compounds");
                 ui.label("Signatures per target");
-                ui.add(egui::DragValue::new(&mut self.evidence.sigcom_limit).range(1..=20));
+                ui.add(egui::DragValue::new(&mut self.evidence.sigcom_limit).range(1..=20))
+                    .on_hover_text("How many L1000 signature hits to take per gene");
+                crate::help::button(ui, crate::help::Help::SearchBreadth);
             });
         });
         ui.add_space(space::S3);
@@ -1547,7 +1633,10 @@ impl Wizard {
         let ws = self.workspace.clone();
         let e = &mut self.evidence;
         card(ui, |ui| {
-            section(ui, "Paper reading by a model");
+            ui.horizontal(|ui| {
+                section(ui, "Paper reading by a model");
+                crate::help::button(ui, crate::help::Help::PaperReading);
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("Read papers with a model").family(crate::theme::sans_medium()),
@@ -1560,10 +1649,18 @@ impl Wizard {
             });
             ui.label(muted("Engine L puts each sentence that states a magnitude for a candidate pair to the model, and checks every answer against the article. A reading fills Slot 2 only when this model has been scored on the gold set and cleared the bar."));
             ui.horizontal(|ui| {
-                if ui.radio(e.reading == Choice::Use, "Use").clicked() {
+                if ui
+                    .radio(e.reading == Choice::Use, "Use")
+                    .on_hover_text("Whether a model reads the papers for effect sizes")
+                    .clicked()
+                {
                     e.reading = Choice::Use;
                 }
-                if ui.radio(e.reading == Choice::Skip, "Don't use").clicked() {
+                if ui
+                    .radio(e.reading == Choice::Skip, "Don't use")
+                    .on_hover_text("Whether a model reads the papers for effect sizes")
+                    .clicked()
+                {
                     e.reading = Choice::Skip;
                 }
             });
@@ -1578,9 +1675,13 @@ impl Wizard {
                                 None => muted("none chosen"),
                             },
                         );
-                        if widgets::ghost(ui, true, "Models…").clicked() {
+                        if widgets::ghost(ui, true, "Models…")
+                            .on_hover_text("Sign in and choose the model that reads")
+                            .clicked()
+                        {
                             open = true;
                         }
+                        crate::help::button(ui, crate::help::Help::ReaderModel);
                     });
                     if let Some(r) = &e.reader {
                         kv(
@@ -1608,7 +1709,8 @@ impl Wizard {
                     }
                     ui.horizontal(|ui| {
                         ui.label("Sentences per paper");
-                        ui.add(egui::DragValue::new(&mut e.reading_max).range(1..=10));
+                        ui.add(egui::DragValue::new(&mut e.reading_max).range(1..=10))
+                            .on_hover_text("The most sentences per paper put to the model");
                     });
                     ui.label(muted(match &e.reader {
                         Some(r) => format!("Each sentence read is one model call on your {} account. Readings already cached are not asked again.", r.provider.label()),
@@ -1817,10 +1919,16 @@ impl Wizard {
                 ui.label(muted(format!(
                     "Recorded as run {id}, now in the history on the left."
                 )));
-                if widgets::secondary(ui, true, "Inspect").clicked() {
+                if widgets::secondary(ui, true, "Inspect")
+                    .on_hover_text("Open this run in the inspector")
+                    .clicked()
+                {
                     action = Some(WizardAction::OpenRun(*id));
                 }
-                if widgets::secondary(ui, true, "Compare with this case's previous run").clicked() {
+                if widgets::secondary(ui, true, "Compare with this case's previous run")
+                    .on_hover_text("See what changed since this case last ran")
+                    .clicked()
+                {
                     action = Some(WizardAction::ComparePrevious {
                         run_id: *id,
                         case_id: view.report.case.case_id.clone(),
@@ -1843,6 +1951,8 @@ impl Wizard {
 fn input_row(
     ui: &mut Ui,
     name: &str,
+    tip: &str,
+    help: crate::help::Help,
     what: &str,
     if_skipped: &str,
     row: &mut InputRow,
@@ -1864,20 +1974,27 @@ fn input_row(
                 badge(ui, "don't use", Tone::Neutral);
             }
         }
+        crate::help::button(ui, help);
     });
     ui.label(muted(what.to_string()));
     ui.horizontal(|ui| {
-        let r = ui.add_enabled(
-            usable,
-            egui::RadioButton::new(row.choice == Choice::Use, "Use"),
-        );
+        let r = ui
+            .add_enabled(
+                usable,
+                egui::RadioButton::new(row.choice == Choice::Use, "Use"),
+            )
+            .on_hover_text(tip);
         if r.clicked() {
             row.choice = Choice::Use;
         }
         if !usable {
             r.on_disabled_hover_text("Not available on this machine.");
         }
-        if ui.radio(row.choice == Choice::Skip, "Don't use").clicked() {
+        if ui
+            .radio(row.choice == Choice::Skip, "Don't use")
+            .on_hover_text(tip)
+            .clicked()
+        {
             row.choice = Choice::Skip;
         }
     });
@@ -1902,8 +2019,16 @@ fn path_field(ui: &mut Ui, path: &mut String, folder: bool, root: &Path) {
                 .font(egui::TextStyle::Monospace)
                 .desired_width(380.0)
                 .hint_text("path, relative to the workspace or absolute"),
-        );
-        if widgets::secondary(ui, true, "Browse…").clicked() {
+        )
+        .on_hover_text("Where the file is, relative to the workspace or absolute");
+        if widgets::secondary(ui, true, "Browse…")
+            .on_hover_text(if folder {
+                "Pick the folder"
+            } else {
+                "Pick the file"
+            })
+            .clicked()
+        {
             let d = rfd::FileDialog::new().set_directory(root);
             let picked = if folder {
                 d.pick_folder()

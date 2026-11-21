@@ -258,7 +258,10 @@ pub fn kv(ui: &mut Ui, label: &str, value: impl Into<WidgetText>) {
 pub fn copy_button(ui: &mut Ui, text: &str) {
     let id = egui::Id::unique(("copied", text));
     let copied = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    if secondary(ui, true, if copied { "Copied" } else { "Copy" }).clicked() {
+    if secondary(ui, true, if copied { "Copied" } else { "Copy" })
+        .on_hover_text("Copy to the clipboard")
+        .clicked()
+    {
         ui.ctx().copy_text(text.to_string());
         ui.ctx().data_mut(|d| d.insert_temp(id, true));
     }

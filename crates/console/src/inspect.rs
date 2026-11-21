@@ -56,6 +56,18 @@ impl Tab {
         Tab::Inputs,
         Tab::Raw,
     ];
+    /// What the tab shows, for its tooltip.
+    fn tip(self) -> &'static str {
+        match self {
+            Tab::Summary => "The verdict and why",
+            Tab::Candidates => "Every drug considered, and which evidence slots each filled",
+            Tab::Layer1 => "How the paralogs ranked, and whether the order is decided",
+            Tab::Experiments => "The lab screen that would change the answer",
+            Tab::Inputs => "What this run was given",
+            Tab::Raw => "The report exactly as recorded",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Tab::Summary => "Summary",
@@ -226,8 +238,17 @@ impl Inspector {
                             action = Some(InspectAction::CompareWith(o.id()));
                         }
                     }
-                });
-            let can_repeat = matches!(&self.run.inputs, Inputs::Recorded(s) if !s.extract)
+                })
+                .response
+                .on_hover_text("Choose another run to compare this one with");
+            crate::help::button(ui, crate::help::Help::Compare);
+            // A run that read papers can be repeated here only if it read
+            // through a signed-in tool; an API reader is the command line's.
+            let api_reader = |s: &dr_run::InputSpec| {
+                s.reader()
+                    .is_some_and(|r| r.provider.cli_binary().is_none())
+            };
+            let can_repeat = matches!(&self.run.inputs, Inputs::Recorded(s) if !api_reader(s))
                 && self.run.cases.len() == 1
                 && self.view().is_some();
             let why = match &self.run.inputs {
@@ -236,23 +257,30 @@ impl Inspector {
                         .to_string()
                 }
                 Inputs::Unreadable(e) => format!("This run's inputs cannot be read: {e}"),
-                Inputs::Recorded(s) if s.extract => {
-                    "This run used paid paper reading, which only the command line runs.".into()
+                Inputs::Recorded(s) if api_reader(s) => {
+                    "This run read papers with an API key, which only the command line uses.".into()
                 }
                 _ if self.run.cases.len() != 1 => {
                     "Only a single-case run can be repeated here.".into()
                 }
                 _ => String::new(),
             };
-            let r = widgets::secondary(ui, can_repeat, "Run again with these inputs");
+            let r = widgets::secondary(ui, can_repeat, "Run again with these inputs")
+                .on_hover_text("Set up a new run with this run's case and inputs");
             if r.clicked() {
                 action = Some(InspectAction::RunAgain);
             }
             if !can_repeat && !why.is_empty() {
                 r.on_disabled_hover_text(why);
             }
+            crate::help::button(ui, crate::help::Help::RunAgain);
+            if self.run.cases.get(self.case_index).is_some_and(|c| c.ran) {
+                crate::help::button(ui, crate::help::Help::Export);
+            }
             if let Some(case) = self.run.cases.get(self.case_index).filter(|c| c.ran)
-                && widgets::secondary(ui, true, "Export…").clicked()
+                && widgets::secondary(ui, true, "Export…")
+                    .on_hover_text("Save this case's candidates as a CSV file")
+                    .clicked()
             {
                 action = Some(InspectAction::Export {
                     case_report_id: case.case_report_id,
@@ -269,7 +297,9 @@ impl Inspector {
                     for i in 0..self.run.cases.len() {
                         ui.selectable_value(&mut chosen, i, case_label(&self.run, i));
                     }
-                });
+                })
+                .response
+                .on_hover_text("Which case of this run to show");
             self.select_case(chosen, store);
         }
         ui.add_space(space::S3);
@@ -279,7 +309,11 @@ impl Inspector {
                 let text = RichText::new(t.label())
                     .family(crate::theme::sans_medium())
                     .color(if selected { p.fg } else { p.fg_muted });
-                if ui.selectable_label(selected, text).clicked() {
+                if ui
+                    .selectable_label(selected, text)
+                    .on_hover_text(t.tip())
+                    .clicked()
+                {
                     self.tab = t;
                 }
             }
@@ -291,7 +325,8 @@ impl Inspector {
                 Tab::Inputs => inputs_tab(ui, &self.run),
                 Tab::Raw => match &self.raw {
                     Some(raw) => {
-                        ui.checkbox(&mut self.reveal, "Show patient details");
+                        ui.checkbox(&mut self.reveal, "Show patient details")
+                            .on_hover_text("Show this patient's details instead of masking them");
                         let shown = if self.reveal {
                             raw.clone()
                         } else {
@@ -657,8 +692,10 @@ fn candidates(ui: &mut Ui, view: &CaseView, filter: &mut String, eligible_only: 
             egui::TextEdit::singleline(filter)
                 .hint_text("filter by compound or target")
                 .desired_width(240.0),
-        );
-        ui.checkbox(eligible_only, "Approved drugs only");
+        )
+        .on_hover_text("Show only candidates naming this compound or target");
+        ui.checkbox(eligible_only, "Approved drugs only")
+            .on_hover_text("Hide compounds that are not approved drugs");
     });
     ui.label(muted("Slots: 1 target · 2 effect · 3 tissue · 4 safety. Green is filled, a dashed outline is unfilled, red ran and failed."));
     ui.add_space(space::S2);

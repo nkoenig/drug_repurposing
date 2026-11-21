@@ -7,6 +7,7 @@ pub mod bg;
 pub mod compare;
 pub mod config;
 pub mod export;
+pub mod help;
 pub mod history;
 pub mod icon;
 pub mod inspect;

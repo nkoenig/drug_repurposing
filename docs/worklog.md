@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-21 (latest) — The console signs in through Claude Code or the Codex CLI, not with an API key (`D-081`)
+## 2026-11-21 (latest) — Every decision in the console says what it is about
+
+**Done.** Every control where a person decides something has a one-phrase tooltip. The 18 harder decisions also have a "?" that opens a short explainer: what the decision is, and how to choose. Examples: the evidence arm, each optional input, the transfer threshold, the weights, paper reading, the reader model, gold-set scoring, signing out, a review verdict, comparing, repeating and exporting. Models and Papers gained a Back button. A run that read papers through Claude Code or Codex can now be repeated from the inspector; only an API-key reader is left to the command line.
+
+**Verified.** `cargo test --workspace`: 1,121 passed, 0 failed, 11 ignored. Clippy is clean, and coverage is 95.08%. A headless test hovers a choice and sees its tooltip, then opens a "?" and closes its explainer.
+
+**Not verified.** The explainer text has not been reviewed by the team.
+
+---
+
+## 2026-11-21 — The console signs in through Claude Code or the Codex CLI, not with an API key (`D-081`)
 
 **Done.** The Models screen finds `claude` and `codex` on `PATH`, shows whether each is signed in, signs in by running the tool's own browser login, and signs out through the tool. Readings run the tool once (`claude -p --json-schema …`, `codex exec --output-schema …`) with the same prompt and schema as every reader, and are cached per tool. API keys and the keychain are gone from the console; the command line keeps them. Gemini is left out: its CLI no longer serves personal Google accounts and cannot constrain its answer to a schema.
 

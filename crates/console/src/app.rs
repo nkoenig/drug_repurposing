@@ -262,7 +262,10 @@ impl ConsoleApp {
                     widgets::callout(ui, tone, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(msg.as_str());
-                            if widgets::ghost(ui, true, "Dismiss").clicked() {
+                            if widgets::ghost(ui, true, "Dismiss")
+                                .on_hover_text("Hide this message")
+                                .clicked()
+                            {
                                 self.notice = None;
                             }
                         });
@@ -272,6 +275,7 @@ impl ConsoleApp {
                 self.central(ui);
             });
         self.export_dialog(ui.ctx());
+        crate::help::show(ui.ctx());
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -289,10 +293,16 @@ impl ConsoleApp {
                 ui.label(widgets::mono(ws.root.display().to_string()).color(p.fg_muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::ghost(ui, true, "Models").clicked() {
+                if widgets::ghost(ui, true, "Models")
+                    .on_hover_text("Sign in and choose the model that reads papers")
+                    .clicked()
+                {
                     self.show_screen(View::Models);
                 }
-                if widgets::ghost(ui, true, "Papers").clicked() {
+                if widgets::ghost(ui, true, "Papers")
+                    .on_hover_text("Read and review one paper with the chosen model")
+                    .clicked()
+                {
                     self.open_papers();
                 }
                 // The theme on screen, whether chosen or the system's.
@@ -301,7 +311,10 @@ impl ConsoleApp {
                     crate::config::ThemeChoice::Dark => "Light theme",
                     crate::config::ThemeChoice::Light => "Dark theme",
                 };
-                if widgets::ghost(ui, true, label).clicked() {
+                if widgets::ghost(ui, true, label)
+                    .on_hover_text("Switch between light and dark")
+                    .clicked()
+                {
                     let chosen = on_screen.toggled();
                     self.config.theme = Some(chosen);
                     ui.ctx().set_theme(chosen.egui());
@@ -314,21 +327,23 @@ impl ConsoleApp {
     fn history_panel(&mut self, ui: &mut Ui) {
         let p = Palette::current(ui.ctx());
         let new_run = matches!(self.view, View::Wizard);
-        let r = ui.add_sized(
-            [ui.available_width(), 36.0],
-            egui::Button::new(
-                RichText::new("+  New run")
-                    .family(theme::sans_medium())
-                    .color(p.accent),
+        let r = ui
+            .add_sized(
+                [ui.available_width(), 36.0],
+                egui::Button::new(
+                    RichText::new("+  New run")
+                        .family(theme::sans_medium())
+                        .color(p.accent),
+                )
+                .fill(if new_run {
+                    p.accent_soft
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .stroke(Stroke::new(1.0, p.accent))
+                .corner_radius(CornerRadius::same(radius::MD)),
             )
-            .fill(if new_run {
-                p.accent_soft
-            } else {
-                egui::Color32::TRANSPARENT
-            })
-            .stroke(Stroke::new(1.0, p.accent))
-            .corner_radius(CornerRadius::same(radius::MD)),
-        );
+            .on_hover_text("Set up a new run; runs in progress keep going");
         if r.clicked() {
             // Setup in progress is shown as it was left; a run on screen,
             // going or ended, gives way to a fresh setup and keeps going.
@@ -345,19 +360,21 @@ impl ConsoleApp {
         let mut watch = None;
         for run in self.wizard.running() {
             ui.add_space(space::S2);
-            let r = ui.add_sized(
-                [ui.available_width(), 30.0],
-                egui::Button::new(
-                    RichText::new(format!(
-                        "Running {} · {:.0}s",
-                        run.case_id,
-                        run.handle.elapsed().as_secs_f32()
-                    ))
-                    .color(p.warning),
+            let r = ui
+                .add_sized(
+                    [ui.available_width(), 30.0],
+                    egui::Button::new(
+                        RichText::new(format!(
+                            "Running {} · {:.0}s",
+                            run.case_id,
+                            run.handle.elapsed().as_secs_f32()
+                        ))
+                        .color(p.warning),
+                    )
+                    .fill(p.warning_soft)
+                    .corner_radius(CornerRadius::same(radius::MD)),
                 )
-                .fill(p.warning_soft)
-                .corner_radius(CornerRadius::same(radius::MD)),
-            );
+                .on_hover_text("Show this run's progress");
             if r.clicked() {
                 watch = Some(run.id);
             }
@@ -375,7 +392,8 @@ impl ConsoleApp {
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("filter: case, gene, arm…")
                 .desired_width(f32::INFINITY),
-        );
+        )
+        .on_hover_text("Show only runs matching a case, gene or arm");
         ui.add_space(space::S2);
         if let Some(e) = &self.history_error {
             widgets::callout(ui, Tone::Bad, |ui| {
@@ -413,7 +431,10 @@ impl ConsoleApp {
                     ui.add_space(space::S2);
                     widgets::section(ui, &history::day_heading(day, today));
                     for run in runs {
-                        if history_row(ui, run, selected == Some(run.row.run_id)).clicked() {
+                        if history_row(ui, run, selected == Some(run.row.run_id))
+                            .on_hover_text("Open this run in the inspector")
+                            .clicked()
+                        {
                             open = Some(run.row.run_id);
                         }
                     }
@@ -427,7 +448,10 @@ impl ConsoleApp {
     fn central(&mut self, ui: &mut Ui) {
         let store = self.workspace().map(|w| w.store_path());
         if matches!(self.view, View::Models | View::Papers) {
-            if widgets::ghost(ui, true, &self.back_label()).clicked() {
+            if widgets::ghost(ui, true, &self.back_label())
+                .on_hover_text("Return to the screen you came from")
+                .clicked()
+            {
                 self.go_back();
                 return;
             }
@@ -650,7 +674,9 @@ impl ConsoleApp {
             ui.add_space(space::S3);
             ui.horizontal(|ui| {
                 let can = d.csv.is_some();
-                if widgets::primary(ui, can, "I understand. Save CSV…").clicked()
+                if widgets::primary(ui, can, "I understand. Save CSV…")
+                    .on_hover_text("Choose where to save the candidate rows")
+                    .clicked()
                     && let Some(path) = rfd::FileDialog::new().set_file_name(&d.file_name).save_file() {
                         match std::fs::write(&path, d.csv.as_deref().unwrap_or_default()) {
                             Ok(()) => {
@@ -659,7 +685,10 @@ impl ConsoleApp {
                             Err(e) => d.status = Some(format!("Could not save: {e}")),
                         }
                     }
-                if widgets::ghost(ui, true, "Close").clicked() {
+                if widgets::ghost(ui, true, "Close")
+                    .on_hover_text("Close without saving")
+                    .clicked()
+                {
                     close = true;
                 }
             });

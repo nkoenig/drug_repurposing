@@ -293,9 +293,11 @@ impl PaperReview {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("PMID");
-                ui.add(TextEdit::singleline(&mut self.pmid_text).desired_width(140.0));
+                ui.add(TextEdit::singleline(&mut self.pmid_text).desired_width(140.0))
+                    .on_hover_text("The PubMed id of the paper to read");
                 let parsed = self.pmid_text.trim().parse::<u32>().ok().filter(|p| *p > 0);
                 if widgets::primary(ui, parsed.is_some() && self.loading.is_none(), "Open")
+                    .on_hover_text("Fetch the paper's annotated full text")
                     .clicked()
                 {
                     open_pmid = parsed;
@@ -312,7 +314,10 @@ impl PaperReview {
                 )));
                 ui.horizontal_wrapped(|ui| {
                     for p in pmids {
-                        if widgets::ghost(ui, true, &p.to_string()).clicked() {
+                        if widgets::ghost(ui, true, &p.to_string())
+                            .on_hover_text("Open this paper")
+                            .clicked()
+                        {
                             open_pmid = Some(*p);
                         }
                     }
@@ -329,7 +334,10 @@ impl PaperReview {
                         (None, _) => muted("none chosen"),
                     },
                 );
-                if widgets::ghost(ui, true, "Models…").clicked() {
+                if widgets::ghost(ui, true, "Models…")
+                    .on_hover_text("Sign in and choose the model that reads")
+                    .clicked()
+                {
                     open_models = true;
                 }
             });
@@ -385,7 +393,12 @@ impl PaperReview {
                                     Some(r) => format!("Read with {}", r.model),
                                     None => "Read".into(),
                                 };
-                                if widgets::secondary(ui, can, &label).clicked() {
+                                if widgets::secondary(ui, can, &label)
+                                    .on_hover_text(
+                                        "Put this sentence to the model and check its answer",
+                                    )
+                                    .clicked()
+                                {
                                     read = Some(i);
                                 }
                             }
@@ -403,14 +416,28 @@ impl PaperReview {
                                         TextEdit::singleline(note)
                                             .hint_text("note (optional)")
                                             .desired_width(f32::INFINITY),
+                                    )
+                                    .on_hover_text(
+                                        "Why you agree or disagree, for whoever reads the review",
                                     );
                                     ui.horizontal(|ui| {
-                                        if widgets::secondary(ui, true, "Agree").clicked() {
+                                        if widgets::secondary(ui, true, "Agree")
+                                            .on_hover_text(
+                                                "Record that every field of this reading is right",
+                                            )
+                                            .clicked()
+                                        {
                                             verdicts.push((i, Verdict::Agree));
                                         }
-                                        if widgets::secondary(ui, true, "Disagree").clicked() {
+                                        if widgets::secondary(ui, true, "Disagree")
+                                            .on_hover_text(
+                                                "Record that something in this reading is wrong",
+                                            )
+                                            .clicked()
+                                        {
                                             verdicts.push((i, Verdict::Disagree));
                                         }
+                                        crate::help::button(ui, crate::help::Help::ReviewVerdict);
                                     });
                                 }
                             }

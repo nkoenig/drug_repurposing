@@ -104,7 +104,9 @@ pub fn show(
                             TextEdit::singleline(typed)
                                 .hint_text("the model's full name")
                                 .desired_width(260.0),
-                        );
+                        )
+                        .on_hover_text("The full name of the model that will read papers");
+                        crate::help::button(ui, crate::help::Help::ReaderModel);
                         let suggestions = suggested_models(provider);
                         if !suggestions.is_empty() {
                             egui::ComboBox::from_id_salt(("reader-model", provider.slug()))
@@ -115,7 +117,9 @@ pub fn show(
                                             *typed = (*m).to_string();
                                         }
                                     }
-                                });
+                                })
+                                .response
+                                .on_hover_text("Pick a model by its full name");
                         }
                         let t = typed.trim().to_string();
                         let is_current = current.as_deref() == Some(t.as_str());
@@ -124,35 +128,51 @@ pub fn show(
                             !t.is_empty() && !is_current,
                             "Read with this model",
                         )
+                        .on_hover_text("Make this the model that reads papers")
                         .clicked()
                         {
                             action.chose = Some(ReaderModel::new(provider, t));
                         }
                     });
-                    if widgets::ghost(
-                        ui,
-                        !logging_in,
-                        &format!(
-                            "Sign {} out on this computer",
-                            provider.cli_binary().unwrap_or("")
-                        ),
-                    )
-                    .clicked()
-                    {
-                        sign_out = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if widgets::ghost(
+                            ui,
+                            !logging_in,
+                            &format!(
+                                "Sign {} out on this computer",
+                                provider.cli_binary().unwrap_or("")
+                            ),
+                        )
+                        .on_hover_text("Sign the tool out everywhere on this computer")
+                        .clicked()
+                        {
+                            sign_out = true;
+                        }
+                        crate::help::button(ui, crate::help::Help::SignOut);
+                    });
                 }
                 _ => {
                     ui.horizontal(|ui| {
                         if logging_in {
                             ui.label("Finish signing in in your browser.");
-                            if widgets::ghost(ui, true, "Cancel").clicked() {
+                            if widgets::ghost(ui, true, "Cancel")
+                                .on_hover_text("Stop waiting for the browser sign-in")
+                                .clicked()
+                            {
                                 cancel = true;
                             }
-                        } else if widgets::primary(ui, status.is_some(), "Sign in").clicked() {
+                        } else if widgets::primary(ui, status.is_some(), "Sign in")
+                            .on_hover_text(
+                                "Sign in to your account in the browser, through the tool",
+                            )
+                            .clicked()
+                        {
                             sign_in = true;
                         }
-                        if widgets::ghost(ui, !checking, "Check again").clicked() {
+                        if widgets::ghost(ui, !checking, "Check again")
+                            .on_hover_text("Ask the tool again whether it is signed in")
+                            .clicked()
+                        {
                             check = true;
                         }
                     });
@@ -222,7 +242,10 @@ pub fn show(
                         "Scoring {}: {} of {} rows",
                         s.reader, s.done, s.total
                     ));
-                    if widgets::danger(ui, true, "Cancel").clicked() {
+                    if widgets::danger(ui, true, "Cancel")
+                        .on_hover_text("Stop scoring; no score is written")
+                        .clicked()
+                    {
                         s.cancel();
                     }
                 });
@@ -239,11 +262,17 @@ pub fn show(
                         )));
                     }
                 }
-                if widgets::secondary(ui, signed_in && rows.is_ok(), "Score on the gold set")
-                    .clicked()
-                {
-                    action.score = true;
-                }
+                ui.horizontal(|ui| {
+                    if widgets::secondary(ui, signed_in && rows.is_ok(), "Score on the gold set")
+                        .on_hover_text(
+                            "Measure whether this model's readings may count as evidence",
+                        )
+                        .clicked()
+                    {
+                        action.score = true;
+                    }
+                    crate::help::button(ui, crate::help::Help::GoldSetScore);
+                });
                 if !signed_in {
                     ui.label(muted(format!(
                         "Sign in to {} to score it.",
