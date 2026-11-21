@@ -37,6 +37,7 @@ pub mod opentargets;
 pub mod paralog_redundancy;
 pub mod pdftotext;
 pub mod pubtator;
+pub mod reader;
 pub mod uniprot;
 pub mod unpaywall;
 

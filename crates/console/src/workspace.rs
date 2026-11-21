@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub const EMA_REGISTER: &str = "data/ema/ema_medicines.xlsx";
 pub const PARALOG_SCREEN: &str = "data/benchmark/flister2024/h1299_paralog_gi.tsv";
 pub const L1000_CELL_INFO: &str = "data/benchmark/l1000_meta/GSE92742_Broad_LINCS_cell_info.txt.gz";
+/// The hand-read gold set a reader is scored on (`D-041`, `D-081`).
+pub const EXTRACTION_GOLD: &str = "bench/extract/effect_size_gold.yaml";
 pub const L1000_GENE_INDEX: &str = dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +139,48 @@ impl Workspace {
 
     pub fn shared_cases_dir(&self) -> PathBuf {
         self.root.join("cases")
+    }
+
+    /// Where a reader's gold-set score is kept, one file per reader. Under
+    /// `.dr-console/`, so it is never committed with the workspace.
+    pub fn reader_trust_path(&self, reader: &dr_sources::reader::ReaderModel) -> PathBuf {
+        let safe: String = reader
+            .model
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.console_dir()
+            .join("reader-trust")
+            .join(format!("{}__{safe}.json", reader.provider.slug()))
+    }
+
+    /// The trust a reader has earned in this workspace: `Unmeasured` without
+    /// a score file, and an error for a file that is unreadable or belongs to
+    /// another reader or request, which is never treated as no file.
+    pub fn reading_trust(
+        &self,
+        reader: &dr_sources::reader::ReaderModel,
+    ) -> Result<dr_layer2::extract::ReadingTrust, String> {
+        let path = self.reader_trust_path(reader);
+        if !path.is_file() {
+            return Ok(dr_layer2::extract::ReadingTrust::Unmeasured);
+        }
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let score: dr_layer2::extract::ReadingTrustScore =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        dr_layer2::extract::ReadingTrust::measured(score, reader).map_err(|e| e.to_string())
+    }
+
+    /// Accepted and rejected readings from the paper review screen.
+    pub fn reviews_path(&self) -> PathBuf {
+        self.console_dir().join("reviews").join("readings.jsonl")
     }
 
     pub fn structures_dir(&self) -> PathBuf {

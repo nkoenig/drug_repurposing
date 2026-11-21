@@ -273,6 +273,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
         common::curated().case,
         "cases/cdkl5_n1.yaml".into(),
         ws.store_path(),
+        None,
         h.ctx.clone(),
     )
     .unwrap();

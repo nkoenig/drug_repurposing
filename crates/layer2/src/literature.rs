@@ -529,6 +529,14 @@ async fn read_retrieved_papers(
         funnel.figures.route_on = true;
         funnel.figures.trust = reader.trust.label();
     }
+    let trust = match route {
+        ExtractionRoute::On { reader, trust, .. } => {
+            funnel.reader = Some(reader.to_string());
+            funnel.reader_trust = Some(trust.label());
+            Some(*trust)
+        }
+        ExtractionRoute::Off => None,
+    };
     let mut resolved: BTreeMap<String, Option<ChemicalNames>> = BTreeMap::new();
 
     for (matched_symbol, rel, hits) in relations_with_hits {
@@ -585,8 +593,14 @@ async fn read_retrieved_papers(
         funnel.readings_verified += readings.readings.len();
         funnel.free_copies.add(&readings.free_copies);
         funnel.figures.add(&readings.figures);
+        // Only a reader measured on the gold set fills Slot 2 (`D-081`);
+        // the rest are counted as read, verified and not used.
         for r in readings.readings {
-            out.push((compound.clone(), r));
+            if trust.is_some_and(|t| t.admits()) {
+                out.push((compound.clone(), r));
+            } else {
+                funnel.readings_not_admitted += 1;
+            }
         }
         if let ExtractionRoute::On {
             figures: FigureRoute::On(reader),
@@ -699,6 +713,18 @@ pub struct ExtractionFunnel {
     /// counts it.
     #[serde(default)]
     pub figures: FigureTally,
+    /// The model that read, as `provider:model` (`D-081`). `None` when the
+    /// route was off, and on a report written before readers were chosen.
+    #[serde(default)]
+    pub reader: Option<String>,
+    /// [`crate::extract::ReadingTrust::label`] for that reader.
+    #[serde(default)]
+    pub reader_trust: Option<String>,
+    /// Verified readings the trust gate kept out of Slot 2. Counted inside
+    /// `readings_verified` too: they were read and checked, and are reported
+    /// rather than used.
+    #[serde(default)]
+    pub readings_not_admitted: usize,
 }
 
 impl ExtractionFunnel {
@@ -716,6 +742,9 @@ impl ExtractionFunnel {
             sentences_unread: 0,
             free_copies: FreeCopyTally::default(),
             figures: FigureTally::default(),
+            reader: None,
+            reader_trust: None,
+            readings_not_admitted: 0,
         }
     }
 
@@ -740,7 +769,13 @@ impl ExtractionFunnel {
     /// reading.
     pub fn why_no_reading(&self) -> Option<String> {
         if self.readings_verified > 0 {
-            return None;
+            return (self.readings_not_admitted == self.readings_verified).then(|| {
+                format!(
+                    "{} reading(s) were verified and none fills Slot 2: the reader is {}",
+                    self.readings_verified,
+                    self.reader_trust.as_deref().unwrap_or("unmeasured")
+                )
+            });
         }
         Some(if !self.was_run() {
             "the extraction route was off".into()

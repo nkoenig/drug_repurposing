@@ -1,6 +1,7 @@
 //! Evidence Console: a desktop app for running the pipeline one case at a
 //! time, as a guided wizard, with every past run kept inspectable (`D-080`).
 
+pub mod accounts;
 pub mod app;
 pub mod bg;
 pub mod compare;
@@ -9,7 +10,10 @@ pub mod export;
 pub mod history;
 pub mod icon;
 pub mod inspect;
+pub mod models;
+pub mod papers;
 pub mod runner;
+pub mod score;
 pub mod theme;
 pub mod widgets;
 pub mod wizard;

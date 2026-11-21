@@ -88,3 +88,89 @@ fn a_missing_input_file_fails_loading_and_names_the_file() {
     assert!(r.weights.is_designed());
     assert!(r.notes.is_empty());
 }
+
+/// `D-081`: the reader and its trust file are part of what a run is given,
+/// and a score that is not this reader's is an error, never "no score".
+#[test]
+fn a_readers_trust_file_is_loaded_for_that_reader_only() {
+    use dr_layer2::extract::{ReadingTrust, ReadingTrustScore};
+    use dr_sources::reader::{Provider, ReaderModel};
+    let dir = tempfile::tempdir().unwrap();
+    let reader = ReaderModel::new(Provider::Google, "gemini-test");
+    let score = ReadingTrustScore {
+        reader: reader.clone(),
+        fingerprint: reader.fingerprint(),
+        gold_sha256: "x".into(),
+        gold_rows: 40,
+        attempted: 40,
+        proposed: 12,
+        agreed: 8,
+        agreed_on_alternate: 1,
+        false_positives: 0,
+        scored_on: "2026-11-21".parse().unwrap(),
+        readings_from: None,
+    };
+    std::fs::write(
+        dir.path().join("trust.json"),
+        serde_json::to_string(&score).unwrap(),
+    )
+    .unwrap();
+
+    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    s.extract = true;
+    s.reader = Some(reader.clone());
+    s.reader_trust = Some("trust.json".into());
+    s.extract_max_statements = 5;
+    let r = Resolved::load(&s).unwrap();
+    assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
+    assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
+    let cmd = s.equivalent_command(Path::new("cases/x.yaml"), None);
+    assert!(
+        cmd.contains("--extract --reader google:gemini-test --reader-trust trust.json --extract-max-statements 5"),
+        "{cmd}"
+    );
+
+    // Another reader's score is refused, not ignored.
+    s.reader = Some(ReaderModel::new(Provider::OpenAi, "gpt-test"));
+    let err = Resolved::load(&s)
+        .err()
+        .expect("another reader's score is an error");
+    assert!(format!("{err:#}").contains("google:gemini-test"), "{err:#}");
+
+    // Without extraction the file has nothing to gate, and loading says so.
+    s.extract = false;
+    let r = Resolved::load(&s).unwrap();
+    assert_eq!(r.reading_trust, ReadingTrust::Unmeasured);
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("--reader-trust takes effect only"))
+    );
+
+    // A run recorded before readers could be chosen read with the default.
+    let mut old = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    old.extract = true;
+    assert_eq!(old.reader(), Some(ReaderModel::scored_default()));
+}
+
+/// A spec recorded before readers could be chosen reads back with the
+/// reader it actually used and the cap it actually had.
+#[test]
+fn a_spec_recorded_before_readers_reads_back_with_what_it_used() {
+    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    s.extract = true;
+    let mut v: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
+    let o = v.as_object_mut().unwrap();
+    o.remove("reader");
+    o.remove("reader_trust");
+    o.remove("extract_max_statements");
+    let old = InputSpec::from_json(&v.to_string()).unwrap();
+    assert_eq!(
+        old.extract_max_statements,
+        dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS
+    );
+    assert_eq!(
+        old.reader(),
+        Some(dr_sources::reader::ReaderModel::scored_default())
+    );
+}

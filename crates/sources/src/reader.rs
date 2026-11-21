@@ -1,0 +1,902 @@
+//! Reading a passage with a chosen model: Claude, ChatGPT or Gemini (`D-081`).
+//!
+//! Every provider gets the same task: [`anthropic::SYSTEM_PROMPT`], one
+//! passage and one candidate pair, and a reply constrained to the same
+//! schema, returned as the same [`RawProposal`]. So `dr_layer2::extract::verify`
+//! checks every model's answer the same way, and the gold set scores every
+//! model on the same 40 rows.
+//!
+//! What differs is only the wire format, and that a reading from any model is
+//! **unmeasured** until the gold set has been scored with it. That second fact
+//! is not held here: `dr_layer2::extract::ReadingTrust` decides whether a
+//! verified reading may fill Slot 2, keyed on [`ReaderModel::fingerprint`].
+//!
+//! The OpenAI and Gemini request and response shapes follow each provider's
+//! published API reference as read on 2026-11-21. Neither has been called
+//! from this repository, so their parsers are tested against documented
+//! shapes and not against a response either API actually sent (`D-038`).
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::time::Duration;
+
+use crate::anthropic::{self, ExtractionRequest, MAX_TOKENS, ModelError, RawProposal};
+use crate::cache::{CacheKey, CachedResponse};
+use crate::http::Fetcher;
+use dr_core::provenance::DbSource;
+
+const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/responses";
+const OPENAI_MODELS: &str = "https://api.openai.com/v1/models";
+const GOOGLE_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+const ANTHROPIC_MODELS: &str = "https://api.anthropic.com/v1/models";
+
+/// Who serves the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Google,
+}
+
+impl Provider {
+    pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Google];
+
+    /// The product people know the account by, then the company.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Claude (Anthropic)",
+            Self::OpenAi => "ChatGPT (OpenAI)",
+            Self::Google => "Gemini (Google)",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::Google => "google",
+        }
+    }
+
+    /// The environment variable the command line reads the key from.
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Google => "GEMINI_API_KEY",
+        }
+    }
+
+    /// Where a person makes an API key. A subscription login (claude.ai,
+    /// ChatGPT, Gemini) does not authorise another app to call the models;
+    /// an API key does, and is billed to the API account.
+    pub const fn key_page(self) -> &'static str {
+        match self {
+            Self::Anthropic => "https://console.anthropic.com/settings/keys",
+            Self::OpenAi => "https://platform.openai.com/api-keys",
+            Self::Google => "https://aistudio.google.com/apikey",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.slug() == s)
+    }
+
+    /// Readings cache under their own source per provider, so one provider's
+    /// answers are never served for another's request.
+    fn cache_source(self) -> DbSource {
+        DbSource::Other(format!("{}-extraction", self.slug()))
+    }
+}
+
+/// One model at one provider: what reads a passage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReaderModel {
+    pub provider: Provider,
+    pub model: String,
+}
+
+impl std::fmt::Display for ReaderModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.provider.slug(), self.model)
+    }
+}
+
+impl std::str::FromStr for ReaderModel {
+    type Err = String;
+
+    /// `provider:model`, as the command line's `--reader` takes it.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (p, m) = s
+            .split_once(':')
+            .ok_or_else(|| format!("expected provider:model, got {s:?}"))?;
+        let provider = Provider::from_slug(p.trim()).ok_or_else(|| {
+            format!("unknown provider {p:?}: expected anthropic, openai or google")
+        })?;
+        let model = m.trim();
+        if model.is_empty() {
+            return Err("the model is empty".into());
+        }
+        Ok(Self {
+            provider,
+            model: model.to_string(),
+        })
+    }
+}
+
+impl ReaderModel {
+    pub fn new(provider: Provider, model: impl Into<String>) -> Self {
+        Self {
+            provider,
+            model: model.into(),
+        }
+    }
+
+    /// The model the extraction route has been scored with (`D-045`,
+    /// `D-053`), and the command line's default.
+    pub fn scored_default() -> Self {
+        Self::new(Provider::Anthropic, anthropic::MODEL)
+    }
+
+    /// The request this reader sends for `request`.
+    pub fn body(&self, request: &ExtractionRequest<'_>) -> serde_json::Value {
+        match self.provider {
+            Provider::Anthropic => request.body_for(&self.model),
+            Provider::OpenAi => json!({
+                "model": self.model,
+                "instructions": anthropic::SYSTEM_PROMPT,
+                "input": [{ "role": "user", "content": request.user_message() }],
+                "text": { "format": {
+                    "type": "json_schema",
+                    "name": "effect_size_reading",
+                    "schema": nullable_by_type(),
+                    "strict": true
+                }},
+                "max_output_tokens": MAX_TOKENS,
+                // Not kept at OpenAI after answering: a passage can come
+                // from a paper the team is reviewing for a patient.
+                "store": false
+            }),
+            Provider::Google => json!({
+                "systemInstruction": { "parts": [{ "text": anthropic::SYSTEM_PROMPT }] },
+                "contents": [{ "role": "user", "parts": [{ "text": request.user_message() }] }],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseJsonSchema": nullable_by_type(),
+                    "maxOutputTokens": MAX_TOKENS
+                }
+            }),
+        }
+    }
+
+    /// Everything that decides an answer except the passage: provider,
+    /// model, prompt, schema and settings. A gold-set score holds for this
+    /// fingerprint and no other, so editing the prompt makes every score
+    /// stale rather than silently carrying it over.
+    pub fn fingerprint(&self) -> String {
+        let probe = ExtractionRequest {
+            pmid: 0,
+            section: "",
+            passage: "",
+            chemical: "",
+            gene: "",
+        };
+        let body = self.body(&probe);
+        crate::figures::sha256_hex(format!("{self}\n{body}").as_bytes())
+    }
+
+    /// The cache query. The body identifies the request, except that
+    /// Gemini names the model in the URL rather than the body.
+    fn cache_query(&self, body: &serde_json::Value) -> String {
+        match self.provider {
+            Provider::Google => format!("{}\n{body}", self.model),
+            _ => body.to_string(),
+        }
+    }
+
+    /// The key a reading of `request` by this reader is cached under.
+    pub fn cache_key_for(
+        &self,
+        request: &ExtractionRequest<'_>,
+        as_of: Option<NaiveDate>,
+    ) -> CacheKey {
+        self.cache_key(&self.body(request), as_of)
+    }
+
+    fn cache_key(&self, body: &serde_json::Value, as_of: Option<NaiveDate>) -> CacheKey {
+        let source = self.provider.cache_source();
+        let query = self.cache_query(body);
+        match as_of {
+            Some(d) => CacheKey::new(source, query, d),
+            None => CacheKey::today(source, query),
+        }
+    }
+}
+
+/// The extraction schema with `magnitude` nullable by a type list, which is
+/// the form OpenAI's strict mode and Gemini's JSON Schema both document.
+/// Claude keeps its own form, so its request and its cached readings are
+/// unchanged.
+fn nullable_by_type() -> serde_json::Value {
+    let mut s = anthropic::response_schema();
+    s["properties"]["magnitude"] = json!({ "type": ["number", "null"] });
+    s
+}
+
+/// The environment's key for `provider`, if set and not blank.
+pub fn api_key_from_env(provider: Provider) -> Option<String> {
+    std::env::var(provider.env_var())
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+}
+
+/// Ask `reader` to read one passage.
+///
+/// Cached per provider by request and date, exactly as
+/// [`anthropic::extract_as_of`] is: a cached reading needs no key, the key is
+/// needed only on a miss, and a miss is always written under today's date.
+pub async fn extract(
+    fetcher: &Fetcher,
+    reader: &ReaderModel,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
+    let endpoint = match reader.provider {
+        Provider::Anthropic => {
+            return anthropic::extract_with_model(fetcher, &reader.model, api_key, request, as_of)
+                .await;
+        }
+        Provider::OpenAi => OPENAI_ENDPOINT.to_string(),
+        Provider::Google => format!("{GOOGLE_BASE}/models/{}:generateContent", reader.model),
+    };
+    extract_at(fetcher, &endpoint, reader, api_key, request, as_of).await
+}
+
+async fn extract_at(
+    fetcher: &Fetcher,
+    endpoint: &str,
+    reader: &ReaderModel,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
+    let body = reader.body(request);
+    let read_key = reader.cache_key(&body, as_of);
+    let write_key = reader.cache_key(&body, None);
+    let parse = |b: &str| parse_response(reader.provider, b);
+    if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+        return Ok((parse(&hit.body)?, hit));
+    }
+    if as_of.is_some()
+        && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+    {
+        return Ok((parse(&hit.body)?, hit));
+    }
+    let key = api_key.ok_or_else(|| ModelError::NoKeyFor {
+        provider: reader.provider.label().into(),
+        env: reader.provider.env_var().into(),
+    })?;
+    // The key travels in a header, never in the URL: a failed request's URL
+    // is kept in the run's traffic record.
+    let headers = auth_headers(reader.provider, key);
+    let response = fetcher
+        .post_json_with_headers(&write_key, endpoint, &body.to_string(), &headers)
+        .await?;
+    Ok((parse(&response.body)?, response))
+}
+
+fn auth_headers(provider: Provider, key: &str) -> Vec<(&'static str, String)> {
+    match provider {
+        Provider::Anthropic => vec![
+            ("x-api-key", key.to_string()),
+            ("anthropic-version", anthropic::API_VERSION.to_string()),
+        ],
+        Provider::OpenAi => vec![("authorization", format!("Bearer {key}"))],
+        Provider::Google => vec![("x-goog-api-key", key.to_string())],
+    }
+}
+
+/// A provider's response, read into a proposal. Refusals and truncations are
+/// errors, never readings, for the reason [`anthropic::parse_response`] gives.
+pub fn parse_response(provider: Provider, body: &str) -> Result<RawProposal, ModelError> {
+    let text = match provider {
+        Provider::Anthropic => return anthropic::parse_response(body),
+        Provider::OpenAi => openai_text(body)?,
+        Provider::Google => google_text(body)?,
+    };
+    serde_json::from_str(text.trim()).map_err(|e| ModelError::Unparseable {
+        reason: format!("proposal: {e}"),
+    })
+}
+
+#[derive(Deserialize)]
+struct OpenAiResponse {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    incomplete_details: Option<OpenAiIncomplete>,
+    #[serde(default)]
+    output: Vec<OpenAiItem>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiIncomplete {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiItem {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    content: Vec<OpenAiContent>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiContent {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    refusal: String,
+}
+
+fn openai_text(body: &str) -> Result<String, ModelError> {
+    let r: OpenAiResponse = serde_json::from_str(body).map_err(|e| ModelError::Unparseable {
+        reason: format!("response envelope: {e}"),
+    })?;
+    if r.status.as_deref() == Some("incomplete") {
+        let reason = r
+            .incomplete_details
+            .and_then(|d| d.reason)
+            .unwrap_or_else(|| "unstated".into());
+        return Err(if reason == "max_output_tokens" {
+            ModelError::Truncated {
+                max_tokens: MAX_TOKENS,
+            }
+        } else {
+            ModelError::Refused {
+                category: reason,
+                explanation: "the response is incomplete".into(),
+            }
+        });
+    }
+    let messages = r.output.iter().filter(|i| i.kind == "message");
+    let mut text = String::new();
+    for c in messages.flat_map(|m| &m.content) {
+        match c.kind.as_str() {
+            "refusal" => {
+                return Err(ModelError::Refused {
+                    category: "refusal".into(),
+                    explanation: c.refusal.clone(),
+                });
+            }
+            "output_text" => text.push_str(&c.text),
+            _ => {}
+        }
+    }
+    if text.trim().is_empty() {
+        return Err(ModelError::NoTextBlock);
+    }
+    Ok(text)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleResponse {
+    #[serde(default)]
+    candidates: Vec<GoogleCandidate>,
+    #[serde(default)]
+    prompt_feedback: Option<GoogleFeedback>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleFeedback {
+    #[serde(default)]
+    block_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleCandidate {
+    #[serde(default)]
+    content: Option<GoogleContent>,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GoogleContent {
+    #[serde(default)]
+    parts: Vec<GooglePart>,
+}
+
+#[derive(Deserialize)]
+struct GooglePart {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    thought: bool,
+}
+
+fn google_text(body: &str) -> Result<String, ModelError> {
+    let r: GoogleResponse = serde_json::from_str(body).map_err(|e| ModelError::Unparseable {
+        reason: format!("response envelope: {e}"),
+    })?;
+    if let Some(reason) = r.prompt_feedback.and_then(|f| f.block_reason) {
+        return Err(ModelError::Refused {
+            category: reason,
+            explanation: "the prompt was blocked".into(),
+        });
+    }
+    let c = r
+        .candidates
+        .into_iter()
+        .next()
+        .ok_or(ModelError::NoTextBlock)?;
+    match c.finish_reason.as_deref() {
+        None | Some("STOP") => {}
+        Some("MAX_TOKENS") => {
+            return Err(ModelError::Truncated {
+                max_tokens: MAX_TOKENS,
+            });
+        }
+        Some(other) => {
+            return Err(ModelError::Refused {
+                category: other.to_string(),
+                explanation: "the candidate stopped before a complete answer".into(),
+            });
+        }
+    }
+    // Thought parts carry reasoning, not the answer.
+    let text: String = c
+        .content
+        .map(|c| c.parts)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.thought)
+        .map(|p| p.text)
+        .collect();
+    if text.trim().is_empty() {
+        return Err(ModelError::NoTextBlock);
+    }
+    Ok(text)
+}
+
+/// A model a signed-in account can use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub id: String,
+    pub display_name: Option<String>,
+}
+
+/// How long listing a provider's models may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The models `api_key` can use at `provider`. Also how a key is checked
+/// before it is kept: a key the provider refuses lists nothing.
+///
+/// Not cached. A model list is not evidence and holds no answer.
+pub async fn list_models(provider: Provider, api_key: &str) -> Result<Vec<ModelInfo>, String> {
+    let base = match provider {
+        Provider::Anthropic => ANTHROPIC_MODELS.to_string(),
+        Provider::OpenAi => OPENAI_MODELS.to_string(),
+        Provider::Google => format!("{GOOGLE_BASE}/models"),
+    };
+    list_models_at(provider, api_key, &base).await
+}
+
+/// [`list_models`] from `models_url`, the provider's model-list endpoint.
+async fn list_models_at(
+    provider: Provider,
+    api_key: &str,
+    models_url: &str,
+) -> Result<Vec<ModelInfo>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(LIST_TIMEOUT)
+        .build()
+        .map_err(|e| format!("building the http client: {e}"))?;
+    let get = |url: String| {
+        let mut req = client.get(url);
+        for (name, value) in auth_headers(provider, api_key) {
+            req = req.header(name, value);
+        }
+        async move {
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("request failed: {e}"))?;
+            let status = resp.status();
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("reading the reply: {e}"))?;
+            if !status.is_success() {
+                let excerpt: String = crate::http::scrub(&text, api_key)
+                    .chars()
+                    .take(300)
+                    .collect();
+                return Err(format!(
+                    "{} refused the key (HTTP {status}): {excerpt}",
+                    provider.label()
+                ));
+            }
+            serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| format!("the model list did not parse: {e}"))
+        }
+    };
+    let mut out = Vec::new();
+    match provider {
+        Provider::Anthropic => {
+            let mut after: Option<String> = None;
+            loop {
+                let url = match &after {
+                    Some(a) => format!("{models_url}?limit=1000&after_id={a}"),
+                    None => format!("{models_url}?limit=1000"),
+                };
+                let v = get(url).await?;
+                out.extend(models_anthropic(&v));
+                match (v["has_more"].as_bool(), v["last_id"].as_str()) {
+                    (Some(true), Some(last)) => after = Some(last.to_string()),
+                    _ => break,
+                }
+            }
+        }
+        Provider::OpenAi => out.extend(models_openai(&get(models_url.into()).await?)),
+        Provider::Google => {
+            let mut token: Option<String> = None;
+            loop {
+                let url = match &token {
+                    Some(t) => format!("{models_url}?pageSize=1000&pageToken={t}"),
+                    None => format!("{models_url}?pageSize=1000"),
+                };
+                let v = get(url).await?;
+                out.extend(models_google(&v));
+                match v["nextPageToken"].as_str() {
+                    Some(t) if !t.is_empty() => token = Some(t.to_string()),
+                    _ => break,
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    Ok(out)
+}
+
+fn models_anthropic(v: &serde_json::Value) -> Vec<ModelInfo> {
+    v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(ModelInfo {
+                id: m["id"].as_str()?.to_string(),
+                display_name: m["display_name"].as_str().map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+fn models_openai(v: &serde_json::Value) -> Vec<ModelInfo> {
+    v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some(ModelInfo {
+                id: m["id"].as_str()?.to_string(),
+                display_name: None,
+            })
+        })
+        .collect()
+}
+
+/// Only models that answer `generateContent`, the method this reader calls.
+fn models_google(v: &serde_json::Value) -> Vec<ModelInfo> {
+    v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m["supportedGenerationMethods"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "generateContent"))
+        })
+        .filter_map(|m| {
+            let name = m["name"].as_str()?;
+            Some(ModelInfo {
+                id: name.strip_prefix("models/").unwrap_or(name).to_string(),
+                display_name: m["displayName"].as_str().map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cache;
+    use crate::test_support::scratch;
+
+    fn request() -> ExtractionRequest<'static> {
+        ExtractionRequest {
+            pmid: 22028826,
+            section: "RESULTS",
+            passage: "Nabumetone increased utrophin mRNA 1.8-fold in C2C12 myotubes.",
+            chemical: "Nabumetone",
+            gene: "utrophin",
+        }
+    }
+
+    const PROPOSAL: &str = r#"{"supports_effect_size":true,"agent":"Nabumetone","agent_is_a_compound":true,"measured_entity":"utrophin mRNA","measured_entity_is_the_gene_product":true,"magnitude":1.8,"magnitude_kind":"fold","direction":"increase","measurand":"transcript","system":"C2C12 myotubes","condition":"","quote":"Nabumetone increased utrophin mRNA 1.8-fold","rejection_reason":""}"#;
+
+    #[test]
+    fn a_reader_names_its_provider_and_model_and_parses_back() {
+        let r: ReaderModel = "openai:gpt-6.2-astra".parse().unwrap();
+        assert_eq!(r, ReaderModel::new(Provider::OpenAi, "gpt-6.2-astra"));
+        assert_eq!(r.to_string(), "openai:gpt-6.2-astra");
+        assert!("claude-opus-5-5".parse::<ReaderModel>().is_err());
+        assert!("mistral:large".parse::<ReaderModel>().is_err());
+        assert!("google: ".parse::<ReaderModel>().is_err());
+        assert_eq!(
+            ReaderModel::scored_default().to_string(),
+            format!("anthropic:{}", anthropic::MODEL)
+        );
+    }
+
+    #[test]
+    fn the_scored_model_sends_exactly_the_request_its_readings_were_cached_under() {
+        let req = request();
+        assert_eq!(
+            ReaderModel::scored_default().body(&req),
+            req.body(),
+            "choosing the scored model must not miss the readings already on disk"
+        );
+    }
+
+    #[test]
+    fn a_fingerprint_changes_with_the_model_and_not_with_the_passage() {
+        let a = ReaderModel::scored_default();
+        let b = ReaderModel::new(Provider::Anthropic, "claude-sonnet-5-5");
+        let c = ReaderModel::new(Provider::Google, anthropic::MODEL);
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        assert_ne!(a.fingerprint(), c.fingerprint());
+        assert_eq!(a.fingerprint(), a.clone().fingerprint());
+    }
+
+    #[test]
+    fn every_provider_is_asked_the_same_question_under_the_same_schema() {
+        let req = request();
+        for p in [Provider::OpenAi, Provider::Google] {
+            let body = ReaderModel::new(p, "m").body(&req).to_string();
+            assert!(
+                body.contains("Seven rules decide almost every case"),
+                "{p:?}"
+            );
+            assert!(body.contains("Candidate gene mention: utrophin"), "{p:?}");
+            assert!(body.contains("\"rejection_reason\""), "{p:?}");
+            assert!(body.contains("[\"number\",\"null\"]"), "{p:?}");
+        }
+        let openai = ReaderModel::new(Provider::OpenAi, "m").body(&req);
+        assert_eq!(openai["store"], false, "a passage is not kept at OpenAI");
+        assert_eq!(openai["text"]["format"]["strict"], true);
+    }
+
+    #[test]
+    fn openai_answers_refusals_and_truncations_are_told_apart() {
+        let ok = json!({"status":"completed","output":[
+            {"type":"reasoning","content":[]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":PROPOSAL}]}
+        ]});
+        let p = parse_response(Provider::OpenAi, &ok.to_string()).unwrap();
+        assert_eq!(p.magnitude, Some(1.8));
+        let refusal = json!({"status":"completed","output":[
+            {"type":"message","content":[{"type":"refusal","refusal":"no"}]}]});
+        assert!(matches!(
+            parse_response(Provider::OpenAi, &refusal.to_string()),
+            Err(ModelError::Refused { .. })
+        ));
+        let cut = json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]});
+        assert!(matches!(
+            parse_response(Provider::OpenAi, &cut.to_string()),
+            Err(ModelError::Truncated { .. })
+        ));
+        let filtered =
+            json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"}});
+        assert!(matches!(
+            parse_response(Provider::OpenAi, &filtered.to_string()),
+            Err(ModelError::Refused { category, .. }) if category == "content_filter"
+        ));
+        assert!(matches!(
+            parse_response(Provider::OpenAi, r#"{"output":[]}"#),
+            Err(ModelError::NoTextBlock)
+        ));
+    }
+
+    #[test]
+    fn gemini_answers_skip_thoughts_and_a_block_is_a_refusal() {
+        let ok = json!({"candidates":[{"content":{"role":"model","parts":[
+            {"text":"thinking about it","thought":true},{"text":PROPOSAL}]},"finishReason":"STOP"}]});
+        let p = parse_response(Provider::Google, &ok.to_string()).unwrap();
+        assert_eq!(p.system, "C2C12 myotubes");
+        let blocked = json!({"promptFeedback":{"blockReason":"SAFETY"}});
+        assert!(matches!(
+            parse_response(Provider::Google, &blocked.to_string()),
+            Err(ModelError::Refused { category, .. }) if category == "SAFETY"
+        ));
+        let cut = json!({"candidates":[{"content":{"parts":[{"text":"{\"supp"}]},"finishReason":"MAX_TOKENS"}]});
+        assert!(matches!(
+            parse_response(Provider::Google, &cut.to_string()),
+            Err(ModelError::Truncated { .. })
+        ));
+        let recited = json!({"candidates":[{"finishReason":"RECITATION"}]});
+        assert!(matches!(
+            parse_response(Provider::Google, &recited.to_string()),
+            Err(ModelError::Refused { category, .. }) if category == "RECITATION"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_cached_reading_needs_no_key_and_a_miss_without_one_names_the_variable() {
+        let (_tmp, root) = scratch("reader-cache");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let reader = ReaderModel::new(Provider::Google, "gemini-test");
+        let req = request();
+        let miss = extract(&fetcher, &reader, None, &req, None).await;
+        assert!(
+            matches!(&miss, Err(ModelError::NoKeyFor { env, .. }) if env == "GEMINI_API_KEY"),
+            "{miss:?}"
+        );
+        let answer =
+            json!({"candidates":[{"content":{"parts":[{"text":PROPOSAL}]},"finishReason":"STOP"}]});
+        let key = reader.cache_key(&reader.body(&req), None);
+        fetcher.cache().put(&key, &answer.to_string()).unwrap();
+        let (p, hit) = extract(&fetcher, &reader, None, &req, None).await.unwrap();
+        assert!(hit.from_cache);
+        assert_eq!(p.agent, "Nabumetone");
+        // The same request to another Gemini model is a different question.
+        let other = ReaderModel::new(Provider::Google, "gemini-other");
+        assert!(extract(&fetcher, &other, None, &req, None).await.is_err());
+    }
+
+    #[test]
+    fn model_lists_read_each_providers_shape() {
+        let a = models_anthropic(
+            &json!({"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}]}),
+        );
+        assert_eq!(a[0].display_name.as_deref(), Some("Claude Opus 5.5"));
+        let o =
+            models_openai(&json!({"object":"list","data":[{"id":"gpt-x","owned_by":"openai"}]}));
+        assert_eq!(o[0].id, "gpt-x");
+        let g = models_google(&json!({"models":[
+            {"name":"models/gemini-x","displayName":"Gemini X","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/embedding-y","supportedGenerationMethods":["embedContent"]}
+        ]}));
+        assert_eq!(
+            g.len(),
+            1,
+            "a model that cannot generate content is not offered"
+        );
+        assert_eq!(g[0].id, "gemini-x");
+    }
+
+    #[tokio::test]
+    async fn a_model_list_is_read_page_by_page_and_a_refused_key_says_so_without_echoing_it() {
+        use crate::test_support::serve;
+        let (base, seen) = serve(vec![
+            (
+                "200 OK",
+                "",
+                r#"{"data":[{"id":"claude-a"}],"has_more":true,"last_id":"claude-a"}"#.to_string(),
+            ),
+            (
+                "200 OK",
+                "",
+                r#"{"data":[{"id":"claude-b","display_name":"B"}],"has_more":false}"#.to_string(),
+            ),
+        ])
+        .await;
+        let m = list_models_at(Provider::Anthropic, "sk-ant", &format!("{base}/v1/models"))
+            .await
+            .unwrap();
+        assert_eq!(
+            m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["claude-a", "claude-b"]
+        );
+        let reqs = seen.requests();
+        assert!(reqs[1].contains("after_id=claude-a"), "{}", reqs[1]);
+        assert!(reqs[0].contains("x-api-key: sk-ant"));
+
+        let (base, seen) = serve(vec![
+            ("200 OK", "", r#"{"models":[{"name":"models/g-1","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"p2"}"#.to_string()),
+            ("200 OK", "", r#"{"models":[{"name":"models/g-2","supportedGenerationMethods":["generateContent"]}]}"#.to_string()),
+        ])
+        .await;
+        let m = list_models_at(Provider::Google, "gk", &format!("{base}/v1beta/models"))
+            .await
+            .unwrap();
+        assert_eq!(m.len(), 2);
+        assert!(seen.requests()[1].contains("pageToken=p2"));
+        assert!(
+            !seen.requests()[0].contains("key=gk"),
+            "the key is not in the URL"
+        );
+
+        let (base, _) = serve(vec![(
+            "401 Unauthorized",
+            "",
+            r#"{"error":{"message":"Incorrect API key provided: sk-wrong"}}"#.to_string(),
+        )])
+        .await;
+        let err = list_models_at(Provider::OpenAi, "sk-wrong", &format!("{base}/v1/models"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("ChatGPT (OpenAI) refused the key (HTTP 401"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("sk-wrong"),
+            "the key is scrubbed from the reply: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_reading_is_posted_with_the_key_in_a_header_and_cached() {
+        use crate::test_support::serve;
+        let ok_openai = json!({"status":"completed","output":[
+            {"type":"message","content":[{"type":"output_text","text":PROPOSAL}]}]})
+        .to_string();
+        let ok_google =
+            json!({"candidates":[{"content":{"parts":[{"text":PROPOSAL}]},"finishReason":"STOP"}]})
+                .to_string();
+        for (provider, body, header) in [
+            (Provider::OpenAi, ok_openai, "authorization: bearer sk-live"),
+            (Provider::Google, ok_google, "x-goog-api-key: sk-live"),
+        ] {
+            let (base, seen) = serve(vec![("200 OK", "", body.clone())]).await;
+            let (_tmp, root) = scratch("reader-live");
+            let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+            let reader = ReaderModel::new(provider, "m-1");
+            let req = request();
+            let (p, resp) = extract_at(
+                &fetcher,
+                &format!("{base}/x"),
+                &reader,
+                Some("sk-live"),
+                &req,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(p.magnitude, Some(1.8));
+            assert!(!resp.from_cache);
+            let sent = seen.requests()[0].to_ascii_lowercase();
+            assert!(sent.contains(header), "{provider:?}: {sent}");
+            assert!(
+                !sent.lines().next().unwrap().contains("sk-live"),
+                "not in the URL"
+            );
+            // The second ask is the cache's, with no key.
+            let (_, again) = extract(&fetcher, &reader, None, &req, None).await.unwrap();
+            assert!(again.from_cache, "{provider:?}");
+            assert_eq!(seen.hits(), 1);
+        }
+    }
+
+    #[test]
+    fn the_key_travels_in_a_header_for_every_provider() {
+        for p in Provider::ALL {
+            let h = auth_headers(p, "sk-secret");
+            assert!(h.iter().any(|(_, v)| v.contains("sk-secret")), "{p:?}");
+        }
+    }
+}

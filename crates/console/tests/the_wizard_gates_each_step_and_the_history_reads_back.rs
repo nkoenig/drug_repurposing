@@ -190,7 +190,62 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     e.ema.choice = Choice::Skip;
     assert!(e.blocks(&ws, true).unwrap().contains("cell-line"));
     e.cells.choice = Choice::Skip;
+    // Paper reading is an input like the others: no choice, no run (`D-081`).
+    assert!(e.blocks(&ws, true).unwrap().contains("reads papers"));
+    e.reading = Choice::Use;
+    assert!(e.blocks(&ws, true).unwrap().contains("under Models"));
+    let reader =
+        dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::OpenAi, "gpt-test");
+    e.reader = Some(reader.clone());
+    assert!(e.blocks(&ws, true).unwrap().contains("Sign in to ChatGPT"));
+    e.reader_signed_in = true;
     assert_eq!(e.blocks(&ws, true), None);
+    let spec = e.spec(&ws);
+    assert!(spec.extract);
+    assert_eq!(spec.reader(), Some(reader.clone()));
+    assert_eq!(
+        spec.reader_trust, None,
+        "no score, so no trust file is named"
+    );
+    assert!(
+        spec.equivalent_command(Path::new("cases/x.yaml"), None)
+            .contains("--extract --reader openai:gpt-test")
+    );
+    // A score taken under another request blocks rather than reading as none.
+    let trust = ws.reader_trust_path(&reader);
+    std::fs::create_dir_all(trust.parent().unwrap()).unwrap();
+    let stale = dr_layer2::extract::ReadingTrustScore {
+        reader: reader.clone(),
+        fingerprint: "an earlier prompt".into(),
+        gold_sha256: "x".into(),
+        gold_rows: 40,
+        attempted: 40,
+        proposed: 11,
+        agreed: 9,
+        agreed_on_alternate: 0,
+        false_positives: 0,
+        scored_on: "2026-11-21".parse().unwrap(),
+        readings_from: None,
+    };
+    std::fs::write(&trust, serde_json::to_string(&stale).unwrap()).unwrap();
+    assert!(
+        e.blocks(&ws, true).unwrap().contains("Score it again"),
+        "{:?}",
+        e.blocks(&ws, true)
+    );
+    let current = dr_layer2::extract::ReadingTrustScore {
+        fingerprint: reader.fingerprint(),
+        ..stale
+    };
+    std::fs::write(&trust, serde_json::to_string(&current).unwrap()).unwrap();
+    assert_eq!(e.blocks(&ws, true), None);
+    assert!(
+        e.spec(&ws).reader_trust.is_some(),
+        "a current score is named"
+    );
+    e.reading = Choice::Skip;
+    assert_eq!(e.blocks(&ws, true), None);
+    assert!(!e.spec(&ws).extract);
     // A threshold typed while the register was in use, then left behind in
     // a field that is no longer drawn, neither blocks nor reaches the run.
     e.threshold = "7".into();
@@ -287,6 +342,7 @@ fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
         case,
         "cases/cdkl5_n1.yaml".into(),
         ws.store_path(),
+        None,
         egui::Context::default(),
     )
     .unwrap();

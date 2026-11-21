@@ -34,13 +34,14 @@
 //! lesson: a report has to name what actually decided, so a rejection carries
 //! the role assignment the model committed to and not just an outcome.
 
+use chrono::NaiveDate;
 use dr_core::evidence::{
     Direction, EffectError, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
-use dr_sources::anthropic::{self, ExtractionRequest};
+use dr_sources::anthropic::ExtractionRequest;
 use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
 use dr_sources::bioc::{BiocDocument, Grounding, QuoteLocation, Section, TextOrigin};
 use dr_sources::bioc::{GeneVocabulary, parse_biocjson};
@@ -48,6 +49,7 @@ use dr_sources::cache::CacheKey;
 use dr_sources::free_copy::{self, ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::http::Fetcher;
 use dr_sources::pubtator;
+use dr_sources::reader::{self, Provider, ReaderModel};
 
 use crate::figure::{FigureRoute, FigureTally, VerifiedFigureReading};
 use serde::{Deserialize, Serialize};
@@ -267,6 +269,11 @@ pub enum ExtractionRoute<'a> {
         /// The client the model is called through. Separate from the retrieval
         /// fetcher because it carries `dr_sources::anthropic::TIMEOUT`.
         model: &'a Fetcher,
+        /// Which model reads (`D-081`). The key below is this provider's.
+        reader: &'a ReaderModel,
+        /// Whether this reader's verified readings may fill Slot 2 (`D-081`).
+        /// Required, so it cannot be defaulted away (`D-028`).
+        trust: &'a ReadingTrust,
         /// `None` serves cached readings only, which is the free path. A miss
         /// without a key is reported as unread, never as "no effect size".
         api_key: Option<&'a str>,
@@ -285,6 +292,162 @@ pub enum ExtractionRoute<'a> {
 impl ExtractionRoute<'_> {
     pub const fn is_on(&self) -> bool {
         matches!(self, Self::On { .. })
+    }
+}
+
+// --- trust ------------------------------------------------------------------
+
+/// The precision a reader must reach on the gold set before its readings
+/// fill Slot 2 (`D-081`): of the rows it proposed, the share that is a true
+/// reading of the article, counting a hand-verified alternate (`D-045`).
+pub const MIN_PRECISION_ARTICLE_TRUE: f64 = 0.60;
+/// Proposals on rows a person judged unusable. One is enough to refuse: the
+/// project's failure mode is a confident wrong answer, and every scored run
+/// of the default reader has made none (`D-045`, `D-053`).
+pub const MAX_FALSE_POSITIVES: usize = 0;
+/// Proposed rows a precision must be measured over, so a reader that proposes
+/// two rows and gets both right does not clear the bar on two rows.
+pub const MIN_PROPOSED: usize = 10;
+
+/// What scoring the gold set with one reader measured, as `dr extract score
+/// --write-trust` and the console write it. Tied to the reader's
+/// fingerprint, so a score taken under another prompt, schema or model is
+/// never this reader's precision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadingTrustScore {
+    pub reader: ReaderModel,
+    /// [`ReaderModel::fingerprint`] when scored.
+    pub fingerprint: String,
+    /// SHA-256 of the gold-set file scored.
+    pub gold_sha256: String,
+    pub gold_rows: usize,
+    /// Rows put to the reader. Equal to `gold_rows`: a score over part of
+    /// the set is not written.
+    pub attempted: usize,
+    pub proposed: usize,
+    /// Proposals agreeing with the hand-read row.
+    pub agreed: usize,
+    /// Proposals agreeing with a hand-verified alternate reading.
+    pub agreed_on_alternate: usize,
+    /// Proposals on rows a person judged unusable.
+    pub false_positives: usize,
+    pub scored_on: NaiveDate,
+    /// The cache date the readings were read from, when it was not
+    /// `scored_on` (`dr extract score --as-of`).
+    #[serde(default)]
+    pub readings_from: Option<NaiveDate>,
+}
+
+impl ReadingTrustScore {
+    /// `None` when nothing was proposed: no precision, not a perfect one.
+    pub fn precision_article_true(&self) -> Option<f64> {
+        (self.proposed > 0)
+            .then(|| (self.agreed + self.agreed_on_alternate) as f64 / self.proposed as f64)
+    }
+
+    /// Why this score does not clear the bar, or `None` when it does.
+    pub fn shortfall(&self) -> Option<String> {
+        if self.attempted < self.gold_rows {
+            return Some(format!(
+                "scored on {} of {} gold rows",
+                self.attempted, self.gold_rows
+            ));
+        }
+        if self.false_positives > MAX_FALSE_POSITIVES {
+            return Some(format!(
+                "{} proposal(s) on rows a person judged unusable",
+                self.false_positives
+            ));
+        }
+        if self.proposed < MIN_PROPOSED {
+            return Some(format!(
+                "{} proposal(s), fewer than the {MIN_PROPOSED} a precision must be measured over",
+                self.proposed
+            ));
+        }
+        match self.precision_article_true() {
+            Some(p) if p >= MIN_PRECISION_ARTICLE_TRUE => None,
+            Some(p) => Some(format!(
+                "precision {:.1}% is under the {:.0}% bar",
+                p * 100.0,
+                MIN_PRECISION_ARTICLE_TRUE * 100.0
+            )),
+            None => Some("nothing proposed".into()),
+        }
+    }
+}
+
+/// Whether a reader's verified readings may fill Slot 2 (`D-081`). A state,
+/// not an `Option`, for `D-028`'s reason.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadingTrust {
+    /// The gold set has not been scored with this reader. Readings are
+    /// reported and fill nothing.
+    Unmeasured,
+    Measured(ReadingTrustScore),
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ReadingTrustError {
+    #[error("the trust score is for {scored}, and this run reads with {current}")]
+    AnotherReader { scored: String, current: String },
+    #[error(
+        "the trust score for {reader} was taken under another prompt, schema or setting; \
+         score the gold set again"
+    )]
+    Stale { reader: String },
+}
+
+impl ReadingTrust {
+    /// A measured trust for `reader`, refused when the score is another
+    /// reader's or was taken under a different request.
+    pub fn measured(
+        score: ReadingTrustScore,
+        reader: &ReaderModel,
+    ) -> Result<Self, ReadingTrustError> {
+        if &score.reader != reader {
+            return Err(ReadingTrustError::AnotherReader {
+                scored: score.reader.to_string(),
+                current: reader.to_string(),
+            });
+        }
+        if score.fingerprint != reader.fingerprint() {
+            return Err(ReadingTrustError::Stale {
+                reader: reader.to_string(),
+            });
+        }
+        Ok(Self::Measured(score))
+    }
+
+    pub fn admits(&self) -> bool {
+        matches!(self, Self::Measured(s) if s.shortfall().is_none())
+    }
+
+    /// One line for a report.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Unmeasured => {
+                "unmeasured: the gold set has not been scored with this reader, so its \
+                 readings fill nothing"
+                    .into()
+            }
+            Self::Measured(s) => {
+                let p = s
+                    .precision_article_true()
+                    .map_or("undefined".to_string(), |p| format!("{:.1}%", p * 100.0));
+                match s.shortfall() {
+                    None => format!(
+                        "measured {} on {}: precision {p} over {} proposal(s), {} false \
+                         positive(s); readings fill Slot 2",
+                        s.scored_on, s.reader, s.proposed, s.false_positives
+                    ),
+                    Some(why) => format!(
+                        "measured {} on {}: {why}, so its readings fill nothing",
+                        s.scored_on, s.reader
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -633,13 +796,23 @@ pub async fn read_pair(
     let mut out = PairReadings::default();
     let ExtractionRoute::On {
         model,
+        reader,
         api_key,
         max_statements_per_paper,
         free_copies,
         figures,
+        ..
     } = route
     else {
         return out;
+    };
+    // The figure reader is Claude's, and the key is the chosen provider's:
+    // with another provider the figures are not read, rather than sent to
+    // Anthropic with a key that is not Anthropic's.
+    let figures = if reader.provider == Provider::Anthropic {
+        *figures
+    } else {
+        &FigureRoute::Off
     };
     out.free_copies.route_on = free_copies.is_on();
     if let FigureRoute::On(reader) = figures {
@@ -733,7 +906,7 @@ pub async fn read_pair(
                 gene: gene_mention,
             };
             out.attempted += 1;
-            match anthropic::extract(model, *api_key, &request).await {
+            match reader::extract(model, reader, *api_key, &request, None).await {
                 Ok((proposal, _)) => {
                     match verify(&proposal, &doc, chemical, gene_mention) {
                         ExtractionOutcome::Verified(r) => out.readings.push(*r),
@@ -1436,6 +1609,39 @@ mod tests {
     }
 
     #[test]
+    fn a_score_says_which_part_of_the_bar_it_misses() {
+        let reader = ReaderModel::scored_default();
+        let ok = ReadingTrustScore {
+            reader: reader.clone(),
+            fingerprint: reader.fingerprint(),
+            gold_sha256: "x".into(),
+            gold_rows: 40,
+            attempted: 40,
+            proposed: 10,
+            agreed: 6,
+            agreed_on_alternate: 0,
+            false_positives: 0,
+            scored_on: "2026-11-21".parse().unwrap(),
+            readings_from: None,
+        };
+        assert_eq!(
+            ok.shortfall(),
+            None,
+            "exactly 60% over exactly 10 clears it"
+        );
+        let partial = ReadingTrustScore {
+            attempted: 39,
+            ..ok.clone()
+        };
+        assert_eq!(partial.shortfall().unwrap(), "scored on 39 of 40 gold rows");
+        let low = ReadingTrustScore { agreed: 5, ..ok };
+        assert_eq!(
+            low.shortfall().unwrap(),
+            "precision 50.0% is under the 60% bar"
+        );
+    }
+
+    #[test]
     fn the_route_is_off_unless_a_caller_turns_it_on() {
         assert!(!ExtractionRoute::Off.is_on());
         let fetcher = Fetcher::new(dr_sources::Cache::new(
@@ -1445,6 +1651,8 @@ mod tests {
         assert!(
             ExtractionRoute::On {
                 model: &fetcher,
+                reader: &dr_sources::reader::ReaderModel::scored_default(),
+                trust: &ReadingTrust::Unmeasured,
                 api_key: None,
                 max_statements_per_paper: 1,
                 free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,

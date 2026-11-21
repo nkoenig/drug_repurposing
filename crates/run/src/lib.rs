@@ -13,7 +13,10 @@ pub mod inputs;
 pub mod record;
 
 pub use gene::{ResolvedGene, resolve_gene};
-pub use inputs::{DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm, InputSpec, Resolved};
+pub use inputs::{
+    DEFAULT_EXTRACT_MAX_STATEMENTS, DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm,
+    InputSpec, Resolved,
+};
 pub use record::Recording;
 
 use dr_layer1::{CaseInput, Layer1Report};

@@ -99,6 +99,21 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 3)]
     extract_max_statements: usize,
 
+    /// The model that reads papers, as `provider:model`, where provider is
+    /// `anthropic`, `openai` or `google` (`D-081`). The key comes from
+    /// `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`. Applies to
+    /// `--extract`, `dr extract score` and `dr extract probe`.
+    #[arg(long, global = true, default_value = "anthropic:claude-opus-5-5")]
+    reader: dr_sources::reader::ReaderModel,
+
+    /// A trust score `dr extract score --write-trust` wrote for this reader.
+    /// Under `--extract`, a verified reading fills Slot 2 only when this
+    /// score clears the bar: precision 60% as a true reading of the article,
+    /// over at least 10 proposals, with no proposal on a row a person judged
+    /// unusable (`D-081`). Without it, readings are reported and fill nothing.
+    #[arg(long, global = true, value_name = "PATH")]
+    reader_trust: Option<PathBuf>,
+
     /// Read a paper PubTator has no full text for from a free copy instead:
     /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
     /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
@@ -296,9 +311,14 @@ enum Command {
 enum ExtractCmd {
     /// Score the model extraction route against `bench/extract/effect_size_gold.yaml`.
     ///
-    /// Needs `ANTHROPIC_API_KEY`. Readings cache by request body and date, so a
-    /// re-score is free and a prompt change misses the cache by construction.
+    /// Reads with `--reader` and needs that provider's key. Readings cache by
+    /// request body and date, so a re-score is free and a prompt change
+    /// misses the cache by construction.
     Score {
+        /// Write the reader's trust score here, for `--reader-trust`. Refused
+        /// unless every gold row was attempted (`D-081`).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["rows", "dry_run"])]
+        write_trust: Option<PathBuf>,
         /// Path to the hand-labeled gold set.
         #[arg(long, default_value = "bench/extract/effect_size_gold.yaml")]
         gold: PathBuf,
@@ -752,7 +772,9 @@ async fn main() -> Result<()> {
 
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
-    let api_key = dr_sources::anthropic::api_key_from_env().ok();
+    // The chosen reader's key, and only that one: a key is sent to the
+    // provider it belongs to and nowhere else.
+    let api_key = dr_sources::reader::api_key_from_env(cli.reader.provider);
     execute_with(cli, &fetcher, api_key, out).await
 }
 
@@ -835,14 +857,26 @@ async fn execute_with(
         let k = api_key.clone();
         if k.is_none() {
             eprintln!(
-                "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
-                 an uncached sentence reports as unread, not as an absent effect size"
+                "note: --extract without {} -- cached readings only; \
+                 an uncached sentence reports as unread, not as an absent effect size",
+                cli.reader.provider.env_var()
             );
         }
+        eprintln!(
+            "reader: {} -- trust {}",
+            cli.reader,
+            resolved.reading_trust.label()
+        );
         k
     } else {
         None
     };
+    if cli.figures && cli.reader.provider != dr_sources::reader::Provider::Anthropic {
+        anyhow::bail!(
+            "--figures reads figures with Claude only; it cannot be combined with --reader {}",
+            cli.reader
+        );
+    }
     // Resolved once and threaded down for `D-028`'s reason. The provenance
     // line says which indexes will be asked, because a run without Unpaywall
     // finds fewer copies and must not read as a literature with fewer.
@@ -857,6 +891,8 @@ async fn execute_with(
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
+            reader: &cli.reader,
+            trust: &resolved.reading_trust,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
             free_copies: &free_copies,
@@ -1307,6 +1343,7 @@ async fn execute_with(
         },
         Command::Extract { what } => match what {
             ExtractCmd::Score {
+                write_trust,
                 gold,
                 rows,
                 verbose,
@@ -1325,7 +1362,12 @@ async fn execute_with(
                 if dry_run {
                     let mut prepared = Vec::with_capacity(selected.len());
                     for row in &selected {
-                        prepared.push((row.n, prepare_row(fetcher, row).await.map(|_| ())));
+                        prepared.push((
+                            row.n,
+                            dr_bench::extract_gold::prepare_row(fetcher, row)
+                                .await
+                                .map(|_| ()),
+                        ));
                     }
                     render_extraction_dry_run(&prepared, &set, cli.format, out)?;
                     return Ok(());
@@ -1336,8 +1378,9 @@ async fn execute_with(
                 // scorer costs nothing and needs no credential.
                 if api_key.is_none() {
                     eprintln!(
-                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
-                         A row with no cached reading will report as not attempted."
+                        "{} is not set: scoring cached readings only. \
+                         A row with no cached reading will report as not attempted.",
+                        cli.reader.provider.env_var()
                     );
                 }
                 // A separate fetcher over the same cache: the shared one holds
@@ -1350,10 +1393,10 @@ async fn execute_with(
                 )
                 .context("building the extraction http client")?;
                 eprintln!(
-                    "extracting {} of {} gold rows with {} (effort high){}",
+                    "extracting {} of {} gold rows with {}{}",
                     selected.len(),
                     set.rows.len(),
-                    dr_sources::anthropic::MODEL,
+                    cli.reader,
                     match as_of {
                         Some(d) => format!(", reading readings cached on {d}"),
                         None => String::new(),
@@ -1364,13 +1407,42 @@ async fn execute_with(
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
-                            .await,
+                        dr_bench::extract_gold::read_row(
+                            fetcher,
+                            &model_fetcher,
+                            &cli.reader,
+                            api_key.as_deref(),
+                            row,
+                            as_of,
+                        )
+                        .await,
                     ));
                 }
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
                 render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+                if let Some(path) = write_trust {
+                    let text = std::fs::read(&gold)
+                        .with_context(|| format!("reading {}", gold.display()))?;
+                    let score = card
+                        .reading_trust_score(
+                            &cli.reader,
+                            &dr_sources::figures::sha256_hex(&text),
+                            chrono::Utc::now().date_naive(),
+                            as_of,
+                        )
+                        .map_err(|e| anyhow::anyhow!(e))
+                        .context("no trust score written")?;
+                    let verdict = dr_layer2::extract::ReadingTrust::Measured(score.clone());
+                    std::fs::write(&path, serde_json::to_string_pretty(&score)?)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    writeln!(
+                        out,
+                        "trust score written to {}: {}",
+                        path.display(),
+                        verdict.label()
+                    )?;
+                }
             }
             ExtractCmd::Figures {
                 gold,
@@ -1676,8 +1748,11 @@ async fn execute_with(
                             break;
                         }
                         let outcome = probe_read(
-                            &model_fetcher,
-                            api_key.as_deref(),
+                            &ProbeReader {
+                                reader: &cli.reader,
+                                model_fetcher: &model_fetcher,
+                                api_key: api_key.as_deref(),
+                            },
                             dry_run,
                             &doc,
                             &c,
@@ -1740,8 +1815,11 @@ async fn execute_with(
                                 break;
                             }
                             let outcome = probe_read(
-                                &model_fetcher,
-                                api_key.as_deref(),
+                                &ProbeReader {
+                                    reader: &cli.reader,
+                                    model_fetcher: &model_fetcher,
+                                    api_key: api_key.as_deref(),
+                                },
                                 dry_run,
                                 &doc,
                                 &c,
@@ -1764,77 +1842,6 @@ async fn execute_with(
         },
     }
     Ok(())
-}
-
-/// Put one gold row to the model and verify the answer.
-///
-/// `Err` is "this row could not be asked", which the scorer counts as not
-/// attempted rather than as a miss. A model refusal is not an error here — it
-/// is a reading, and `verify` turns it into an outcome.
-/// Retrieve a row's article and find the passage its hand-read quote sits in.
-///
-/// Separate from [`extract_one_row`] so the coverage ceiling can be measured
-/// without a credential: a row that fails here would never have reached the
-/// model, and counting it as a miss would blame extraction for retrieval.
-async fn prepare_row(
-    fetcher: &Fetcher,
-    row: &dr_bench::extract_gold::GoldRow,
-) -> Result<(dr_sources::bioc::BiocDocument, usize), String> {
-    let pmid = dr_core::Pmid::new(row.pmid).map_err(|e| e.to_string())?;
-    let url = pubtator::urls::export_biocjson(&[pmid], true);
-    let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
-    let resp = fetcher
-        .get(&key)
-        .await
-        .map_err(|e| format!("fetching full text for PMID {}: {e}", row.pmid))?;
-    let docs = dr_sources::bioc::parse_biocjson(&resp.body)
-        .map_err(|e| format!("parsing full text for PMID {}: {e}", row.pmid))?;
-    let doc = docs
-        .into_iter()
-        .find(|d| d.pmid.get() == row.pmid)
-        .ok_or_else(|| format!("PMID {} is not in the response", row.pmid))?;
-
-    // The passage the hand-read quote sits in. Not the sentence: rule 2 — whose
-    // number is this — cannot be applied without the surrounding experiment.
-    let location = doc.locate_verbatim(&row.quote).ok_or_else(|| {
-        format!(
-            "the gold quote for row {} is not in the retrieved full text",
-            row.n
-        )
-    })?;
-    if location.passage_index >= doc.passages.len() {
-        return Err(format!("row {}: passage index out of range", row.n));
-    }
-    Ok((doc, location.passage_index))
-}
-
-async fn extract_one_row(
-    fetcher: &Fetcher,
-    model_fetcher: &Fetcher,
-    api_key: Option<&str>,
-    row: &dr_bench::extract_gold::GoldRow,
-    as_of: Option<chrono::NaiveDate>,
-) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
-    let (doc, passage_index) = prepare_row(fetcher, row).await?;
-    let passage = &doc.passages[passage_index];
-
-    let request = dr_sources::anthropic::ExtractionRequest {
-        pmid: row.pmid,
-        section: passage.section.as_str(),
-        passage: &passage.text,
-        chemical: &row.chemical.text,
-        gene: &row.gene.text,
-    };
-    let (proposal, _response) =
-        dr_sources::anthropic::extract_as_of(model_fetcher, api_key, &request, as_of)
-            .await
-            .map_err(|e| format!("row {}: {e}", row.n))?;
-    Ok(dr_layer2::extract::verify(
-        &proposal,
-        &doc,
-        &row.chemical.text,
-        &row.gene.text,
-    ))
 }
 
 /// What one pair's probe found at each stage.
@@ -1957,9 +1964,15 @@ fn normalised_sentence(s: &str) -> String {
 
 /// Put one candidate sentence's passage to the model and verify the answer,
 /// or report that the dry run stopped before it.
+/// The model a probe reads with: which one, its client and its key.
+struct ProbeReader<'a> {
+    reader: &'a dr_sources::reader::ReaderModel,
+    model_fetcher: &'a Fetcher,
+    api_key: Option<&'a str>,
+}
+
 async fn probe_read(
-    model_fetcher: &Fetcher,
-    api_key: Option<&str>,
+    model: &ProbeReader<'_>,
     dry_run: bool,
     doc: &dr_sources::bioc::BiocDocument,
     c: &dr_sources::bioc::CandidateStatement<'_>,
@@ -1977,7 +1990,15 @@ async fn probe_read(
         chemical,
         gene,
     };
-    match dr_sources::anthropic::extract(model_fetcher, api_key, &request).await {
+    match dr_sources::reader::extract(
+        model.model_fetcher,
+        model.reader,
+        model.api_key,
+        &request,
+        None,
+    )
+    .await
+    {
         Ok((proposal, _)) => Ok(dr_layer2::extract::verify(&proposal, doc, chemical, gene)),
         Err(e) => Err(e.to_string()),
     }
@@ -3209,6 +3230,14 @@ fn write_target_compound_table(
             f.readings_verified,
             f.sentences_unread,
         )?;
+        if let Some(reader) = &f.reader {
+            writeln!(
+                out,
+                "               reader {reader}: {} | {} verified reading(s) kept out of Slot 2",
+                f.reader_trust.as_deref().unwrap_or("trust not recorded"),
+                f.readings_not_admitted
+            )?;
+        }
         if f.free_copies.route_on {
             let fc = &f.free_copies;
             let verdicts: Vec<String> = fc
@@ -4294,6 +4323,9 @@ fn input_spec(cli: &Cli) -> dr_run::InputSpec {
     spec.l1000_cell_info = cli.l1000_cell_info.clone();
     spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
     spec.extract = cli.extract;
+    spec.reader = cli.extract.then(|| cli.reader.clone());
+    spec.reader_trust = cli.reader_trust.clone();
+    spec.extract_max_statements = cli.extract_max_statements;
     spec
 }
 

@@ -53,8 +53,29 @@ Known limits on Windows:
   A start failure is written to `%APPDATA%\dr-console\config\last-start-error.txt`.
 - **Unsigned.** The first launch shows a SmartScreen prompt until the
   executable is signed.
-- **Paper reading by model** (`--extract`) is command-line only. It costs
-  money per run and needs an API key.
+- **Free copies and figure reading** stay on the command line
+  (`--free-copies`, `--figures`).
+
+## Reading papers with a model
+
+**Models** in the top bar signs in to Claude (Anthropic), ChatGPT (OpenAI) or
+Gemini (Google) with an API key from the provider's developer console. A
+subscription login cannot be used by another app. The key is checked by listing
+the models it can use, then kept in the operating system's keychain. It is never
+written to the workspace or a run's record. Each reading is billed to that API
+account.
+
+Choose the model there. A model's readings fill Slot 2 only once it has been
+scored on `bench/extract/effect_size_gold.yaml` and cleared the bar (`D-081`).
+That score is written to `<workspace>/.dr-console/reader-trust/`. Until then,
+readings are shown in the report and fill nothing. **Score on the gold set**
+makes that measurement: up to one model call per row, and rows already read are
+free.
+
+The wizard's evidence step then offers paper reading as one more input that
+needs a choice. **Papers** reads one paper statement by statement, and records
+whether you agree with each reading in `.dr-console/reviews/readings.jsonl`. A
+review fills no slot.
 
 ## Tests
 

@@ -5,10 +5,12 @@ use chrono::Utc;
 use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
+use dr_layer2::extract::{ReadingTrust, ReadingTrustScore};
 use dr_rank::WeightVector;
 use dr_sources::ema::{EmaLookup, EmaRegister};
 use dr_sources::l1000_cells::{CellLineRegister, CellLines};
 use dr_sources::paralog_redundancy::ParalogRedundancyLibrary;
+use dr_sources::reader::ReaderModel;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +18,12 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_MAX_TARGETS: usize = 2;
 /// `dr layer3 run --sigcom-limit`'s default.
 pub const DEFAULT_SIGCOM_LIMIT: usize = 3;
+/// `--extract-max-statements`'s default.
+pub const DEFAULT_EXTRACT_MAX_STATEMENTS: usize = 3;
+
+fn default_extract_max_statements() -> usize {
+    DEFAULT_EXTRACT_MAX_STATEMENTS
+}
 
 /// Whether a run held this project's hand-entered measurements (`D-044`).
 ///
@@ -84,12 +92,20 @@ pub struct InputSpec {
     pub transfer_threshold: Option<f64>,
     pub max_targets: usize,
     pub sigcom_limit: usize,
-    /// Whether the paid model-extraction route was on. Only that: the
-    /// route's own settings (`--free-copies`, `--figures`, `--figure-trust`,
-    /// `--extract-max-statements`) are not recorded. The console never turns
-    /// it on, so a run recorded with it on can only be repeated from the
-    /// command line, with those flags supplied again.
+    /// Whether the paid model-extraction route was on. `--free-copies`,
+    /// `--figures` and `--figure-trust` are not recorded; the console never
+    /// turns them on.
     pub extract: bool,
+    /// The model that read, under `extract` (`D-081`). `None` on a run
+    /// recorded before readers could be chosen, which read with
+    /// [`ReaderModel::scored_default`]; see [`InputSpec::reader`].
+    #[serde(default)]
+    pub reader: Option<ReaderModel>,
+    /// The reader's trust score file, if the run was given one.
+    #[serde(default)]
+    pub reader_trust: Option<PathBuf>,
+    #[serde(default = "default_extract_max_statements")]
+    pub extract_max_statements: usize,
 }
 
 impl InputSpec {
@@ -112,7 +128,21 @@ impl InputSpec {
             max_targets: DEFAULT_MAX_TARGETS,
             sigcom_limit: DEFAULT_SIGCOM_LIMIT,
             extract: false,
+            reader: None,
+            reader_trust: None,
+            extract_max_statements: DEFAULT_EXTRACT_MAX_STATEMENTS,
         }
+    }
+
+    /// The model that reads under `extract`. A run recorded before readers
+    /// could be chosen names none, and the only reader then was the scored
+    /// default, so that is a fact about the run and not a default.
+    pub fn reader(&self) -> Option<ReaderModel> {
+        self.extract.then(|| {
+            self.reader
+                .clone()
+                .unwrap_or_else(ReaderModel::scored_default)
+        })
     }
 
     /// Where a path the spec names actually is. An absolute path is itself; a
@@ -180,8 +210,19 @@ impl InputSpec {
         if self.evidence == EvidenceArm::BlindTest {
             args.push("--no-curated".into());
         }
-        if self.extract {
+        if let Some(reader) = self.reader() {
             args.push("--extract".into());
+            args.push(format!("--reader {reader}"));
+            if let Some(p) = &self.reader_trust {
+                args.push("--reader-trust".into());
+                args.push(quote(&p.display().to_string()));
+            }
+            if self.extract_max_statements != DEFAULT_EXTRACT_MAX_STATEMENTS {
+                args.push(format!(
+                    "--extract-max-statements {}",
+                    self.extract_max_statements
+                ));
+            }
         }
         args.push("layer3 run".into());
         args.push(quote(&case_file.display().to_string()));
@@ -213,6 +254,8 @@ pub struct Resolved {
     pub transfer: TransferPolicy,
     pub curated: CuratedEvidence,
     pub arm: dr_rank::Arm,
+    /// Whether the reader's verified readings may fill Slot 2 (`D-081`).
+    pub reading_trust: ReadingTrust,
     /// What loading said, in order, for the caller to show: the command line
     /// prints these to stderr and the console puts them on the review screen.
     pub notes: Vec<String>,
@@ -259,7 +302,25 @@ impl Resolved {
             },
             None => TransferPolicy::NotSet,
         };
+        let reading_trust = match (spec.reader(), &spec.reader_trust) {
+            (Some(reader), Some(p)) => {
+                let path = spec.resolve_path(p);
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading trust score {}", path.display()))?;
+                let score: ReadingTrustScore = serde_json::from_str(&text)
+                    .with_context(|| format!("parsing trust score {}", path.display()))?;
+                ReadingTrust::measured(score, &reader)
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .with_context(|| format!("trust score {}", path.display()))?
+            }
+            (None, Some(_)) => {
+                notes.push("note: --reader-trust takes effect only with --extract".into());
+                ReadingTrust::Unmeasured
+            }
+            (_, None) => ReadingTrust::Unmeasured,
+        };
         Ok(Self {
+            reading_trust,
             redundancy,
             structures,
             weights,

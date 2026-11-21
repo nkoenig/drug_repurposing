@@ -144,7 +144,11 @@ fn vocab() -> GeneVocabulary {
 
 async fn read(fetcher: &Fetcher, figures: &FigureRoute) -> dr_layer2::extract::PairReadings {
     let off = FreeCopyRoute::Off;
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: fetcher,
         api_key: None,
         max_statements_per_paper: 2,
@@ -231,4 +235,26 @@ async fn a_measured_reader_above_the_bar_fills_slot_two_at_the_figure_tier() {
     let low = measured(20, 10, 0.8);
     assert!(!low.admits());
     assert!(low.admit(r.figure_readings[0].clone()).is_err());
+}
+
+/// A trust that clears the bar, so a test of what a reading does once
+/// admitted is not also a test of the gate (`D-081`).
+fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::ReadingTrust {
+    dr_layer2::extract::ReadingTrust::measured(
+        dr_layer2::extract::ReadingTrustScore {
+            reader: reader.clone(),
+            fingerprint: reader.fingerprint(),
+            gold_sha256: "test".into(),
+            gold_rows: 40,
+            attempted: 40,
+            proposed: 11,
+            agreed: 6,
+            agreed_on_alternate: 3,
+            false_positives: 0,
+            scored_on: "2026-11-06".parse().unwrap(),
+            readings_from: None,
+        },
+        reader,
+    )
+    .unwrap()
 }

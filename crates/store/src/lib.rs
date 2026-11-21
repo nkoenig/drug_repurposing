@@ -559,6 +559,26 @@ impl EvidenceStore {
         )
     }
 
+    /// The distinct PMIDs a run's recorded candidates cite, ascending. As
+    /// partial as [`Self::by_pmid`] for withheld candidates, which carry only
+    /// their counter-evidence citations.
+    pub async fn cited_pmids(&self, run: RunId) -> Result<Vec<u32>> {
+        let rows: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT ct.pmid FROM citations ct
+             JOIN candidates k ON k.id = ct.candidate_id
+             JOIN case_reports c ON c.id = k.case_report_id
+             WHERE c.run_id = ? AND ct.pmid IS NOT NULL
+             ORDER BY ct.pmid",
+        )
+        .bind(run.0)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|p| u32::try_from(p).ok())
+            .collect())
+    }
+
     /// Every recorded candidate that cites `pmid`, newest run first.
     pub async fn by_pmid(&self, pmid: u32) -> Result<Vec<CitationHit>> {
         let sql = format!(

@@ -18,6 +18,7 @@ use dr_layer3::RunStage;
 use dr_run::{EvidenceArm, InputSpec, ResolvedGene};
 use dr_sources::Fetcher;
 use dr_sources::cache::Cache;
+use dr_sources::reader::ReaderModel;
 use egui::{RichText, ScrollArea, TextEdit, Ui};
 use std::path::{Path, PathBuf};
 
@@ -66,6 +67,8 @@ pub enum WizardAction {
         notice: Option<(Tone, String)>,
     },
     OpenRun(i64),
+    /// Show the Models screen, to sign in or choose a reader.
+    OpenModels,
     ComparePrevious {
         run_id: i64,
         case_id: String,
@@ -349,6 +352,16 @@ pub struct EvidenceStep {
     pub weights: InputRow,
     pub max_targets: usize,
     pub sigcom_limit: usize,
+    /// Whether a model reads papers for this run (`D-081`). Unset until
+    /// chosen, like every optional input.
+    pub reading: Choice,
+    /// The model that reads: the one chosen under Models, or a recorded
+    /// run's when it is repeated.
+    pub reader: Option<ReaderModel>,
+    /// Whether that reader's provider is signed in. Set by the app.
+    pub reader_signed_in: bool,
+    /// Sentences put to the model per paper.
+    pub reading_max: usize,
 }
 
 impl Default for EvidenceStep {
@@ -368,6 +381,10 @@ impl Default for EvidenceStep {
             },
             max_targets: dr_run::DEFAULT_MAX_TARGETS,
             sigcom_limit: dr_run::DEFAULT_SIGCOM_LIMIT,
+            reading: Choice::Unset,
+            reader: None,
+            reader_signed_in: false,
+            reading_max: dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS,
         }
     }
 }
@@ -410,6 +427,14 @@ impl EvidenceStep {
             weights: InputRow::chosen(pick(&spec.weights), spec.weights.as_deref(), ""),
             max_targets: spec.max_targets,
             sigcom_limit: spec.sigcom_limit,
+            reading: if spec.extract {
+                Choice::Use
+            } else {
+                Choice::Skip
+            },
+            reader: spec.reader(),
+            reader_signed_in: false,
+            reading_max: spec.extract_max_statements,
         }
     }
 
@@ -449,6 +474,31 @@ impl EvidenceStep {
                 }
             }
         }
+        match (self.reading, &self.reader) {
+            (Choice::Unset, _) => {
+                return Some(
+                    "Choose whether a model reads papers for this run. No input is used or skipped without a choice."
+                        .into(),
+                );
+            }
+            (Choice::Use, None) => {
+                return Some("Choose the model that reads papers under Models first.".into());
+            }
+            (Choice::Use, Some(r)) => {
+                if !self.reader_signed_in {
+                    return Some(format!(
+                        "Sign in to {} under Models first: reading needs its API key.",
+                        r.provider.label()
+                    ));
+                }
+                if let Err(e) = ws.reading_trust(r) {
+                    return Some(format!(
+                        "{r}'s gold-set score cannot be used: {e}. Score it again under Models."
+                    ));
+                }
+            }
+            (Choice::Skip, _) => {}
+        }
         if let Some(t) = self.threshold_text() {
             match t.parse::<f64>() {
                 Ok(v) if dr_core::transfer::TransferThreshold::new(v).is_ok() => {}
@@ -480,6 +530,15 @@ impl EvidenceStep {
         s.transfer_threshold = self.threshold_text().and_then(|t| t.parse().ok());
         s.max_targets = self.max_targets;
         s.sigcom_limit = self.sigcom_limit;
+        if self.reading == Choice::Use
+            && let Some(r) = &self.reader
+        {
+            s.extract = true;
+            s.reader = Some(r.clone());
+            let trust = ws.reader_trust_path(r);
+            s.reader_trust = trust.is_file().then(|| relative_to(&trust, &ws.root));
+            s.extract_max_statements = self.reading_max;
+        }
         s
     }
 }
@@ -515,6 +574,9 @@ pub struct Wizard {
     next_run: u64,
     pub result: Option<(Option<i64>, CaseView)>,
     pub error: Option<String>,
+    /// The key for the reader's provider, from the keychain. Set by the app
+    /// every frame; handed to a run that reads papers and to nothing else.
+    pub reader_key: Option<String>,
     /// The case file the run uses (saved there for a typed case).
     case_file: Option<PathBuf>,
 }
@@ -537,6 +599,7 @@ impl Wizard {
             next_run: 1,
             result: None,
             error: None,
+            reader_key: None,
             case_file: None,
         };
         w.recheck();
@@ -738,10 +801,7 @@ impl Wizard {
                         self.case_step(ui);
                         None
                     }
-                    Step::Evidence => {
-                        self.evidence_step(ui);
-                        None
-                    }
+                    Step::Evidence => self.evidence_step(ui).then_some(WizardAction::OpenModels),
                     Step::Review => {
                         self.review_step(ui);
                         None
@@ -965,7 +1025,12 @@ impl Wizard {
         let spec = self.evidence.spec(&ws);
         let file = relative_to(&file, &ws.root);
         let case_id = case.case_id.clone();
-        match RunHandle::start(spec, case, file.clone(), ws.store_path(), ctx.clone()) {
+        let key = if spec.extract {
+            self.reader_key.clone()
+        } else {
+            None
+        };
+        match RunHandle::start(spec, case, file.clone(), ws.store_path(), key, ctx.clone()) {
             Ok(h) => {
                 self.case_file = Some(file);
                 self.track(h, case_id);
@@ -1366,7 +1431,8 @@ impl Wizard {
         });
     }
 
-    fn evidence_step(&mut self, ui: &mut Ui) {
+    /// Draws the step; returns whether the Models screen was asked for.
+    fn evidence_step(&mut self, ui: &mut Ui) -> bool {
         widgets::headline(ui, "What evidence goes in?");
         ui.add_space(space::S2);
         card(ui, |ui| {
@@ -1476,9 +1542,90 @@ impl Wizard {
             });
         });
         ui.add_space(space::S3);
-        widgets::callout(ui, Tone::Neutral, |ui| {
-            ui.label("Paper reading by a model is not offered here. It costs money per run and needs an API key; run it from the command line with --extract.");
+        self.reading_card(ui)
+    }
+
+    /// The paper-reading choice (`D-081`). Returns whether Models was asked for.
+    fn reading_card(&mut self, ui: &mut Ui) -> bool {
+        let mut open = false;
+        let ws = self.workspace.clone();
+        let e = &mut self.evidence;
+        card(ui, |ui| {
+            section(ui, "Paper reading by a model");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Read papers with a model").family(crate::theme::sans_medium()),
+                );
+                match e.reading {
+                    Choice::Unset => badge(ui, "choose", Tone::Warn),
+                    Choice::Use => badge(ui, "use", Tone::Good),
+                    Choice::Skip => badge(ui, "don't use", Tone::Neutral),
+                };
+            });
+            ui.label(muted("Engine L puts each sentence that states a magnitude for a candidate pair to the model, and checks every answer against the article. A reading fills Slot 2 only when this model has been scored on the gold set and cleared the bar."));
+            ui.horizontal(|ui| {
+                if ui.radio(e.reading == Choice::Use, "Use").clicked() {
+                    e.reading = Choice::Use;
+                }
+                if ui.radio(e.reading == Choice::Skip, "Don't use").clicked() {
+                    e.reading = Choice::Skip;
+                }
+            });
+            match e.reading {
+                Choice::Use => {
+                    ui.horizontal(|ui| {
+                        kv(
+                            ui,
+                            "Model",
+                            match &e.reader {
+                                Some(r) => mono(r.to_string()),
+                                None => muted("none chosen"),
+                            },
+                        );
+                        if widgets::ghost(ui, true, "Models…").clicked() {
+                            open = true;
+                        }
+                    });
+                    if let Some(r) = &e.reader {
+                        kv(
+                            ui,
+                            "Signed in",
+                            if e.reader_signed_in {
+                                RichText::new("yes")
+                            } else {
+                                muted(format!(
+                                    "no: sign in to {} under Models",
+                                    r.provider.label()
+                                ))
+                            },
+                        );
+                        if let Some(ws) = &ws {
+                            kv(
+                                ui,
+                                "Gold-set score",
+                                match ws.reading_trust(r) {
+                                    Ok(t) => RichText::new(t.label()),
+                                    Err(err) => muted(err),
+                                },
+                            );
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Sentences per paper");
+                        ui.add(egui::DragValue::new(&mut e.reading_max).range(1..=10));
+                    });
+                    ui.label(muted(match &e.reader {
+                        Some(r) => format!("Each sentence read is one model call, billed to the {} API account. Readings already cached cost nothing.", r.provider.label()),
+                        None => "Each sentence read is one model call, billed to the provider's API account.".into(),
+                    }));
+                }
+                Choice::Skip => {
+                    ui.label(muted("If not used: no paper is read by a model, and Slot 2 comes only from the hand-entered measurements and direct screens."));
+                }
+                Choice::Unset => {}
+            }
         });
+        open
     }
 
     fn review_step(&mut self, ui: &mut Ui) {
@@ -1524,6 +1671,23 @@ impl Wizard {
             kv(ui, "Paralog screen", used(&spec.redundancy));
             kv(ui, "EMA register", used(&spec.ema));
             kv(ui, "L1000 cell lines", used(&spec.l1000_cell_info));
+            kv(
+                ui,
+                "Paper reading",
+                match spec.reader() {
+                    Some(r) => {
+                        let trust = ws
+                            .reading_trust(&r)
+                            .map(|t| t.label())
+                            .unwrap_or_else(|e| e);
+                        mono(format!(
+                            "{r}, up to {} sentence(s) per paper. {trust}",
+                            spec.extract_max_statements
+                        ))
+                    }
+                    None => muted("off"),
+                },
+            );
             kv(
                 ui,
                 "Weights",

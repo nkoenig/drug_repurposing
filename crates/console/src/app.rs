@@ -17,6 +17,10 @@ pub enum View {
     Wizard,
     Inspect(Box<Inspector>),
     Compare(Box<Comparison>),
+    /// Sign in to a provider and choose the reader (`D-081`).
+    Models,
+    /// Read and review one paper (`D-081`).
+    Papers,
 }
 
 struct ExportDialog {
@@ -41,6 +45,12 @@ pub struct ConsoleApp {
     /// the user's real settings.
     persist: bool,
     theme_installed: bool,
+    /// Signed-in model providers (`D-081`).
+    pub accounts: crate::accounts::Accounts,
+    /// A gold-set scoring, going or finished.
+    pub scoring: Option<crate::score::ScoreRun>,
+    /// The Papers screen, kept between visits.
+    pub papers: crate::papers::PaperReview,
 }
 
 impl ConsoleApp {
@@ -58,8 +68,28 @@ impl ConsoleApp {
     /// An app over `config`. The theme is installed on the first frame, so a
     /// test harness that owns its own context gets it too.
     pub fn with_config(config: Config, persist: bool) -> Self {
-        let wizard = Wizard::new(config.workspace.clone());
+        // A test never touches the machine's keychain.
+        let keys: Box<dyn crate::accounts::KeyStore> = if persist {
+            Box::new(crate::accounts::SystemKeychain)
+        } else {
+            Box::new(crate::accounts::MemoryKeys::default())
+        };
+        let accounts = crate::accounts::Accounts::new(keys, crate::accounts::network_lister());
+        Self::with_accounts(config, persist, accounts)
+    }
+
+    /// An app over `config` with the given accounts.
+    pub fn with_accounts(
+        config: Config,
+        persist: bool,
+        accounts: crate::accounts::Accounts,
+    ) -> Self {
+        let mut wizard = Wizard::new(config.workspace.clone());
+        wizard.evidence.reader = config.reader.clone();
         let mut app = Self {
+            accounts,
+            scoring: None,
+            papers: crate::papers::PaperReview::default(),
             config,
             wizard,
             history: Vec::new(),
@@ -149,6 +179,26 @@ impl ConsoleApp {
     /// Everything inside the window; the eframe `App` calls this, and tests
     /// drive it directly.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.accounts.poll();
+        self.papers.poll(self.workspace().as_ref());
+        if let Some(s) = &mut self.scoring {
+            s.pump();
+            if s.is_running() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        // The wizard learns whether its reader is signed in, and holds that
+        // provider's key for the run it starts.
+        let key = self
+            .wizard
+            .evidence
+            .reader
+            .as_ref()
+            .and_then(|r| self.accounts.key(r.provider))
+            .map(str::to_string);
+        self.wizard.evidence.reader_signed_in = key.is_some();
+        self.wizard.reader_key = key;
         if self.theme_installed {
             for a in self.wizard.poll(ui.ctx()) {
                 self.wizard_action(a, ui.ctx());
@@ -238,6 +288,12 @@ impl ConsoleApp {
                 ui.label(widgets::mono(ws.root.display().to_string()).color(p.fg_muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::ghost(ui, true, "Models").clicked() {
+                    self.view = View::Models;
+                }
+                if widgets::ghost(ui, true, "Papers").clicked() {
+                    self.open_papers();
+                }
                 // The theme on screen, whether chosen or the system's.
                 let on_screen = crate::config::ThemeChoice::of(ui.ctx().theme());
                 let label = match on_screen {
@@ -382,7 +438,79 @@ impl ConsoleApp {
                 }
             }
             View::Compare(c) => c.show(ui),
+            View::Models => {
+                let ws = self.workspace();
+                let a = crate::models::show(
+                    ui,
+                    &mut self.accounts,
+                    self.config.reader.as_ref(),
+                    ws.as_ref(),
+                    &mut self.scoring,
+                );
+                if let Some(r) = a.chose {
+                    self.choose_reader(r);
+                }
+                if a.score {
+                    self.start_scoring(ui.ctx());
+                }
+            }
+            View::Papers => {
+                let ws = self.workspace();
+                let reader = self.config.reader.clone();
+                let key = reader
+                    .as_ref()
+                    .and_then(|r| self.accounts.key(r.provider))
+                    .map(str::to_string);
+                if self
+                    .papers
+                    .show(ui, ws.as_ref(), reader.as_ref(), key.as_deref())
+                {
+                    self.view = View::Models;
+                }
+            }
         }
+    }
+
+    /// Make `reader` the model that reads papers, here and in the wizard.
+    pub fn choose_reader(&mut self, reader: dr_sources::reader::ReaderModel) {
+        self.wizard.evidence.reader = Some(reader.clone());
+        self.config.reader = Some(reader);
+        self.save_config();
+    }
+
+    /// Score the chosen reader on the workspace's gold set.
+    pub fn start_scoring(&mut self, ctx: &egui::Context) {
+        let (Some(ws), Some(reader)) = (self.workspace(), self.config.reader.clone()) else {
+            return;
+        };
+        let key = self.accounts.key(reader.provider).map(str::to_string);
+        match crate::score::ScoreRun::start(&ws, reader, key, ctx.clone()) {
+            Ok(s) => self.scoring = Some(s),
+            Err(e) => self.notice = Some((Tone::Bad, format!("Scoring could not start: {e}"))),
+        }
+    }
+
+    /// Show the Papers screen, offering the papers the run on screen cites.
+    pub fn open_papers(&mut self) {
+        if let (View::Inspect(insp), Some(ws)) = (&self.view, self.workspace()) {
+            let run = insp.run.row.run_id;
+            let cited = crate::bg::block_on(async {
+                dr_store::EvidenceStore::open_existing(ws.store_path())
+                    .await?
+                    .cited_pmids(dr_store::RunId(run))
+                    .await
+            });
+            match cited {
+                Ok(p) => self.papers.cited = Some((run, p)),
+                Err(e) => {
+                    self.notice = Some((
+                        Tone::Warn,
+                        format!("Run {run}'s papers could not be listed: {e}"),
+                    ))
+                }
+            }
+        }
+        self.view = View::Papers;
     }
 
     fn wizard_action(&mut self, a: WizardAction, ctx: &egui::Context) {
@@ -398,6 +526,7 @@ impl ConsoleApp {
                     self.notice = notice;
                 }
             }
+            WizardAction::OpenModels => self.view = View::Models,
             WizardAction::OpenRun(id) => {
                 self.reload_history_now();
                 self.open_run(id);

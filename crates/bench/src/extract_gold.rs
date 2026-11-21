@@ -51,6 +51,7 @@
 //! code it is guarding would follow a parser that quietly grew lenient. The
 //! duplication is the independence.
 
+use chrono::NaiveDate;
 use serde::Deserialize;
 
 use dr_layer2::extract::ExtractionOutcome;
@@ -648,6 +649,117 @@ pub fn score(gold: &GoldSet, outcomes: &[(usize, Result<ExtractionOutcome, Strin
         baseline: gold.deterministic_baseline(),
         scores,
     }
+}
+
+impl Scorecard {
+    /// The trust score a reader earned on this scorecard (`D-081`), or why
+    /// none can be written. A score over part of the set, or with any row
+    /// not attempted, is refused: it is not the reader's precision on the
+    /// gold set.
+    pub fn reading_trust_score(
+        &self,
+        reader: &dr_sources::reader::ReaderModel,
+        gold_sha256: &str,
+        scored_on: NaiveDate,
+        readings_from: Option<NaiveDate>,
+    ) -> Result<dr_layer2::extract::ReadingTrustScore, String> {
+        if self.not_attempted() > 0 {
+            return Err(format!(
+                "{} of {} gold rows were not attempted, so this is not a precision over the \
+                 gold set",
+                self.not_attempted(),
+                self.scores.len()
+            ));
+        }
+        Ok(dr_layer2::extract::ReadingTrustScore {
+            reader: reader.clone(),
+            fingerprint: reader.fingerprint(),
+            gold_sha256: gold_sha256.to_string(),
+            gold_rows: self.scores.len(),
+            attempted: self.attempted(),
+            proposed: self.proposed(),
+            agreed: self.agreed(),
+            agreed_on_alternate: self.agreed_on_alternate(),
+            false_positives: self.false_positives(),
+            scored_on,
+            readings_from,
+        })
+    }
+}
+
+/// Retrieve a row's article and find the passage its hand-read quote sits in.
+///
+/// Separate from [`read_row`] so the coverage ceiling can be measured
+/// without a credential: a row that fails here would never have reached the
+/// model, and counting it as a miss would blame extraction for retrieval.
+pub async fn prepare_row(
+    fetcher: &dr_sources::http::Fetcher,
+    row: &GoldRow,
+) -> Result<(dr_sources::bioc::BiocDocument, usize), String> {
+    let pmid = dr_core::Pmid::new(row.pmid).map_err(|e| e.to_string())?;
+    let url = dr_sources::pubtator::urls::export_biocjson(&[pmid], true);
+    let key = dr_sources::cache::CacheKey::new(
+        dr_core::provenance::DbSource::PubTator,
+        &url,
+        chrono::Utc::now().date_naive(),
+    );
+    let resp = fetcher
+        .get(&key)
+        .await
+        .map_err(|e| format!("fetching full text for PMID {}: {e}", row.pmid))?;
+    let docs = dr_sources::bioc::parse_biocjson(&resp.body)
+        .map_err(|e| format!("parsing full text for PMID {}: {e}", row.pmid))?;
+    let doc = docs
+        .into_iter()
+        .find(|d| d.pmid.get() == row.pmid)
+        .ok_or_else(|| format!("PMID {} is not in the response", row.pmid))?;
+
+    // The passage the hand-read quote sits in. Not the sentence: rule 2 — whose
+    // number is this — cannot be applied without the surrounding experiment.
+    let location = doc.locate_verbatim(&row.quote).ok_or_else(|| {
+        format!(
+            "the gold quote for row {} is not in the retrieved full text",
+            row.n
+        )
+    })?;
+    if location.passage_index >= doc.passages.len() {
+        return Err(format!("row {}: passage index out of range", row.n));
+    }
+    Ok((doc, location.passage_index))
+}
+
+/// Put one gold row to `reader` and verify the answer.
+///
+/// `Err` is "this row could not be asked", which the scorer counts as not
+/// attempted rather than as a miss. A model refusal is not an error here — it
+/// is a reading, and `verify` turns it into an outcome.
+pub async fn read_row(
+    fetcher: &dr_sources::http::Fetcher,
+    model_fetcher: &dr_sources::http::Fetcher,
+    reader: &dr_sources::reader::ReaderModel,
+    api_key: Option<&str>,
+    row: &GoldRow,
+    as_of: Option<NaiveDate>,
+) -> Result<ExtractionOutcome, String> {
+    let (doc, passage_index) = prepare_row(fetcher, row).await?;
+    let passage = &doc.passages[passage_index];
+    let request = dr_sources::anthropic::ExtractionRequest {
+        pmid: row.pmid,
+        section: passage.section.as_str(),
+        passage: &passage.text,
+        chemical: &row.chemical.text,
+        gene: &row.gene.text,
+    };
+    let (proposal, _response) =
+        dr_sources::reader::extract(model_fetcher, reader, api_key, &request, as_of)
+            .await
+            .map_err(|e| format!("row {}: {e}", row.n))?;
+    Ok(dr_layer2::extract::verify(
+        &proposal,
+        &doc,
+        &row.chemical.text,
+        &row.gene.text,
+    ))
 }
 
 fn ratio(num: usize, den: usize) -> f64 {

@@ -51,11 +51,16 @@ pub enum Outcome {
 
 impl RunHandle {
     /// Start a run of `case` under `spec`, recording to `store`.
+    ///
+    /// `reader_key` is the key for `spec.reader()`'s provider, from the
+    /// keychain; it reaches the model client and nothing else, and a run
+    /// with reading on and no key serves cached readings only.
     pub fn start(
         spec: InputSpec,
         case: CaseInput,
         case_file: PathBuf,
         store: PathBuf,
+        reader_key: Option<String>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let fetcher = Arc::new(
@@ -87,7 +92,7 @@ impl RunHandle {
             };
             rt.block_on(async {
                 tokio::select! {
-                    () = work(&worker_fetcher, &spec, &case, &case_file, &store, &send) => {}
+                    () = work(&worker_fetcher, &spec, &case, &case_file, &store, reader_key.as_deref(), &send) => {}
                     _ = cancel_rx => send(RunEvent::Cancelled),
                 }
             });
@@ -205,6 +210,7 @@ async fn work(
     case: &CaseInput,
     case_file: &std::path::Path,
     store: &std::path::Path,
+    reader_key: Option<&str>,
     send: &(dyn Fn(RunEvent) + Sync),
 ) {
     let resolved = match Resolved::load(spec) {
@@ -231,15 +237,30 @@ async fn work(
         send(RunEvent::Recording(id));
     }
     let mut on_stage = |s: RunStage| send(RunEvent::Stage(s));
-    let result = dr_run::run_case(
-        fetcher,
-        spec,
-        &resolved,
-        case,
-        &ExtractionRoute::Off,
-        &mut on_stage,
-    )
-    .await;
+    // Paper reading, when the spec turns it on (`D-081`). Free copies and
+    // figures stay on the command line.
+    let model_fetcher = match Fetcher::with_timeout(
+        Cache::new(spec.cache_dir()),
+        dr_sources::http::RetryPolicy::default(),
+        dr_sources::anthropic::TIMEOUT,
+    ) {
+        Ok(f) => f,
+        Err(e) => return send(RunEvent::Failed(format!("building the model client: {e}"))),
+    };
+    let reader = spec.reader();
+    let route = match &reader {
+        Some(reader) => ExtractionRoute::On {
+            model: &model_fetcher,
+            reader,
+            trust: &resolved.reading_trust,
+            api_key: reader_key,
+            max_statements_per_paper: spec.extract_max_statements,
+            free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
+            figures: &dr_layer2::figure::FigureRoute::Off,
+        },
+        None => ExtractionRoute::Off,
+    };
+    let result = dr_run::run_case(fetcher, spec, &resolved, case, &route, &mut on_stage).await;
     match result {
         Ok(run) => {
             let recorded = async {

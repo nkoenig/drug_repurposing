@@ -6,6 +6,16 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
+## 2026-11-21 (latest) — Papers are read by a chosen model, and only a measured one fills Slot 2 (`D-081`)
+
+**Done.** `dr_sources::reader` asks Claude, ChatGPT or Gemini the extraction question under one prompt and schema. `ReadingTrust` gates Slot 2 on a gold-set score: every row attempted, 0 false positives, at least 10 proposals, and 60% true-reading precision. The same gate applies on the command line (`--reader`, `--reader-trust`, `extract score --write-trust`) and in the console. The console gains **Models** (API keys in the OS keychain, model choice, gold-set scoring), paper reading as an evidence-step input, and **Papers** (read one paper statement by statement and record agree or disagree, which fills no slot). `--extract` without a trust file now fills nothing.
+
+**Verified.** `cargo test --workspace`: 1,107 passed, 0 failed, 11 ignored. Clippy is clean. Line coverage 95.01%. Claude Opus 5.5's trust file was re-scored for free from the 2026-11-06 readings and reproduced `D-053` exactly: 11 proposed, 0 false positives, 81.8%. The real keychain saves, reads back and deletes a key on this Linux machine. Headless tests cover sign-in with a refused and an accepted key, choosing a model, and reading and reviewing a paper from a cached reading.
+
+**Not verified.** No OpenAI or Gemini request has been sent, and no real model list has been read; both formats follow the published references only. The console's scoring screen has not run all 40 rows. The keychain has not run on Windows.
+
+---
+
 ## 2026-11-21 (latest) — Evidence Console: runs go side by side, and the evidence step no longer blocks on a hidden field (`D-080`)
 
 **Done.** A second run can be set up and started while one is going (`D-080` Decision 6). Each running run has a history row, and one that ends off screen is read and announced. The cache writes through a temporary file and a rename, and a new store's schema is created before a run's worker starts. Separately, a transfer threshold left in its field after the L1000 register was switched to "Don't use" kept Next disabled with no field on screen to clear. It now counts only while the register is in use. The register's path also defaults to the workspace's GSE92742 file.

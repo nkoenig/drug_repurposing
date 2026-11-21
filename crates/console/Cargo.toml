@@ -33,6 +33,16 @@ egui_extras = "0.37.0"
 directories = "6.0.0"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 
+# API keys for the paper-reading models live in the operating system's
+# keychain (`D-081`): Windows Credential Manager, macOS Keychain, or the Secret
+# Service on Linux (pure Rust over D-Bus, so no libdbus at build time).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "tokio", "crypto-rust"] }
+
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["wgpu", "snapshot"] }
 tempfile.workspace = true

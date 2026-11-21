@@ -45,6 +45,10 @@ pub struct Config {
     /// stored does the system's setting decide.
     #[serde(default)]
     pub theme: Option<ThemeChoice>,
+    /// The model chosen for reading papers (`D-081`). Never the key, which
+    /// is in the operating system's keychain.
+    #[serde(default)]
+    pub reader: Option<dr_sources::reader::ReaderModel>,
 }
 
 impl Config {
@@ -107,6 +111,7 @@ mod tests {
         let c = Config {
             workspace: Some("/w".into()),
             theme: Some(ThemeChoice::Light),
+            reader: Some(dr_sources::reader::ReaderModel::scored_default()),
         };
         c.save_to(&path).unwrap();
         assert_eq!(Config::load_from(&path), c);
