@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! DR_CONSOLE_LIVE_WORKSPACE=/path/to/workspace DR_CONSOLE_SHOTS=/path/to/out \
+//!   [DR_CONSOLE_SHOTS_RUN=1, to also click a real run through: warm cache only] \
 //!   cargo test -p dr-console --test screenshots -- --ignored --nocapture
 //! ```
 
@@ -92,7 +93,8 @@ fn render_every_screen() {
         shoot(&mut h, &out, &format!("{tag}-3-evidence-chosen"));
         h.get_by_label("Next").click();
         shoot(&mut h, &out, &format!("{tag}-4-review"));
-        if theme == ThemeChoice::Dark {
+        // Opt-in: on a cold cache date this run fetches live.
+        if theme == ThemeChoice::Dark && std::env::var_os("DR_CONSOLE_SHOTS_RUN").is_some() {
             // A real run, clicked through the GUI: on a warm cache date it
             // replays in seconds.
             h.get_by_label("Run").click();

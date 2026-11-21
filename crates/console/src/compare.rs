@@ -3,12 +3,13 @@
 //! A difference between two runs that fail those is a difference in what
 //! was fetched as much as in what was computed.
 
-use crate::history::RunSummary;
+use crate::history::{Inputs, RunSummary};
 use crate::inspect::CaseView;
 use crate::theme::space;
 use crate::widgets::{self, Tone, badge, card, mono, muted, section, title};
+use dr_run::InputSpec;
 use dr_store::EvidenceStore;
-use egui::{RichText, ScrollArea, Ui};
+use egui::{ScrollArea, Ui};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -91,6 +92,32 @@ pub fn preconditions(a: &RunSummary, b: &RunSummary) -> Vec<Check> {
             detail: "only cases present in both are compared below".into(),
         }
     });
+    out.push(match (&a.inputs, &b.inputs) {
+        (Inputs::Recorded(x), Inputs::Recorded(y)) => {
+            let differ = input_differences(x, y);
+            if differ.is_empty() {
+                Check {
+                    what: "Same optional inputs".into(),
+                    tone: Tone::Good,
+                    detail: String::new(),
+                }
+            } else {
+                Check {
+                    what: "Different optional inputs".into(),
+                    tone: Tone::Bad,
+                    detail: format!(
+                        "{} differ, so a difference below can come from them as well as from anything else that changed",
+                        differ.join(", ")
+                    ),
+                }
+            }
+        }
+        _ => Check {
+            what: "Inputs not recorded".into(),
+            tone: Tone::Warn,
+            detail: "a run written before store schema 3 does not say what it loaded, so whether the inputs match cannot be checked".into(),
+        },
+    });
     out.push(if a.row.arm == b.row.arm {
         Check {
             what: "Same evidence arm".into(),
@@ -108,6 +135,34 @@ pub fn preconditions(a: &RunSummary, b: &RunSummary) -> Vec<Check> {
             ),
         }
     });
+    out
+}
+
+/// The optional inputs two runs were given differently, by name. The arm is
+/// left out (it has its own check, and differing is often the point), and so
+/// are the workspace and cache folders, which say where and not what.
+pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut check = |name, same: bool| {
+        if !same {
+            out.push(name);
+        }
+    };
+    check(
+        "protein structures",
+        a.structures.is_some() == b.structures.is_some(),
+    );
+    check("paralog screen", a.redundancy == b.redundancy);
+    check("EMA register", a.ema == b.ema);
+    check("weights", a.weights == b.weights);
+    check("L1000 cell lines", a.l1000_cell_info == b.l1000_cell_info);
+    check(
+        "transfer threshold",
+        a.transfer_threshold == b.transfer_threshold,
+    );
+    check("targets examined", a.max_targets == b.max_targets);
+    check("signatures per target", a.sigcom_limit == b.sigcom_limit);
+    check("paper reading", a.extract == b.extract);
     out
 }
 
@@ -291,14 +346,27 @@ fn row(ui: &mut Ui, label: &str, a: &str, b: &str) {
 }
 
 fn run_chip(ui: &mut Ui, letter: &str, r: &RunSummary) {
-    ui.label(RichText::new(letter).family(crate::theme::sans_semibold()));
-    ui.label(format!(
-        "{} · run {} · {} · {}",
-        r.title(),
-        r.row.run_id,
-        r.arm_label(),
-        r.row.cache_date
-    ));
+    // One label, so the letter and its run never wrap apart.
+    let mut job = egui::text::LayoutJob::default();
+    let p = crate::theme::Palette::current(ui.ctx());
+    job.append(
+        &format!("{letter}   "),
+        0.0,
+        egui::TextFormat::simple(egui::FontId::new(14.0, crate::theme::sans_semibold()), p.fg),
+    );
+    job.append(
+        &format!(
+            "{} · run {} · {} · cache {} · started {}",
+            r.title(),
+            r.row.run_id,
+            r.arm_label(),
+            r.row.cache_date,
+            r.time()
+        ),
+        0.0,
+        egui::TextFormat::simple(egui::FontId::proportional(14.0), p.fg),
+    );
+    ui.label(job);
 }
 
 fn load_diffs(a: &RunSummary, b: &RunSummary, store: &Path) -> Result<Vec<CaseDiff>, String> {

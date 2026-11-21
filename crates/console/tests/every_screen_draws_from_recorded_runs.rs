@@ -177,12 +177,42 @@ fn a_comparison_says_whether_it_is_clean_before_what_differs() {
     assert!(has(&h, "DIFFERENT EVIDENCE ARMS"));
     assert!(has(&h, "ONLY IN A"));
 
+    assert!(has(&h, "SAME OPTIONAL INPUTS"));
+
+    // Runs given different inputs are not a clean comparison of anything,
+    // whatever else matches: the difference could be the inputs.
+    let a = h
+        .state()
+        .history
+        .iter()
+        .find(|r| r.row.run_id == runs.curated)
+        .unwrap()
+        .clone();
+    let mut b = h
+        .state()
+        .history
+        .iter()
+        .find(|r| r.row.run_id == runs.blind)
+        .unwrap()
+        .clone();
+    if let history::Inputs::Recorded(s) = &mut b.inputs {
+        s.structures = Some(".dr-console/structures".into());
+    }
+    let checks = dr_console::compare::preconditions(&a, &b);
+    assert!(!dr_console::compare::is_clean(&checks));
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.detail.starts_with("protein structures differ"))
+    );
+
     h.state_mut()
         .compare_runs(runs.unrecorded_inputs, runs.stopped);
     settle(&mut h);
     assert!(has(&h, "No: read the differences below"));
     assert!(has(&h, "NOT BOTH FINISHED"));
     assert!(has(&h, "REQUEST COUNTS NOT RECORDED"));
+    assert!(has(&h, "INPUTS NOT RECORDED"));
     assert!(has(&h, "share no case"));
 
     h.state_mut().compare_runs(runs.curated, runs.bench);
