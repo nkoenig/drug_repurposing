@@ -596,3 +596,38 @@ fn a_reader_cannot_be_scored_signed_out_or_without_a_workspace() {
         "Choose a workspace to see this model's gold-set score."
     ));
 }
+
+/// Models and Papers always lead back to the screen they were opened from.
+#[test]
+fn models_and_papers_lead_back_to_where_they_were_opened() {
+    let (dir, runs) = seeded();
+    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Wizard));
+    h.get_by_label("Models").click();
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Models));
+    h.get_by_label("Back to the run wizard").click();
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Wizard));
+
+    // From a run, through Models to Papers, and back to the run.
+    h.state_mut().open_run(runs.curated);
+    settle(&mut h);
+    h.get_by_label("Models").click();
+    settle(&mut h);
+    h.get_by_label("Papers").click();
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Papers));
+    h.get_by_label(&format!("Back to run {}", runs.curated))
+        .click();
+    settle(&mut h);
+    assert!(matches!(&h.state().view, View::Inspect(i) if i.run.row.run_id == runs.curated));
+
+    // A screen's own button pressed again goes back too.
+    h.get_by_label("Models").click();
+    settle(&mut h);
+    h.get_by_label("Models").click();
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Inspect(_)));
+}

@@ -52,6 +52,8 @@ pub struct ConsoleApp {
     /// The Papers screen, kept between visits.
     pub papers: crate::papers::PaperReview,
     models: crate::models::ModelsState,
+    /// The screen Models or Papers was opened from, for their Back button.
+    back: Option<View>,
 }
 
 impl ConsoleApp {
@@ -92,6 +94,7 @@ impl ConsoleApp {
             scoring: None,
             papers: crate::papers::PaperReview::default(),
             models: crate::models::ModelsState::default(),
+            back: None,
             config,
             wizard,
             history: Vec::new(),
@@ -287,7 +290,7 @@ impl ConsoleApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::ghost(ui, true, "Models").clicked() {
-                    self.view = View::Models;
+                    self.show_screen(View::Models);
                 }
                 if widgets::ghost(ui, true, "Papers").clicked() {
                     self.open_papers();
@@ -423,6 +426,13 @@ impl ConsoleApp {
 
     fn central(&mut self, ui: &mut Ui) {
         let store = self.workspace().map(|w| w.store_path());
+        if matches!(self.view, View::Models | View::Papers) {
+            if widgets::ghost(ui, true, &self.back_label()).clicked() {
+                self.go_back();
+                return;
+            }
+            ui.add_space(space::S2);
+        }
         match &mut self.view {
             View::Wizard => {
                 if let Some(a) = self.wizard.show(ui) {
@@ -463,9 +473,38 @@ impl ConsoleApp {
                     .papers
                     .show(ui, ws.as_ref(), reader.as_ref(), signed_in)
                 {
-                    self.view = View::Models;
+                    self.show_screen(View::Models);
                 }
             }
+        }
+    }
+
+    /// Show Models or Papers, remembering the screen they were opened from.
+    /// Pressing the screen's own button again goes back.
+    pub fn show_screen(&mut self, to: View) {
+        let same = matches!(
+            (&self.view, &to),
+            (View::Models, View::Models) | (View::Papers, View::Papers)
+        );
+        if same {
+            self.go_back();
+        } else if matches!(self.view, View::Models | View::Papers) {
+            self.view = to;
+        } else {
+            self.back = Some(std::mem::replace(&mut self.view, to));
+        }
+    }
+
+    /// Return from Models or Papers to the screen they were opened from.
+    pub fn go_back(&mut self) {
+        self.view = self.back.take().unwrap_or(View::Wizard);
+    }
+
+    fn back_label(&self) -> String {
+        match &self.back {
+            Some(View::Inspect(i)) => format!("Back to run {}", i.run.row.run_id),
+            Some(View::Compare(_)) => "Back to the comparison".into(),
+            _ => "Back to the run wizard".into(),
         }
     }
 
@@ -507,7 +546,7 @@ impl ConsoleApp {
                 }
             }
         }
-        self.view = View::Papers;
+        self.show_screen(View::Papers);
     }
 
     fn wizard_action(&mut self, a: WizardAction, ctx: &egui::Context) {
@@ -523,7 +562,7 @@ impl ConsoleApp {
                     self.notice = notice;
                 }
             }
-            WizardAction::OpenModels => self.view = View::Models,
+            WizardAction::OpenModels => self.show_screen(View::Models),
             WizardAction::OpenRun(id) => {
                 self.reload_history_now();
                 self.open_run(id);
