@@ -62,6 +62,17 @@ impl RunHandle {
             Fetcher::new(Cache::new(spec.cache_dir()))
                 .map_err(|e| format!("building the http client: {e}"))?,
         );
+        // A new store's schema is created here, on the caller's thread,
+        // because runs go side by side: two workers that each found no
+        // schema would both try to create it, and the second would fail.
+        if !store.is_file() {
+            if let Some(dir) = store.parent() {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("creating {}: {e}", dir.display()))?;
+            }
+            crate::bg::block_on(dr_store::EvidenceStore::open(&store))
+                .map_err(|e| format!("creating the evidence store: {e}"))?;
+        }
         let (tx, rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let worker_fetcher = fetcher.clone();

@@ -299,8 +299,18 @@ fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
         Some(dr_console::runner::Outcome::Failed(e)) => assert!(e.contains("weight vector"), "{e}"),
         _ => panic!("a bad input path fails the run"),
     }
+    // The store is created when a run starts, so that runs started side by
+    // side never race to create it; a run that never started records nothing.
+    let recorded = dr_console::bg::block_on(async {
+        dr_store::EvidenceStore::open_existing(ws.store_path())
+            .await
+            .unwrap()
+            .runs()
+            .await
+            .unwrap()
+    });
     assert!(
-        !ws.store_path().exists(),
+        recorded.is_empty(),
         "nothing was recorded for a run that never started"
     );
 }

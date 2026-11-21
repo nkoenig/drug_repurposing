@@ -112,6 +112,9 @@ pub struct CachedResponse {
     pub from_cache: bool,
 }
 
+/// Distinguishes this process's temporary files from each other.
+static PUT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A content-addressed cache rooted at a directory.
 #[derive(Debug, Clone)]
 pub struct Cache {
@@ -166,7 +169,20 @@ impl Cache {
                 source,
             })?;
         }
-        fs::write(&path, body).map_err(|source| CacheError::Io {
+        // Written whole and renamed into place, so a concurrent reader never
+        // sees a partly written file: `get` serves a truncated one as a hit,
+        // and an empty one as a hit with no body. Two runs side by side, or
+        // two processes, fetch the same query on the same day routinely.
+        let tmp = path.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            PUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::write(&tmp, body).map_err(|source| CacheError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        fs::rename(&tmp, &path).map_err(|source| CacheError::Io {
             path: path.clone(),
             source,
         })?;
@@ -251,6 +267,44 @@ mod tests {
         assert!(read.from_cache);
         assert_eq!(read.body, stored.body);
         assert_eq!(read.provenance, stored.provenance);
+    }
+
+    #[test]
+    fn a_reader_beside_a_writer_sees_a_whole_response_or_none() {
+        // Two runs side by side fetch the same query on the same day, and a
+        // partly written file would be served as a hit. Writers race readers
+        // here; every read must be one of the whole bodies.
+        let (_tmp, root) = scratch("concurrent");
+        let c = Cache::new(&root);
+        let bodies: Vec<String> = (0..4).map(|i| format!("{i}").repeat(64 * 1024)).collect();
+        std::thread::scope(|s| {
+            for b in &bodies {
+                let c = c.clone();
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        c.put(&key(), b).unwrap();
+                    }
+                });
+            }
+            for _ in 0..200 {
+                if let Some(r) = c.get(&key()).unwrap() {
+                    assert!(
+                        bodies.contains(&r.body),
+                        "a partly written response was read"
+                    );
+                }
+            }
+        });
+        let dir = c.path_for(&key()).parent().unwrap().to_path_buf();
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names.len(),
+            1,
+            "no temporary file is left behind: {names:?}"
+        );
     }
 
     #[test]

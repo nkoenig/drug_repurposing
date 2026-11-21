@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — Evidence Console: a desktop app that runs a case step by step and keeps every run inspectable (`D-080`)
+## 2026-11-21 (latest) — Evidence Console: runs go side by side, and the evidence step no longer blocks on a hidden field (`D-080`)
+
+**Done.** A second run can be set up and started while one is going (`D-080` Decision 6). Each running run has a history row, and one that ends off screen is read and announced. The cache writes through a temporary file and a rename, and a new store's schema is created before a run's worker starts. Separately, a transfer threshold left in its field after the L1000 register was switched to "Don't use" kept Next disabled with no field on screen to clear. It now counts only while the register is in use. The register's path also defaults to the workspace's GSE92742 file.
+
+**Verified.** `cargo test --workspace`: 1,077 passed, 0 failed, 10 ignored. Clippy is clean under `-D warnings`. A headless test drives two runs at once through starting, failing off screen, a new setup and cancelling on screen. The cache race test fails three times out of three against a direct write. The hidden-threshold bug was found by reading the open window's accessibility tree.
+
+**Not verified.** No two real runs have been run at once against live hosts, so rate limiting under concurrency is unmeasured. Not tried on Windows.
+
+---
+
+## 2026-11-20 — Evidence Console: a desktop app that runs a case step by step and keeps every run inspectable (`D-080`)
 
 **What was asked.** A Rust-native desktop UI, launched from an icon and working on Windows, styled after the human's Halyard project. It walks a run through the pipeline like a wizard and lists past runs on the left for inspection.
 

@@ -276,8 +276,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
         h.ctx.clone(),
     )
     .unwrap();
-    h.state_mut().wizard.run = Some(handle);
-    h.state_mut().wizard.step = Step::Run;
+    h.state_mut().wizard.track(handle, "cdkl5_n1".into());
     settle(&mut h);
     assert!(has(&h, "weight vector"));
     assert!(has(&h, "Back to review"));
@@ -502,40 +501,95 @@ fn repeating_a_run_whose_case_file_is_gone_saves_the_case_privately() {
     assert!(!ws.shared_cases_dir().join("cdkl5_n1.yaml").exists());
 }
 
-/// While a run is going the app must not lose it: a repeat is refused rather
-/// than replacing it, and the run is read while a past run is on screen.
+/// Runs go side by side: a second run can be set up and started while one
+/// is going, neither replaces the other, and each is read when it ends
+/// whatever is on screen.
 #[test]
-fn a_run_in_progress_is_not_replaced_and_is_read_whatever_is_on_screen() {
+fn a_second_run_starts_while_one_is_going_and_each_is_read_when_it_ends() {
     let (dir, runs) = seeded();
     let mut h = harness(app(Some(dir.path())));
     settle(&mut h);
-    let (handle, tx) = dr_console::runner::RunHandle::driven_for_test();
-    h.state_mut().wizard.run = Some(handle);
-    h.state_mut().wizard.step = Step::Run;
+    let (first, first_tx) = dr_console::runner::RunHandle::driven_for_test();
+    h.state_mut().wizard.track(first, "cdkl5_n1".into());
     settle(&mut h);
     assert!(
-        has(&h, "Running"),
+        has(&h, "Running cdkl5_n1 ·"),
         "the history panel shows the run in progress"
     );
 
+    // Set up another from a past run while the first goes on.
     open(&mut h, runs.curated);
     h.get_by_label("Run again with these inputs").click();
     settle(&mut h);
-    assert!(has(&h, "A run is in progress"));
-    assert!(
-        h.state().wizard.is_running(),
-        "the running run was not replaced"
-    );
-    assert!(matches!(h.state().view, View::Inspect(_)));
+    assert_eq!(h.state().wizard.step, Step::Review);
+    {
+        // The recorded inputs are not in this temporary workspace, and a
+        // missing one blocks Run; without them nothing does.
+        let e = &mut h.state_mut().wizard.evidence;
+        for row in [
+            &mut e.structures,
+            &mut e.redundancy,
+            &mut e.ema,
+            &mut e.cells,
+            &mut e.weights,
+        ] {
+            row.choice = Choice::Skip;
+        }
+    }
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "One run is already going; this one runs beside it."
+    ));
+    assert!(h.state().wizard.is_running(), "the first run was kept");
 
-    // It ends while the inspector is on screen, and is read anyway.
-    tx.send(dr_console::runner::RunEvent::Failed(
-        "fixture failure".into(),
-    ))
-    .unwrap();
+    let (second, second_tx) = dr_console::runner::RunHandle::driven_for_test();
+    let second_id = h.state_mut().wizard.track(second, "adss1".into());
+    settle(&mut h);
+    assert_eq!(h.state().wizard.running().count(), 2);
+    assert!(has(&h, "Running cdkl5_n1 ·") && has(&h, "Running adss1 ·"));
+
+    // The first ends while a past run is on screen: it is read, and since it
+    // was not the run on screen, a notice says how it ended.
+    open(&mut h, runs.curated);
+    first_tx
+        .send(dr_console::runner::RunEvent::Failed(
+            "fixture failure".into(),
+        ))
+        .unwrap();
+    settle(&mut h);
+    assert!(matches!(h.state().view, View::Inspect(_)));
+    assert!(has(&h, "The run of cdkl5_n1 failed: fixture failure"));
+    assert_eq!(h.state().wizard.running().count(), 1);
+
+    // New run gives the screen to a fresh setup and leaves the second going;
+    // its row brings it back.
+    h.state_mut().wizard.watch(second_id);
+    h.state_mut().view = View::Wizard;
+    settle(&mut h);
+    h.get_by_label_contains("New run").click();
+    settle(&mut h);
+    assert_eq!(h.state().wizard.step, Step::Case);
+    assert!(h.state().wizard.is_running());
+    h.get_by_label_contains("Running adss1 ·").click();
+    settle(&mut h);
+    assert_eq!(h.state().wizard.step, Step::Run);
+    assert_eq!(h.state().wizard.watching, Some(second_id));
+
+    // Ending while on screen, it is reported on the Run step itself.
+    second_tx
+        .send(dr_console::runner::RunEvent::Cancelled)
+        .unwrap();
     settle(&mut h);
     assert!(!h.state().wizard.is_running());
-    assert_eq!(h.state().wizard.error.as_deref(), Some("fixture failure"));
+    assert!(
+        h.state()
+            .wizard
+            .watched()
+            .and_then(|r| r.error.as_deref())
+            .is_some_and(|e| e.starts_with("Cancelled"))
+    );
+    assert!(has(&h, "Back to review"));
 }
 
 #[test]

@@ -60,8 +60,10 @@ impl Step {
 pub enum WizardAction {
     WorkspaceChosen(PathBuf),
     /// A run ended (finished, failed or cancelled): reload the history.
+    /// `notice` says how it ended when it was not the run on screen.
     RunEnded {
         run_id: Option<i64>,
+        notice: Option<(Tone, String)>,
     },
     OpenRun(i64),
     ComparePrevious {
@@ -484,6 +486,17 @@ impl EvidenceStep {
 
 // ------------------------------------------------------------------ wizard
 
+/// A run the wizard started: going, or ended and still on screen.
+pub struct TrackedRun {
+    /// Local to this window, so a run can be named before the store has
+    /// given it a row.
+    pub id: u64,
+    pub case_id: String,
+    pub handle: RunHandle,
+    /// Why it ended without a result, once it has.
+    pub error: Option<String>,
+}
+
 pub struct Wizard {
     pub step: Step,
     pub ws_text: String,
@@ -492,7 +505,14 @@ pub struct Wizard {
     checked_text: String,
     pub case: CaseStep,
     pub evidence: EvidenceStep,
-    pub run: Option<RunHandle>,
+    /// Every run started in this window that is still going, plus the one
+    /// on the Run step after it ends. Runs go side by side: starting one
+    /// never waits for, replaces or cancels another.
+    pub runs: Vec<TrackedRun>,
+    /// The run the Run step shows. Cleared on leaving that step, so a run
+    /// ending in the background never pulls the wizard away from setup.
+    pub watching: Option<u64>,
+    next_run: u64,
     pub result: Option<(Option<i64>, CaseView)>,
     pub error: Option<String>,
     /// The case file the run uses (saved there for a typed case).
@@ -512,7 +532,9 @@ impl Wizard {
             checked_text: String::new(),
             case: CaseStep::default(),
             evidence: EvidenceStep::default(),
-            run: None,
+            runs: Vec::new(),
+            watching: None,
+            next_run: 1,
             result: None,
             error: None,
             case_file: None,
@@ -521,16 +543,49 @@ impl Wizard {
         w
     }
 
+    /// Whether any run is going.
     pub fn is_running(&self) -> bool {
-        self.run.as_ref().is_some_and(|r| r.is_running())
+        self.runs.iter().any(|r| r.handle.is_running())
     }
 
-    /// How long the current run has been going, while it is.
-    pub fn running_for(&self) -> Option<std::time::Duration> {
-        self.run
-            .as_ref()
-            .filter(|r| r.is_running())
-            .map(|r| r.elapsed())
+    /// The runs still going, oldest first.
+    pub fn running(&self) -> impl Iterator<Item = &TrackedRun> {
+        self.runs.iter().filter(|r| r.handle.is_running())
+    }
+
+    /// The run on the Run step.
+    pub fn watched(&self) -> Option<&TrackedRun> {
+        self.runs.iter().find(|r| Some(r.id) == self.watching)
+    }
+
+    /// Track a started run and show it on the Run step.
+    pub fn track(&mut self, handle: RunHandle, case_id: String) -> u64 {
+        let id = self.next_run;
+        self.next_run += 1;
+        self.runs.push(TrackedRun {
+            id,
+            case_id,
+            handle,
+            error: None,
+        });
+        self.watch(id);
+        id
+    }
+
+    /// Show a tracked run on the Run step. The setup steps keep what was
+    /// entered in them.
+    pub fn watch(&mut self, id: u64) {
+        self.leave_run_view();
+        self.watching = Some(id);
+        self.result = None;
+        self.error = None;
+        self.step = Step::Run;
+    }
+
+    /// Stop showing a run: what ended gives way, what is going keeps going.
+    fn leave_run_view(&mut self) {
+        self.watching = None;
+        self.runs.retain(|r| r.handle.is_running());
     }
 
     fn recheck(&mut self) {
@@ -553,7 +608,7 @@ impl Wizard {
         } else {
             Step::Workspace
         };
-        self.run = None;
+        self.leave_run_view();
         self.result = None;
         self.error = None;
         self.case_file = None;
@@ -569,14 +624,8 @@ impl Wizard {
         case: &CaseInput,
         ws: &Workspace,
     ) -> Result<(), String> {
-        // Replacing the wizard's state would drop the run handle, and a
-        // dropped handle cancels its run.
-        if self.is_running() {
-            return Err(
-                "A run is in progress. Let it finish, or cancel it, before setting up another."
-                    .into(),
-            );
-        }
+        // Runs in progress are kept: they are tracked apart from the setup
+        // this replaces.
         self.workspace = Some(ws.clone());
         self.ws_text = ws.root.display().to_string();
         self.recheck();
@@ -605,43 +654,69 @@ impl Wizard {
             }
         };
         self.case.select(index);
-        self.run = None;
+        self.leave_run_view();
         self.result = None;
         self.error = None;
         self.step = Step::Review;
         Ok(())
     }
 
-    /// Read the run's progress and the gene lookup. The app calls this every
-    /// frame whatever is on screen: a run that finished while a past run was
-    /// open used to go unread until the wizard was shown again.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<WizardAction> {
+    /// Read every run's progress and the gene lookup. The app calls this
+    /// every frame whatever is on screen, so a run ending while something
+    /// else is shown is still read when it ends.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Vec<WizardAction> {
         if let Some(ws) = self.workspace.clone() {
             self.case.ensure_lookup(ctx, &ws);
         }
-        let run = self.run.as_mut()?;
-        if run.pump() {
-            let action = WizardAction::RunEnded { run_id: run.run_id };
-            match run.outcome.take() {
+        let mut actions = Vec::new();
+        for r in &mut self.runs {
+            if !r.handle.pump() {
+                continue;
+            }
+            let run_id = r.handle.run_id;
+            let on_screen = self.watching == Some(r.id) && self.step == Step::Run;
+            let named = match run_id {
+                Some(id) => format!("Run {id} ({})", r.case_id),
+                None => format!("The run of {}", r.case_id),
+            };
+            let mut notice = None;
+            match r.handle.outcome.take() {
                 Some(Outcome::Finished(f)) => {
-                    self.result = Some((f.run_id, CaseView::new(f.run.layer3, Some(f.run.layer1))));
-                    self.step = Step::Results;
+                    if on_screen {
+                        self.result =
+                            Some((f.run_id, CaseView::new(f.run.layer3, Some(f.run.layer1))));
+                        self.step = Step::Results;
+                    } else {
+                        notice = Some((
+                            Tone::Good,
+                            format!("{named} finished and is in the history."),
+                        ));
+                    }
                 }
-                Some(Outcome::Failed(e)) => self.error = Some(e),
+                Some(Outcome::Failed(e)) => {
+                    if !on_screen {
+                        notice = Some((Tone::Bad, format!("{named} failed: {e}")));
+                    }
+                    r.error = Some(e);
+                }
                 Some(Outcome::Cancelled) => {
-                    self.error = Some(
+                    r.error = Some(
                         "Cancelled. The run is in the history as unfinished, not as a result."
                             .into(),
                     );
                 }
                 None => {}
             }
-            return Some(action);
+            actions.push(WizardAction::RunEnded { run_id, notice });
         }
-        if run.is_running() {
+        // An ended run stays only while it is the one on screen.
+        let watching = self.watching;
+        self.runs
+            .retain(|r| r.handle.is_running() || Some(r.id) == watching);
+        if self.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
-        None
+        actions
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<WizardAction> {
@@ -702,13 +777,17 @@ impl Wizard {
                 if s == self.step {
                     text = text.family(crate::theme::sans_semibold()).underline();
                 }
-                // An earlier step can be reopened, except while a run is going.
-                let can_go = done && !self.is_running() && s <= Step::Review;
+                // An earlier step can be reopened while runs go on: they are
+                // tracked apart from the setup. The workspace is the
+                // exception, since a run records to the workspace it began in.
+                let can_go =
+                    done && s <= Step::Review && !(s == Step::Workspace && self.is_running());
                 let r = ui.add_enabled(
                     can_go || s == self.step,
                     egui::Button::new(text).frame(false),
                 );
                 if r.clicked() && can_go {
+                    self.leave_run_view();
                     self.step = s;
                     self.error = None;
                 }
@@ -760,10 +839,15 @@ impl Wizard {
                         ui.label(muted(why.clone()));
                     } else {
                         ui.label(muted(match self.step {
-                            Step::Review => {
-                                "Running records the run in the history, whatever it finds."
-                            }
-                            _ => "Ready.",
+                            Step::Review => match self.running().count() {
+                                0 => "Running records the run in the history, whatever it finds."
+                                    .to_string(),
+                                1 => "One run is already going; this one runs beside it.".into(),
+                                n => format!(
+                                    "{n} runs are already going; this one runs beside them."
+                                ),
+                            },
+                            _ => "Ready.".into(),
                         }));
                     }
                 }
@@ -781,15 +865,18 @@ impl Wizard {
                         }
                     }
                     Step::Run => {
-                        if self.is_running() {
-                            if widgets::danger(ui, true, "Cancel run").clicked()
-                                && let Some(r) = &mut self.run
-                            {
-                                r.cancel();
+                        let watching = self.watching;
+                        let going = self
+                            .runs
+                            .iter_mut()
+                            .find(|r| Some(r.id) == watching && r.handle.is_running());
+                        if let Some(r) = going {
+                            if widgets::danger(ui, true, "Cancel run").clicked() {
+                                r.handle.cancel();
                             }
                         } else if widgets::secondary(ui, true, "Back to review").clicked() {
+                            self.leave_run_view();
                             self.step = Step::Review;
-                            self.run = None;
                         }
                     }
                     Step::Results => {
@@ -877,13 +964,11 @@ impl Wizard {
         };
         let spec = self.evidence.spec(&ws);
         let file = relative_to(&file, &ws.root);
+        let case_id = case.case_id.clone();
         match RunHandle::start(spec, case, file.clone(), ws.store_path(), ctx.clone()) {
             Ok(h) => {
                 self.case_file = Some(file);
-                self.run = Some(h);
-                self.error = None;
-                self.result = None;
-                self.step = Step::Run;
+                self.track(h, case_id);
             }
             Err(e) => self.error = Some(e),
         }
@@ -1483,8 +1568,12 @@ impl Wizard {
     }
 
     fn run_step(&mut self, ui: &mut Ui) {
-        widgets::headline(ui, "Running");
-        let Some(run) = &self.run else { return };
+        let Some(tracked) = self.watched() else {
+            widgets::headline(ui, "Running");
+            return;
+        };
+        widgets::headline(ui, &format!("Running {}", tracked.case_id));
+        let run = &tracked.handle;
         let p = Palette::current(ui.ctx());
         card(ui, |ui| {
             for (stage, label) in [
@@ -1549,7 +1638,7 @@ impl Wizard {
                 }
             });
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = &tracked.error {
             ui.add_space(space::S3);
             widgets::callout(ui, Tone::Bad, |ui| {
                 ui.label(e.as_str());

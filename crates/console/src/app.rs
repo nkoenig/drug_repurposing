@@ -149,10 +149,10 @@ impl ConsoleApp {
     /// Everything inside the window; the eframe `App` calls this, and tests
     /// drive it directly.
     pub fn show(&mut self, ui: &mut Ui) {
-        if self.theme_installed
-            && let Some(a) = self.wizard.poll(ui.ctx())
-        {
-            self.wizard_action(a, ui.ctx());
+        if self.theme_installed {
+            for a in self.wizard.poll(ui.ctx()) {
+                self.wizard_action(a, ui.ctx());
+            }
         }
         if !self.theme_installed {
             // The fonts and styles take effect from the next frame, so this
@@ -273,37 +273,45 @@ impl ConsoleApp {
             .corner_radius(CornerRadius::same(radius::MD)),
         );
         if r.clicked() {
-            // A finished run's results give way to a fresh wizard; a run that
-            // is still going is shown rather than replaced.
-            if !self.wizard.is_running() && self.wizard.step == crate::wizard::Step::Results {
+            // Setup in progress is shown as it was left; a run on screen,
+            // going or ended, gives way to a fresh setup and keeps going.
+            if matches!(
+                self.wizard.step,
+                crate::wizard::Step::Run | crate::wizard::Step::Results
+            ) {
                 self.wizard.restart();
             }
             self.view = View::Wizard;
         }
-        if let Some(t) = self.wizard.running_for() {
-            // A run in progress is not in the store's list until it ends, so
-            // it is shown here, and clicking it returns to it.
+        // A run in progress is not in the store's list until it ends, so each
+        // one is shown here, and clicking it shows its progress.
+        let mut watch = None;
+        for run in self.wizard.running() {
             ui.add_space(space::S2);
-            let case = self
-                .wizard
-                .case
-                .case()
-                .map(|c| c.case_id)
-                .unwrap_or_default();
             let r = ui.add_sized(
                 [ui.available_width(), 30.0],
                 egui::Button::new(
-                    RichText::new(format!("Running {case} · {:.0}s", t.as_secs_f32()))
-                        .color(p.warning),
+                    RichText::new(format!(
+                        "Running {} · {:.0}s",
+                        run.case_id,
+                        run.handle.elapsed().as_secs_f32()
+                    ))
+                    .color(p.warning),
                 )
                 .fill(p.warning_soft)
                 .corner_radius(CornerRadius::same(radius::MD)),
             );
             if r.clicked() {
-                self.view = View::Wizard;
+                watch = Some(run.id);
             }
+        }
+        if self.wizard.is_running() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if let Some(id) = watch {
+            self.wizard.watch(id);
+            self.view = View::Wizard;
         }
         ui.add_space(space::S2);
         ui.add(
@@ -384,7 +392,12 @@ impl ConsoleApp {
                 self.save_config();
                 self.reload_history(ctx);
             }
-            WizardAction::RunEnded { .. } => self.reload_history_now(),
+            WizardAction::RunEnded { notice, .. } => {
+                self.reload_history_now();
+                if notice.is_some() {
+                    self.notice = notice;
+                }
+            }
             WizardAction::OpenRun(id) => {
                 self.reload_history_now();
                 self.open_run(id);
