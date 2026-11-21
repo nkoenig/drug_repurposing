@@ -113,9 +113,14 @@ impl Workdir {
         let dir = std::env::temp_dir().join(format!("dr-pdftotext-{name}"));
         // `create`, not `recursive`: it fails if the path exists, so the
         // directory is new and nobody else's.
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut b = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b
+        };
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         builder.create(&dir).map_err(io)?;
         Ok(Self(dir))
     }
@@ -498,12 +503,16 @@ mod tests {
 
     /// A stand-in converter: a shell script in its own directory, run in
     /// place of `pdftotext` so a test can make it misbehave on purpose. The
-    /// directory is removed when the stand-in drops.
+    /// directory is removed when the stand-in drops. Unix only, like the
+    /// tests that use it: a shell script with an executable mode is not a
+    /// program on Windows.
+    #[cfg(unix)]
     struct StandIn {
         dir: tempfile::TempDir,
         binary: PathBuf,
     }
 
+    #[cfg(unix)]
     impl StandIn {
         fn new(name: &str, script: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
@@ -544,6 +553,7 @@ mod tests {
         p.convert(PDF).await
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn pages_are_split_on_the_form_feeds_written_between_them() {
         // Without `-nopgbrk`, pdftotext ends every page with a form feed.
@@ -563,6 +573,7 @@ printf 'page one\fFigure 2. Legend\f'"#,
         assert_eq!(got.unwrap(), vec!["page one", "Figure 2. Legend"]);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_renderer_asks_for_one_page_and_returns_the_image_it_wrote() {
         // A stand-in pdftoppm: checks it was asked for page 3 alone and writes
@@ -597,6 +608,7 @@ case "$*" in *"-f 3 -l 3 -singlefile"*) printf 'PNGBYTES' > "$last.png";; *) exi
         ));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_converter_is_asked_for_a_page_limit_and_writes_to_a_pipe() {
         let s = StandIn::new("args", r#"echo "$@""#);
@@ -611,6 +623,7 @@ case "$*" in *"-f 3 -l 3 -singlefile"*) printf 'PNGBYTES' > "$last.png";; *) exi
         assert_eq!(args.last(), Some(&"-"), "text goes to standard output");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_converter_that_floods_its_output_is_killed_at_the_limit() {
         // Writes forever. Bounded only by the run time, it would write for the
@@ -646,6 +659,7 @@ case "$*" in *"-f 3 -l 3 -singlefile"*) printf 'PNGBYTES' > "$last.png";; *) exi
         })
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_converter_that_outlives_its_limit_is_killed_and_reaped() {
         let s = StandIn::new("sleep", "");
@@ -678,6 +692,7 @@ case "$*" in *"-f 3 -l 3 -singlefile"*) printf 'PNGBYTES' > "$last.png";; *) exi
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_converter_that_floods_its_error_stream_is_reported_in_brief() {
         let s = StandIn::new(

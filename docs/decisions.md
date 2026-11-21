@@ -1067,6 +1067,7 @@ All on cache date 2026-11-20 (UTC), from a workspace whose cache held that day's
 
 - **`crates/sources/src/pdftotext.rs` read `/dev/urandom` with no platform gate.** It compiled on Windows and then failed every PDF conversion with a bare I/O error. It now uses `getrandom`, and the existing test pinning 128 random bits passes unchanged.
 - **A finished run reported itself as running again** once the wizard took its outcome to show it, so after a failure the screen would have kept a spinner and a Cancel button. Completion is now tracked separately; a headless test caught it.
+- **The first Windows CI run failed to build `dr-sources`' tests**, on two pre-existing Unix-only spots in `pdftotext.rs`: a test stand-in that writes a shell script with an executable mode, and a `mut` that only Unix uses. The stand-in and the six tests that drive it are now `cfg(unix)`, since a shell script is not a program on Windows.
 - **`Ui::set_max_width(1100)` widened a column narrower than 1100**, pushing the content and the Next button off the right edge of the window. Seen in the first screenshot.
 
 ### Not verified
