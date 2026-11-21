@@ -481,24 +481,15 @@ impl EvidenceStore {
 
     /// Every run, newest first.
     pub async fn runs(&self) -> Result<Vec<RunRow>> {
-        let rows = sqlx::query(
-            "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version, r.cache_dir,
-                    r.cache_date, r.arm, r.weights, r.inputs, r.traffic,
-                    COUNT(c.id) AS cases,
-                    COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
-                    COALESCE(SUM(c.emitted), 0) AS emitted,
-                    COALESCE(SUM(c.withheld), 0) AS withheld
-             FROM runs r LEFT JOIN case_reports c ON c.run_id = r.id
-             GROUP BY r.id ORDER BY r.id DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query(concat!(run_select!(), " GROUP BY r.id ORDER BY r.id DESC"))
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().map(|r| run_row(&r)).collect())
     }
 
     /// One run by id, with the same counts [`runs`](Self::runs) reports.
     pub async fn run(&self, run: RunId) -> Result<Option<RunRow>> {
-        let row = sqlx::query(RUN_SELECT_ONE)
+        let row = sqlx::query(concat!(run_select!(), " WHERE r.id = ? GROUP BY r.id"))
             .bind(run.0)
             .fetch_optional(&self.pool)
             .await?;
@@ -791,14 +782,21 @@ ALTER TABLE case_reports ADD COLUMN layer1_json TEXT;
 PRAGMA user_version = 3;
 "#;
 
-const RUN_SELECT_ONE: &str = "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version,
-        r.cache_dir, r.cache_date, r.arm, r.weights, r.inputs, r.traffic,
-        COUNT(c.id) AS cases,
-        COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
-        COALESCE(SUM(c.emitted), 0) AS emitted,
-        COALESCE(SUM(c.withheld), 0) AS withheld
-     FROM runs r LEFT JOIN case_reports c ON c.run_id = r.id
-     WHERE r.id = ? GROUP BY r.id";
+/// The one query a run row is read with, so `runs()` and `run()` cannot
+/// drift apart. A macro rather than a `const` because `concat!` takes only
+/// literals, and a `&'static str` is what `sqlx` accepts without an audit.
+macro_rules! run_select {
+    () => {
+        "SELECT r.id, r.started_at, r.finished_at, r.command, r.dr_version, r.cache_dir,
+                r.cache_date, r.arm, r.weights, r.inputs, r.traffic,
+                COUNT(c.id) AS cases,
+                COALESCE(SUM(c.status = 'failed'), 0) AS failed_cases,
+                COALESCE(SUM(c.emitted), 0) AS emitted,
+                COALESCE(SUM(c.withheld), 0) AS withheld
+         FROM runs r LEFT JOIN case_reports c ON c.run_id = r.id"
+    };
+}
+use run_select;
 
 fn run_row(r: &sqlx::sqlite::SqliteRow) -> RunRow {
     let traffic: Option<String> = r.get("traffic");

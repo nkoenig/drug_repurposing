@@ -80,7 +80,11 @@ pub struct Inspector {
     pub run: RunSummary,
     pub case_index: usize,
     view: Option<Result<CaseView, String>>,
-    raw: Option<String>,
+    /// The stored report as JSON, kept unmasked; [`masked_case`] is applied
+    /// when it is drawn.
+    raw: Option<serde_json::Value>,
+    /// Whether the Raw tab shows the case's patient fields.
+    pub reveal: bool,
     pub tab: Tab,
     filter: String,
     eligible_only: bool,
@@ -93,6 +97,7 @@ impl Inspector {
             case_index: 0,
             view: None,
             raw: None,
+            reveal: false,
             tab: Tab::Summary,
             filter: String::new(),
             eligible_only: false,
@@ -103,12 +108,13 @@ impl Inspector {
 
     /// For a run the wizard has just finished: the reports are in hand.
     pub fn with_view(run: RunSummary, view: CaseView) -> Self {
-        let raw = serde_json::to_string_pretty(&view.report).ok();
+        let raw = serde_json::to_value(&view.report).ok();
         Self {
             run,
             case_index: 0,
             view: Some(Ok(view)),
             raw,
+            reveal: false,
             tab: Tab::Summary,
             filter: String::new(),
             eligible_only: false,
@@ -152,9 +158,7 @@ impl Inspector {
         });
         self.view = Some(loaded.and_then(|(report, layer1)| {
             let json = report.ok_or("The stored row has no report body.")?;
-            self.raw = serde_json::from_str::<serde_json::Value>(&json)
-                .ok()
-                .and_then(|v| serde_json::to_string_pretty(&v).ok());
+            self.raw = serde_json::from_str::<serde_json::Value>(&json).ok();
             let report: Layer3Report = serde_json::from_str(&json)
                 .map_err(|e| format!("This build cannot read the stored report: {e}"))?;
             // A Layer 1 report this build cannot read is shown as not
@@ -287,7 +291,14 @@ impl Inspector {
                 Tab::Inputs => inputs_tab(ui, &self.run),
                 Tab::Raw => match &self.raw {
                     Some(raw) => {
-                        let mut text = raw.as_str();
+                        ui.checkbox(&mut self.reveal, "Show patient details");
+                        let shown = if self.reveal {
+                            raw.clone()
+                        } else {
+                            masked_case(raw)
+                        };
+                        let pretty = serde_json::to_string_pretty(&shown).unwrap_or_default();
+                        let mut text = pretty.as_str();
                         ui.add(
                             egui::TextEdit::multiline(&mut text)
                                 .code_editor()
@@ -318,6 +329,37 @@ impl Inspector {
             });
         action
     }
+}
+
+/// The case fields the wizard masks, as `CaseInput` serializes them.
+pub const PATIENT_FIELDS: [&str; 6] = [
+    "variant_hgvs",
+    "sex",
+    "age_at_onset",
+    "phenotypes_hpo",
+    "prior_treatments",
+    "current_medications_rxnorm",
+];
+
+/// A report with the case's patient fields replaced by `•••`, so the raw
+/// view masks what the case step masks. Present-but-empty fields stay as
+/// they are, because an empty list says nothing about the person.
+pub fn masked_case(report: &serde_json::Value) -> serde_json::Value {
+    let mut out = report.clone();
+    if let Some(case) = out.get_mut("case").and_then(|c| c.as_object_mut()) {
+        for key in PATIENT_FIELDS {
+            if let Some(v) = case.get_mut(key) {
+                let hidden = match v {
+                    serde_json::Value::Null => continue,
+                    serde_json::Value::Array(a) if a.is_empty() => continue,
+                    serde_json::Value::Array(a) => format!("••• ({} entries)", a.len()),
+                    _ => "•••".to_string(),
+                };
+                *v = serde_json::Value::String(hidden);
+            }
+        }
+    }
+    out
 }
 
 fn case_label(run: &RunSummary, i: usize) -> String {
@@ -940,7 +982,7 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
             "Finished",
             match &run.row.finished_at {
                 Some(t) => mono(t.clone()),
-                None => mono("no; the run stopped part-way"),
+                None => mono("no finish time: it stopped, or is still running elsewhere"),
             },
         );
     });

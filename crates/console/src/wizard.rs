@@ -170,6 +170,8 @@ pub struct CaseStep {
     /// Patient fields are masked on screen until revealed.
     pub reveal: bool,
     saved_note: Option<String>,
+    /// The private case file this session saved, which it may update.
+    saved_path: Option<PathBuf>,
 }
 
 impl Default for CaseStep {
@@ -183,6 +185,7 @@ impl Default for CaseStep {
             gene: GeneState::NotAsked,
             reveal: false,
             saved_note: None,
+            saved_path: None,
         }
     }
 }
@@ -517,6 +520,14 @@ impl Wizard {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
 
+    /// How long the current run has been going, while it is.
+    pub fn running_for(&self) -> Option<std::time::Duration> {
+        self.run
+            .as_ref()
+            .filter(|r| r.is_running())
+            .map(|r| r.elapsed())
+    }
+
     fn recheck(&mut self) {
         if self.checked_text == self.ws_text && self.check.is_some() {
             return;
@@ -553,6 +564,14 @@ impl Wizard {
         case: &CaseInput,
         ws: &Workspace,
     ) -> Result<(), String> {
+        // Replacing the wizard's state would drop the run handle, and a
+        // dropped handle cancels its run.
+        if self.is_running() {
+            return Err(
+                "A run is in progress. Let it finish, or cancel it, before setting up another."
+                    .into(),
+            );
+        }
         self.workspace = Some(ws.clone());
         self.ws_text = ws.root.display().to_string();
         self.recheck();
@@ -571,7 +590,7 @@ impl Wizard {
         let index = match found {
             Some(i) => i,
             None => {
-                let path = save_private_case(ws, case)?;
+                let path = save_private_case(ws, case, None)?;
                 self.case.files = ws.case_files();
                 self.case
                     .files
@@ -588,31 +607,40 @@ impl Wizard {
         Ok(())
     }
 
+    /// Read the run's progress and the gene lookup. The app calls this every
+    /// frame whatever is on screen: a run that finished while a past run was
+    /// open used to go unread until the wizard was shown again.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<WizardAction> {
+        if let Some(ws) = self.workspace.clone() {
+            self.case.ensure_lookup(ctx, &ws);
+        }
+        let run = self.run.as_mut()?;
+        if run.pump() {
+            let action = WizardAction::RunEnded { run_id: run.run_id };
+            match run.outcome.take() {
+                Some(Outcome::Finished(f)) => {
+                    self.result = Some((f.run_id, CaseView::new(f.run.layer3, Some(f.run.layer1))));
+                    self.step = Step::Results;
+                }
+                Some(Outcome::Failed(e)) => self.error = Some(e),
+                Some(Outcome::Cancelled) => {
+                    self.error = Some(
+                        "Cancelled. The run is in the history as unfinished, not as a result."
+                            .into(),
+                    );
+                }
+                None => {}
+            }
+            return Some(action);
+        }
+        if run.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        None
+    }
+
     pub fn show(&mut self, ui: &mut Ui) -> Option<WizardAction> {
         let mut action = None;
-        if let Some(ws) = self.workspace.clone() {
-            self.case.ensure_lookup(ui.ctx(), &ws);
-        }
-        if let Some(run) = &mut self.run {
-            if run.pump() {
-                action = Some(WizardAction::RunEnded { run_id: run.run_id });
-                match run.outcome.take() {
-                    Some(Outcome::Finished(f)) => {
-                        self.result =
-                            Some((f.run_id, CaseView::new(f.run.layer3, Some(f.run.layer1))));
-                        self.step = Step::Results;
-                    }
-                    Some(Outcome::Failed(e)) => self.error = Some(e),
-                    Some(Outcome::Cancelled) => {
-                        self.error = Some("Cancelled. The run is in the history as stopped part-way, not as a result.".into());
-                    }
-                    None => {}
-                }
-            } else if run.is_running() {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(250));
-            }
-        }
         self.stepper(ui);
         ui.add_space(space::S4);
         let footer_h = 64.0;
@@ -778,7 +806,14 @@ impl Wizard {
     fn advance(&mut self) -> Option<WizardAction> {
         match self.step {
             Step::Workspace => {
-                let root = PathBuf::from(self.ws_text.trim());
+                // Stored absolute: a relative path would resolve against
+                // wherever the app starts next time, which is the failure
+                // this step exists to prevent. `absolute` adds no `\\?\`
+                // prefix on Windows, unlike `canonicalize`.
+                let root = std::path::absolute(self.ws_text.trim())
+                    .unwrap_or_else(|_| PathBuf::from(self.ws_text.trim()));
+                self.ws_text = root.display().to_string();
+                self.recheck();
                 let ws = Workspace::new(root.clone());
                 self.case.files = ws.case_files();
                 if let Some(i) = self.case.selected.filter(|i| *i < self.case.files.len()) {
@@ -793,8 +828,11 @@ impl Wizard {
                     let (Some(ws), Some(case)) = (self.workspace.clone(), self.case.case()) else {
                         return None;
                     };
-                    match save_private_case(&ws, &case) {
-                        Ok(p) => self.case.saved_note = Some(format!("Saved to {}", p.display())),
+                    match save_private_case(&ws, &case, self.case.saved_path.as_deref()) {
+                        Ok(p) => {
+                            self.case.saved_note = Some(format!("Saved to {}", p.display()));
+                            self.case.saved_path = Some(p);
+                        }
                         Err(e) => {
                             self.error = Some(e);
                             return None;
@@ -903,7 +941,7 @@ impl Wizard {
                     },
                 );
             }
-            ui.label(muted("Network paths and OneDrive, Dropbox, Google Drive or iCloud folders are detected by path. A share mapped to a drive letter is not."));
+            ui.label(muted("Network paths, and OneDrive, Dropbox, Google Drive or iCloud folders, are detected by path and folder name. A network share or sync client mounted as a drive letter (Google Drive's G:, for one) is not."));
         });
         if check.exists {
             ui.add_space(space::S3);
@@ -1423,7 +1461,8 @@ impl Wizard {
         card(ui, |ui| {
             section(ui, "Equivalent command");
             let cmd = format!(
-                "cd \"{}\"\n{}",
+                "{} \"{}\"\n{}",
+                if cfg!(windows) { "cd /d" } else { "cd" },
                 ws.root.display(),
                 spec.equivalent_command(&file, Some(&relative_to(&ws.store_path(), &ws.root)))
             );
@@ -1638,10 +1677,29 @@ pub fn private_case_path(ws: &Workspace, case: &CaseInput) -> PathBuf {
 }
 
 /// Write a case to the workspace's private folder (never `cases/`).
-pub fn save_private_case(ws: &Workspace, case: &CaseInput) -> Result<PathBuf, String> {
+///
+/// A file already holding a *different* case under that id is refused, not
+/// overwritten: the earlier file may be another patient's case. `ours` is the
+/// file this wizard session saved itself, which it may update.
+pub fn save_private_case(
+    ws: &Workspace,
+    case: &CaseInput,
+    ours: Option<&Path>,
+) -> Result<PathBuf, String> {
     let dir = ws.private_cases_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let path = private_case_path(ws, case);
+    if path.is_file() && ours != Some(path.as_path()) {
+        match CaseInput::from_yaml_file(&path) {
+            Ok(existing) if existing == *case => return Ok(path),
+            _ => {
+                return Err(format!(
+                    "A different case is already saved as {}. Choose another case id; nothing was overwritten.",
+                    path.display()
+                ));
+            }
+        }
+    }
     let yaml = serde_yml::to_string(case).map_err(|e| e.to_string())?;
     std::fs::write(&path, yaml).map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok(path)

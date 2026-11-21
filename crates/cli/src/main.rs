@@ -1148,12 +1148,13 @@ async fn execute_with(
                 // stays deterministic and offline.
                 let mut reports: Vec<(String, Result<Layer3Report, String>)> = Vec::new();
                 if live {
-                    let config = Layer2Config {
-                        max_targets,
-                        sigcom_limit,
-                        curated,
-                        ..Layer2Config::default()
-                    };
+                    // The configuration the entries run under and the inputs
+                    // the store records come from one value, so they cannot
+                    // disagree: the recorded spec used to keep the defaults
+                    // whatever `--max-targets` was.
+                    spec.max_targets = max_targets;
+                    spec.sigcom_limit = sigcom_limit;
+                    let config = dr_run::layer2_config(&spec);
                     // Progress to stderr, one line per entry, before and
                     // after (`D-052`). A live run is 1-2 hours and used to
                     // print nothing until it finished, so a slow run and a

@@ -94,6 +94,33 @@ impl RunHandle {
         })
     }
 
+    /// A handle whose run is driven by the returned sender instead of a
+    /// worker: it stays running until the test sends an ending event. For
+    /// tests of what the app does while a run is going, which a real run can
+    /// only reach over the network.
+    #[doc(hidden)]
+    pub fn driven_for_test() -> (Self, mpsc::Sender<RunEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let fetcher = Arc::new(
+            Fetcher::new(Cache::new(
+                std::env::temp_dir().join("dr-console-test-cache"),
+            ))
+            .expect("an http client builds"),
+        );
+        let handle = Self {
+            rx,
+            cancel: None,
+            fetcher,
+            started: Instant::now(),
+            notes: Vec::new(),
+            stage: None,
+            run_id: None,
+            outcome: None,
+            ended: false,
+        };
+        (handle, tx)
+    }
+
     /// Drain events. Returns true when the run has just ended.
     pub fn pump(&mut self) -> bool {
         let mut ended = false;
@@ -127,7 +154,7 @@ impl RunHandle {
     }
 
     /// Stop the run. It keeps no finish time in the store, so it reads back
-    /// as stopped part-way and never as a result.
+    /// as unfinished and never as a result.
     pub fn cancel(&mut self) {
         if let Some(c) = self.cancel.take() {
             let _ = c.send(());
@@ -148,6 +175,16 @@ impl RunHandle {
     /// Live request counts, read straight from the fetcher's counters.
     pub fn traffic(&self) -> TrafficCounts {
         self.fetcher.traffic()
+    }
+}
+
+/// A handle dropped while its run is going cancels the run, which is then
+/// recorded as unfinished. Stated here because it used to happen by accident,
+/// when the cancel channel's sender was dropped; callers that replace a
+/// handle check `is_running` first.
+impl Drop for RunHandle {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -209,7 +246,7 @@ async fn work(
         Err(e) => {
             let msg = e.to_string();
             // Recorded as a failed case and a finished run, so the history
-            // shows "failed" rather than "stopped part-way".
+            // shows "failed" rather than "unfinished".
             let _ = recording.failure(None, &case.case_id, &msg).await;
             let _ = recording.finish(fetcher.traffic()).await;
             send(RunEvent::Failed(msg));

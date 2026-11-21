@@ -32,8 +32,10 @@ pub struct RunSummary {
 /// data first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// No finish time: cancelled, crashed, or still running elsewhere.
-    StoppedPartWay,
+    /// No finish time. The store cannot tell a run that was cancelled or
+    /// crashed from one still running in another process, so the label
+    /// claims neither.
+    Unfinished,
     /// Every case failed.
     Failed,
     /// Some cases failed, or requests failed, so the run is short of data and
@@ -51,7 +53,7 @@ pub enum Verdict {
 impl Verdict {
     pub fn label(&self) -> String {
         match self {
-            Self::StoppedPartWay => "stopped part-way".into(),
+            Self::Unfinished => "unfinished".into(),
             Self::Failed => "failed".into(),
             Self::ShortOfData { ran, of } if ran < of => {
                 format!("short of data · {ran} of {of} ran")
@@ -64,7 +66,7 @@ impl Verdict {
 
     pub fn tone(&self) -> Tone {
         match self {
-            Self::StoppedPartWay => Tone::Warn,
+            Self::Unfinished => Tone::Warn,
             Self::Failed | Self::ShortOfData { .. } => Tone::Bad,
             Self::Emitted { .. } => Tone::Good,
             Self::Abstained => Tone::Neutral,
@@ -96,7 +98,7 @@ impl RunSummary {
 
     pub fn verdict(&self) -> Verdict {
         if self.row.finished_at.is_none() {
-            return Verdict::StoppedPartWay;
+            return Verdict::Unfinished;
         }
         if self.row.cases > 0 && self.row.failed_cases == self.row.cases {
             return Verdict::Failed;

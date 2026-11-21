@@ -33,7 +33,13 @@ pub enum Location {
 impl Location {
     pub fn of(root: &Path) -> Self {
         let s = root.to_string_lossy();
-        if s.starts_with(r"\\") || s.starts_with("//") {
+        // `\\?\UNC\server\share` is a network path in verbatim form; `\\?\C:\`
+        // and `\\.\C:\` are local disks, and used to be refused as network.
+        if s.starts_with(r"\\?\UNC\") {
+            return Self::Network;
+        }
+        let verbatim_local = s.starts_with(r"\\?\") || s.starts_with(r"\\.\");
+        if !verbatim_local && (s.starts_with(r"\\") || s.starts_with("//")) {
             return Self::Network;
         }
         for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
@@ -286,6 +292,11 @@ mod tests {
             Location::Synced(_)
         ));
         assert_eq!(Location::of(Path::new("/home/a/work/dr")), Location::Local);
+        assert_eq!(Location::of(Path::new(r"\\?\C:\work\dr")), Location::Local);
+        assert_eq!(
+            Location::of(Path::new(r"\\?\UNC\nas\research")),
+            Location::Network
+        );
     }
 
     #[test]

@@ -84,9 +84,11 @@ pub struct InputSpec {
     pub transfer_threshold: Option<f64>,
     pub max_targets: usize,
     pub sigcom_limit: usize,
-    /// Whether the paid model-extraction route was on. The console never
-    /// turns it on, so a run recorded with it on can only be repeated from the
-    /// command line.
+    /// Whether the paid model-extraction route was on. Only that: the
+    /// route's own settings (`--free-copies`, `--figures`, `--figure-trust`,
+    /// `--extract-max-statements`) are not recorded. The console never turns
+    /// it on, so a run recorded with it on can only be repeated from the
+    /// command line, with those flags supplied again.
     pub extract: bool,
 }
 

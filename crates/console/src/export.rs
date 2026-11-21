@@ -7,7 +7,6 @@
 //! been acknowledged (`D-072`, `OQ-32`).
 
 use dr_layer3::Layer3Report;
-use dr_store::CaseDisclosure;
 
 /// The CSV a spreadsheet opens cleanly: CRLF and a byte-order mark on
 /// Windows, where Excel otherwise misreads UTF-8 and mangles the rows.
@@ -99,38 +98,28 @@ fn csv_field(s: &str) -> String {
     }
 }
 
-/// What the export will hold about the person the case is about.
-pub fn disclosure_lines(d: &CaseDisclosure) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !d.case_recorded {
-        lines.push("The stored report could not be read, so what it holds is unknown.".into());
-        return lines;
-    }
-    if d.identifies_a_diagnosis() {
-        lines.push(format!(
-            "The diagnosis ({}). For a rare monogenic case a gene and a disease can identify a person on their own.",
-            d.diagnosis_fields.join(", ")
-        ));
-    }
-    if !d.personal_fields.is_empty() {
-        lines.push(format!(
-            "Personal fields: {}.",
-            d.personal_fields.join(", ")
-        ));
-    }
-    if d.hpo_terms > 0 {
-        lines.push(format!(
-            "{} HPO term(s) describing the clinical picture.",
-            d.hpo_terms
-        ));
-    }
-    if d.prior_treatments > 0 {
-        lines.push(format!("{} prior treatment(s).", d.prior_treatments));
-    }
-    if d.current_medications > 0 {
-        lines.push(format!("{} current medication(s).", d.current_medications));
-    }
-    lines
+/// What the CSV [`candidates_csv`] writes says about the person the case is
+/// about, read off the file being written and nothing else.
+///
+/// The case's own fields (variant, sex, age at onset, HPO terms, treatments,
+/// medications) are not in it. What is: the case id in the file name, and
+/// targets that name the disease gene's paralogs, which imply the diagnosis.
+/// This used to list the stored report's patient fields as the file's
+/// contents, which described a file other than the one being written.
+pub fn csv_disclosure(report: &Layer3Report, file_name: &str) -> Vec<String> {
+    vec![
+        format!(
+            "{} emitted and {} withheld candidate row(s): compound, accession, regulatory status, target, engine and the four slot states.",
+            report.emitted_candidates.len(),
+            report.withheld_candidates.len()
+        ),
+        "No field of the case is written: not the variant, sex, age at onset, HPO terms, treatments or medications.".into(),
+        format!("The file name, {file_name}, carries the case id."),
+        format!(
+            "The targets are {}'s paralogs, so the file implies the diagnosis. For a rare monogenic case that can identify a person.",
+            report.disease_gene.symbol()
+        ),
+    ]
 }
 
 #[cfg(test)]

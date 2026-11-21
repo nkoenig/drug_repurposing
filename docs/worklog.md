@@ -21,6 +21,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Fixed along the way:** `pdftotext.rs` read `/dev/urandom` ungated, which failed every PDF conversion on Windows; it now uses `getrandom`. A finished run reported itself as running again once its outcome was taken. A width cap that widened a narrow column instead of capping it.
 
+**Adversarial review of PR #47, and its fixes.** Seven real defects were found, none caught by the tests that existed, and all are now fixed and tested:
+- the export dialog described the stored case rather than the CSV being written;
+- the Raw tab showed every patient field;
+- "run again" silently cancelled a run in progress;
+- a run that ended while a past run was on screen went unread;
+- `bench run --live` recorded default limits;
+- a typed case could overwrite another patient's;
+- a relative workspace path was stored as typed.
+
+Also: Space Grotesk's copyright notice, an "unfinished" label in place of "stopped part-way", a theme that follows the OS until chosen, and a comparison that fails when the two runs were given different inputs. The last was found in the PR's own compare screenshot. Details in `D-080`.
+
 **NOT verified.** Windows has not been observed: the CI job runs only on `main`, on pull requests and on manual dispatch. Also untested: the install script, the renderer fallback, Remote Desktop, and a window on a real desktop (all rendering was off-screen). The success path of a run needs a warm cache and is an `#[ignore]`d test, not CI. Paper reading by model is deliberately not in the console.
 
 ---

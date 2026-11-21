@@ -22,7 +22,7 @@ pub enum View {
 struct ExportDialog {
     case_report_id: i64,
     file_name: String,
-    lines: Result<Vec<String>, String>,
+    lines: Vec<String>,
     csv: Option<String>,
     status: Option<String>,
 }
@@ -47,7 +47,7 @@ impl ConsoleApp {
     pub fn new(ctx: &egui::Context) -> Self {
         let config = Config::load();
         let mut app = Self::with_config(config, true);
-        theme::install(ctx, app.config.theme.egui());
+        theme::install(ctx, app.config.theme_preference());
         app.theme_installed = true;
         if Config::path().is_none() {
             app.notice = Some((Tone::Warn, "This machine reports no configuration folder, so the workspace and theme are not remembered between launches.".into()));
@@ -149,10 +149,15 @@ impl ConsoleApp {
     /// Everything inside the window; the eframe `App` calls this, and tests
     /// drive it directly.
     pub fn show(&mut self, ui: &mut Ui) {
+        if self.theme_installed
+            && let Some(a) = self.wizard.poll(ui.ctx())
+        {
+            self.wizard_action(a, ui.ctx());
+        }
         if !self.theme_installed {
             // The fonts and styles take effect from the next frame, so this
             // one is skipped rather than drawn half-themed.
-            theme::install(ui.ctx(), self.config.theme.egui());
+            theme::install(ui.ctx(), self.config.theme_preference());
             self.theme_installed = true;
             ui.ctx().request_repaint();
             return;
@@ -233,13 +238,16 @@ impl ConsoleApp {
                 ui.label(widgets::mono(ws.root.display().to_string()).color(p.fg_muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = match self.config.theme {
+                // The theme on screen, whether chosen or the system's.
+                let on_screen = crate::config::ThemeChoice::of(ui.ctx().theme());
+                let label = match on_screen {
                     crate::config::ThemeChoice::Dark => "Light theme",
                     crate::config::ThemeChoice::Light => "Dark theme",
                 };
                 if widgets::ghost(ui, true, label).clicked() {
-                    self.config.theme = self.config.theme.toggled();
-                    ui.ctx().set_theme(self.config.theme.egui());
+                    let chosen = on_screen.toggled();
+                    self.config.theme = Some(chosen);
+                    ui.ctx().set_theme(chosen.egui());
                     self.save_config();
                 }
             });
@@ -271,6 +279,31 @@ impl ConsoleApp {
                 self.wizard.restart();
             }
             self.view = View::Wizard;
+        }
+        if let Some(t) = self.wizard.running_for() {
+            // A run in progress is not in the store's list until it ends, so
+            // it is shown here, and clicking it returns to it.
+            ui.add_space(space::S2);
+            let case = self
+                .wizard
+                .case
+                .case()
+                .map(|c| c.case_id)
+                .unwrap_or_default();
+            let r = ui.add_sized(
+                [ui.available_width(), 30.0],
+                egui::Button::new(
+                    RichText::new(format!("Running {case} · {:.0}s", t.as_secs_f32()))
+                        .color(p.warning),
+                )
+                .fill(p.warning_soft)
+                .corner_radius(CornerRadius::same(radius::MD)),
+            );
+            if r.clicked() {
+                self.view = View::Wizard;
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
         }
         ui.add_space(space::S2);
         ui.add(
@@ -404,30 +437,16 @@ impl ConsoleApp {
                 }
             }
             InspectAction::Export { case_report_id } => {
-                let Some(ws) = self.workspace() else { return };
-                let lines = crate::bg::block_on(async {
-                    let store = dr_store::EvidenceStore::open_existing(ws.store_path())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let all = store.disclosure().await.map_err(|e| e.to_string())?;
-                    let d = all
-                        .into_iter()
-                        .find(|d| d.case_report_id == case_report_id)
-                        .ok_or("the case report is not in the store")?;
-                    Ok::<_, String>(crate::export::disclosure_lines(&d))
-                });
-                let csv = insp
-                    .view()
-                    .map(|v| crate::export::candidates_csv(&v.report));
-                let case_id = insp
-                    .view()
-                    .map(|v| v.report.case.case_id.clone())
-                    .unwrap_or_default();
+                let Some(view) = insp.view() else { return };
+                let file_name = format!(
+                    "{}-run{}-candidates.csv",
+                    view.report.case.case_id, insp.run.row.run_id
+                );
                 self.export = Some(ExportDialog {
                     case_report_id,
-                    file_name: format!("{case_id}-run{}-candidates.csv", insp.run.row.run_id),
-                    lines,
-                    csv,
+                    lines: crate::export::csv_disclosure(&view.report, &file_name),
+                    csv: Some(crate::export::candidates_csv(&view.report)),
+                    file_name,
                     status: None,
                 });
             }
@@ -440,22 +459,10 @@ impl ConsoleApp {
         egui::Modal::new(egui::Id::unique(("export", d.case_report_id))).show(ctx, |ui| {
             ui.set_width(520.0);
             widgets::title(ui, "Before you export");
-            ui.label("This file will hold the following about the person this case is about. Field names and counts only; the values are in the file.");
+            ui.label("What this file says about the person the case is about:");
             ui.add_space(space::S2);
-            match &d.lines {
-                Ok(lines) if lines.is_empty() => {
-                    ui.label(muted("Nothing beyond the candidates."));
-                }
-                Ok(lines) => {
-                    for l in lines {
-                        ui.label(format!("• {l}"));
-                    }
-                }
-                Err(e) => {
-                    widgets::callout(ui, Tone::Bad, |ui| {
-                        ui.label(format!("What the file holds could not be checked: {e}. Export is not offered."));
-                    });
-                }
+            for l in &d.lines {
+                ui.label(format!("• {l}"));
             }
             ui.add_space(space::S2);
             ui.label(muted("Who may read a stored run is not decided yet (OQ-32). Share it only inside the research team."));
@@ -464,7 +471,7 @@ impl ConsoleApp {
             }
             ui.add_space(space::S3);
             ui.horizontal(|ui| {
-                let can = d.lines.is_ok() && d.csv.is_some();
+                let can = d.csv.is_some();
                 if widgets::primary(ui, can, "I understand. Save CSV…").clicked()
                     && let Some(path) = rfd::FileDialog::new().set_file_name(&d.file_name).save_file() {
                         match std::fs::write(&path, d.csv.as_deref().unwrap_or_default()) {

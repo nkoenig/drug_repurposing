@@ -62,7 +62,7 @@ fn render_every_screen() {
         };
         let config = Config {
             workspace: Some(ws.clone()),
-            theme,
+            theme: Some(theme),
         };
         let mut h = harness(ConsoleApp::with_config(config, false));
         shoot(&mut h, &out, &format!("{tag}-1-workspace"));

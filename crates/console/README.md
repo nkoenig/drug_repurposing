@@ -21,7 +21,9 @@ On first launch it asks for a **workspace**: the folder holding `.dr-cache/`,
 there, never from the folder the app was started in. The console keeps its
 own files in `<workspace>/.dr-console/`: the evidence store
 (`evidence.sqlite`) and any case entered in the wizard (`cases/`). That
-folder is gitignored, because a case can hold a real patient's details.
+folder is gitignored, because a case can hold a real patient's details. The
+case step and the Raw tab mask patient fields until asked. Export writes
+candidate rows only, and says so before writing.
 
 Settings (the workspace, the theme) are kept in the user's config folder:
 `%APPDATA%\dr-console\config\config.json` on Windows.

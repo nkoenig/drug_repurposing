@@ -1036,7 +1036,7 @@ The human asked for a Rust-native desktop app, opened from a desktop icon and wo
 
 ### Decision 2 — the store records what a run was given (schema 3)
 
-Schema 3 adds three nullable columns: the run's `InputSpec` as JSON, its request counts (cached, live, absent, failed), and each case's Layer 1 report. A schema 2 store is migrated in place, because the new columns are new facts and nothing is inferred from old ones; its runs read back with all three **not recorded**, never as "no inputs" or "nothing failed" (`D-023`). Version 1 is still refused, for its original reason. Without the inputs, "run again with these inputs" could only be done by parsing a command line; without the counts, whether a comparison is clean (`D-032`) could not be checked at all. The command line records all three as well now.
+Schema 3 adds three nullable columns: the run's `InputSpec` as JSON, its request counts (cached, live, absent, failed), and each case's Layer 1 report. A schema 2 store is migrated in place, because the new columns are new facts and nothing is inferred from old ones; its runs read back with all three **not recorded**, never as "no inputs" or "nothing failed" (`D-023`). Version 1 is still refused, for its original reason. Without the inputs, "run again with these inputs" could only be done by parsing a command line; without the counts, whether a comparison is clean (`D-032`) could not be checked at all. `dr layer3 run` records all three; `bench run --live` records the inputs and the counts and no Layer 1 report. The extraction route's own settings (`--free-copies`, `--figures`, `--figure-trust`, `--extract-max-statements`) are not recorded; `extract` says only whether it was on. **The migration is one-way:** once a schema 3 binary opens a store, a schema 2 binary (`main` before this) refuses it.
 
 ### Decision 3 — no silent defaults, and paid extraction stays on the command line
 
@@ -1044,11 +1044,11 @@ Every optional input in the wizard's evidence step starts unchosen, and Next sta
 
 ### Decision 4 — paths resolve from a workspace, never the current directory
 
-The command line's cache default is `./.dr-cache`. A desktop shortcut starts the app in its own folder, so it would have created an empty cache there and quietly re-fetched everything live, which reads as slow rather than broken. Step 1 asks for a workspace folder and resolves every path from it. It refuses a network path or a folder inside OneDrive, Dropbox, Google Drive or iCloud, where SQLite file locking can corrupt the store. A network share mapped to a drive letter is not detected, and the screen says so.
+The command line's cache default is `./.dr-cache`. A desktop shortcut starts the app in its own folder, so it would have created an empty cache there and quietly re-fetched everything live, which reads as slow rather than broken. Step 1 asks for a workspace folder and resolves every path from it. The path is stored absolute, so a later launch from another folder finds it. It refuses a network path, and a folder inside OneDrive, Dropbox, Google Drive or iCloud by path and folder name, where SQLite file locking can corrupt the store. A network share or sync client mounted as a drive letter (Google Drive's `G:`) is not detected, and the screen says so.
 
 ### Decision 5 — patient detail is masked, kept out of the repository, and declared before export
 
-The CDKL5 case is a real patient. The case step masks sex, age at onset, variant, HPO terms, treatments and medications until "Show on screen" is ticked. A case typed into the wizard is saved to `<workspace>/.dr-console/cases/`, never to the committed `cases/`, and `.dr-console/` is gitignored. Export writes nothing until a dialog has listed what the file holds about the person, in field names and counts and never values, using the store's existing disclosure check.
+The CDKL5 case is a real patient. The case step and the inspector's Raw tab mask the variant, sex, age at onset, HPO terms, treatments and medications until asked. The disease, gene and tissues are shown, since every screen is about them. A case typed into the wizard is saved to `<workspace>/.dr-console/cases/`, never to the committed `cases/`, and `.dr-console/` is gitignored. A different case already saved under the same id is refused, not overwritten. Export writes a CSV of candidate rows only, and the dialog before it says exactly that: no case field, the case id in the file name, and targets that imply the diagnosis.
 
 ### Look
 
@@ -1076,6 +1076,20 @@ All on cache date 2026-11-20 (UTC), from a workspace whose cache held that day's
 - **The renderer fallback** (Windows starts on wgpu, then relaunches once with OpenGL if that fails) **has never been triggered**, and nothing has been tried over Remote Desktop.
 - **No window has been opened on a desktop.** Every screen was rendered off-screen through wgpu, in both themes, and looked at.
 - **CI does not cover a successful run.** That needs a warm cache, so it is an `#[ignore]`d test that names the workspace it needs. `main.rs` is not covered either, since it needs a window.
+
+### What the adversarial review of PR #47 found, and what changed
+
+The review assumed the author was overconfident. Seven findings were real defects, every one now fixed and tested:
+
+- **The export dialog described a different file.** It listed the stored case's HPO terms, treatments, sex and age as the CSV's contents. The CSV holds candidate rows only. The dialog now describes the file actually written, which is `D-042`'s error caught in the one screen read before sharing.
+- **The Raw tab showed every patient field** while the PR said patient fields were masked. It masks them now unless asked.
+- **"Run again with these inputs" silently cancelled a run in progress.** Replacing the wizard's state dropped the run's handle, which cancels it. A repeat is now refused while a run is going, and a dropped handle's cancel is explicit.
+- **A run that ended while a past run was on screen went unread** until the wizard was reopened. Progress is now read every frame, and the history panel shows a run in progress.
+- **`bench run --live` recorded the default targets and signatures** whatever it ran with. Its configuration and its record are now built from one value.
+- **Saving a typed case overwrote a different case with the same id**, which could be another patient's. It is refused now.
+- **A relative workspace path was stored as typed**, so it resolved against the next launch's folder, the failure Decision 4 exists to prevent. It is stored absolute. Separately, a Windows verbatim path (`\\?\C:\`) had been refused as a network path.
+
+Also fixed: Space Grotesk's copyright notice was missing from the bundled licence (OFL condition 2). "Stopped part-way" now reads "unfinished", because the store cannot tell a cancelled run from one still going in another process. The theme follows the operating system until one is chosen (Halyard's rule). The comparison now fails when the two runs were given different inputs. And `runs()` and `run()` share one query.
 
 **Reverses if:** a second entry point needs a default the command line does not have, which would mean the run belongs in its own spec field rather than in the app. Or `OQ-32` decides a stored run may not sit in a workspace folder, which would move the store and the private cases.
 

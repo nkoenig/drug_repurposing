@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
-    /// Halyard's default.
+    /// Halyard's default when the system says nothing.
     #[default]
     Dark,
     Light,
@@ -19,6 +19,12 @@ impl ThemeChoice {
         match self {
             Self::Dark => egui::Theme::Dark,
             Self::Light => egui::Theme::Light,
+        }
+    }
+    pub fn of(theme: egui::Theme) -> Self {
+        match theme {
+            egui::Theme::Dark => Self::Dark,
+            egui::Theme::Light => Self::Light,
         }
     }
     pub fn toggled(self) -> Self {
@@ -33,11 +39,22 @@ impl ThemeChoice {
 pub struct Config {
     /// The last workspace chosen in wizard step 1.
     pub workspace: Option<PathBuf>,
+    /// The theme the user chose. `None` until they choose one, and then the
+    /// operating system's preference is followed: Halyard's rule is that a
+    /// manual choice always wins and persists, and only when nothing is
+    /// stored does the system's setting decide.
     #[serde(default)]
-    pub theme: ThemeChoice,
+    pub theme: Option<ThemeChoice>,
 }
 
 impl Config {
+    pub fn theme_preference(&self) -> egui::ThemePreference {
+        match self.theme {
+            Some(t) => t.egui().into(),
+            None => egui::ThemePreference::System,
+        }
+    }
+
     /// Where the config file lives, or `None` when the platform reports no
     /// home directory (then nothing is remembered, which is stated in the UI).
     pub fn path() -> Option<PathBuf> {
@@ -89,7 +106,7 @@ mod tests {
         let path = dir.path().join("nested/config.json");
         let c = Config {
             workspace: Some("/w".into()),
-            theme: ThemeChoice::Light,
+            theme: Some(ThemeChoice::Light),
         };
         c.save_to(&path).unwrap();
         assert_eq!(Config::load_from(&path), c);
@@ -99,8 +116,15 @@ mod tests {
             Config::load_from(&dir.path().join("absent.json")),
             Config::default()
         );
-        // Halyard's default theme is dark.
-        assert_eq!(Config::default().theme, ThemeChoice::Dark);
+        // Nothing stored: the system's preference decides (Halyard's rule).
+        assert_eq!(Config::default().theme, None);
+        assert_eq!(
+            Config::default().theme_preference(),
+            egui::ThemePreference::System
+        );
+        // A file written before the choice became optional still reads.
+        std::fs::write(&path, r#"{"workspace":null,"theme":"dark"}"#).unwrap();
+        assert_eq!(Config::load_from(&path).theme, Some(ThemeChoice::Dark));
         assert!(Config::path().is_some_and(|p| p.ends_with("config.json")));
     }
 }

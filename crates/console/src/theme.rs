@@ -292,7 +292,7 @@ pub fn visuals(theme: Theme) -> Visuals {
 }
 
 /// Install Halyard's fonts, type scale, spacing and both themes.
-pub fn install(ctx: &egui::Context, theme: Theme) {
+pub fn install(ctx: &egui::Context, theme: impl Into<egui::ThemePreference>) {
     ctx.set_fonts(fonts());
     for t in [Theme::Dark, Theme::Light] {
         ctx.set_visuals_of(t, visuals(t));

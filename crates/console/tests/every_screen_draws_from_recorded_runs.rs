@@ -141,8 +141,8 @@ fn the_history_shows_each_run_with_the_verdict_that_matters_most() {
         v(runs.bench),
         history::Verdict::ShortOfData { ran: 2, of: 3 }
     );
-    assert_eq!(v(runs.stopped), history::Verdict::StoppedPartWay);
-    assert!(has(&h, "STOPPED PART-WAY"));
+    assert_eq!(v(runs.stopped), history::Verdict::Unfinished);
+    assert!(has(&h, "UNFINISHED"));
     assert!(has(&h, "SHORT OF DATA"));
     assert!(has(&h, "BLIND TEST"));
     h.state_mut().filter = "blind".into();
@@ -348,13 +348,13 @@ fn the_chrome_toggles_theme_and_dismisses_notices() {
     settle(&mut h);
     assert_eq!(
         h.state().config.theme,
-        dr_console::config::ThemeChoice::Light
+        Some(dr_console::config::ThemeChoice::Light)
     );
     h.get_by_label("Dark theme").click();
     settle(&mut h);
     assert_eq!(
         h.state().config.theme,
-        dr_console::config::ThemeChoice::Dark
+        Some(dr_console::config::ThemeChoice::Dark)
     );
 
     // Asking for a previous run that does not exist is a notice, not a crash.
@@ -498,4 +498,69 @@ fn repeating_a_run_whose_case_file_is_gone_saves_the_case_privately() {
     assert_eq!(h.state().wizard.step, Step::Review);
     assert!(ws.private_cases_dir().join("cdkl5_n1.yaml").is_file());
     assert!(!ws.shared_cases_dir().join("cdkl5_n1.yaml").exists());
+}
+
+/// While a run is going the app must not lose it: a repeat is refused rather
+/// than replacing it, and the run is read while a past run is on screen.
+#[test]
+fn a_run_in_progress_is_not_replaced_and_is_read_whatever_is_on_screen() {
+    let (dir, runs) = seeded();
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    let (handle, tx) = dr_console::runner::RunHandle::driven_for_test();
+    h.state_mut().wizard.run = Some(handle);
+    h.state_mut().wizard.step = Step::Run;
+    settle(&mut h);
+    assert!(
+        has(&h, "Running"),
+        "the history panel shows the run in progress"
+    );
+
+    open(&mut h, runs.curated);
+    h.get_by_label("Run again with these inputs").click();
+    settle(&mut h);
+    assert!(has(&h, "A run is in progress"));
+    assert!(
+        h.state().wizard.is_running(),
+        "the running run was not replaced"
+    );
+    assert!(matches!(h.state().view, View::Inspect(_)));
+
+    // It ends while the inspector is on screen, and is read anyway.
+    tx.send(dr_console::runner::RunEvent::Failed(
+        "fixture failure".into(),
+    ))
+    .unwrap();
+    settle(&mut h);
+    assert!(!h.state().wizard.is_running());
+    assert_eq!(h.state().wizard.error.as_deref(), Some("fixture failure"));
+}
+
+#[test]
+fn the_raw_report_masks_patient_fields_until_asked() {
+    let (dir, runs) = seeded();
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    open(&mut h, runs.curated);
+    tab(&mut h, Tab::Raw);
+    let masked =
+        dr_console::inspect::masked_case(&serde_json::to_value(common::curated()).unwrap());
+    let case = &masked["case"];
+    assert_eq!(case["sex"], "•••");
+    assert!(
+        case["phenotypes_hpo"]
+            .as_str()
+            .unwrap()
+            .starts_with("••• (")
+    );
+    assert_eq!(
+        case["gene_symbol"], "CDKL5",
+        "the diagnosis is not a patient field"
+    );
+    h.get_by_label("Show patient details").click();
+    settle(&mut h);
+    let View::Inspect(i) = &h.state().view else {
+        panic!()
+    };
+    assert!(i.reveal);
 }

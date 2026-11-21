@@ -54,7 +54,10 @@ pub fn preconditions(a: &RunSummary, b: &RunSummary) -> Vec<Check> {
         Check {
             what: "Not both finished".into(),
             tone: Tone::Bad,
-            detail: format!("{} stopped part-way", unfinished.join(" and ")),
+            detail: format!(
+                "{} has no finish time: it stopped, or is still running",
+                unfinished.join(" and ")
+            ),
         }
     });
     out.push(match (a.row.traffic, b.row.traffic) {
@@ -141,6 +144,8 @@ pub fn preconditions(a: &RunSummary, b: &RunSummary) -> Vec<Check> {
 /// The optional inputs two runs were given differently, by name. The arm is
 /// left out (it has its own check, and differing is often the point), and so
 /// are the workspace and cache folders, which say where and not what.
+/// Protein structures compare by whether they were used, since their path is
+/// a working folder; every other input compares by its path or value.
 pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
     let mut out = Vec::new();
     let mut check = |name, same: bool| {

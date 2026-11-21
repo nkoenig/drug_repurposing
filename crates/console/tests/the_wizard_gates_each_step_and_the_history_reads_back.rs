@@ -113,6 +113,17 @@ fn step_one_will_not_continue_without_a_folder_and_does_with_one() {
     settle(&mut h);
     assert_eq!(h.state().wizard.step, Step::Case);
     assert_eq!(h.state().config.workspace.as_deref(), Some(dir.path()));
+
+    // A relative path is stored absolute, so a later launch from another
+    // folder still finds this workspace.
+    let mut h = harness(app(None));
+    settle(&mut h);
+    h.state_mut().wizard.ws_text = ".".into();
+    settle(&mut h);
+    h.get_by_label("Next").click();
+    settle(&mut h);
+    let stored = h.state().config.workspace.clone().unwrap();
+    assert!(stored.is_absolute(), "{}", stored.display());
 }
 
 #[test]
@@ -246,8 +257,15 @@ fn export_says_what_the_file_holds_about_the_patient_before_writing_anything() {
     h.get_by_label("Export…").click();
     settle(&mut h);
     assert!(h.query_by_label("Before you export").is_some());
-    assert!(h.query_by_label_contains("HPO term(s)").is_some());
-    assert!(h.query_by_label_contains("The diagnosis").is_some());
+    // It describes the file being written: candidates, no case field, the
+    // case id in the name, and a diagnosis the targets imply.
+    assert!(
+        h.query_by_label_contains("No field of the case is written")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains("implies the diagnosis").is_some());
+    assert!(h.query_by_label_contains("cdkl5_n1-run").is_some());
+    assert!(h.query_by_label_contains("HPO term(s)").is_none());
 }
 
 #[test]
@@ -286,8 +304,23 @@ fn a_new_case_is_saved_to_the_private_folder_and_never_to_cases() {
     let dir = workspace(false);
     let ws = Workspace::new(dir.path());
     let case = fixture_report().case;
-    let p = dr_console::wizard::save_private_case(&ws, &case).unwrap();
+    let p = dr_console::wizard::save_private_case(&ws, &case, None).unwrap();
     assert!(p.starts_with(ws.console_dir()));
     assert!(!p.starts_with(ws.shared_cases_dir()));
     assert_eq!(dr_layer1::CaseInput::from_yaml_file(&p).unwrap(), case);
+
+    // Saving the same case again is fine; a different case under the same id
+    // is refused, because the earlier file may be another patient's.
+    assert_eq!(
+        dr_console::wizard::save_private_case(&ws, &case, None).unwrap(),
+        p
+    );
+    let mut other = case.clone();
+    other.age_at_onset = Some("other".into());
+    let e = dr_console::wizard::save_private_case(&ws, &other, None).unwrap_err();
+    assert!(e.contains("nothing was overwritten"), "{e}");
+    assert_eq!(dr_layer1::CaseInput::from_yaml_file(&p).unwrap(), case);
+    // The file this session saved itself may be updated.
+    dr_console::wizard::save_private_case(&ws, &other, Some(&p)).unwrap();
+    assert_eq!(dr_layer1::CaseInput::from_yaml_file(&p).unwrap(), other);
 }
