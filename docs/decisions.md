@@ -1024,7 +1024,7 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ## D-080 — A desktop console that runs a case through the command line's own wiring
 
-**2026-11-20 · Status: built; verified on Linux by real runs on a warm cache; Windows builds only in CI, not yet observed · `D-079` is taken by the open `screens-input-and-pathway-shortlist` branch · No published figure moves**
+**2026-11-20 · Status: built; verified on Linux by real runs on a warm cache; on Windows it builds and passes its tests in CI (PR #47) and has not been launched · `D-079` is taken by the open `screens-input-and-pathway-shortlist` branch · No published figure moves**
 
 ### What was asked, and the scope it sits in
 
@@ -1072,7 +1072,7 @@ All on cache date 2026-11-20 (UTC), from a workspace whose cache held that day's
 
 ### Not verified
 
-- **Windows has never been observed.** A `windows-latest` CI job builds the workspace, tests `dr-console`, `dr-run` and `dr-store`, builds the release `.exe` and uploads it with the install script. CI runs only on pushes to `main`, on pull requests and on manual dispatch, so the job has not run yet. Every `cfg(windows)` line (the icon embedding in `build.rs`, `windows_subsystem`) is unexercised. The rest of the test suite drives stand-in shell scripts and Unix file modes, and is Linux-only.
+- **The Windows app has not been launched.** On PR #47 the `windows-latest` job builds the whole workspace, passes the `dr-console`, `dr-run` and `dr-store` tests, and builds the release `.exe` with its icon embedded (11 MB artifact). Nobody has opened that `.exe`, so no window, renderer or `windows_subsystem` behaviour has been seen. The rest of the suite drives stand-in shell scripts and is Linux-only.
 - **`packaging/windows/install-dr-console.ps1` has never been run.**
 - **The renderer fallback** (Windows starts on wgpu, then relaunches once with OpenGL if that fails) **has never been triggered**, and nothing has been tried over Remote Desktop.
 - **No window has been opened on a desktop.** Every screen was rendered off-screen through wgpu, in both themes, and looked at.

@@ -32,7 +32,7 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 Also: Space Grotesk's copyright notice, an "unfinished" label in place of "stopped part-way", a theme that follows the OS until chosen, and a comparison that fails when the two runs were given different inputs. The last was found in the PR's own compare screenshot. Details in `D-080`.
 
-**NOT verified.** Windows has not been observed: the CI job runs only on `main`, on pull requests and on manual dispatch. Also untested: the install script, the renderer fallback, Remote Desktop, and a window on a real desktop (all rendering was off-screen). The success path of a run needs a warm cache and is an `#[ignore]`d test, not CI. Paper reading by model is deliberately not in the console.
+**Windows:** on PR #47 the Windows job builds the workspace, passes the console, run and store tests, and uploads `dr-console.exe` (11 MB, icon embedded). Its first run caught two Unix-only spots in `pdftotext.rs`'s tests. **NOT verified:** the `.exe` has not been launched. Also untested: the install script, the renderer fallback, Remote Desktop, and a window on a real desktop (all rendering was off-screen). The success path of a run needs a warm cache and is an `#[ignore]`d test, not CI. Paper reading by model is deliberately not in the console.
 
 ---
 
