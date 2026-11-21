@@ -71,8 +71,19 @@ pub fn login_command(provider: Provider) -> &'static str {
     }
 }
 
+/// A command for `bin` without the variables that would make it use an API
+/// key instead of the signed-in account, so what the status says is what a
+/// reading will use.
+fn command(bin: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(bin);
+    for var in dr_sources::reader::cli::API_KEY_VARS {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 fn run(bin: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new(bin)
+    command(bin)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -80,16 +91,15 @@ fn run(bin: &Path, args: &[&str]) -> Result<std::process::Output, String> {
 }
 
 /// Claude Code's `auth status --json`, read for whether it is signed in and
-/// the plan. The email it also reports is not kept.
+/// the plan. The email it also reports is not kept. Signed in with an API
+/// key is not signed in to an account, so it reads as signed out.
 pub fn claude_status(json: &str) -> Result<Status, String> {
     let v: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| format!("Claude Code's status did not parse: {e}"))?;
-    Ok(if v["loggedIn"].as_bool() == Some(true) {
+    let api_key = v["authMethod"].as_str() == Some("api_key") || v["apiKeySource"].is_string();
+    Ok(if v["loggedIn"].as_bool() == Some(true) && !api_key {
         Status::SignedIn {
-            plan: v["subscriptionType"]
-                .as_str()
-                .or(v["authMethod"].as_str())
-                .map(str::to_string),
+            plan: v["subscriptionType"].as_str().map(str::to_string),
         }
     } else {
         Status::SignedOut
@@ -129,7 +139,7 @@ impl Tools for SystemTools {
             Provider::Codex => &["login"],
             _ => return Err(format!("{} is not a command-line tool", provider.label())),
         };
-        let mut child = std::process::Command::new(bin)
+        let mut child = command(bin)
             .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -310,6 +320,7 @@ impl Accounts {
             return;
         }
         a.last_check = Some(Instant::now());
+        a.error = None;
         a.checking = Some(Task::spawn(ctx, move || async move {
             tools.status(provider, &bin)
         }));
@@ -345,11 +356,14 @@ impl Accounts {
             return;
         };
         let Some(bin) = a.bin.clone() else { return };
-        a.error = tools
+        let failed = tools
             .logout(provider, &bin)
             .err()
             .map(|e| format!("Sign-out failed: {e}"));
         self.refresh(provider, ctx);
+        if let Some(a) = self.get_mut(provider) {
+            a.error = failed;
+        }
     }
 
     /// Take finished checks, and while a login runs, check again until it
@@ -413,6 +427,14 @@ mod tests {
             Status::SignedOut
         );
         assert!(claude_status("not json").is_err());
+        // An exported key is not an account, and readings never use it.
+        assert_eq!(
+            claude_status(
+                r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}"#
+            )
+            .unwrap(),
+            Status::SignedOut
+        );
     }
 
     #[test]

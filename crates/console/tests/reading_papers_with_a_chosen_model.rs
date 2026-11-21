@@ -322,11 +322,12 @@ fn a_paper_cannot_be_read_without_a_signed_in_reader() {
     assert!(has(&h, "claude-code:claude-haiku-5-5: not signed in"));
 }
 
-/// Scoring a reader from the console makes the command line's measurement
-/// and writes its score where the wizard reads it. A one-row gold set, its
+/// Scoring a reader from the console makes the command line's measurement,
+/// and a workspace whose gold set is not the project's writes no score: a
+/// precision over another file is not this reader's. A one-row gold set, its
 /// article and the reading all come from the cache.
 #[test]
-fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
+fn scoring_from_the_console_measures_and_refuses_another_gold_set() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
     // Row 5 of the real gold set: nabumetone on utrophin protein. A Windows
@@ -399,15 +400,16 @@ fn scoring_from_the_console_writes_a_score_the_wizard_then_reads() {
         "{:?}",
         result.lines
     );
-    let (path, label) = result.trust.as_ref().unwrap();
-    assert_eq!(path, &ws.reader_trust_path(&reader));
-    assert!(label.contains("fewer than the 10"), "{label}");
-    assert!(has(&h, "Written to"));
-    let trust = ws.reading_trust(&reader).unwrap();
-    assert!(!trust.admits());
+    let err = result.trust.as_ref().unwrap_err();
+    assert!(
+        err.contains("not bench/extract/effect_size_gold.yaml"),
+        "{err}"
+    );
+    assert!(has(&h, "No score written"));
+    assert!(!ws.reader_trust_path(&reader).exists());
     assert!(matches!(
-        trust,
-        dr_layer2::extract::ReadingTrust::Measured(_)
+        ws.reading_trust(&reader).unwrap(),
+        dr_layer2::extract::ReadingTrust::Unmeasured
     ));
 }
 
@@ -669,4 +671,25 @@ fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
     h.get_by_label("Close").click();
     settle(&mut h);
     assert!(!has(&h, "How to choose"));
+}
+
+/// Two runs that read papers with different models, caps or trust scores
+/// are not a clean comparison.
+#[test]
+fn runs_read_by_different_readers_do_not_compare_clean() {
+    use dr_console::compare::input_differences;
+    use dr_run::{EvidenceArm, InputSpec};
+    let mut a = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    a.extract = true;
+    a.reader = Some(ReaderModel::new(Provider::ClaudeCode, "claude-opus-5-5"));
+    let mut b = a.clone();
+    assert!(input_differences(&a, &b).is_empty());
+    b.reader = Some(ReaderModel::new(Provider::Codex, "gpt-test"));
+    assert!(input_differences(&a, &b).contains(&"paper reader"));
+    let mut c = a.clone();
+    c.extract_max_statements = Some(7);
+    assert!(input_differences(&a, &c).contains(&"sentences read per paper"));
+    let mut d = a.clone();
+    d.reader_trust = Some("t.json".into());
+    assert!(input_differences(&a, &d).contains(&"reader trust score"));
 }

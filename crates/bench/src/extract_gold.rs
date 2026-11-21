@@ -476,6 +476,21 @@ impl Scorecard {
     pub fn false_positives(&self) -> usize {
         self.count(|s| matches!(s, RowScore::FalsePositive { .. }))
     }
+    /// Agreed proposals, on the row or an alternate, whose measurand the
+    /// gold set knows to be wrong.
+    pub fn wrong_measurand(&self) -> usize {
+        self.count(|s| {
+            matches!(
+                s,
+                RowScore::Agreed {
+                    measurand_matches: Some(false)
+                } | RowScore::AgreedOnAnAlternate {
+                    measurand_matches: Some(false),
+                    ..
+                }
+            )
+        })
+    }
 
     /// Of everything the route proposed, how much is right.
     ///
@@ -671,6 +686,15 @@ impl Scorecard {
                 self.scores.len()
             ));
         }
+        if gold_sha256 != dr_layer2::extract::GOLD_SET_SHA256
+            || self.scores.len() != dr_layer2::extract::GOLD_SET_ROWS
+        {
+            return Err(
+                "this gold set is not bench/extract/effect_size_gold.yaml, so a score over it \
+                 is not this reader's precision on the gold set"
+                    .into(),
+            );
+        }
         Ok(dr_layer2::extract::ReadingTrustScore {
             reader: reader.clone(),
             fingerprint: reader.fingerprint(),
@@ -681,6 +705,7 @@ impl Scorecard {
             agreed: self.agreed(),
             agreed_on_alternate: self.agreed_on_alternate(),
             false_positives: self.false_positives(),
+            wrong_measurand: self.wrong_measurand(),
             scored_on,
             readings_from,
         })

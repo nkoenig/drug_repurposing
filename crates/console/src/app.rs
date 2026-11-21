@@ -201,7 +201,8 @@ impl ConsoleApp {
             .as_ref()
             .is_some_and(|r| self.accounts.is_signed_in(r.provider));
         if self.theme_installed {
-            for a in self.wizard.poll(ui.ctx()) {
+            let visible = matches!(self.view, View::Wizard);
+            for a in self.wizard.poll(ui.ctx(), visible) {
                 self.wizard_action(a, ui.ctx());
             }
         }
@@ -582,9 +583,20 @@ impl ConsoleApp {
             }
             WizardAction::RunEnded { notice, .. } => {
                 self.reload_history_now();
-                if notice.is_some() {
-                    self.notice = notice;
-                }
+                // Runs end independently, so a second ending joins the
+                // notice rather than hiding the first; a failure keeps the
+                // notice red.
+                self.notice = match (self.notice.take(), notice) {
+                    (Some((t0, m0)), Some((t1, m1))) => Some((
+                        if t0 == Tone::Bad || t1 == Tone::Bad {
+                            Tone::Bad
+                        } else {
+                            t1
+                        },
+                        format!("{m0} {m1}"),
+                    )),
+                    (old, new) => new.or(old),
+                };
             }
             WizardAction::OpenModels => self.show_screen(View::Models),
             WizardAction::OpenRun(id) => {
@@ -634,7 +646,14 @@ impl ConsoleApp {
                 };
                 let (spec, case) = (spec.as_ref().clone(), view.report.case.clone());
                 match self.wizard.prefill(&spec, &case, &ws) {
-                    Ok(()) => self.view = View::Wizard,
+                    Ok(()) => {
+                        // A run that did not read papers names no reader;
+                        // the one chosen under Models stays chosen.
+                        if self.wizard.evidence.reader.is_none() {
+                            self.wizard.evidence.reader = self.config.reader.clone();
+                        }
+                        self.view = View::Wizard;
+                    }
                     Err(e) => self.notice = Some((Tone::Bad, e)),
                 }
             }

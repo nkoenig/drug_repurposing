@@ -100,13 +100,14 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     let score = ReadingTrustScore {
         reader: reader.clone(),
         fingerprint: reader.fingerprint(),
-        gold_sha256: "x".into(),
+        gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
         gold_rows: 40,
         attempted: 40,
         proposed: 12,
         agreed: 8,
         agreed_on_alternate: 1,
         false_positives: 0,
+        wrong_measurand: 0,
         scored_on: "2026-11-21".parse().unwrap(),
         readings_from: None,
     };
@@ -120,7 +121,7 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     s.extract = true;
     s.reader = Some(reader.clone());
     s.reader_trust = Some("trust.json".into());
-    s.extract_max_statements = 5;
+    s.extract_max_statements = Some(5);
     let r = Resolved::load(&s).unwrap();
     assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
     assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
@@ -154,7 +155,8 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
 }
 
 /// A spec recorded before readers could be chosen reads back with the
-/// reader it actually used and the cap it actually had.
+/// reader it actually used, its cap as not recorded (`D-023`), and as a run
+/// whose readings were not gated.
 #[test]
 fn a_spec_recorded_before_readers_reads_back_with_what_it_used() {
     let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
@@ -165,9 +167,11 @@ fn a_spec_recorded_before_readers_reads_back_with_what_it_used() {
     o.remove("reader_trust");
     o.remove("extract_max_statements");
     let old = InputSpec::from_json(&v.to_string()).unwrap();
-    assert_eq!(
-        old.extract_max_statements,
-        dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS
+    assert_eq!(old.extract_max_statements, None, "not recorded, not 3");
+    assert!(old.read_before_readers_were_gated());
+    assert!(
+        !old.equivalent_command(std::path::Path::new("c.yaml"), None)
+            .contains("--extract-max-statements")
     );
     assert_eq!(
         old.reader(),

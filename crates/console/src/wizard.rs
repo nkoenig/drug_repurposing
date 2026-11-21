@@ -360,6 +360,8 @@ pub struct EvidenceStep {
     pub reader: Option<ReaderModel>,
     /// Whether that reader's provider is signed in. Set by the app.
     pub reader_signed_in: bool,
+    /// The trust score a repeated run read under, as recorded with it.
+    pub repeated_trust: Option<dr_layer2::extract::ReadingTrustScore>,
     /// Sentences put to the model per paper.
     pub reading_max: usize,
 }
@@ -384,6 +386,7 @@ impl Default for EvidenceStep {
             reading: Choice::Unset,
             reader: None,
             reader_signed_in: false,
+            repeated_trust: None,
             reading_max: dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS,
         }
     }
@@ -434,7 +437,31 @@ impl EvidenceStep {
             },
             reader: spec.reader(),
             reader_signed_in: false,
-            reading_max: spec.extract_max_statements,
+            repeated_trust: spec.reader_trust_score.clone(),
+            reading_max: spec
+                .extract_max_statements
+                .unwrap_or(dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS),
+        }
+    }
+
+    /// When repeating a run, a note if the reader's trust score is not the
+    /// one that run read under: the file is rewritten by every re-score.
+    pub fn trust_changed_note(&self, ws: &Workspace, reader: &ReaderModel) -> String {
+        let Some(then) = &self.repeated_trust else {
+            return String::new();
+        };
+        let now = match ws.reading_trust(reader) {
+            Ok(dr_layer2::extract::ReadingTrust::Measured(s)) => Some(s),
+            _ => None,
+        };
+        if now.as_ref() == Some(then) {
+            String::new()
+        } else {
+            format!(
+                " The run being repeated read under the score taken {}; the current score is \
+                 different or missing, so this run may fill Slot 2 differently.",
+                then.scored_on
+            )
         }
     }
 
@@ -542,7 +569,7 @@ impl EvidenceStep {
             s.reader = Some(r.clone());
             let trust = ws.reader_trust_path(r);
             s.reader_trust = trust.is_file().then(|| relative_to(&trust, &ws.root));
-            s.extract_max_statements = self.reading_max;
+            s.extract_max_statements = Some(self.reading_max);
         }
         s
     }
@@ -728,7 +755,9 @@ impl Wizard {
     /// Read every run's progress and the gene lookup. The app calls this
     /// every frame whatever is on screen, so a run ending while something
     /// else is shown is still read when it ends.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Vec<WizardAction> {
+    /// `visible` is whether the wizard is the screen being shown: a run
+    /// that ends while a past run, Models or Papers is open gives a notice.
+    pub fn poll(&mut self, ctx: &egui::Context, visible: bool) -> Vec<WizardAction> {
         if let Some(ws) = self.workspace.clone() {
             self.case.ensure_lookup(ctx, &ws);
         }
@@ -738,7 +767,8 @@ impl Wizard {
                 continue;
             }
             let run_id = r.handle.run_id;
-            let on_screen = self.watching == Some(r.id) && self.step == Step::Run;
+            let watched = self.watching == Some(r.id) && self.step == Step::Run;
+            let on_screen = watched && visible;
             let named = match run_id {
                 Some(id) => format!("Run {id} ({})", r.case_id),
                 None => format!("The run of {}", r.case_id),
@@ -746,11 +776,12 @@ impl Wizard {
             let mut notice = None;
             match r.handle.outcome.take() {
                 Some(Outcome::Finished(f)) => {
-                    if on_screen {
+                    if watched {
                         self.result =
                             Some((f.run_id, CaseView::new(f.run.layer3, Some(f.run.layer1))));
                         self.step = Step::Results;
-                    } else {
+                    }
+                    if !on_screen {
                         notice = Some((
                             Tone::Good,
                             format!("{named} finished and is in the history."),
@@ -861,6 +892,9 @@ impl Wizard {
 
     fn next_blocked(&self) -> Option<String> {
         match self.step {
+            Step::Workspace if self.is_running() => Some(
+                "A run is going in this workspace. Choose another once every run has ended.".into(),
+            ),
             Step::Workspace => match &self.check {
                 None => Some("Choose the workspace folder.".into()),
                 Some(c) => c.blocks(),
@@ -965,7 +999,10 @@ impl Wizard {
                         }
                     }
                 }
-                let back_ok = matches!(self.step, Step::Case | Step::Evidence | Step::Review);
+                // Never back to the workspace while a run is going: its
+                // results are recorded in this workspace's store.
+                let back_ok = matches!(self.step, Step::Evidence | Step::Review)
+                    || (self.step == Step::Case && !self.is_running());
                 if back_ok
                     && widgets::ghost(ui, true, "Back")
                         .on_hover_text("Go back one step")
@@ -1377,9 +1414,9 @@ impl Wizard {
                                 "HPO terms" => "The patient's phenotypes, as HPO accessions",
                                 "Age at onset" => "When symptoms began",
                                 "Prior treatments" => {
-                                    "Treatments already tried, so they are not suggested blind"
+                                    "Treatments already tried, recorded with the case"
                                 }
-                                _ => "Current medications, checked for interactions",
+                                _ => "Current medications, recorded with the case (no interaction check is run)",
                             };
                             ui.add(
                                 TextEdit::singleline(v)
@@ -1779,8 +1816,10 @@ impl Wizard {
                             .map(|t| t.label())
                             .unwrap_or_else(|e| e);
                         mono(format!(
-                            "{r}, up to {} sentence(s) per paper. {trust}",
+                            "{r}, up to {} sentence(s) per paper. {trust}{}",
                             spec.extract_max_statements
+                                .map_or("an unrecorded number of".to_string(), |n| n.to_string()),
+                            self.evidence.trust_changed_note(&ws, &r)
                         ))
                     }
                     None => muted("off"),

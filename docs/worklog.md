@@ -6,7 +6,45 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-21 (latest) — Every decision in the console says what it is about
+## 2026-11-21 (latest) — An adversarial review of the reader and the console, and its fixes (`D-081`)
+
+**Done.** Three independent reviews of the work since the last review found these defects, each now fixed with a test:
+- **The trust gate admitted a score taken on any gold file.** A 35-row copy with five rows removed wrote a trust file that would admit its reader. `GOLD_SET_SHA256` now pins `bench/extract/effect_size_gold.yaml`, with CRLF read as LF, and both the writer and the gate refuse any other file.
+- **The bar never checked the measurand.** A reader that got magnitudes right on the wrong measurand could clear 60%. An agreement on a known-wrong measurand now refuses, and it does not count as right. The field is required, so older trust files do not parse.
+- **Claude Code billed an exported `ANTHROPIC_API_KEY`, and the screen called that signed in.** Tool runs and sign-in checks now drop the API-key variables, and a status that reports an API key reads as signed out.
+- **On Windows an npm install (`claude.cmd`) could not be started**, because the prompt has newlines. The prompt is now passed as a file.
+- **Tool readings were missing from a run's traffic record**, so a run that called Claude Code live 40 times recorded as a replay. Tool runs now count as live traffic, and a failed or missing tool counts as a failure.
+- **Two runs read by different models compared clean.** The comparison now checks the reader, the cap per paper and the trust score. A run records the score it loaded, since a re-score rewrites the file. A repeat says when the current score differs from the one recorded.
+- **A cap a run never recorded was read back as 3.** It now reads back as not recorded (`D-023`).
+- **Back reached the Workspace step during a run**, so the run's results then pointed at another store. The workspace is now locked while any run is going.
+- Smaller fixes:
+  - A run that ended while another screen was open gave no notice.
+  - A second notice hid the first.
+  - Run again lost the chosen reader.
+  - A failed status check left Sign in disabled.
+  - Two case tooltips claimed checks no code runs.
+  - The scoring result did not name its reader.
+  - The trust file is now written atomically.
+  - Claude Code's error category and stderr are now kept.
+
+**Verified.**
+- `cargo test --workspace`: 1,126 passed, 0 failed, 11 ignored. Clippy is clean, and coverage is 95.02%.
+- The real Claude Code accepts `--system-prompt-file` in `-p` mode.
+- Both workspace trust files were re-scored from cache with no tool on `PATH` and no key set: Claude Opus 5.5 over the API at 81.8% over 11, and through Claude Code at 91.7% over 12. Each has 0 false positives and 0 wrong measurands.
+
+**Not verified.**
+- None of the Windows fixes has run on Windows.
+- Codex still reads `~/.codex/config.toml` and `AGENTS.md` under the same fingerprint.
+- A tool's version is not in the fingerprint.
+- Still open from the review, and recorded in `D-081`:
+  - Readings under `--as-of` that miss the cache are read live and keep the `--as-of` date.
+  - Sign-out blocks the window.
+  - An expired sign-in is not re-checked.
+  - The Papers screen's request is not the one a run sends.
+
+---
+
+## 2026-11-21 — Every decision in the console says what it is about
 
 **Done.** Every control where a person decides something has a one-phrase tooltip. The 18 harder decisions also have a "?" that opens a short explainer: what the decision is, and how to choose. Examples: the evidence arm, each optional input, the transfer threshold, the weights, paper reading, the reader model, gold-set scoring, signing out, a review verdict, comparing, repeating and exporting. Models and Papers gained a Back button. A run that read papers through Claude Code or Codex can now be repeated from the inspector; only an API-key reader is left to the command line.
 

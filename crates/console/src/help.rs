@@ -170,7 +170,7 @@ impl Help {
                 title: "Score the model on the gold set",
                 about: "The gold set is 40 sentences that a person read by hand and labelled right or wrong. Scoring puts each one to the model and compares the answers. The score decides whether the model's readings may fill Slot 2.",
                 choose: &[
-                    "The bar: an answer on every row, at least 10 proposals, none on a row a person judged unusable, and at least 60% of proposals a true reading of the article.",
+                    "The bar: an answer on every row of the project's own gold set, at least 10 proposals, none on a row a person judged unusable, none with the right number on the wrong measurand, and at least 60% of proposals a true reading of the article.",
                     "Scoring is up to 40 calls on the signed-in account. Rows this model has already read are served from the cache.",
                     "Score again after changing the model or the prompt; an old score does not carry over.",
                 ],

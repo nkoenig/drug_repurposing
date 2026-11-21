@@ -219,7 +219,9 @@ async fn work(
         return send(RunEvent::Failed(format!("creating {}: {e}", dir.display())));
     }
     let command = spec.equivalent_command(case_file, Some(store));
-    let recording = match Recording::begin(Some(store), spec, command, &resolved.weights).await {
+    let recorded = resolved.recorded(spec);
+    let recording = match Recording::begin(Some(store), &recorded, command, &resolved.weights).await
+    {
         Ok(r) => r,
         Err(e) => {
             return send(RunEvent::Failed(format!(
@@ -243,6 +245,14 @@ async fn work(
         Err(e) => return send(RunEvent::Failed(format!("building the model client: {e}"))),
     };
     let reader = spec.reader();
+    let max_statements = match (&reader, spec.extract_max_statements) {
+        (Some(_), None) => {
+            return send(RunEvent::Failed(
+                "this run reads papers and names no statement cap per paper".into(),
+            ));
+        }
+        (_, n) => n.unwrap_or(0),
+    };
     let route = match &reader {
         Some(reader) => ExtractionRoute::On {
             model: &model_fetcher,
@@ -250,7 +260,7 @@ async fn work(
             trust: &resolved.reading_trust,
             // The console reads through a signed-in command-line tool.
             api_key: None,
-            max_statements_per_paper: spec.extract_max_statements,
+            max_statements_per_paper: max_statements,
             free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
             figures: &dr_layer2::figure::FigureRoute::Off,
         },

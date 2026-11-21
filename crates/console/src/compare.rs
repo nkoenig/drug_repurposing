@@ -168,6 +168,24 @@ pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
     check("targets examined", a.max_targets == b.max_targets);
     check("signatures per target", a.sigcom_limit == b.sigcom_limit);
     check("paper reading", a.extract == b.extract);
+    if a.extract && b.extract {
+        check("paper reader", a.reader() == b.reader());
+        check(
+            "sentences read per paper",
+            a.extract_max_statements.is_some()
+                && a.extract_max_statements == b.extract_max_statements,
+        );
+        // The score itself, not its path: a re-score rewrites the file. A
+        // run that did not record one cannot be shown to match.
+        check(
+            "reader trust score",
+            a.reader_trust_score.is_some() && a.reader_trust_score == b.reader_trust_score
+                || a.reader_trust.is_none()
+                    && b.reader_trust.is_none()
+                    && !a.read_before_readers_were_gated()
+                    && !b.read_before_readers_were_gated(),
+        );
+    }
     out
 }
 

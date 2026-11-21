@@ -149,7 +149,7 @@ fn write_trust(
 ) -> Result<(PathBuf, String), String> {
     let score = card.reading_trust_score(
         reader,
-        &dr_sources::figures::sha256_hex(gold_bytes),
+        &dr_layer2::extract::gold_set_sha256(gold_bytes),
         chrono::Utc::now().date_naive(),
         None,
     )?;
@@ -157,7 +157,11 @@ fn write_trust(
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let json = serde_json::to_string_pretty(&score).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Through a temporary file and a rename, so a run starting meanwhile
+    // never reads half a score.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
     let label = dr_layer2::extract::ReadingTrust::Measured(score).label();
     Ok((path.to_path_buf(), label))
 }
@@ -190,4 +194,42 @@ fn summary(card: &Scorecard) -> Vec<String> {
             pct(card.precision_article_true())
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Over the project's gold set, every row read, a score is written
+    /// whole where the wizard reads it.
+    #[test]
+    fn a_score_over_the_whole_gold_set_is_written() {
+        let gold = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench/extract/effect_size_gold.yaml");
+        let bytes = std::fs::read(&gold).unwrap();
+        let set = GoldSet::from_yaml_file(&gold).unwrap();
+        let outcomes: Vec<_> = set
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.n,
+                    Ok(dr_layer2::extract::ExtractionOutcome::NoEffectSize {
+                        reason: "test".into(),
+                    }),
+                )
+            })
+            .collect();
+        let card = dr_bench::extract_gold::score(&set, &outcomes);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reader-trust/x.json");
+        let reader = ReaderModel::scored_default();
+        let (written, label) = write_trust(&card, &reader, &bytes, &path).unwrap();
+        assert_eq!(written, path);
+        assert!(label.contains("fill nothing"), "{label}");
+        let back: dr_layer2::extract::ReadingTrustScore =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((back.gold_rows, back.proposed), (40, 0));
+        assert!(!path.with_extension("json.tmp").exists());
+    }
 }

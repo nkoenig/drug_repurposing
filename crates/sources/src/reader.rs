@@ -318,11 +318,11 @@ async fn extract_at(
     let read_key = reader.cache_key(&body, as_of);
     let write_key = reader.cache_key(&body, None);
     let parse = |b: &str| parse_response(reader.provider, b);
-    if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+    if let Ok(Some(hit)) = fetcher.cached(&read_key) {
         return Ok((parse(&hit.body)?, hit));
     }
     if as_of.is_some()
-        && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+        && let Ok(Some(hit)) = fetcher.cached(&write_key)
     {
         return Ok((parse(&hit.body)?, hit));
     }
@@ -555,6 +555,18 @@ pub const CODEX_ARGS: &[&str] = &[
 pub mod cli {
     use super::*;
 
+    /// Environment variables that make a tool bill an API key instead of
+    /// the signed-in account. Claude Code in `-p` mode uses
+    /// `ANTHROPIC_API_KEY` whenever it is set, so a key exported for the
+    /// command line's API reader would silently move the console's readings
+    /// onto it. Removed from every tool run and every sign-in check.
+    pub const API_KEY_VARS: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+    ];
+
     /// Where `provider`'s tool is, if it is on `PATH`.
     pub fn find(provider: Provider) -> Option<std::path::PathBuf> {
         let name = provider.cli_binary()?;
@@ -596,28 +608,38 @@ pub mod cli {
         let read_key = reader.cache_key(&body, as_of);
         let write_key = reader.cache_key(&body, None);
         let parse = |b: &str| parse_response(reader.provider, b);
-        if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+        if let Ok(Some(hit)) = fetcher.cached(&read_key) {
             return Ok((parse(&hit.body)?, hit));
         }
         if as_of.is_some()
-            && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+            && let Ok(Some(hit)) = fetcher.cached(&write_key)
         {
             return Ok((parse(&hit.body)?, hit));
         }
-        let bin = bin.ok_or_else(|| {
-            unavailable(
+        let Some(bin) = bin else {
+            fetcher.record_tool_failure(&write_key, reader.provider.label());
+            return Err(unavailable(
                 reader.provider,
                 format!(
                     "the `{}` command-line tool is not installed",
                     reader.provider.cli_binary().unwrap_or("")
                 ),
-            )
-        })?;
-        let output = run(&bin, reader, &request.user_message()).await?;
+            ));
+        };
+        fetcher.count_tool_run();
         // Parsed before it is kept: a failed run is never cached.
-        let proposal = parse(&output)?;
-        let cached = fetcher.store(&write_key, &output)?;
-        Ok((proposal, cached))
+        let proposal = match run(&bin, reader, &request.user_message())
+            .await
+            .and_then(|output| Ok((parse(&output)?, output)))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                fetcher.record_tool_failure(&write_key, reader.provider.label());
+                return Err(e);
+            }
+        };
+        let cached = fetcher.store(&write_key, &proposal.1)?;
+        Ok((proposal.0, cached))
     }
 
     fn unavailable(provider: Provider, why: String) -> ModelError {
@@ -644,13 +666,25 @@ pub mod cli {
         let out_file = dir.path().join("last-message.json");
         let mut cmd = tokio::process::Command::new(bin);
         cmd.current_dir(dir.path());
+        for var in API_KEY_VARS {
+            cmd.env_remove(var);
+        }
         match provider {
             Provider::ClaudeCode => {
+                // From a file, not an argument: on Windows an npm install is
+                // `claude.cmd`, and Rust refuses a batch-file argument with a
+                // newline in it, which the prompt has.
+                let prompt = dir.path().join("system-prompt.txt");
+                std::fs::write(&prompt, anthropic::SYSTEM_PROMPT).map_err(|e| {
+                    ModelError::Unparseable {
+                        reason: format!("writing the prompt: {e}"),
+                    }
+                })?;
                 cmd.args(CLAUDE_CODE_ARGS)
                     .arg("--model")
                     .arg(&reader.model)
-                    .arg("--system-prompt")
-                    .arg(anthropic::SYSTEM_PROMPT)
+                    .arg("--system-prompt-file")
+                    .arg(&prompt)
                     .arg("--json-schema")
                     .arg(anthropic::response_schema().to_string());
             }
@@ -704,7 +738,9 @@ pub mod cli {
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         match provider {
             Provider::ClaudeCode => {
-                if !out.status.success() && stdout.trim().is_empty() {
+                if !out.status.success()
+                    && serde_json::from_str::<serde_json::Value>(&stdout).is_err()
+                {
                     return Err(failed(provider, &out.stderr));
                 }
                 Ok(stdout)
@@ -735,7 +771,13 @@ pub mod cli {
             })?;
         if v["is_error"].as_bool() == Some(true) || v["subtype"].as_str() != Some("success") {
             return Err(ModelError::Refused {
-                category: v["subtype"].as_str().unwrap_or("error").to_string(),
+                // An auth or API error reports `subtype: "success"` with
+                // `is_error: true`; that is not a category.
+                category: v["subtype"]
+                    .as_str()
+                    .filter(|s| *s != "success")
+                    .unwrap_or("error")
+                    .to_string(),
                 explanation: v["result"]
                     .as_str()
                     .unwrap_or("no explanation")
@@ -1270,7 +1312,8 @@ mod tests {
             tmp.path(),
             "claude",
             &format!(
-                "printf '%s\\n' \"$@\" > '{}'\ncat >> '{}'\nprintf '%s' '{result}'",
+                "printf '%s\\n' \"$@\" > '{}'\nprev=''; for a in \"$@\"; do [ \"$prev\" = --system-prompt-file ] && cat \"$a\" >> '{}'; prev=\"$a\"; done\ncat >> '{}'\nprintf '%s' '{result}'",
+                log.display(),
                 log.display(),
                 log.display()
             ),
@@ -1285,7 +1328,7 @@ mod tests {
         for arg in [
             "-p",
             "--json-schema",
-            "--system-prompt",
+            "--system-prompt-file",
             "claude-haiku-5-5",
             "--no-session-persistence",
         ] {
@@ -1295,6 +1338,15 @@ mod tests {
             seen.contains("Candidate gene mention: utrophin"),
             "the passage goes on stdin"
         );
+        assert!(
+            seen.contains(crate::anthropic::SYSTEM_PROMPT),
+            "the prompt goes in a file, whole"
+        );
+        assert_eq!(
+            fetcher.traffic().live_fetches,
+            1,
+            "a tool run is live traffic"
+        );
         // Asked again, the cache answers and the tool is not run.
         std::fs::remove_file(&log).unwrap();
         let (_, again) = cli::extract_with(&fetcher, &reader, &req, None, Some(claude))
@@ -1302,6 +1354,11 @@ mod tests {
             .unwrap();
         assert!(again.from_cache);
         assert!(!log.exists());
+        assert_eq!(
+            fetcher.traffic().cache_hits,
+            1,
+            "and a replay is a cache hit"
+        );
 
         // Codex writes its final message to the file it is given.
         let codex = stand_in(
@@ -1348,6 +1405,11 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "a failed run is never cached"
+        );
+        assert_eq!(
+            fetcher.traffic().failures,
+            2,
+            "a failed run and a missing tool are each a failed request"
         );
         let claude = ReaderModel::new(Provider::ClaudeCode, "m");
         let refused = stand_in(

@@ -161,7 +161,7 @@ pub fn show(
                             {
                                 cancel = true;
                             }
-                        } else if widgets::primary(ui, status.is_some(), "Sign in")
+                        } else if widgets::primary(ui, !checking, "Sign in")
                             .on_hover_text(
                                 "Sign in to your account in the browser, through the tool",
                             )
@@ -285,6 +285,7 @@ pub fn show(
             && let Some(result) = &s.result
         {
             ui.add_space(space::S2);
+            ui.label(muted(format!("Gold-set scoring of {}", s.reader)));
             match result {
                 Ok(r) => {
                     for l in &r.lines {

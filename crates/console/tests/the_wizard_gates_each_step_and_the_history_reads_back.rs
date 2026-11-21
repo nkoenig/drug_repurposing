@@ -221,13 +221,14 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     let stale = dr_layer2::extract::ReadingTrustScore {
         reader: reader.clone(),
         fingerprint: "an earlier prompt".into(),
-        gold_sha256: "x".into(),
+        gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
         gold_rows: 40,
         attempted: 40,
         proposed: 11,
         agreed: 9,
         agreed_on_alternate: 0,
         false_positives: 0,
+        wrong_measurand: 0,
         scored_on: "2026-11-21".parse().unwrap(),
         readings_from: None,
     };

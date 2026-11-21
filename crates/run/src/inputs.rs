@@ -21,10 +21,6 @@ pub const DEFAULT_SIGCOM_LIMIT: usize = 3;
 /// `--extract-max-statements`'s default.
 pub const DEFAULT_EXTRACT_MAX_STATEMENTS: usize = 3;
 
-fn default_extract_max_statements() -> usize {
-    DEFAULT_EXTRACT_MAX_STATEMENTS
-}
-
 /// Whether a run held this project's hand-entered measurements (`D-044`).
 ///
 /// The names say what each arm is for. Holding them is the ordinary run: the
@@ -104,8 +100,16 @@ pub struct InputSpec {
     /// The reader's trust score file, if the run was given one.
     #[serde(default)]
     pub reader_trust: Option<PathBuf>,
-    #[serde(default = "default_extract_max_statements")]
-    pub extract_max_statements: usize,
+    /// The trust score the run read under, as loaded from `reader_trust`.
+    /// Recorded because that file is rewritten by every re-score, so the
+    /// path alone does not say what the run was given. `None` when no score
+    /// was loaded, and on a run recorded before this field.
+    #[serde(default)]
+    pub reader_trust_score: Option<ReadingTrustScore>,
+    /// Sentences read per paper under `extract`. `None` on a run recorded
+    /// before `D-081`, which did not record it (`D-023`).
+    #[serde(default)]
+    pub extract_max_statements: Option<usize>,
 }
 
 impl InputSpec {
@@ -130,7 +134,8 @@ impl InputSpec {
             extract: false,
             reader: None,
             reader_trust: None,
-            extract_max_statements: DEFAULT_EXTRACT_MAX_STATEMENTS,
+            reader_trust_score: None,
+            extract_max_statements: Some(DEFAULT_EXTRACT_MAX_STATEMENTS),
         }
     }
 
@@ -143,6 +148,13 @@ impl InputSpec {
                 .clone()
                 .unwrap_or_else(ReaderModel::scored_default)
         })
+    }
+
+    /// Whether this run read papers before `D-081`: its readings filled
+    /// Slot 2 with no trust score, and its statement cap was not recorded,
+    /// so no run today repeats it.
+    pub fn read_before_readers_were_gated(&self) -> bool {
+        self.extract && self.reader.is_none()
     }
 
     /// Where a path the spec names actually is. An absolute path is itself; a
@@ -217,11 +229,11 @@ impl InputSpec {
                 args.push("--reader-trust".into());
                 args.push(quote(&p.display().to_string()));
             }
-            if self.extract_max_statements != DEFAULT_EXTRACT_MAX_STATEMENTS {
-                args.push(format!(
-                    "--extract-max-statements {}",
-                    self.extract_max_statements
-                ));
+            if let Some(n) = self
+                .extract_max_statements
+                .filter(|n| *n != DEFAULT_EXTRACT_MAX_STATEMENTS)
+            {
+                args.push(format!("--extract-max-statements {n}"));
             }
         }
         args.push("layer3 run".into());
@@ -241,6 +253,19 @@ fn quote(s: &str) -> String {
         format!("\"{s}\"")
     } else {
         s.to_string()
+    }
+}
+
+impl Resolved {
+    /// `spec` as it should be recorded: with the trust score this run
+    /// actually loaded, not only the path it came from.
+    pub fn recorded(&self, spec: &InputSpec) -> InputSpec {
+        let mut s = spec.clone();
+        s.reader_trust_score = match &self.reading_trust {
+            ReadingTrust::Measured(score) => Some(score.clone()),
+            ReadingTrust::Unmeasured => None,
+        };
+        s
     }
 }
 

@@ -25,7 +25,7 @@ folder is gitignored, because a case can hold a real patient's details. The
 case step and the Raw tab mask patient fields until asked. Export writes
 candidate rows only, and says so before writing.
 
-Settings (the workspace, the theme) are kept in the user's config folder:
+Settings (the workspace, the theme, the reader) are kept in the user's config folder:
 `%APPDATA%\dr-console\config\config.json` on Windows.
 
 ## Windows

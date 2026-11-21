@@ -45,8 +45,8 @@ pub struct Config {
     /// stored does the system's setting decide.
     #[serde(default)]
     pub theme: Option<ThemeChoice>,
-    /// The model chosen for reading papers (`D-081`). Never the key, which
-    /// is in the operating system's keychain.
+    /// The model chosen for reading papers (`D-081`). The console holds no
+    /// key: it reads through a signed-in command-line tool.
     #[serde(default)]
     pub reader: Option<dr_sources::reader::ReaderModel>,
 }

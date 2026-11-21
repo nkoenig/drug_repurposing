@@ -509,11 +509,11 @@ async fn read_figure_at(
     let body = request.body();
     let read_key = cache_key(&body, as_of);
     let write_key = cache_key(&body, None);
-    if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+    if let Ok(Some(hit)) = fetcher.cached(&read_key) {
         return Ok((parse_figure_response(&hit.body)?, hit));
     }
     if as_of.is_some()
-        && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+        && let Ok(Some(hit)) = fetcher.cached(&write_key)
     {
         return Ok((parse_figure_response(&hit.body)?, hit));
     }

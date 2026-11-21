@@ -798,6 +798,8 @@ async fn execute_with(
     // cannot load a run differently.
     let mut spec = input_spec(&cli);
     let resolved = dr_run::Resolved::load(&spec)?;
+    // Recorded with the trust score it loaded: the file can be re-scored.
+    spec = resolved.recorded(&spec);
     for note in &resolved.notes {
         eprintln!("{note}");
     }
@@ -1431,7 +1433,7 @@ async fn execute_with(
                     let score = card
                         .reading_trust_score(
                             &cli.reader,
-                            &dr_sources::figures::sha256_hex(&text),
+                            &dr_layer2::extract::gold_set_sha256(&text),
                             chrono::Utc::now().date_naive(),
                             as_of,
                         )
@@ -4333,7 +4335,7 @@ fn input_spec(cli: &Cli) -> dr_run::InputSpec {
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
-    spec.extract_max_statements = cli.extract_max_statements;
+    spec.extract_max_statements = Some(cli.extract_max_statements);
     spec
 }
 

@@ -308,6 +308,28 @@ pub const MAX_FALSE_POSITIVES: usize = 0;
 /// Proposed rows a precision must be measured over, so a reader that proposes
 /// two rows and gets both right does not clear the bar on two rows.
 pub const MIN_PROPOSED: usize = 10;
+/// Agreed proposals whose measurand the gold set knows to be wrong. A right
+/// number on the wrong measurand fills Slot 2 with the wrong claim (`D-043`),
+/// so one refuses, as a false positive does.
+pub const MAX_WRONG_MEASURAND: usize = 0;
+
+/// The gold set a trust score must have been taken on:
+/// `bench/extract/effect_size_gold.yaml`, hashed by [`gold_set_sha256`].
+/// A score over any other file -- a subset, an edited copy, a stale
+/// workspace copy -- is not this reader's precision on the gold set.
+/// `the_gold_set_is_the_target_not_a_dial` pins the file to this hash, so
+/// editing the set means changing this line too.
+pub const GOLD_SET_SHA256: &str =
+    "7bcf02e6e6cd87c235cb3fd6ff0f880e9e0f48b04f9ea477ec41a48a0b292bf7";
+/// Rows in that gold set.
+pub const GOLD_SET_ROWS: usize = 40;
+
+/// SHA-256 of a gold-set file with CRLF read as LF, so a Windows checkout
+/// hashes the same as a Unix one.
+pub fn gold_set_sha256(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    dr_sources::figures::sha256_hex(text.as_bytes())
+}
 
 /// What scoring the gold set with one reader measured, as `dr extract score
 /// --write-trust` and the console write it. Tied to the reader's
@@ -331,6 +353,10 @@ pub struct ReadingTrustScore {
     pub agreed_on_alternate: usize,
     /// Proposals on rows a person judged unusable.
     pub false_positives: usize,
+    /// Agreed proposals (on the row or an alternate) whose measurand the
+    /// gold set knows to be wrong. Required: a file written before this was
+    /// measured does not parse, rather than reading as zero.
+    pub wrong_measurand: usize,
     pub scored_on: NaiveDate,
     /// The cache date the readings were read from, when it was not
     /// `scored_on` (`dr extract score --as-of`).
@@ -339,10 +365,13 @@ pub struct ReadingTrustScore {
 }
 
 impl ReadingTrustScore {
-    /// `None` when nothing was proposed: no precision, not a perfect one.
+    /// `None` when nothing was proposed: no precision, not a perfect one. An
+    /// agreement on the wrong measurand is not counted as right.
     pub fn precision_article_true(&self) -> Option<f64> {
-        (self.proposed > 0)
-            .then(|| (self.agreed + self.agreed_on_alternate) as f64 / self.proposed as f64)
+        (self.proposed > 0).then(|| {
+            (self.agreed + self.agreed_on_alternate).saturating_sub(self.wrong_measurand) as f64
+                / self.proposed as f64
+        })
     }
 
     /// Why this score does not clear the bar, or `None` when it does.
@@ -351,6 +380,18 @@ impl ReadingTrustScore {
             return Some(format!(
                 "scored on {} of {} gold rows",
                 self.attempted, self.gold_rows
+            ));
+        }
+        if self.gold_sha256 != GOLD_SET_SHA256 || self.gold_rows != GOLD_SET_ROWS {
+            return Some(format!(
+                "scored on a gold set of {} rows that is not bench/extract/effect_size_gold.yaml",
+                self.gold_rows
+            ));
+        }
+        if self.wrong_measurand > MAX_WRONG_MEASURAND {
+            return Some(format!(
+                "{} agreed proposal(s) named the wrong measurand",
+                self.wrong_measurand
             ));
         }
         if self.false_positives > MAX_FALSE_POSITIVES {
@@ -1614,13 +1655,14 @@ mod tests {
         let ok = ReadingTrustScore {
             reader: reader.clone(),
             fingerprint: reader.fingerprint(),
-            gold_sha256: "x".into(),
+            gold_sha256: GOLD_SET_SHA256.into(),
             gold_rows: 40,
             attempted: 40,
             proposed: 10,
             agreed: 6,
             agreed_on_alternate: 0,
             false_positives: 0,
+            wrong_measurand: 0,
             scored_on: "2026-11-21".parse().unwrap(),
             readings_from: None,
         };
@@ -1634,11 +1676,38 @@ mod tests {
             ..ok.clone()
         };
         assert_eq!(partial.shortfall().unwrap(), "scored on 39 of 40 gold rows");
-        let low = ReadingTrustScore { agreed: 5, ..ok };
+        let low = ReadingTrustScore {
+            agreed: 5,
+            ..ok.clone()
+        };
         assert_eq!(
             low.shortfall().unwrap(),
             "precision 50.0% is under the 60% bar"
         );
+        // A right number on the wrong measurand is a wrong Slot 2 fill.
+        let mislabelled = ReadingTrustScore {
+            agreed: 10,
+            wrong_measurand: 1,
+            ..ok.clone()
+        };
+        assert_eq!(mislabelled.precision_article_true(), Some(0.9));
+        assert_eq!(
+            mislabelled.shortfall().unwrap(),
+            "1 agreed proposal(s) named the wrong measurand"
+        );
+        // A score over any other gold file is not this one's.
+        let subset = ReadingTrustScore {
+            gold_sha256: "6a".repeat(32),
+            gold_rows: 35,
+            attempted: 35,
+            ..ok
+        };
+        assert!(subset.shortfall().unwrap().contains("not bench/extract"));
+    }
+
+    #[test]
+    fn the_gold_set_hash_does_not_depend_on_line_endings() {
+        assert_eq!(gold_set_sha256(b"a\r\nb\n"), gold_set_sha256(b"a\nb\n"));
     }
 
     #[test]
