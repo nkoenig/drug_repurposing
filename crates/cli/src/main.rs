@@ -23,7 +23,7 @@ use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
 #[cfg(test)]
 use dr_sources::hgnc;
-use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
+use dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 use dr_sources::pubtator::{self, EntityId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -140,6 +140,20 @@ struct Cli {
     /// run reports rather than treating every line as a non-tumour line.
     #[arg(long, global = true)]
     l1000_cell_info: Option<PathBuf>,
+
+    /// The L1000 gene table (`GSE92742_Broad_LINCS_gene_info.txt.gz`), which
+    /// says how well L1000 measures each gene. Without the flag the copy at
+    /// `tahoe_check/` under the current directory is used when it is there,
+    /// and otherwise every target is treated as not measured by L1000; the
+    /// run says which on stderr.
+    #[arg(long, global = true)]
+    l1000_gene_info: Option<PathBuf>,
+
+    /// A file of direct compound-on-gene measurements a run may fill Slot 2
+    /// from, in the screen-library YAML layout. Repeatable. These are read
+    /// in addition to the project's own, which `--no-curated` withholds.
+    #[arg(long, global = true)]
+    screens: Vec<PathBuf>,
 
     /// The smallest measured transfer weight at which a tumour-line L1000 hit
     /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
@@ -969,7 +983,7 @@ async fn execute_with(
                 };
                 let (_l1, l2) = dr_layer2::run_live_case(
                     fetcher,
-                    Path::new("."),
+                    resolved.layer2_inputs(),
                     &case,
                     &config,
                     l1_inputs,
@@ -986,21 +1000,19 @@ async fn execute_with(
                 sigcom_limit,
             } => {
                 let target = resolve_gene_for_cli(fetcher, &symbol).await?;
-                let l1000_path = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
-                let l1000_index = if l1000_path.exists() {
-                    L1000Index::from_gzip_path(l1000_path)?
-                } else {
-                    L1000Index::default()
-                };
-                let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
+                let dr_layer2::Layer2Inputs {
+                    l1000: l1000_index,
+                    screens,
+                    ..
+                } = resolved.layer2_inputs();
                 let rep = dr_layer2::run_for_target(
                     fetcher,
                     &target,
                     direction.into(),
                     &tissues,
                     None,
-                    &l1000_index,
-                    &screens,
+                    l1000_index,
+                    screens,
                     sigcom_limit,
                     curated,
                     // This arm has no Layer 1 report to take a class from and
@@ -1225,7 +1237,7 @@ async fn execute_with(
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
                                 fetcher,
-                                Path::new("."),
+                                resolved.layer2_inputs(),
                                 &case,
                                 &config,
                                 l1_inputs,
@@ -4326,11 +4338,28 @@ fn input_spec(cli: &Cli) -> dr_run::InputSpec {
             dr_run::EvidenceArm::AllHeld
         },
     );
+    use dr_run::library::Role;
     spec.structures = cli.structures.clone();
-    spec.redundancy = cli.redundancy.clone();
-    spec.ema = cli.ema.clone();
-    spec.weights = cli.weights.clone();
-    spec.l1000_cell_info = cli.l1000_cell_info.clone();
+    let default_gene_info = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
+    let gene_info = cli.l1000_gene_info.clone().or_else(|| {
+        default_gene_info
+            .is_file()
+            .then(|| default_gene_info.into())
+    });
+    for (role, path) in [
+        (Role::ParalogScreen, cli.redundancy.clone()),
+        (Role::NonUsApprovals, cli.ema.clone()),
+        (Role::Weights, cli.weights.clone()),
+        (Role::CellLineRegister, cli.l1000_cell_info.clone()),
+        (Role::L1000GeneIndex, gene_info),
+    ] {
+        if let Some(path) = path {
+            spec.set(role, path);
+        }
+    }
+    for path in &cli.screens {
+        spec.set(Role::CompoundMeasurements, path.clone());
+    }
     spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());

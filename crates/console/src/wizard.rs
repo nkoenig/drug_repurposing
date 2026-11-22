@@ -394,40 +394,32 @@ impl Default for EvidenceStep {
 
 impl EvidenceStep {
     pub fn from_spec(spec: &InputSpec) -> Self {
-        let pick = |p: &Option<PathBuf>| {
+        use dr_run::library::Role;
+        let pick = |p: Option<&Path>| {
             if p.is_some() {
                 Choice::Use
             } else {
                 Choice::Skip
             }
         };
+        let row = |role: Role, fallback: &str| {
+            InputRow::chosen(pick(spec.path_of(role)), spec.path_of(role), fallback)
+        };
         Self {
             arm: spec.evidence,
             structures: InputRow::chosen(
-                pick(&spec.structures),
+                pick(spec.structures.as_deref()),
                 spec.structures.as_deref(),
                 ".dr-console/structures",
             ),
-            redundancy: InputRow::chosen(
-                pick(&spec.redundancy),
-                spec.redundancy.as_deref(),
-                workspace::PARALOG_SCREEN,
-            ),
-            ema: InputRow::chosen(
-                pick(&spec.ema),
-                spec.ema.as_deref(),
-                workspace::EMA_REGISTER,
-            ),
-            cells: InputRow::chosen(
-                pick(&spec.l1000_cell_info),
-                spec.l1000_cell_info.as_deref(),
-                workspace::L1000_CELL_INFO,
-            ),
+            redundancy: row(Role::ParalogScreen, workspace::PARALOG_SCREEN),
+            ema: row(Role::NonUsApprovals, workspace::EMA_REGISTER),
+            cells: row(Role::CellLineRegister, workspace::L1000_CELL_INFO),
             threshold: spec
                 .transfer_threshold
                 .map(|t| t.to_string())
                 .unwrap_or_default(),
-            weights: InputRow::chosen(pick(&spec.weights), spec.weights.as_deref(), ""),
+            weights: row(Role::Weights, ""),
             max_targets: spec.max_targets,
             sigcom_limit: spec.sigcom_limit,
             reading: if spec.extract {
@@ -555,10 +547,21 @@ impl EvidenceStep {
     pub fn spec(&self, ws: &Workspace) -> InputSpec {
         let mut s = InputSpec::new(ws.root.clone(), ".dr-cache", self.arm);
         s.structures = self.structures.value();
-        s.redundancy = self.redundancy.value();
-        s.ema = self.ema.value();
-        s.l1000_cell_info = self.cells.value();
-        s.weights = self.weights.value();
+        use dr_run::library::Role;
+        for (role, row) in [
+            (Role::ParalogScreen, &self.redundancy),
+            (Role::NonUsApprovals, &self.ema),
+            (Role::CellLineRegister, &self.cells),
+            (Role::Weights, &self.weights),
+        ] {
+            if let Some(path) = row.value() {
+                s.set(role, path);
+            }
+        }
+        let genes = ws.root.join(workspace::L1000_GENE_INDEX);
+        if genes.is_file() {
+            s.set(Role::L1000GeneIndex, workspace::L1000_GENE_INDEX);
+        }
         s.transfer_threshold = self.threshold_text().and_then(|t| t.parse().ok());
         s.max_targets = self.max_targets;
         s.sigcom_limit = self.sigcom_limit;
@@ -1803,9 +1806,14 @@ impl Wizard {
                     .unwrap_or_else(|| muted("not used"))
             };
             kv(ui, "Protein structures", used(&spec.structures));
-            kv(ui, "Paralog screen", used(&spec.redundancy));
-            kv(ui, "EMA register", used(&spec.ema));
-            kv(ui, "L1000 cell lines", used(&spec.l1000_cell_info));
+            {
+                use dr_run::library::Role;
+                let of = |role| used(&spec.path_of(role).map(Path::to_path_buf));
+                kv(ui, "Paralog screen", of(Role::ParalogScreen));
+                kv(ui, "EMA register", of(Role::NonUsApprovals));
+                kv(ui, "L1000 cell lines", of(Role::CellLineRegister));
+                kv(ui, "L1000 gene index", of(Role::L1000GeneIndex));
+            }
             kv(
                 ui,
                 "Paper reading",
@@ -1828,7 +1836,7 @@ impl Wizard {
             kv(
                 ui,
                 "Weights",
-                match &spec.weights {
+                match spec.path_of(dr_run::library::Role::Weights) {
                     Some(p) => mono(p.display().to_string()),
                     None => muted("the designed vector (hand-set; OQ-33)"),
                 },

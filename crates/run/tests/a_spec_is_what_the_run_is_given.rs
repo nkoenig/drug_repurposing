@@ -1,6 +1,7 @@
 //! `InputSpec` is recorded with every run and read back to repeat one, so
 //! what it says must be what the run used.
 
+use dr_run::library::Role;
 use dr_run::{DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm, InputSpec, Resolved};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,7 @@ fn the_layer2_configuration_is_built_from_the_spec_and_nothing_else() {
 #[test]
 fn a_spec_round_trips_and_an_older_shape_is_refused_not_guessed() {
     let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
-    s.ema = Some("data/ema/ema_medicines.xlsx".into());
+    s.set(Role::NonUsApprovals, "data/ema/ema_medicines.xlsx");
     s.transfer_threshold = Some(0.6);
     assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
     // A field missing from a recorded spec is not read as "not used".
@@ -41,7 +42,7 @@ fn paths_resolve_from_the_workspace_and_an_empty_workspace_is_the_current_folder
 #[test]
 fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
     let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::BlindTest);
-    s.redundancy = Some("data/screen.tsv".into());
+    s.set(Role::ParalogScreen, "data/screen.tsv");
     s.structures = Some("my structures".into());
     s.transfer_threshold = Some(0.5);
     let c = s.equivalent_command(
@@ -71,13 +72,13 @@ fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
 fn a_missing_input_file_fails_loading_and_names_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
-    s.ema = Some("nope.xlsx".into());
+    s.set(Role::NonUsApprovals, "nope.xlsx");
     let e = format!("{:#}", Resolved::load(&s).err().unwrap());
     assert!(
-        e.contains("loading EMA medicines report") && e.contains("nope.xlsx"),
+        e.contains("loading the non-US approvals") && e.contains("nope.xlsx"),
         "{e}"
     );
-    s.ema = None;
+    s.clear(Role::NonUsApprovals);
     s.transfer_threshold = Some(2.0);
     assert!(
         Resolved::load(&s).is_err(),
@@ -86,7 +87,9 @@ fn a_missing_input_file_fails_loading_and_names_the_file() {
     s.transfer_threshold = None;
     let r = Resolved::load(&s).unwrap();
     assert!(r.weights.is_designed());
-    assert!(r.notes.is_empty());
+    assert!(r.l1000.is_none());
+    assert_eq!(r.notes.len(), 1, "{:?}", r.notes);
+    assert!(r.notes[0].contains("no L1000 gene index was given"));
 }
 
 /// `D-081`: the reader and its trust file are part of what a run is given,

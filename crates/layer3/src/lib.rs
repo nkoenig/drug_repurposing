@@ -70,7 +70,6 @@ use dr_sources::l1000_cells::CellLines;
 use isoform::{IsoformResolution, verify_literature_isoform, verify_signature_isoform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use tissue::evaluate_tissue_context;
 
 #[derive(Debug, thiserror::Error)]
@@ -883,7 +882,7 @@ pub fn verify_case(
 #[allow(clippy::too_many_arguments)]
 pub async fn run_live_case(
     fetcher: &Fetcher,
-    repo_root: impl AsRef<Path>,
+    l2_inputs: dr_layer2::Layer2Inputs<'_>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
@@ -897,7 +896,7 @@ pub async fn run_live_case(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     run_live_case_reporting(
         fetcher,
-        repo_root,
+        l2_inputs,
         case,
         config,
         l1_inputs,
@@ -932,7 +931,7 @@ pub enum RunStage {
 #[allow(clippy::too_many_arguments)]
 pub async fn run_live_case_reporting(
     fetcher: &Fetcher,
-    repo_root: impl AsRef<Path>,
+    l2_inputs: dr_layer2::Layer2Inputs<'_>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
@@ -944,7 +943,7 @@ pub async fn run_live_case_reporting(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     on_stage(RunStage::SelectingTargetsAndCompounds);
     let (l1, l2) = dr_layer2::run_live_case(
-        fetcher, repo_root, case, config, l1_inputs, route, cell_lines,
+        fetcher, l2_inputs, case, config, l1_inputs, route, cell_lines,
     )
     .await?;
     on_stage(RunStage::Verifying);

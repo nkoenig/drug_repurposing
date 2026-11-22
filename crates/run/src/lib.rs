@@ -10,6 +10,7 @@
 
 pub mod gene;
 pub mod inputs;
+pub mod library;
 pub mod record;
 
 pub use gene::{ResolvedGene, resolve_gene};
@@ -59,7 +60,7 @@ pub async fn run_case(
     let config = layer2_config(spec);
     let (layer1, layer2, layer3) = dr_layer3::run_live_case_reporting(
         fetcher,
-        spec.run_root(),
+        resolved.layer2_inputs(),
         case,
         &config,
         resolved.layer1_inputs(),

@@ -94,14 +94,17 @@ async fn a_missing_or_unparseable_weight_file_fails_rather_than_falling_back() {
     let err = e
         .err(&["--weights", "/nonexistent/weights.json", "rank", "weights"])
         .await;
-    assert!(err.contains("reading weight vector"), "{err}");
+    assert!(err.contains("loading the weights"), "{err}");
 
     let bad = e.root.join("bad.json");
     std::fs::write(&bad, "{ not json").unwrap();
     let err = e
         .err(&["--weights", bad.to_str().unwrap(), "rank", "weights"])
         .await;
-    assert!(err.contains("parsing weight vector"), "{err}");
+    assert!(
+        err.contains("looks like a weight vector but could not be read"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

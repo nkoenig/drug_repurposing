@@ -40,7 +40,7 @@ use dr_layer1::{CaseInput, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdic
 use dr_sources::Fetcher;
 use dr_sources::hgnc::{self, HgncError};
 use dr_sources::l1000_cells::CellLines;
-use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index, LincsError};
+use dr_sources::lincs::{L1000Index, LincsError};
 use kg_prior::{KgPriorError, KgPriorReport};
 use literature::{LiteratureCompoundHit, LiteratureError};
 use pathway::{PathwayError, PathwayReport};
@@ -243,6 +243,23 @@ pub async fn run_for_target(
     ))
 }
 
+/// Layer 2's local data, as one required argument.
+///
+/// Required for `D-028`'s reason. The gene index used to be looked for at a
+/// fixed path under the working directory and silently replaced by an empty
+/// one when it was not there, and the screens were chosen inside the run, so
+/// a caller could neither supply its own nor see that none was loaded.
+#[derive(Debug, Clone, Copy)]
+pub struct Layer2Inputs<'a> {
+    /// Which genes L1000 measures. An empty index treats every target as
+    /// not measured; the caller says so when it passes one.
+    pub l1000: &'a L1000Index,
+    /// Direct compound-on-gene measurements the run may fill Slot 2 from.
+    pub screens: &'a ScreenLibrary,
+    /// The folder holding precomputed `txgnn/` outputs, read when present.
+    pub kg_root: &'a Path,
+}
+
 /// Run the full Layer 1 -> Layer 2 pipeline (`Engine L`, `Engine S`, `Engine P`, `Engine K`)
 /// for a [`CaseInput`].
 ///
@@ -260,7 +277,7 @@ pub async fn run_for_target(
 /// every benchmark figure in this repository was measured under.
 pub async fn run_live_case(
     fetcher: &Fetcher,
-    repo_root: impl AsRef<Path>,
+    l2_inputs: Layer2Inputs<'_>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
@@ -270,14 +287,11 @@ pub async fn run_live_case(
     // read as "no tumour lines" rather than "no register".
     cell_lines: CellLines<'_>,
 ) -> Result<(Layer1Report, Layer2Report), Layer2Error> {
-    let root = repo_root.as_ref();
-    let l1000_path = root.join(DEFAULT_GENE_INFO_GZ_PATH);
-    let l1000_index = if l1000_path.exists() {
-        L1000Index::from_gzip_path(&l1000_path)?
-    } else {
-        L1000Index::default()
-    };
-    let screens = ScreenLibrary::for_run(config.curated);
+    let Layer2Inputs {
+        l1000: l1000_index,
+        screens,
+        kg_root: root,
+    } = l2_inputs;
 
     let l1_report = dr_layer1::run_live_full(fetcher, case, l1_inputs).await?;
 
@@ -301,7 +315,7 @@ pub async fn run_live_case(
                 &cand.target,
                 cand.direction,
                 &case.target_tissues,
-                &l1000_index,
+                l1000_index,
                 config.sigcom_limit,
                 cell_lines,
             )
@@ -318,8 +332,8 @@ pub async fn run_live_case(
                 fetcher,
                 engine_s,
                 cand.class,
-                &l1000_index,
-                &screens,
+                l1000_index,
+                screens,
                 config.sigcom_limit,
             )
             .await?;
@@ -642,7 +656,11 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
 
         let (l1, l2) = run_live_case(
             &fetcher,
-            &root,
+            Layer2Inputs {
+                l1000: &L1000Index::default(),
+                screens: &ScreenLibrary::builtin(),
+                kg_root: &root,
+            },
             &case,
             &Layer2Config::default(),
             Layer1Inputs::api_only(&dr_rank::WeightVector::designed()),

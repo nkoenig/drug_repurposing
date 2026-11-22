@@ -48,8 +48,14 @@ pub fn layer1() -> serde_json::Value {
 
 pub fn spec(root: &Path, arm: EvidenceArm) -> InputSpec {
     let mut s = InputSpec::new(root, ".dr-cache", arm);
-    s.ema = Some("data/ema/ema_medicines.xlsx".into());
-    s.redundancy = Some("data/benchmark/flister2024/h1299_paralog_gi.tsv".into());
+    s.set(
+        dr_run::library::Role::NonUsApprovals,
+        "data/ema/ema_medicines.xlsx",
+    );
+    s.set(
+        dr_run::library::Role::ParalogScreen,
+        "data/benchmark/flister2024/h1299_paralog_gi.tsv",
+    );
     s
 }
 

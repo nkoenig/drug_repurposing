@@ -51,7 +51,10 @@ fn workspace(with_run: bool) -> tempfile::TempDir {
     if with_run {
         std::fs::create_dir_all(ws.console_dir()).unwrap();
         let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
-        spec.ema = Some("data/ema/ema_medicines.xlsx".into());
+        spec.set(
+            dr_run::library::Role::NonUsApprovals,
+            "data/ema/ema_medicines.xlsx",
+        );
         dr_console::bg::block_on(async {
             let rec = dr_run::Recording::begin(
                 Some(&ws.store_path()),
@@ -274,7 +277,7 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     e.ema.choice = Choice::Skip;
     let spec = e.spec(&ws);
     assert_eq!(spec.structures, None);
-    assert_eq!(spec.ema, None);
+    assert_eq!(spec.path_of(dr_run::library::Role::NonUsApprovals), None);
     assert!(!spec.extract, "the console never turns paid extraction on");
 }
 
@@ -339,7 +342,7 @@ fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
     let dir = workspace(false);
     let ws = Workspace::new(dir.path());
     let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
-    spec.weights = Some("no-such-weights.json".into());
+    spec.set(dr_run::library::Role::Weights, "no-such-weights.json");
     let case =
         dr_layer1::CaseInput::from_yaml_file(ws.shared_cases_dir().join("cdkl5_n1.yaml")).unwrap();
     let mut run = dr_console::runner::RunHandle::start(
@@ -356,7 +359,9 @@ fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
         std::thread::sleep(Duration::from_millis(20));
     }
     match run.outcome.take() {
-        Some(dr_console::runner::Outcome::Failed(e)) => assert!(e.contains("weight vector"), "{e}"),
+        Some(dr_console::runner::Outcome::Failed(e)) => {
+            assert!(e.contains("loading the weights"), "{e}")
+        }
         _ => panic!("a bad input path fails the run"),
     }
     // The store is created when a run starts, so that runs started side by

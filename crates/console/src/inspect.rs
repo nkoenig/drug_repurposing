@@ -1048,10 +1048,26 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                     }),
                 );
                 kv(ui, "Structures", show(&s.structures));
-                kv(ui, "Paralog screen", show(&s.redundancy));
-                kv(ui, "EMA register", show(&s.ema));
-                kv(ui, "Weights file", show(&s.weights));
-                kv(ui, "L1000 cell lines", show(&s.l1000_cell_info));
+                for role in dr_run::library::Role::ALL {
+                    let mut given = s.sources_in(role).peekable();
+                    if given.peek().is_none() {
+                        kv(ui, &capitalised(role.label()), muted("not used"));
+                    }
+                    for source in given {
+                        kv(
+                            ui,
+                            &capitalised(role.label()),
+                            mono(format!(
+                                "{} ({})",
+                                source.path.display(),
+                                match &source.sha256 {
+                                    Some(h) => format!("contents {}", h.short()),
+                                    None => "contents hash not recorded".into(),
+                                }
+                            )),
+                        );
+                    }
+                }
                 kv(
                     ui,
                     "Transfer threshold",
@@ -1083,4 +1099,12 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
         ui.label(mono(run.row.command.clone()));
         widgets::copy_button(ui, &run.row.command);
     });
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }

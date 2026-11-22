@@ -820,7 +820,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
             "CDKL2",
         ])
         .await;
-    assert!(err.contains("loading paralog redundancy table"), "{err}");
+    assert!(err.contains("loading the paralog screen"), "{err}");
     let err = env
         .err(&[
             "--ema",
@@ -830,7 +830,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
             "CDKL2",
         ])
         .await;
-    assert!(err.contains("loading EMA medicines report"), "{err}");
+    assert!(err.contains("loading the non-US approvals"), "{err}");
 }
 
 #[test]

@@ -1,0 +1,208 @@
+//! A data file is identified by what it holds, never by where it is kept or
+//! what it is called, and a run records the hash of what it read.
+
+use dr_run::library::{ContentHash, Format, InspectError, Role, SourceRef, inspect};
+use dr_run::{EvidenceArm, InputSpec, Resolved};
+use std::path::{Path, PathBuf};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cli/tests/fixtures")
+        .join(name)
+}
+
+const CELL_INFO: &str =
+    "cell_id\tcell_type\tsample_type\nA549\tcell line\ttumor\nNEU\tprimary\tnormal\n";
+const GENE_INFO: &str =
+    "pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing\n780\tDDR1\tdiscoidin\t1\t1\n";
+
+/// A copy of `from` under a name and extension that say nothing about it.
+fn disguised(dir: &Path, from: &Path, name: &str) -> PathBuf {
+    let to = dir.join(name);
+    std::fs::copy(from, &to).unwrap();
+    to
+}
+
+#[test]
+fn every_known_format_is_recognised_under_any_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let flister = disguised(d, &fixture("flister2024_h1299_excerpt.tsv"), "a.dat");
+    let dede = disguised(d, &fixture("dede2020_zdlfc_excerpt.tsv"), "b.tsv");
+    let ema = disguised(d, &fixture("ema_fixture.xlsx"), "c.bin");
+    let cells = d.join("d.csv");
+    std::fs::write(&cells, CELL_INFO).unwrap();
+    let genes = d.join("e");
+    std::fs::write(&genes, GENE_INFO).unwrap();
+    let weights = d.join("f.txt");
+    std::fs::write(
+        &weights,
+        serde_json::to_string(&dr_rank::WeightVector::designed()).unwrap(),
+    )
+    .unwrap();
+    let screens = d.join("g.notyaml");
+    std::fs::write(&screens, "entries: []\n").unwrap();
+
+    for (path, format, role) in [
+        (&flister, Format::Flister2024, Role::ParalogScreen),
+        (&dede, Format::Dede2020, Role::ParalogScreen),
+        (&ema, Format::EmaMedicinesReport, Role::NonUsApprovals),
+        (&cells, Format::GeoCellInfo, Role::CellLineRegister),
+        (&genes, Format::GeoGeneInfo, Role::L1000GeneIndex),
+        (&weights, Format::WeightVector, Role::Weights),
+        (&screens, Format::ScreenLibrary, Role::CompoundMeasurements),
+    ] {
+        let found = inspect(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(found.format, format, "{}", path.display());
+        assert_eq!(found.format.role(), role);
+        assert!(!found.summary.is_empty());
+    }
+    assert_eq!(inspect(&cells).unwrap().summary, "2 cell lines");
+}
+
+#[test]
+fn a_table_in_no_known_layout_is_unrecognised_and_says_what_it_looked_like() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("screen.csv");
+    std::fs::write(&p, "cmpd,gene,log2FC\nallopurinol,CDKL2,1.34\n").unwrap();
+    match inspect(&p) {
+        Err(InspectError::Unrecognised { looked_like, .. }) => {
+            assert_eq!(looked_like, "a comma-separated table")
+        }
+        other => panic!("{other:?}"),
+    }
+    // A workbook that is not the EMA report is recognised as a workbook and
+    // reported as unreadable, never loaded as an empty register.
+    let bad = fixture("../../../sources/tests/fixtures/ema_no_header.xlsx");
+    assert!(matches!(
+        inspect(&bad),
+        Err(InspectError::Unreadable {
+            format: Format::EmaMedicinesReport,
+            ..
+        })
+    ));
+    assert!(matches!(
+        inspect(&dir.path().join("absent")),
+        Err(InspectError::Io { .. })
+    ));
+}
+
+#[test]
+fn a_run_records_each_sources_hash_and_refuses_a_file_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cells = dir.path().join("cells.txt");
+    std::fs::write(&cells, CELL_INFO).unwrap();
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    spec.set(Role::CellLineRegister, "cells.txt");
+    assert_eq!(spec.sources[0].sha256, None, "not hashed until loaded");
+
+    let resolved = Resolved::load(&spec).unwrap();
+    assert!(resolved.cells.is_some());
+    let recorded = resolved.recorded(&spec);
+    let source = &recorded.sources[0];
+    assert_eq!(
+        source.sha256,
+        Some(ContentHash::of_bytes(CELL_INFO.as_bytes()))
+    );
+    assert_eq!(source.format, Some(Format::GeoCellInfo));
+    assert_eq!(InputSpec::from_json(&recorded.to_json()).unwrap(), recorded);
+    assert!(
+        resolved
+            .notes
+            .iter()
+            .any(|n| n.starts_with("cell-line register: 2 cell lines"))
+    );
+
+    // The recorded spec repeats while the file is the same, wherever it is.
+    let moved = dir.path().join("elsewhere.gz.txt");
+    std::fs::rename(&cells, &moved).unwrap();
+    let mut repeat = recorded.clone();
+    repeat.sources[0].path = "elsewhere.gz.txt".into();
+    assert!(Resolved::load(&repeat).is_ok());
+    assert!(recorded.same_sources(&repeat, Role::CellLineRegister));
+
+    // Edited, it is a different source and the repeat is refused.
+    std::fs::write(&moved, format!("{CELL_INFO}HT29\tcell line\ttumor\n")).unwrap();
+    let e = format!("{:#}", Resolved::load(&repeat).err().unwrap());
+    assert!(e.contains("has changed since it was recorded"), "{e}");
+}
+
+#[test]
+fn a_file_given_in_the_wrong_role_is_refused_and_one_role_takes_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("genes.txt"), GENE_INFO).unwrap();
+    std::fs::write(dir.path().join("cells.txt"), CELL_INFO).unwrap();
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    spec.set(Role::CellLineRegister, "genes.txt");
+    let e = format!("{:#}", Resolved::load(&spec).err().unwrap());
+    assert!(
+        e.contains("GEO L1000 gene table")
+            && e.contains("cannot be used as the cell-line register"),
+        "{e}"
+    );
+
+    // `set` replaces in a role that takes one file; pushing a second by hand
+    // is refused at load rather than letting the later one win.
+    spec.set(Role::CellLineRegister, "cells.txt");
+    assert_eq!(spec.sources.len(), 1);
+    spec.sources
+        .push(SourceRef::at(Role::CellLineRegister, "cells.txt"));
+    let e = format!("{:#}", Resolved::load(&spec).err().unwrap());
+    assert!(e.contains("more than one cell-line register"), "{e}");
+}
+
+#[test]
+fn a_run_recorded_with_named_paths_reads_back_as_sources_with_no_hash() {
+    let old = r#"{"workspace":"/w","cache":".dr-cache","evidence":"all_held",
+        "structures":null,"redundancy":"data/screen.tsv","ema":"data/ema.xlsx",
+        "weights":null,"l1000_cell_info":null,"transfer_threshold":null,
+        "max_targets":2,"sigcom_limit":3,"extract":false}"#;
+    let spec = InputSpec::from_json(old).unwrap();
+    assert_eq!(
+        spec.path_of(Role::ParalogScreen),
+        Some(Path::new("data/screen.tsv"))
+    );
+    assert_eq!(
+        spec.path_of(Role::NonUsApprovals),
+        Some(Path::new("data/ema.xlsx"))
+    );
+    assert_eq!(spec.path_of(Role::CellLineRegister), None);
+    assert!(
+        spec.sources
+            .iter()
+            .all(|s| s.sha256.is_none() && s.format.is_none()),
+        "what that run read was not hashed, and is not hashed now"
+    );
+    let c = spec.equivalent_command(Path::new("c.yaml"), None);
+    assert!(
+        c.contains("--redundancy data/screen.tsv --ema data/ema.xlsx"),
+        "{c}"
+    );
+}
+
+#[test]
+fn compound_measurements_from_a_file_join_the_projects_own_or_stand_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dr_layer2::signature::ScreenLibrary::builtin();
+    let mut theirs = own.clone();
+    theirs.entries[0].compound = "Example compound".into();
+    std::fs::write(
+        dir.path().join("a.yaml"),
+        serde_yml::to_string(&theirs).unwrap(),
+    )
+    .unwrap();
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    spec.set(Role::CompoundMeasurements, "a.yaml");
+    spec.set(Role::CompoundMeasurements, "a.yaml");
+    assert_eq!(spec.sources.len(), 2, "this role takes several");
+    let r = Resolved::load(&spec).unwrap();
+    assert_eq!(r.screens.entries.len(), own.entries.len() + 2);
+
+    // The blind test withholds the project's own and keeps what was given.
+    spec.evidence = EvidenceArm::BlindTest;
+    spec.sources.truncate(1);
+    let r = Resolved::load(&spec).unwrap();
+    assert_eq!(r.screens.entries.len(), 1);
+    assert_eq!(r.screens.entries[0].compound, "Example compound");
+    assert_eq!(r.layer2_inputs().screens.entries.len(), 1);
+}

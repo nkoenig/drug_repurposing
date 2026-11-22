@@ -26,8 +26,14 @@ fn a_curated_cdkl5_run_emits_allopurinol_is_recorded_and_reads_back() {
     };
     let ws = Workspace::new(PathBuf::from(root));
     let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::AllHeld);
-    spec.ema = Some(workspace::EMA_REGISTER.into());
-    spec.redundancy = Some(workspace::PARALOG_SCREEN.into());
+    spec.set(
+        dr_run::library::Role::NonUsApprovals,
+        workspace::EMA_REGISTER,
+    );
+    spec.set(
+        dr_run::library::Role::ParalogScreen,
+        workspace::PARALOG_SCREEN,
+    );
     if dr_sources::foldseek::is_available() {
         spec.structures = Some(".dr-console/structures".into());
     }
@@ -123,8 +129,14 @@ fn a_blind_test_abstains_with_a_proposed_screen_and_compares_cleanly_with_the_cu
     };
     let ws = Workspace::new(PathBuf::from(root));
     let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::BlindTest);
-    spec.ema = Some(workspace::EMA_REGISTER.into());
-    spec.redundancy = Some(workspace::PARALOG_SCREEN.into());
+    spec.set(
+        dr_run::library::Role::NonUsApprovals,
+        workspace::EMA_REGISTER,
+    );
+    spec.set(
+        dr_run::library::Role::ParalogScreen,
+        workspace::PARALOG_SCREEN,
+    );
     if dr_sources::foldseek::is_available() {
         spec.structures = Some(".dr-console/structures".into());
     }
