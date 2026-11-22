@@ -6,7 +6,30 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-21 (latest) — An adversarial review of the reader and the console, and its fixes (`D-081`)
+## 2026-11-22 (latest) — A data library in place of fixed data paths (`D-082`)
+
+**Done.** On branch `data-library`, off `evidence-console` (PR #47, still open):
+- A run's data files are `SourceRef`s: a role, a path and, once loaded, the SHA-256 of the contents and the format recognised from them. `InputSpec`'s four path fields are gone; old recorded runs read back as sources with no hash.
+- `Resolved::load` refuses a file in the wrong role, two files in a one-file role, and a file whose contents differ from the hash the spec names.
+- Layer 2 takes its L1000 gene index and screens as a required `Layer2Inputs`. A run with no gene index says so. New flags: `--l1000-gene-info`, `--screens`, `--library`, `--source`.
+- `dr_run::table`: read a delimited file or workbook sheet, profile it, and read it as compound measurements through a `Mapping`. `ScreenEntry` can name a gene by symbol only and cites its own source.
+- `dr_run::registry::DataLibrary`: per-user, entries `Known`, `Mapped` (on trial) or `Held`, with `Missing` and `Changed` detection and relinking by contents.
+- `dr data list | inspect | check | add | relink | accept | remove`.
+- Console: a Data screen; the wizard's optional inputs choose from the library and assume no path; the gene index is a choice; own measurements are ticked per run; the gold set ships in the program; four new help topics.
+
+**Verified.** `cargo test --workspace`: 1,141 passed, 0 failed, 11 ignored. `cargo clippy --workspace --all-targets -- -D warnings` clean. The real files load through the new path with the counts they had: Flister 35,108 pairs, EMA 2,310 products (1,564 authorised), GEO cell info 98 lines, GEO gene info 12,328 genes.
+
+**Not verified.**
+- No live or replayed case run was made on this branch. That the anchor reports are byte-identical is expected, since `ScreenEntry`'s new fields are skipped when empty and the gene index still loads from `tahoe_check/` on the command line, but it was not measured. Run the anchor A/B before quoting a figure from this branch.
+- The Data screen was driven through the test harness only. Nobody has looked at it.
+- Not built on Windows. `std::path::absolute` and the user data folder are the new platform-dependent parts.
+- Coverage was not re-measured; the 95% gate may need tests for `data.rs` and `run_data`.
+
+**Not built** (`D-082`): agent review of an unseen table (`OQ-39`); moving the project's own measurements out of the binary; a route in for a user's hand-read paper results; downloading public files; `txgnn/` still read from the run's root.
+
+---
+
+## 2026-11-21 — An adversarial review of the reader and the console, and its fixes (`D-081`)
 
 **Done.** Three independent reviews of the work since the last review found these defects, each now fixed with a test:
 - **The trust gate admitted a score taken on any gold file.** A 35-row copy with five rows removed wrote a trust file that would admit its reader. `GOLD_SET_SHA256` now pins `bench/extract/effect_size_gold.yaml`, with CRLF read as LF, and both the writer and the gate refuse any other file.

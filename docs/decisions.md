@@ -1022,6 +1022,59 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-082 — A run's data is a library of files known by their contents, and a user's own table is read through a mapping
+
+**2026-11-22 · Status: built for known formats, user compound screens and the console; agent review of an unseen table not built (`OQ-39`) · Supersedes `D-080`'s "every path resolves from the workspace" for data files · No published figure moves**
+
+### What was asked
+
+The human said the data and directory setup of a run was specific to the cases tested and assumed too much: a user may have some, none or different data. They asked for a model that presumes no directory structure, lets the user give the data they have, and lets them give data the software has not seen, to be reviewed and integrated by an agent. They approved the plan with four choices: a user-supplied measurement may fill Slot 2 on one person's approval, labelled and on trial; an agent sees a profile and sample rows, or names and types only when the file may hold patient information; the library is per user; files are referenced in place by hash.
+
+### What was wrong
+
+- `InputSpec` had one named path field per known file, so a new kind of file meant changing the struct, the command line, the wizard and the store.
+- The console looked for the EMA report, the paralog screen and the L1000 tables at fixed paths under the workspace, and read the gold set from a checkout path.
+- The paralog screen's format was chosen by file extension: `.tsv` was Flister, anything else Dede.
+- The L1000 gene index was looked for at `tahoe_check/…` under the working directory. When it was absent the run used an empty index and said nothing (`D-028`'s shape).
+- The only direct measurements a run could read were compiled into the program. Any screen entry without a PMID was cited to "Rarebase" with a fixed date.
+- A run recorded the path it was given, so an edited file left the record unchanged.
+
+### Decision 1 — a run is given sources, each known by role and contents
+
+`InputSpec.sources` replaces the four path fields. A `SourceRef` has a `Role` and a path, and once the run has loaded it, the SHA-256 of its bytes and the `Format` its contents were recognised as. `Role` is a closed list (paralog screen, non-US approvals, cell-line register, L1000 gene index, compound measurements, weights), because each feeds one typed input. The format is read from the file's header and never from its name. `Resolved::load` refuses a file given in the wrong role, a second file in a role that takes one, and a file whose contents differ from a hash the spec states: running with a changed file is a new run, not a repeat. Runs recorded with the old fields read back as sources with no hash, which is what they recorded (`D-023`). The comparison checks sources by hash where both runs have one.
+
+Layer 2 takes its gene index and screens as one required `Layer2Inputs` argument. With no gene index the run says every target is treated as not measured by L1000. The command line still uses the `tahoe_check/` copy when it is there and no flag names another, so reproduced figures do not move; the console has no such fallback.
+
+### Decision 2 — a table in a layout of its own is read through a mapping
+
+`dr_run::table` reads a delimited file or a workbook sheet, profiles its columns, and applies a `Mapping` that names the compound, gene and effect columns and states what the file does not: measurand, cell model, tissues, dose, time and citation. The rules that keep invariant 5 and `D-033`:
+
+- A mapping points at columns and cannot compute. Each entry's accession carries the file's hash and row number.
+- The effect is a fold change or its log2. There is no entry for a z-score, rank, p-value or enrichment score.
+- The measurand is never assumed. "Not stated" is allowed and such rows cannot fill Slot 2 (`D-043`). Levels are `NotAvailable`.
+- A gene named by symbol carries no accession. It reaches a target only through that target's own resolved symbols (invariant 3). Compounds resolve later like any other (invariant 7).
+- Every row that cannot be read is listed with its reason, and a mapping that reads nothing is refused.
+- An entry is cited to the name the person gave the source, with the date it was added.
+
+### Decision 3 — the library is per user and points at files where they are
+
+`DataLibrary` is one JSON file in the user's data folder, shared by `dr data` and the console. An entry holds a path and a hash and is `Known`, `Mapped` or `Held`. It reports `Missing` or `Changed` when the file is not as added, and a moved file is relinked only if its contents match. A mapped entry starts **on trial**, and a run records which of its sources were on trial. A file no role fits is `Held`: listed, and read by no run. Removing an entry never deletes the file.
+
+### Decision 4 — the console
+
+A **Data** screen lists the library, adds a file by its contents, and walks an unseen table through profile, mapping, check and add. The wizard's optional inputs offer the library's files and assume no path. The L1000 gene index is an explicit choice. A person's own measurement sources are ticked per run and are read in both arms: the blind test withholds the project's own measurements, not the user's. The gold set ships inside the program, so a project folder can be any local folder.
+
+### Not built, and not verified
+
+- **Agent review of an unseen table** (`OQ-39`). The mapping is written by the person. The format an agent would return is the same `Mapping`.
+- **The project's own measurements are still compiled in** (`ScreenLibrary::builtin`, `CURATED_LITERATURE_MEASUREMENTS`), and `EvidenceArm` still selects them. Moving them to a shipped source was step 4 of the plan.
+- **Hand-read paper results from a user** have no route in. Only screen-style tables do.
+- **`txgnn/` outputs** are still looked for under the run's root (`Layer2Inputs::kg_root`).
+- **No public file is downloaded for the user**, and no folder is scanned.
+- **Not verified:** no live run was made on this branch, so the claim that the anchor reports are unchanged rests on the offline suite and on the real EMA, Flister and GEO files loading through the new path with their expected counts. The Data screen has been driven only through the test harness and has not been looked at on screen. Windows is unbuilt for this change.
+
+---
+
 ## D-081 — A chosen model reads papers, and its readings fill Slot 2 only once the gold set has measured it
 
 **2026-11-21 · Status: built; Claude Opus 5.5 measured over the API (from cached readings) and through Claude Code (all 40 rows); Codex, OpenAI and Gemini never called · Supersedes `D-080` Decision 3's "paid extraction stays on the command line" · No published figure moves**
@@ -3686,6 +3739,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 
 ## Open, not yet decided
 
+- **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
 - **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.
