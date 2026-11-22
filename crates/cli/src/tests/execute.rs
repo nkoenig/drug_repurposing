@@ -1405,3 +1405,128 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
             .contains("not a PMID")
     );
 }
+
+/// `dr data`: a file is added by what it holds, a table in its own layout
+/// needs a mapping, and a run is given a library entry by id.
+#[tokio::test]
+async fn the_data_library_adds_inspects_and_hands_a_run_its_sources() {
+    let env = Offline::new("data");
+    let lib = env.path("library.json");
+    let lib = lib.to_str().unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("is empty"), "{out}");
+
+    // A known layout, under a name that says nothing about it.
+    let screen = env.path("anything.dat");
+    std::fs::copy(
+        repo_path("crates/cli/tests/fixtures/flister2024_h1299_excerpt.tsv"),
+        &screen,
+    )
+    .unwrap();
+    let screen = screen.to_str().unwrap();
+    let out = env.ok(&["data", "inspect", screen]).await;
+    assert!(
+        out.contains("Flister 2024 paralog screen (paralog screen), 3 gene pairs"),
+        "{out}"
+    );
+    let out = env.ok(&["--library", lib, "data", "add", screen]).await;
+    let id = out.split_whitespace().next().unwrap().to_string();
+    assert_eq!(id.len(), 12, "{out}");
+
+    // A table in a layout of its own: profiled, refused without a mapping,
+    // checked and added with one. The rows are examples, not measurements.
+    let table = env.write(
+        "screen.csv",
+        "drug,gene,log2fc\nExample A,CDKL2,1.0\nExample B,CDKL2,n/a\n",
+    );
+    let table = table.to_str().unwrap();
+    let out = env.ok(&["data", "inspect", table]).await;
+    assert!(
+        out.contains("in no layout this version reads. 2 rows"),
+        "{out}"
+    );
+    assert!(out.contains("log2fc") && out.contains("Mixed"), "{out}");
+    let err = env.err(&["--library", lib, "data", "add", table]).await;
+    assert!(err.contains("--mapping <FILE>"), "{err}");
+    let mapping = env.write(
+        "mapping.yaml",
+        "compound: drug\ngene: gene\ngene_naming: symbol\neffect: log2fc\n\
+         effect_unit: log2_fold_change\nmeasurand: transcript\ncell_model: Example cells\n\
+         tissues: [brain]\ncitation: Example screen\nas_of: 2026-11-22T00:00:00Z\n\
+         proposed_by: {by: person}\n",
+    );
+    let mapping = mapping.to_str().unwrap();
+    let out = env
+        .ok(&["data", "check", table, "--mapping", mapping])
+        .await;
+    assert!(out.contains("1 measurements read, 1 rows skipped"), "{out}");
+    assert!(out.contains("Example A on CDKL2, 2.00x"), "{out}");
+    assert!(
+        out.contains("row 3 skipped: \"n/a\" is not a number"),
+        "{out}"
+    );
+    let out = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "add",
+            table,
+            "--mapping",
+            mapping,
+            "--name",
+            "Mine",
+        ])
+        .await;
+    let mapped = out.split_whitespace().next().unwrap().to_string();
+
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(
+        out.contains("[ready]") && out.contains("[ready, on trial]"),
+        "{out}"
+    );
+    assert!(out.contains("Mine"), "{out}");
+
+    // A run takes both by id, and an unknown id is an error.
+    env.ok(&[
+        "--library",
+        lib,
+        "--source",
+        &id,
+        "--source",
+        &mapped,
+        "rank",
+        "weights",
+    ])
+    .await;
+    let err = env
+        .err(&["--library", lib, "--source", "nope", "rank", "weights"])
+        .await;
+    assert!(err.contains("has no entry nope"), "{err}");
+
+    // Edited after it was added, the file is refused by a run that names it.
+    std::fs::write(table, "drug,gene,log2fc\nExample A,CDKL2,3.0\n").unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("FILE CHANGED"), "{out}");
+    let err = env
+        .err(&["--library", lib, "--source", &mapped, "rank", "weights"])
+        .await;
+    assert!(err.contains("has changed since it was recorded"), "{err}");
+
+    env.ok(&["--library", lib, "data", "accept", &mapped]).await;
+    let out = env.ok(&["--library", lib, "data", "remove", &mapped]).await;
+    assert!(out.contains("The file is still at"), "{out}");
+    let held = env.write("other.csv", "a,b\n1,2\n");
+    env.ok(&[
+        "--library",
+        lib,
+        "data",
+        "add",
+        held.to_str().unwrap(),
+        "--hold",
+        "no role",
+    ])
+    .await;
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("[held, not used]"), "{out}");
+}

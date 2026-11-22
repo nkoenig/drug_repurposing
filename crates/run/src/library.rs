@@ -127,6 +127,9 @@ pub enum Format {
     ScreenLibrary,
     /// A [`dr_rank::WeightVector`] in JSON.
     WeightVector,
+    /// A table in a layout of its own, read through the
+    /// [`crate::table::Mapping`] the source carries.
+    MappedTable,
 }
 
 impl Format {
@@ -136,7 +139,7 @@ impl Format {
             Self::EmaMedicinesReport => Role::NonUsApprovals,
             Self::GeoCellInfo => Role::CellLineRegister,
             Self::GeoGeneInfo => Role::L1000GeneIndex,
-            Self::ScreenLibrary => Role::CompoundMeasurements,
+            Self::ScreenLibrary | Self::MappedTable => Role::CompoundMeasurements,
             Self::WeightVector => Role::Weights,
         }
     }
@@ -150,6 +153,7 @@ impl Format {
             Self::GeoGeneInfo => "GEO L1000 gene table",
             Self::ScreenLibrary => "compound measurement file",
             Self::WeightVector => "weight vector",
+            Self::MappedTable => "table read through a mapping",
         }
     }
 }
@@ -191,7 +195,7 @@ impl std::fmt::Display for ContentHash {
 /// and on a run recorded before sources were hashed, where they were not
 /// recorded (`D-023`). [`crate::Resolved::load`] fills both, and refuses a
 /// file whose contents no longer match a hash the spec states.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRef {
     pub role: Role,
     pub path: PathBuf,
@@ -199,6 +203,10 @@ pub struct SourceRef {
     pub sha256: Option<ContentHash>,
     #[serde(default)]
     pub format: Option<Format>,
+    /// How to read a table whose layout is its own. Recorded with the run,
+    /// so a repeat reads the file the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<crate::table::Mapping>,
 }
 
 impl SourceRef {
@@ -209,6 +217,15 @@ impl SourceRef {
             path: path.into(),
             sha256: None,
             format: None,
+            mapping: None,
+        }
+    }
+
+    /// A table to be read as compound measurements through `mapping`.
+    pub fn mapped(path: impl Into<PathBuf>, mapping: crate::table::Mapping) -> Self {
+        Self {
+            mapping: Some(mapping),
+            ..Self::at(Role::CompoundMeasurements, path)
         }
     }
 }
@@ -358,9 +375,17 @@ fn load_as(path: &Path, format: Format) -> Result<Loaded, String> {
             let text = text_of(&bytes).ok_or("not text")?;
             Loaded::L1000GeneIndex(L1000Index::from_tsv_str(&text).map_err(|x| e(&x))?)
         }
-        Format::ScreenLibrary => Loaded::CompoundMeasurements(
-            dr_layer2::signature::ScreenLibrary::from_yaml_file(path).map_err(|x| e(&x))?,
-        ),
+        Format::ScreenLibrary => {
+            let lib =
+                dr_layer2::signature::ScreenLibrary::from_yaml_file(path).map_err(|x| e(&x))?;
+            for (i, entry) in lib.entries.iter().enumerate() {
+                entry
+                    .check()
+                    .map_err(|reason| format!("entry {}: {reason}", i + 1))?;
+            }
+            Loaded::CompoundMeasurements(lib)
+        }
+        Format::MappedTable => return Err("a mapped table is read through its mapping".into()),
         Format::WeightVector => {
             let text = std::fs::read_to_string(path).map_err(|x| e(&x))?;
             Loaded::Weights(serde_json::from_str(&text).map_err(|x| e(&x))?)
@@ -395,6 +420,23 @@ pub fn open(path: &Path) -> Result<(Inspection, Loaded), InspectError> {
     ))
 }
 
+/// Hash a table and read it through `mapping`.
+pub fn open_mapped(path: &Path, mapping: &crate::table::Mapping) -> Result<(Inspection, Loaded)> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let sha256 = ContentHash::of_bytes(&bytes);
+    let table = crate::table::read_table(path, mapping.sheet.as_deref())?;
+    let applied = crate::table::apply(&table, mapping, &sha256)
+        .with_context(|| format!("reading {} through its mapping", path.display()))?;
+    Ok((
+        Inspection {
+            sha256,
+            format: Format::MappedTable,
+            summary: applied.summary(),
+        },
+        Loaded::CompoundMeasurements(applied.library),
+    ))
+}
+
 /// [`open`] without keeping what was read.
 pub fn inspect(path: &Path) -> Result<Inspection, InspectError> {
     open(path).map(|(i, _)| i)
@@ -405,8 +447,11 @@ pub fn inspect(path: &Path) -> Result<Inspection, InspectError> {
 /// Returns the source as it should be recorded: with the hash and format the
 /// file actually has.
 pub fn load_source(source: &SourceRef, path: &Path) -> Result<(SourceRef, Loaded, String)> {
-    let (found, loaded) =
-        open(path).with_context(|| format!("loading the {}", source.role.label()))?;
+    let (found, loaded) = match &source.mapping {
+        Some(mapping) => open_mapped(path, mapping),
+        None => open(path).map_err(anyhow::Error::from),
+    }
+    .with_context(|| format!("loading the {}", source.role.label()))?;
     if found.format.role() != source.role {
         bail!(
             "{} is a {}, which cannot be used as the {}",
@@ -439,6 +484,7 @@ pub fn load_source(source: &SourceRef, path: &Path) -> Result<(SourceRef, Loaded
         path: source.path.clone(),
         sha256: Some(found.sha256),
         format: Some(found.format),
+        mapping: source.mapping.clone(),
     };
     Ok((recorded, loaded, note))
 }

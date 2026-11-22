@@ -12,6 +12,8 @@ pub mod gene;
 pub mod inputs;
 pub mod library;
 pub mod record;
+pub mod registry;
+pub mod table;
 
 pub use gene::{ResolvedGene, resolve_gene};
 pub use inputs::{

@@ -155,6 +155,17 @@ struct Cli {
     #[arg(long, global = true)]
     screens: Vec<PathBuf>,
 
+    /// The data library file `dr data` keeps and `--source` reads. Defaults
+    /// to this user's, which the desktop console shares.
+    #[arg(long, global = true)]
+    library: Option<PathBuf>,
+
+    /// A library entry to give the run, by the id `dr data list` prints.
+    /// Repeatable. The run refuses an entry whose file has changed since it
+    /// was added.
+    #[arg(long, global = true)]
+    source: Vec<String>,
+
     /// The smallest measured transfer weight at which a tumour-line L1000 hit
     /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
     /// threshold is the team's policy choice, so there is no default: without
@@ -319,6 +330,56 @@ enum Command {
         #[command(subcommand)]
         what: ExtractCmd,
     },
+    /// The data library: the files a run can be given, known by their
+    /// contents and not by where they are kept.
+    Data {
+        #[command(subcommand)]
+        what: DataCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DataCmd {
+    /// What the library holds, and whether each file is still as added.
+    List,
+    /// What a file is, without adding it: its format and contents hash, or
+    /// for a table in a layout of its own, what each column holds.
+    Inspect {
+        file: PathBuf,
+        /// The workbook sheet to profile; the first without it.
+        #[arg(long)]
+        sheet: Option<String>,
+    },
+    /// Read a table through a mapping without adding it, and print what
+    /// was read and every row that was not, with the reason.
+    Check {
+        file: PathBuf,
+        #[arg(long)]
+        mapping: PathBuf,
+        /// How many read rows to print beside their source row.
+        #[arg(long, default_value_t = 6)]
+        show: usize,
+    },
+    /// Add a file. One in a known layout needs nothing else; a table in a
+    /// layout of its own needs `--mapping`, or `--hold` to keep it unused.
+    Add {
+        file: PathBuf,
+        /// A YAML mapping saying how to read the table as compound
+        /// measurements. The entry starts on trial.
+        #[arg(long, conflicts_with = "hold")]
+        mapping: Option<PathBuf>,
+        /// Keep the file without using it, with this note.
+        #[arg(long)]
+        hold: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Point an entry at where its file now is. The contents must match.
+    Relink { id: String, file: PathBuf },
+    /// Stop marking runs that use this entry as on trial.
+    Accept { id: String },
+    /// Forget an entry. The file is left where it is.
+    Remove { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -810,7 +871,16 @@ async fn execute_with(
     // Every input below comes from one `dr_run::InputSpec`, resolved by the
     // same code the desktop console uses (`D-080`), so the two entry points
     // cannot load a run differently.
-    let mut spec = input_spec(&cli);
+    let cli = match cli {
+        Cli {
+            command: Command::Data { what },
+            library,
+            format,
+            ..
+        } => return run_data(what, library, format, out),
+        other => other,
+    };
+    let mut spec = input_spec(&cli)?;
     let resolved = dr_run::Resolved::load(&spec)?;
     // Recorded with the trust score it loaded: the file can be re-scored.
     spec = resolved.recorded(&spec);
@@ -1178,6 +1248,8 @@ async fn execute_with(
         }
 
         Command::Rank { what } => render_rank(what, &weights, cli.format, out)?,
+
+        Command::Data { .. } => unreachable!("handled before the run's inputs are loaded"),
 
         Command::Bench { what } => match what {
             BenchCmd::Run {
@@ -4328,7 +4400,7 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
 /// The run this command line describes, as the data the console also builds
 /// (`D-080`). `workspace` is empty, so every path stays relative to the
 /// current directory exactly as it always has.
-fn input_spec(cli: &Cli) -> dr_run::InputSpec {
+fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
     let mut spec = dr_run::InputSpec::new(
         PathBuf::new(),
         cli.cache.clone(),
@@ -4360,12 +4432,27 @@ fn input_spec(cli: &Cli) -> dr_run::InputSpec {
     for path in &cli.screens {
         spec.set(Role::CompoundMeasurements, path.clone());
     }
+    if !cli.source.is_empty() {
+        let library = open_library(cli.library.as_deref())?;
+        for id in &cli.source {
+            let entry = library
+                .get(id)
+                .with_context(|| format!("the data library has no entry {id}"))?;
+            let source = entry.source_ref().with_context(|| {
+                format!("{} ({id}) is held and not used by any run", entry.name)
+            })?;
+            if entry.on_trial {
+                eprintln!("note: {} ({id}) is on trial", entry.name);
+            }
+            spec.put(source);
+        }
+    }
     spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
     spec.extract_max_statements = Some(cli.extract_max_statements);
-    spec
+    Ok(spec)
 }
 
 /// Begin recording to the evidence store, and say so on stderr either way
@@ -5001,4 +5088,204 @@ fn weights_label(stored: &str) -> String {
         Ok(v) => v.label(),
         Err(e) => format!("unreadable by this build ({e}): {stored}"),
     }
+}
+
+fn open_library(path: Option<&Path>) -> Result<dr_run::registry::DataLibrary> {
+    let file = match path {
+        Some(p) => p.to_path_buf(),
+        None => dr_run::registry::DataLibrary::default_path()
+            .context("no home directory to keep a data library in; pass --library <PATH>")?,
+    };
+    dr_run::registry::DataLibrary::open(file)
+}
+
+fn read_mapping(path: &Path) -> Result<dr_run::table::Mapping> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading mapping {}", path.display()))?;
+    dr_run::table::Mapping::from_yaml(&text)
+        .with_context(|| format!("parsing mapping {}", path.display()))
+}
+
+/// `dr data ...`. Runs before any run input is loaded: it reads the library
+/// and the named file and nothing else.
+fn run_data(
+    what: DataCmd,
+    library: Option<PathBuf>,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_run::library::{InspectError, inspect};
+    use dr_run::registry::{Added, Status, Use};
+    use dr_run::table;
+    match what {
+        DataCmd::List => {
+            let lib = open_library(library.as_deref())?;
+            if format == Format::Json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&lib.entries)?)?;
+                return Ok(());
+            }
+            if lib.entries.is_empty() {
+                writeln!(
+                    out,
+                    "The data library at {} is empty.",
+                    lib.file().display()
+                )?;
+                return Ok(());
+            }
+            for e in &lib.entries {
+                let state = match e.status() {
+                    Status::Ready if e.on_trial => "ready, on trial".to_string(),
+                    Status::Ready => "ready".to_string(),
+                    Status::Missing => "FILE MISSING".to_string(),
+                    Status::Changed { now } => {
+                        format!("FILE CHANGED (now {})", now.short())
+                    }
+                    Status::Held => "held, not used".to_string(),
+                };
+                let used = match &e.use_as {
+                    Use::Known { format } => {
+                        format!("{} ({})", format.role().label(), format.label())
+                    }
+                    Use::Mapped { mapping } => format!(
+                        "compound measurements (mapped; cited as {:?})",
+                        mapping.citation
+                    ),
+                    Use::Held { looked_like, note } => format!("{looked_like}: {note}"),
+                };
+                writeln!(out, "{}  {}  [{state}]", e.id, e.name)?;
+                writeln!(out, "    {used}")?;
+                writeln!(out, "    {} | {}", e.summary, e.path.display())?;
+            }
+        }
+        DataCmd::Inspect { file, sheet } => match inspect(&file) {
+            Ok(found) => {
+                writeln!(
+                    out,
+                    "{}: {} ({}), {}. sha256 {}",
+                    file.display(),
+                    found.format.label(),
+                    found.format.role().label(),
+                    found.summary,
+                    found.sha256
+                )?;
+            }
+            Err(InspectError::Unrecognised { looked_like, .. }) => {
+                let t = table::read_table(&file, sheet.as_deref())?;
+                let p = table::profile(&t);
+                if format == Format::Json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&p)?)?;
+                    return Ok(());
+                }
+                writeln!(
+                    out,
+                    "{}: {looked_like}, in no layout this version reads. {} rows.",
+                    file.display(),
+                    p.rows
+                )?;
+                writeln!(out, "To use it as compound measurements, write a mapping.")?;
+                for c in &p.columns {
+                    let range = c
+                        .range
+                        .map(|(lo, hi)| format!(", {lo} to {hi}"))
+                        .unwrap_or_default();
+                    writeln!(
+                        out,
+                        "  {:<24} {:?}, {} filled, {} distinct{range}; e.g. {}",
+                        c.name,
+                        c.kind,
+                        c.filled,
+                        c.distinct,
+                        c.examples.join(" | ")
+                    )?;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        },
+        DataCmd::Check {
+            file,
+            mapping,
+            show,
+        } => {
+            let mapping = read_mapping(&mapping)?;
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let hash = dr_run::library::ContentHash::of_bytes(&bytes);
+            let t = table::read_table(&file, mapping.sheet.as_deref())?;
+            let applied = table::apply(&t, &mapping, &hash)?;
+            writeln!(out, "{}: {}", file.display(), applied.summary())?;
+            for (entry, row) in applied.library.entries.iter().zip(&applied.rows).take(show) {
+                writeln!(
+                    out,
+                    "  row {row}: {}  ->  {} on {}, {:.2}x",
+                    t.rows[row - 2].join(", "),
+                    entry.compound,
+                    entry
+                        .target_ncbi_gene_id
+                        .map_or(entry.target_symbol.clone(), |id| format!("NCBIGene:{id}")),
+                    entry.log2_fold_change.exp2()
+                )?;
+            }
+            for s in &applied.skipped {
+                writeln!(out, "  row {} skipped: {}", s.row, s.reason)?;
+            }
+        }
+        DataCmd::Add {
+            file,
+            mapping,
+            hold,
+            name,
+        } => {
+            let mut lib = open_library(library.as_deref())?;
+            let id = if let Some(m) = mapping {
+                lib.add_mapped(&file, read_mapping(&m)?)?
+            } else {
+                match lib.add(&file)? {
+                    Added::Entry(id) => id,
+                    Added::AlreadyHeld(id) => {
+                        writeln!(out, "Already in the library as {id}; its path is updated.")?;
+                        id
+                    }
+                    Added::NeedsMapping { looked_like } => match hold {
+                        Some(note) => lib.hold(&file, looked_like, note)?,
+                        None => anyhow::bail!(
+                            "{} is {looked_like}, in no layout this version reads. \
+                             Run `dr data inspect` to see its columns, then add it with \
+                             --mapping <FILE>, or keep it unused with --hold <NOTE>",
+                            file.display()
+                        ),
+                    },
+                }
+            };
+            if let Some(name) = name {
+                lib.rename(&id, &name)?;
+            }
+            lib.save()?;
+            let e = lib.get(&id).expect("just added");
+            writeln!(out, "{}  {}: {}", e.id, e.name, e.summary)?;
+        }
+        DataCmd::Relink { id, file } => {
+            let mut lib = open_library(library.as_deref())?;
+            lib.relink(&id, &file)?;
+            lib.save()?;
+            writeln!(out, "{id} now points at {}", file.display())?;
+        }
+        DataCmd::Accept { id } => {
+            let mut lib = open_library(library.as_deref())?;
+            lib.clear_trial(&id)?;
+            lib.save()?;
+            writeln!(out, "{id} is no longer on trial")?;
+        }
+        DataCmd::Remove { id } => {
+            let mut lib = open_library(library.as_deref())?;
+            let e = lib.remove(&id)?;
+            lib.save()?;
+            writeln!(
+                out,
+                "Forgot {} ({id}). The file is still at {}.",
+                e.name,
+                e.path.display()
+            )?;
+        }
+    }
+    Ok(())
 }

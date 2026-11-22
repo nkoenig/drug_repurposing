@@ -361,7 +361,10 @@ pub struct TargetSignatureReport {
 pub struct ScreenEntry {
     pub compound: String,
     pub target_symbol: String,
-    pub target_ncbi_gene_id: u32,
+    /// The gene's NCBI id, when the source states one. `None` for a table
+    /// that names genes by symbol only: the entry then matches a target
+    /// through that target's own resolved symbols and nothing else.
+    pub target_ncbi_gene_id: Option<u32>,
     pub log2_fold_change: f64,
     /// What the fold change measures (`D-041`). No serde default: a screen
     /// library loaded from YAML must state it, because a magnitude whose
@@ -382,9 +385,56 @@ pub struct ScreenEntry {
     pub source_kind: SignatureSourceKind,
     pub pmid: Option<u32>,
     pub dataset_accession: String,
+    /// Who the measurement is cited to when it has no PMID. `None` on the
+    /// project's own entries, which are cited to the Rarebase screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ScreenSource>,
+}
+
+/// The citation of a screen that is not in PubMed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenSource {
+    /// How a report names it, as the person who supplied it wrote it.
+    pub name: String,
+    /// When it was given to this system.
+    pub as_of: chrono::DateTime<Utc>,
 }
 
 impl ScreenEntry {
+    /// Whether this entry can become a measured effect, checked when a file
+    /// is loaded so that a bad row is refused with its reason there and not
+    /// met part-way through a run.
+    pub fn check(&self) -> Result<(), String> {
+        if self.compound.trim().is_empty() {
+            return Err("no compound".into());
+        }
+        if self.target_symbol.trim().is_empty() && self.target_ncbi_gene_id.is_none() {
+            return Err("no gene".into());
+        }
+        let probe = GeneRef::new(
+            Accession::ncbi_gene(1).expect("1 is a valid gene id"),
+            "probe",
+        );
+        // A zero fold change states no direction; the engine passes over it.
+        let fold = if self.log2_fold_change == 0.0 {
+            1.0
+        } else {
+            self.log2_fold_change
+        };
+        MeasuredEffect::new(
+            self.compound.clone(),
+            probe,
+            fold,
+            self.measurand.clone(),
+            self.cell_model.clone(),
+            self.condition(),
+            self.levels.clone(),
+            Provenance::database(DbSource::Other("check".into()), "check", Utc::now()),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     /// The experiment this entry's magnitude came from (`D-048`).
     ///
     /// Built from `dose` and `timepoint`, which this struct has carried since
@@ -418,7 +468,7 @@ impl ScreenLibrary {
                 ScreenEntry {
                     compound: "Allopurinol".into(),
                     target_symbol: "CDKL2".into(),
-                    target_ncbi_gene_id: 8999,
+                    target_ncbi_gene_id: Some(8999),
                     log2_fold_change: 2.53_f64.log2(),
                     // RNA-seq readout, per `docs/decisions.md` D-010's
                     // `DirectCellScreenAccession` note.
@@ -449,6 +499,7 @@ impl ScreenLibrary {
                     source_kind: SignatureSourceKind::DirectCellScreen,
                     pmid: None,
                     dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
+                    source: None,
                 },
             ],
         }
@@ -505,7 +556,9 @@ pub fn evaluate_signatures(
 
     // 1. Check direct measured screens (independent of L1000 landmark tier).
     for entry in &screens.entries {
-        let matches_gene = target.accession() == &Accession::NcbiGene(entry.target_ncbi_gene_id)
+        let matches_gene = entry
+            .target_ncbi_gene_id
+            .is_some_and(|id| target.accession() == &Accession::NcbiGene(id))
             || target
                 .query_symbols()
                 .iter()
@@ -522,11 +575,18 @@ pub fn evaluate_signatures(
 
         let prov = match entry.pmid.and_then(|n| Pmid::new(n).ok()) {
             Some(pmid) => Provenance::primary(pmid, Some(entry.dataset_accession.clone())),
-            None => Provenance::database(
-                DbSource::Other("Rarebase".into()),
-                entry.dataset_accession.clone(),
-                Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
-            ),
+            None => match &entry.source {
+                Some(source) => Provenance::database(
+                    DbSource::Other(source.name.clone()),
+                    entry.dataset_accession.clone(),
+                    source.as_of,
+                ),
+                None => Provenance::database(
+                    DbSource::Other("Rarebase".into()),
+                    entry.dataset_accession.clone(),
+                    Utc.with_ymd_and_hms(2026, 10, 18, 0, 0, 0).unwrap(),
+                ),
+            },
         };
         let mut eff = MeasuredEffect::new(
             entry.compound.clone(),
@@ -1697,7 +1757,7 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
                 ScreenEntry {
                     compound: "OtherGene".into(),
                     target_symbol: "CDKL1".into(),
-                    target_ncbi_gene_id: 8814,
+                    target_ncbi_gene_id: Some(8814),
                     ..base.clone()
                 },
                 // A zero fold change states no direction at all.
