@@ -17,13 +17,12 @@ Entries record outcomes and their evidence status, not effort. If something was 
 - `dr data list | inspect | check | add | relink | accept | remove`.
 - Console: a Data screen; the wizard's optional inputs choose from the library and assume no path; the gene index is a choice; own measurements are ticked per run; the gold set ships in the program; four new help topics.
 
-**Verified.** `cargo test --workspace`: 1,141 passed, 0 failed, 11 ignored. `cargo clippy --workspace --all-targets -- -D warnings` clean. The real files load through the new path with the counts they had: Flister 35,108 pairs, EMA 2,310 products (1,564 authorised), GEO cell info 98 lines, GEO gene info 12,328 genes.
+**Verified.** `cargo test --workspace`: 1,150 passed, 0 failed, 11 ignored. `cargo clippy --workspace --all-targets -- -D warnings` clean. Line coverage 95.03% (`cargo llvm-cov --workspace`). **Anchor A/B, one cache (UTC 2026-11-22), only the binary differing:** `--redundancy --ema layer3 run` on `cases/cdkl5_n1.yaml` and `cases/adss1.yaml`, this branch fetching live and `evidence-console` (`f8d849f`) replaying the same cache. Both JSON reports are byte-identical (one emitted and 36 withheld candidates each). `--structures` was not passed in either arm. The real files load through the new path with the counts they had: Flister 35,108 pairs, EMA 2,310 products (1,564 authorised), GEO cell info 98 lines, GEO gene info 12,328 genes.
 
 **Not verified.**
-- No live or replayed case run was made on this branch. That the anchor reports are byte-identical is expected, since `ScreenEntry`'s new fields are skipped when empty and the gene index still loads from `tahoe_check/` on the command line, but it was not measured. Run the anchor A/B before quoting a figure from this branch.
+- The generated 16-entry benchmark was not re-run, and no run was made with a mapped table as a source beyond loading it. The blind arm and `--structures` were not in the A/B.
 - The Data screen was driven through the test harness only. Nobody has looked at it.
 - Not built on Windows. `std::path::absolute` and the user data folder are the new platform-dependent parts.
-- Coverage was not re-measured; the 95% gate may need tests for `data.rs` and `run_data`.
 
 **Not built** (`D-082`): agent review of an unseen table (`OQ-39`); moving the project's own measurements out of the binary; a route in for a user's hand-read paper results; downloading public files; `txgnn/` still read from the run's root.
 

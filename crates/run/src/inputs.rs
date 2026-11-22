@@ -2,7 +2,6 @@
 
 use crate::library::{Loaded, Role, SourceRef, load_source};
 use anyhow::{Context, Result};
-use chrono::Utc;
 use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
@@ -522,41 +521,4 @@ pub fn prepare_structure_dir(dir: &Path) -> Result<(PathBuf, Option<String>)> {
             .to_string()
     });
     Ok((dir.to_path_buf(), note))
-}
-
-pub fn load_cell_info(path: &Path) -> Result<CellLineRegister> {
-    CellLineRegister::from_path(path)
-        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))
-}
-
-pub fn load_ema(path: &Path) -> Result<EmaRegister> {
-    EmaRegister::from_xlsx(path)
-        .with_context(|| format!("loading EMA medicines report {}", path.display()))
-}
-
-pub fn load_weights(path: Option<&Path>) -> Result<WeightVector> {
-    let Some(path) = path else {
-        return Ok(WeightVector::designed());
-    };
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading weight vector {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("parsing weight vector {}", path.display()))
-}
-
-/// Load a paralog redundancy table, returning the line that says how many
-/// pairs it held.
-pub fn load_redundancy(path: &Path) -> Result<(ParalogRedundancyLibrary, String)> {
-    use ParalogRedundancyLibrary as Lib;
-    let lib = if path.extension().and_then(|e| e.to_str()) == Some("tsv") {
-        Lib::load_flister_2024_gi(path)
-    } else {
-        Lib::load_dede_2020_zdlfc(path, Utc::now())
-    }
-    .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
-    let note = format!(
-        "redundancy: {} paralog pairs loaded from {}",
-        lib.len(),
-        path.display()
-    );
-    Ok((lib, note))
 }

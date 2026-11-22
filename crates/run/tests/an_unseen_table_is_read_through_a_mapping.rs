@@ -255,3 +255,177 @@ fn the_library_keeps_what_was_added_and_notices_a_moved_or_edited_file() {
     std::fs::write(&file, "{ not json").unwrap();
     assert!(DataLibrary::open(&file).is_err());
 }
+
+#[test]
+fn a_workbook_a_gzipped_file_and_odd_delimiters_are_all_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // A workbook: the first sheet without a name, a named one, and a wrong name.
+    let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/ema_fixture.xlsx");
+    let t = read_table(&book, None).unwrap();
+    let TableKind::Workbook { sheet, sheets } = &t.kind else {
+        panic!("a workbook")
+    };
+    assert!(sheets.contains(sheet));
+    assert!(!profile(&t).columns.is_empty());
+    assert!(read_table(&book, Some(sheet)).is_ok());
+    let e = read_table(&book, Some("no such sheet"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no sheet named"), "{e}");
+
+    // Gzip, semicolons, and a doubled quote inside a quoted field.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, b"a;b\n\"say \"\"hi\"\"\";2\n").unwrap();
+    let p = d.join("t.gz");
+    std::fs::write(&p, gz.finish().unwrap()).unwrap();
+    let t = read_table(&p, None).unwrap();
+    assert_eq!(t.kind, TableKind::Delimited { delimiter: ';' });
+    assert_eq!(t.rows[0], ["say \"hi\"", "2"]);
+    // A last row with no newline and a short row are both kept whole.
+    let t = read_table(&write(d, "s.csv", "a,b,c\n1,2\n3,4,5"), None).unwrap();
+    assert_eq!(t.rows, [vec!["1", "2", ""], vec!["3", "4", "5"]]);
+
+    for (name, bytes, why) in [
+        ("bin", &[0xff_u8, 0xfe, 0x00][..], "not text"),
+        ("empty.csv", b"", "empty"),
+        ("one.csv", b"only\n1\n", "no tab, comma or semicolon"),
+        ("bad.gz", &[0x1f, 0x8b, 0x00][..], "reading"),
+    ] {
+        let p = d.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        let e = read_table(&p, None).unwrap_err().to_string();
+        assert!(e.contains(why), "{name}: {e}");
+    }
+    assert!(read_table(&d.join("absent.csv"), None).is_err());
+    assert!(read_table(&write(d, "zip.xlsx", "PK\x03\x04 not a workbook"), None).is_err());
+}
+
+#[test]
+fn a_gene_id_column_and_a_log2_column_are_read_as_stated_and_a_mapping_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "c,g,l,p\nExample A,8999,1.5,0.04\nExample B,0,1.0,0.5\n";
+    let table = read_table(&write(dir.path(), "t.csv", text), None).unwrap();
+    let mut m = mapping();
+    m.compound = "c".into();
+    m.gene = "g".into();
+    m.gene_naming = GeneNaming::NcbiGeneId;
+    m.effect = "l".into();
+    m.effect_unit = EffectUnit::Log2FoldChange;
+    m.padj = Some("p".into());
+    m.measurand = Measurand::Unspecified;
+    let got = apply(&table, &m, &ContentHash::of_bytes(text.as_bytes())).unwrap();
+    let e = &got.library.entries[0];
+    assert_eq!(
+        (e.target_ncbi_gene_id, e.log2_fold_change),
+        (Some(8999), 1.5)
+    );
+    assert_eq!(e.target_symbol, "");
+    assert_eq!(
+        e.measurand,
+        Measurand::Unspecified,
+        "kept, and cannot fill Slot 2"
+    );
+    assert_eq!(got.skipped[0].reason, "\"0\" is not an NCBI gene id");
+
+    assert_eq!(Mapping::from_yaml(&m.to_yaml()).unwrap(), m);
+    assert!(matches!(
+        Mapping::from_yaml("compound: [not, a, mapping]"),
+        Err(MappingError::Invalid(_))
+    ));
+    let mut none = m.clone();
+    none.citation = String::new();
+    assert_eq!(
+        apply(&table, &none, &ContentHash::of_bytes(b"")),
+        Err(MappingError::NotStated("citation"))
+    );
+    let mut bad = m.clone();
+    bad.padj = Some("nope".into());
+    assert_eq!(
+        apply(&table, &bad, &ContentHash::of_bytes(b"")),
+        Err(MappingError::NoSuchColumn("nope".into()))
+    );
+}
+
+#[test]
+fn every_role_and_format_says_what_it_is_and_odd_files_say_what_they_looked_like() {
+    use dr_run::library::{InspectError, inspect};
+    for role in Role::ALL {
+        for text in [
+            role.label(),
+            role.used_for(),
+            role.when_empty(),
+            role.flag(),
+        ] {
+            assert!(!text.is_empty());
+        }
+    }
+    assert!(Role::CompoundMeasurements.allows_many() && !Role::Weights.allows_many());
+    for f in [
+        Format::Flister2024,
+        Format::Dede2020,
+        Format::EmaMedicinesReport,
+        Format::GeoCellInfo,
+        Format::GeoGeneInfo,
+        Format::ScreenLibrary,
+        Format::WeightVector,
+        Format::MappedTable,
+    ] {
+        assert!(!f.label().is_empty());
+        assert!(Role::ALL.contains(&f.role()));
+    }
+    let h = ContentHash::of_bytes(b"x");
+    assert_eq!(h.to_string(), h.as_str());
+    assert_eq!(h.short().len(), 8);
+
+    let dir = tempfile::tempdir().unwrap();
+    let looked = |name: &str, bytes: &[u8]| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        match inspect(&p) {
+            Err(InspectError::Unrecognised { looked_like, .. }) => looked_like,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    assert_eq!(looked("b", &[0xff, 0xfe]), "a binary file");
+    assert_eq!(looked("e", b"\n\n"), "an empty file");
+    assert_eq!(looked("w", b"some words\n"), "text");
+    assert_eq!(
+        looked("t", b"a\tb\tc\n1\t2\t3\n"),
+        "a table with 3 tab-separated columns"
+    );
+
+    // A measurement file with an entry that cannot be an effect is refused
+    // when it is loaded, with the entry named.
+    let mut lib = dr_layer2::signature::ScreenLibrary::builtin();
+    lib.entries[0].cell_model = String::new();
+    let p = dir.path().join("screens.yaml");
+    std::fs::write(&p, serde_yml::to_string(&lib).unwrap()).unwrap();
+    let e = inspect(&p).unwrap_err().to_string();
+    assert!(e.contains("entry 1"), "{e}");
+    // Read as a mapped table, that same file is not one.
+    assert!(dr_run::library::open_mapped(&p, &mapping()).is_err());
+}
+
+#[test]
+fn the_library_refuses_what_it_cannot_find_or_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert!(DataLibrary::default_path().is_some());
+    // A library path that is a folder cannot be read, and is not "empty".
+    assert!(DataLibrary::open(d).is_err());
+    let mut lib = DataLibrary::open(d.join("l.json")).unwrap();
+    assert_eq!(lib.file(), d.join("l.json"));
+    assert!(lib.add(&d.join("absent")).is_err());
+    assert!(lib.hold(&d.join("absent"), "x".into(), "y".into()).is_err());
+    assert!(lib.add_mapped(&d.join("absent"), mapping()).is_err());
+    for missing in [
+        lib.relink("nope", &write(d, "f", "x")).is_err(),
+        lib.clear_trial("nope").is_err(),
+        lib.rename("nope", "n").is_err(),
+        lib.relink("nope", &d.join("absent")).is_err(),
+    ] {
+        assert!(missing);
+    }
+    assert!(lib.get("nope").is_none());
+}

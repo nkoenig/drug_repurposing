@@ -1530,3 +1530,98 @@ async fn the_data_library_adds_inspects_and_hands_a_run_its_sources() {
     let out = env.ok(&["--library", lib, "data", "list"]).await;
     assert!(out.contains("[held, not used]"), "{out}");
 }
+
+#[tokio::test]
+async fn the_data_commands_say_what_went_wrong_and_print_json_when_asked() {
+    let env = Offline::new("data-edges");
+    let lib = env.path("library.json");
+    let lib = lib.to_str().unwrap();
+    let cells = env.write("cells.txt", "cell_id\tsample_type\nA549\ttumor\n");
+    let cells = cells.to_str().unwrap();
+    let id = env
+        .ok(&["--library", lib, "data", "add", cells])
+        .await
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let again = env.ok(&["--library", lib, "data", "add", cells]).await;
+    assert!(again.contains("Already in the library"), "{again}");
+
+    let json = env
+        .ok(&["--library", lib, "--format", "json", "data", "list"])
+        .await;
+    let entries: Vec<dr_run::registry::Entry> = serde_json::from_str(&json).unwrap();
+    assert_eq!(entries[0].id, id);
+
+    // Moved: the list says so, and relink takes only the same contents.
+    let moved = env.path("moved.txt");
+    std::fs::rename(cells, &moved).unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("FILE MISSING"), "{out}");
+    let other = env.write("other.txt", "cell_id\tsample_type\nHT29\ttumor\n");
+    let err = env
+        .err(&[
+            "--library",
+            lib,
+            "data",
+            "relink",
+            &id,
+            other.to_str().unwrap(),
+        ])
+        .await;
+    assert!(err.contains("its contents differ"), "{err}");
+    let out = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "relink",
+            &id,
+            moved.to_str().unwrap(),
+        ])
+        .await;
+    assert!(out.contains("now points at"), "{out}");
+
+    // A table's profile as JSON, and a held file refused as a run's source.
+    let table = env.write("t.csv", "a,b\n1,x\n");
+    let table = table.to_str().unwrap();
+    let json = env
+        .ok(&["--format", "json", "data", "inspect", table])
+        .await;
+    let profile: dr_run::table::TableProfile = serde_json::from_str(&json).unwrap();
+    assert_eq!(profile.rows, 1);
+    let held = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "add",
+            table,
+            "--hold",
+            "not measurements",
+        ])
+        .await
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let err = env
+        .err(&["--library", lib, "--source", &held, "rank", "weights"])
+        .await;
+    assert!(err.contains("is held and not used by any run"), "{err}");
+
+    for args in [
+        vec!["data", "inspect", "/nonexistent/file"],
+        vec!["data", "check", table, "--mapping", "/nonexistent/m.yaml"],
+        vec!["--library", lib, "data", "remove", "nope"],
+        vec!["--library", lib, "data", "accept", "nope"],
+    ] {
+        env.err(&args).await;
+    }
+    let bad = env.write("bad.yaml", "compound: [1]\n");
+    let err = env
+        .err(&["data", "check", table, "--mapping", bad.to_str().unwrap()])
+        .await;
+    assert!(err.contains("parsing mapping"), "{err}");
+}

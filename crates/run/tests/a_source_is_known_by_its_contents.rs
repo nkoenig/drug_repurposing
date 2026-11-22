@@ -58,6 +58,16 @@ fn every_known_format_is_recognised_under_any_file_name() {
         assert!(!found.summary.is_empty());
     }
     assert_eq!(inspect(&cells).unwrap().summary, "2 cell lines");
+    // Gzipped, as GEO serves it, the gene table is the same table.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, GENE_INFO.as_bytes()).unwrap();
+    let zipped = d.join("genes.bin");
+    std::fs::write(&zipped, gz.finish().unwrap()).unwrap();
+    let found = inspect(&zipped).unwrap();
+    assert_eq!(
+        (found.format, found.summary.as_str()),
+        (Format::GeoGeneInfo, "1 genes")
+    );
 }
 
 #[test]

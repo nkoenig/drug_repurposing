@@ -215,3 +215,211 @@ fn a_file_no_step_can_use_is_kept_as_held_and_never_offered() {
     assert!(has(&h, "which the app cannot read as a table"));
     assert_eq!(h.state().library.entries.len(), 1);
 }
+
+#[test]
+fn an_edited_file_is_refused_until_added_again_and_a_trial_can_be_ended() {
+    let project = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let cells = write(elsewhere.path(), "cells.txt", CELLS);
+    let screen = write(elsewhere.path(), "screen.csv", SCREEN);
+    let mut lib = DataLibrary::open(elsewhere.path().join("library.json")).unwrap();
+    lib.add(&cells).unwrap();
+    let mapping = dr_run::table::Mapping {
+        sheet: None,
+        compound: "drug".into(),
+        gene: "gene".into(),
+        gene_naming: dr_run::table::GeneNaming::Symbol,
+        effect: "fold".into(),
+        effect_unit: dr_run::table::EffectUnit::FoldChange,
+        padj: None,
+        measurand: Measurand::Protein,
+        cell_model: "Example cells".into(),
+        tissues: vec![],
+        dose: None,
+        timepoint: None,
+        citation: "Example screen".into(),
+        as_of: chrono::Utc::now(),
+        proposed_by: dr_run::table::Proposer::Person,
+    };
+    lib.add_mapped(&screen, mapping).unwrap();
+
+    let mut h = harness(app(Some(project.path())));
+    h.state_mut().set_library(lib);
+    h.state_mut().show_screen(View::Data);
+    settle(&mut h);
+    assert!(has(&h, "ON TRIAL"));
+    assert!(has(&h, "Cited as: Example screen."));
+
+    // Adding the same file again says so and adds nothing.
+    h.state_mut().data.path = cells.display().to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+    assert!(has(&h, "already in the library as cells.txt"));
+    assert_eq!(h.state().library.entries.len(), 2);
+
+    h.get_by_label("End trial").click();
+    settle(&mut h);
+    assert!(h.state().library.entries.iter().all(|e| !e.on_trial));
+
+    // Edited where it sits: the wizard marks it, and the Data screen offers
+    // to add the file as it now is.
+    std::fs::write(&cells, format!("{CELLS}HT29\ttumor\n")).unwrap();
+    h.get_by_label("Check files").click();
+    settle(&mut h);
+    assert!(has(&h, "FILE HAS CHANGED"));
+    let before = h.state().library.entries[0].sha256.clone();
+    h.get_by_label("Add as it is now").click();
+    settle(&mut h);
+    let now = h
+        .state()
+        .library
+        .entries
+        .iter()
+        .find(|e| e.name == "cells.txt")
+        .unwrap();
+    assert_ne!(now.sha256, before);
+    assert_eq!(now.summary, "3 cell lines");
+    assert_eq!(now.status(), Status::Ready);
+}
+
+#[test]
+fn the_wizard_marks_a_moved_file_and_keeps_a_repeated_runs_own_sources() {
+    let project = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let cells = write(elsewhere.path(), "cells.txt", CELLS);
+    let mut lib = DataLibrary::open(elsewhere.path().join("library.json")).unwrap();
+    lib.add(&cells).unwrap();
+    std::fs::remove_file(&cells).unwrap();
+
+    let mut h = harness(app(Some(project.path())));
+    h.state_mut().set_library(lib);
+    h.state_mut().wizard.workspace = Some(Workspace::new(project.path()));
+    h.state_mut().wizard.step = Step::Evidence;
+    h.state_mut().wizard.evidence.cells.choice = Choice::Use;
+    // A run being repeated named a measurement file the library does not hold.
+    let mut theirs = dr_run::library::SourceRef::at(Role::CompoundMeasurements, "old/screen.yaml");
+    theirs.on_trial = true;
+    h.state_mut().wizard.evidence.measurements.push(theirs);
+    settle(&mut h);
+    assert!(has(&h, "FILE MOVED OR CHANGED"));
+    assert!(has(
+        &h,
+        "from the run being repeated; not in your data library"
+    ));
+    let ws = Workspace::new(project.path());
+    let spec = h.state().wizard.evidence.spec(&ws);
+    assert_eq!(spec.sources_in(Role::CompoundMeasurements).count(), 1);
+
+    h.get_by_label("Leave out").click();
+    settle(&mut h);
+    assert!(h.state().wizard.evidence.measurements.is_empty());
+    // With nothing in the library for a role, the step says where to add it.
+    h.state_mut().wizard.evidence.ema.choice = Choice::Use;
+    settle(&mut h);
+    assert!(has(&h, "Nothing in your data library for this yet"));
+}
+
+#[test]
+fn a_workbook_sheet_is_mapped_by_name_and_a_draft_says_what_it_still_needs() {
+    let book = common::repo().join("crates/cli/tests/fixtures/ema_fixture.xlsx");
+    let table = dr_run::table::read_table(&book, None).unwrap();
+    let mut d = dr_console::data::Draft::default();
+    assert!(d.mapping(&table).unwrap_err().contains("compound"));
+    d.compound = Some(0);
+    assert!(d.mapping(&table).unwrap_err().contains("gene"));
+    d.gene = Some(1);
+    assert!(d.mapping(&table).unwrap_err().contains("fold change"));
+    d.effect = Some(2);
+    d.measurand = Some(Measurand::Unspecified);
+    assert!(d.mapping(&table).unwrap_err().contains("cells or tissue"));
+    d.cell_model = "Example cells".into();
+    assert!(d.mapping(&table).unwrap_err().contains("cite"));
+    d.citation = "Example".into();
+    d.padj = Some(0);
+    d.dose = " 10 uM ".into();
+    let m = d.mapping(&table).unwrap();
+    assert!(m.sheet.is_some(), "a workbook's mapping names its sheet");
+    assert_eq!(m.dose.as_deref(), Some("10 uM"));
+    assert_eq!(m.timepoint, None);
+    assert_eq!(m.padj.as_deref(), Some(table.columns[0].as_str()));
+}
+
+#[test]
+fn the_mapping_form_takes_clicks_and_says_when_nothing_can_be_read() {
+    let project = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let screen = write(elsewhere.path(), "screen.csv", SCREEN);
+    let mut h = harness(app(Some(project.path())));
+    // A library whose file cannot be written: the change is kept on screen
+    // and the failure to save is said.
+    let blocker = elsewhere.path().join("not a folder");
+    h.state_mut()
+        .set_library(DataLibrary::open(blocker.join("library.json")).unwrap());
+    std::fs::write(&blocker, "x").unwrap();
+    h.state_mut().show_screen(View::Data);
+
+    // A file that is not there is refused with the reason.
+    h.state_mut().data.path = elsewhere.path().join("absent.csv").display().to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+    assert!(h.state().data.message.is_some());
+    assert!(h.state().data.flow.is_none());
+
+    h.state_mut().data.path = screen.display().to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+    for label in ["Not stated", "brain", "fold change", "as an NCBI gene id"] {
+        h.get_by_label(label).click();
+        settle(&mut h);
+    }
+    assert!(has(
+        &h,
+        "Not stated: the rows are kept and cannot fill Slot 2."
+    ));
+    {
+        let d = &h.state().data.flow.as_ref().unwrap().draft;
+        assert_eq!(d.measurand, Some(Measurand::Unspecified));
+        assert_eq!(d.tissues, [Tissue::Brain]);
+        assert_eq!(d.effect_unit, dr_run::table::EffectUnit::FoldChange);
+    }
+    h.get_by_label("brain").click();
+    settle(&mut h);
+    {
+        let d = &mut h.state_mut().data.flow.as_mut().unwrap().draft;
+        assert!(d.tissues.is_empty());
+        d.compound = Some(0);
+        d.gene = Some(1);
+        d.effect = Some(2);
+        d.cell_model = "Example cells".into();
+        d.citation = "Example".into();
+    }
+    settle(&mut h);
+    // The gene column holds symbols, so read as gene ids nothing is read.
+    h.get_by_label("Read the table this way").click();
+    settle(&mut h);
+    assert!(has(&h, "Nothing could be read this way"));
+
+    h.get_by_label("as a symbol").click();
+    settle(&mut h);
+    h.get_by_label("Read the table this way").click();
+    settle(&mut h);
+    h.get_by_label("Add to library").click();
+    settle(&mut h);
+    assert_eq!(h.state().library.entries.len(), 1, "kept for this session");
+    assert!(has(&h, "The data library could not be saved"));
+
+    // Cancel closes the steps without adding.
+    h.state_mut().data.path = write(elsewhere.path(), "t2.csv", "a,b\n1,2\n")
+        .display()
+        .to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(h.state().data.flow.is_none());
+    assert_eq!(h.state().library.entries.len(), 1);
+}

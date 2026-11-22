@@ -1071,7 +1071,8 @@ A **Data** screen lists the library, adds a file by its contents, and walks an u
 - **Hand-read paper results from a user** have no route in. Only screen-style tables do.
 - **`txgnn/` outputs** are still looked for under the run's root (`Layer2Inputs::kg_root`).
 - **No public file is downloaded for the user**, and no folder is scanned.
-- **Not verified:** no live run was made on this branch, so the claim that the anchor reports are unchanged rests on the offline suite and on the real EMA, Flister and GEO files loading through the new path with their expected counts. The Data screen has been driven only through the test harness and has not been looked at on screen. Windows is unbuilt for this change.
+- **Measured:** both anchor reports are byte-identical to `evidence-console`'s on one cache (UTC 2026-11-22), with `--redundancy` and `--ema` and without `--structures`.
+- **Not verified:** the generated benchmark was not re-run, and no case has been run with a mapped table filling Slot 2. The Data screen has been driven only through the test harness and has not been looked at on screen. Windows is unbuilt for this change.
 
 ---
 
