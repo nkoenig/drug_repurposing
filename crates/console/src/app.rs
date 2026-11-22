@@ -21,6 +21,8 @@ pub enum View {
     Models,
     /// Read and review one paper (`D-081`).
     Papers,
+    /// The data library: add, check and remove the files runs choose from.
+    Data,
 }
 
 struct ExportDialog {
@@ -49,6 +51,13 @@ pub struct ConsoleApp {
     pub accounts: crate::accounts::Accounts,
     /// A gold-set scoring, going or finished.
     pub scoring: Option<crate::score::ScoreRun>,
+    /// The data library every run chooses its files from.
+    pub library: dr_run::registry::DataLibrary,
+    /// Why the library file could not be read, when it could not. Nothing
+    /// is saved over an unreadable library.
+    library_error: Option<String>,
+    /// The Data screen, kept between visits.
+    pub data: crate::data::DataScreen,
     /// The Papers screen, kept between visits.
     pub papers: crate::papers::PaperReview,
     models: crate::models::ModelsState,
@@ -89,7 +98,21 @@ impl ConsoleApp {
     ) -> Self {
         let mut wizard = Wizard::new(config.workspace.clone());
         wizard.evidence.reader = config.reader.clone();
+        // A test keeps its library in memory; `set_library` gives it a file.
+        let (library, library_error) = match persist
+            .then(dr_run::registry::DataLibrary::default_path)
+            .flatten()
+        {
+            Some(file) => match dr_run::registry::DataLibrary::open(file) {
+                Ok(lib) => (lib, None),
+                Err(e) => (Default::default(), Some(format!("{e:#}"))),
+            },
+            None => (Default::default(), None),
+        };
         let mut app = Self {
+            library,
+            library_error,
+            data: crate::data::DataScreen::default(),
             accounts,
             scoring: None,
             papers: crate::papers::PaperReview::default(),
@@ -108,7 +131,31 @@ impl ConsoleApp {
             theme_installed: false,
         };
         app.reload_history_now();
+        app.library_changed(false);
         app
+    }
+
+    /// Use `library` as the data library, as a test or a fresh profile does.
+    pub fn set_library(&mut self, library: dr_run::registry::DataLibrary) {
+        self.library = library;
+        self.library_error = None;
+        self.library_changed(false);
+    }
+
+    /// Tell the wizard and the Data screen what the library now holds, and
+    /// write it when `save` is set and it has a file.
+    fn library_changed(&mut self, save: bool) {
+        if save
+            && !self.library.file().as_os_str().is_empty()
+            && let Err(e) = self.library.save()
+        {
+            self.notice = Some((
+                Tone::Warn,
+                format!("The data library could not be saved: {e:#}"),
+            ));
+        }
+        self.wizard.evidence.library = crate::wizard::LibraryChoice::all(&self.library);
+        self.data.refresh(&self.library);
     }
 
     pub fn workspace(&self) -> Option<Workspace> {
@@ -300,6 +347,12 @@ impl ConsoleApp {
                 {
                     self.show_screen(View::Models);
                 }
+                if widgets::ghost(ui, true, "Data")
+                    .on_hover_text("The files you have given the app, and adding more")
+                    .clicked()
+                {
+                    self.show_screen(View::Data);
+                }
                 if widgets::ghost(ui, true, "Papers")
                     .on_hover_text("Read and review one paper with the chosen model")
                     .clicked()
@@ -448,7 +501,7 @@ impl ConsoleApp {
 
     fn central(&mut self, ui: &mut Ui) {
         let store = self.workspace().map(|w| w.store_path());
-        if matches!(self.view, View::Models | View::Papers) {
+        if matches!(self.view, View::Models | View::Papers | View::Data) {
             if widgets::ghost(ui, true, &self.back_label())
                 .on_hover_text("Return to the screen you came from")
                 .clicked()
@@ -488,6 +541,19 @@ impl ConsoleApp {
                     self.start_scoring(ui.ctx());
                 }
             }
+            View::Data => {
+                if let Some(e) = &self.library_error {
+                    widgets::callout(ui, Tone::Bad, |ui| {
+                        ui.label(format!(
+                            "Your data library could not be read, so it is shown empty and \
+                             nothing will be saved over it: {e}"
+                        ));
+                    });
+                }
+                if self.data.show(ui, &mut self.library) {
+                    self.library_changed(self.library_error.is_none());
+                }
+            }
             View::Papers => {
                 let ws = self.workspace();
                 let reader = self.config.reader.clone();
@@ -509,11 +575,11 @@ impl ConsoleApp {
     pub fn show_screen(&mut self, to: View) {
         let same = matches!(
             (&self.view, &to),
-            (View::Models, View::Models) | (View::Papers, View::Papers)
+            (View::Models, View::Models) | (View::Papers, View::Papers) | (View::Data, View::Data)
         );
         if same {
             self.go_back();
-        } else if matches!(self.view, View::Models | View::Papers) {
+        } else if matches!(self.view, View::Models | View::Papers | View::Data) {
             self.view = to;
         } else {
             self.back = Some(std::mem::replace(&mut self.view, to));

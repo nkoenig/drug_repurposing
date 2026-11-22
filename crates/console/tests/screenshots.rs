@@ -88,7 +88,10 @@ fn render_every_screen() {
             let e = &mut h.state_mut().wizard.evidence;
             e.structures.choice = Choice::Skip;
             e.redundancy.choice = Choice::Use;
+            e.redundancy.path = "data/benchmark/flister2024/h1299_paralog_gi.tsv".into();
             e.ema.choice = Choice::Use;
+            e.ema.path = "data/ema/ema_medicines.xlsx".into();
+            e.genes.choice = Choice::Skip;
             e.cells.choice = Choice::Skip;
         }
         shoot(&mut h, &out, &format!("{tag}-3-evidence-chosen"));

@@ -207,6 +207,10 @@ pub struct SourceRef {
     /// so a repeat reads the file the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapping: Option<crate::table::Mapping>,
+    /// Whether the data library had this source on trial when the run was
+    /// given it, so the run's record says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_trial: bool,
 }
 
 impl SourceRef {
@@ -218,6 +222,7 @@ impl SourceRef {
             sha256: None,
             format: None,
             mapping: None,
+            on_trial: false,
         }
     }
 
@@ -472,12 +477,13 @@ pub fn load_source(source: &SourceRef, path: &Path) -> Result<(SourceRef, Loaded
         );
     }
     let note = format!(
-        "{}: {} from {} ({}, sha256 {})",
+        "{}: {} from {} ({}, sha256 {}){}",
         source.role.label(),
         found.summary,
         path.display(),
         found.format.label(),
-        found.sha256.short()
+        found.sha256.short(),
+        if source.on_trial { ", on trial" } else { "" }
     );
     let recorded = SourceRef {
         role: source.role,
@@ -485,6 +491,7 @@ pub fn load_source(source: &SourceRef, path: &Path) -> Result<(SourceRef, Loaded
         sha256: Some(found.sha256),
         format: Some(found.format),
         mapping: source.mapping.clone(),
+        on_trial: source.on_trial,
     };
     Ok((recorded, loaded, note))
 }

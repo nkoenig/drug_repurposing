@@ -65,6 +65,27 @@ pub enum Tissue {
 }
 
 impl Tissue {
+    /// Every category, in the order they are declared.
+    pub const ALL: [Tissue; 17] = [
+        Self::Brain,
+        Self::PeripheralNerve,
+        Self::SkeletalMuscle,
+        Self::Heart,
+        Self::Blood,
+        Self::Bone,
+        Self::Breast,
+        Self::Cervix,
+        Self::Endometrium,
+        Self::Intestine,
+        Self::Kidney,
+        Self::Liver,
+        Self::Lung,
+        Self::LymphoidSystem,
+        Self::Pancreas,
+        Self::Prostate,
+        Self::Skin,
+    ];
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Brain => "brain",

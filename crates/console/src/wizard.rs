@@ -11,7 +11,7 @@ use crate::inspect::{self, CaseView};
 use crate::runner::{Outcome, RunHandle};
 use crate::theme::{Palette, space};
 use crate::widgets::{self, Tone, badge, card, kv, mono, muted, section, title};
-use crate::workspace::{self, CaseFile, Workspace, WorkspaceCheck};
+use crate::workspace::{CaseFile, Workspace, WorkspaceCheck};
 use dr_core::tissue::{Classified, classify};
 use dr_layer1::{BiologicalSex, CaseInput, MolecularConsequence, Zygosity};
 use dr_layer3::RunStage;
@@ -342,12 +342,49 @@ impl InputRow {
     }
 }
 
+/// A data library entry a run can be given, as the wizard offers it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryChoice {
+    pub name: String,
+    pub summary: String,
+    pub on_trial: bool,
+    /// Whether the file is where it was added and unchanged.
+    pub ready: bool,
+    pub source: dr_run::library::SourceRef,
+}
+
+impl LibraryChoice {
+    /// The usable entries of `library`, in the order they were added.
+    pub fn all(library: &dr_run::registry::DataLibrary) -> Vec<Self> {
+        library
+            .entries
+            .iter()
+            .filter_map(|e| {
+                Some(Self {
+                    name: e.name.clone(),
+                    summary: e.summary.clone(),
+                    on_trial: e.on_trial,
+                    ready: e.status() == dr_run::registry::Status::Ready,
+                    source: e.source_ref()?,
+                })
+            })
+            .collect()
+    }
+}
+
 pub struct EvidenceStep {
     pub arm: EvidenceArm,
+    /// What the data library offers. Set by the app.
+    pub library: Vec<LibraryChoice>,
     pub structures: InputRow,
     pub redundancy: InputRow,
     pub ema: InputRow,
     pub cells: InputRow,
+    /// The L1000 gene index.
+    pub genes: InputRow,
+    /// Compound-measurement sources given to the run, beside the project's
+    /// own: library entries ticked here, and a repeated run's recorded ones.
+    pub measurements: Vec<dr_run::library::SourceRef>,
     pub threshold: String,
     pub weights: InputRow,
     pub max_targets: usize,
@@ -373,9 +410,12 @@ impl Default for EvidenceStep {
             // blind test is offered as a test, named for what it checks.
             arm: EvidenceArm::AllHeld,
             structures: InputRow::new(".dr-console/structures"),
-            redundancy: InputRow::new(workspace::PARALOG_SCREEN),
-            ema: InputRow::new(workspace::EMA_REGISTER),
-            cells: InputRow::new(workspace::L1000_CELL_INFO),
+            library: Vec::new(),
+            redundancy: InputRow::new(""),
+            ema: InputRow::new(""),
+            cells: InputRow::new(""),
+            genes: InputRow::new(""),
+            measurements: Vec::new(),
             threshold: String::new(),
             weights: InputRow {
                 choice: Choice::Skip,
@@ -412,9 +452,15 @@ impl EvidenceStep {
                 spec.structures.as_deref(),
                 ".dr-console/structures",
             ),
-            redundancy: row(Role::ParalogScreen, workspace::PARALOG_SCREEN),
-            ema: row(Role::NonUsApprovals, workspace::EMA_REGISTER),
-            cells: row(Role::CellLineRegister, workspace::L1000_CELL_INFO),
+            library: Vec::new(),
+            redundancy: row(Role::ParalogScreen, ""),
+            ema: row(Role::NonUsApprovals, ""),
+            cells: row(Role::CellLineRegister, ""),
+            genes: row(Role::L1000GeneIndex, ""),
+            measurements: spec
+                .sources_in(Role::CompoundMeasurements)
+                .cloned()
+                .collect(),
             threshold: spec
                 .transfer_threshold
                 .map(|t| t.to_string())
@@ -469,6 +515,7 @@ impl EvidenceStep {
             ("the paralog screen", &self.redundancy),
             ("the EMA register", &self.ema),
             ("the L1000 cell-line register", &self.cells),
+            ("the L1000 gene index", &self.genes),
         ] {
             if row.choice == Choice::Unset {
                 return Some(format!(
@@ -480,12 +527,15 @@ impl EvidenceStep {
             ("The paralog screen", &self.redundancy, true),
             ("The EMA register", &self.ema, true),
             ("The L1000 cell-line register", &self.cells, true),
+            ("The L1000 gene index", &self.genes, true),
             ("The weight vector file", &self.weights, true),
             ("The structures folder", &self.structures, false),
         ] {
             if row.choice == Choice::Use {
                 let Some(p) = row.value() else {
-                    return Some(format!("{name}: give a path."));
+                    return Some(format!(
+                        "{name}: choose it from your data library or give its path."
+                    ));
                 };
                 let full = if p.is_absolute() { p } else { ws.root.join(p) };
                 if must_be_file && !full.is_file() {
@@ -552,15 +602,23 @@ impl EvidenceStep {
             (Role::ParalogScreen, &self.redundancy),
             (Role::NonUsApprovals, &self.ema),
             (Role::CellLineRegister, &self.cells),
+            (Role::L1000GeneIndex, &self.genes),
             (Role::Weights, &self.weights),
         ] {
-            if let Some(path) = row.value() {
-                s.set(role, path);
+            let Some(path) = row.value() else { continue };
+            // A path the library holds is given with its hash, so the run
+            // refuses the file if it has changed since it was added.
+            match self
+                .library
+                .iter()
+                .find(|c| c.source.role == role && c.source.path == path)
+            {
+                Some(choice) => s.put(choice.source.clone()),
+                None => s.set(role, path),
             }
         }
-        let genes = ws.root.join(workspace::L1000_GENE_INDEX);
-        if genes.is_file() {
-            s.set(Role::L1000GeneIndex, workspace::L1000_GENE_INDEX);
+        for source in &self.measurements {
+            s.put(source.clone());
         }
         s.transfer_threshold = self.threshold_text().and_then(|t| t.parse().ok());
         s.max_targets = self.max_targets;
@@ -1567,6 +1625,13 @@ impl Wizard {
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_default();
+        let library = self.evidence.library.clone();
+        let offered = |role: Option<dr_run::library::Role>| -> Vec<&LibraryChoice> {
+            library
+                .iter()
+                .filter(|c| Some(c.source.role) == role)
+                .collect()
+        };
         card(ui, |ui| {
             section(ui, "Optional inputs: each needs a choice");
             input_row(
@@ -1580,6 +1645,7 @@ impl Wizard {
                 foldseek,
                 true,
                 &root,
+                &offered(None),
             );
             input_row(
                 ui,
@@ -1592,6 +1658,7 @@ impl Wizard {
                 true,
                 false,
                 &root,
+                &offered(Some(dr_run::library::Role::ParalogScreen)),
             );
             input_row(
                 ui,
@@ -1604,6 +1671,7 @@ impl Wizard {
                 true,
                 false,
                 &root,
+                &offered(Some(dr_run::library::Role::NonUsApprovals)),
             );
             input_row(
                 ui,
@@ -1616,6 +1684,20 @@ impl Wizard {
                 true,
                 false,
                 &root,
+                &offered(Some(dr_run::library::Role::CellLineRegister)),
+            );
+            input_row(
+                ui,
+                "L1000 gene index",
+                "Whether to say how well L1000 measures each target gene",
+                crate::help::Help::L1000GeneIndex,
+                "Says which genes L1000 measures directly, infers well, or does not measure.",
+                "Every target is treated as not measured by L1000, so no L1000 signature is used.",
+                &mut self.evidence.genes,
+                true,
+                false,
+                &root,
+                &offered(Some(dr_run::library::Role::L1000GeneIndex)),
             );
             if self.evidence.cells.choice == Choice::Use {
                 ui.horizontal(|ui| {
@@ -1629,6 +1711,70 @@ impl Wizard {
                     crate::help::button(ui, crate::help::Help::TumourLineTransfer);
                     ui.label(muted("between 0 and 1; empty leaves transfer unset"));
                 });
+            }
+        });
+        ui.add_space(space::S3);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                section(ui, "Your own compound measurements");
+                crate::help::button(ui, crate::help::Help::OwnMeasurements);
+            });
+            ui.label(muted("Measurements you added under Data. Each ticked source can fill Slot 2 for the compounds and genes it measured, cited to the name you gave it. They are read whether or not the project's own measurements are hidden."));
+            let offered = offered(Some(dr_run::library::Role::CompoundMeasurements));
+            if offered.is_empty() && self.evidence.measurements.is_empty() {
+                ui.label(muted("None in your data library."));
+            }
+            for choice in offered {
+                let at = self
+                    .evidence
+                    .measurements
+                    .iter()
+                    .position(|m| m.sha256 == choice.source.sha256);
+                let mut on = at.is_some();
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut on, &choice.name)
+                        .on_hover_text("Give this source to the run")
+                        .changed()
+                    {
+                        match at {
+                            Some(i) => {
+                                self.evidence.measurements.remove(i);
+                            }
+                            None => self.evidence.measurements.push(choice.source.clone()),
+                        }
+                    }
+                    ui.label(muted(choice.summary.clone()));
+                    if choice.on_trial {
+                        badge(ui, "on trial", Tone::Warn);
+                    }
+                    if !choice.ready {
+                        badge(ui, "file moved or changed", Tone::Warn);
+                    }
+                });
+            }
+            // A repeated run's sources that the library does not hold.
+            let known: Vec<_> = library.iter().map(|c| c.source.sha256.clone()).collect();
+            let mut drop = None;
+            for (i, m) in self.evidence.measurements.iter().enumerate() {
+                if known.contains(&m.sha256) {
+                    continue;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(mono(m.path.display().to_string()));
+                    ui.label(muted(
+                        "from the run being repeated; not in your data library",
+                    ));
+                    if widgets::ghost(ui, true, "Leave out")
+                        .on_hover_text("Do not give this file to the run")
+                        .clicked()
+                    {
+                        drop = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = drop {
+                self.evidence.measurements.remove(i);
             }
         });
         ui.add_space(space::S3);
@@ -1813,6 +1959,25 @@ impl Wizard {
                 kv(ui, "EMA register", of(Role::NonUsApprovals));
                 kv(ui, "L1000 cell lines", of(Role::CellLineRegister));
                 kv(ui, "L1000 gene index", of(Role::L1000GeneIndex));
+                let own: Vec<String> = spec
+                    .sources_in(Role::CompoundMeasurements)
+                    .map(|s| {
+                        format!(
+                            "{}{}",
+                            s.path.display(),
+                            if s.on_trial { " (on trial)" } else { "" }
+                        )
+                    })
+                    .collect();
+                kv(
+                    ui,
+                    "Your measurements",
+                    if own.is_empty() {
+                        muted("none")
+                    } else {
+                        mono(own.join("\n"))
+                    },
+                );
             }
             kv(
                 ui,
@@ -2006,6 +2171,7 @@ fn input_row(
     usable: bool,
     is_folder: bool,
     root: &Path,
+    library: &[&LibraryChoice],
 ) {
     ui.add_space(space::S2);
     ui.horizontal_wrapped(|ui| {
@@ -2051,7 +2217,33 @@ fn input_row(
         ));
     }
     match row.choice {
-        Choice::Use => path_field(ui, &mut row.path, is_folder, root),
+        Choice::Use => {
+            if !is_folder {
+                if library.is_empty() {
+                    ui.label(muted(
+                        "Nothing in your data library for this yet. Add the file under Data, \
+                         or point at it here.",
+                    ));
+                }
+                for choice in library {
+                    let path = choice.source.path.display().to_string();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .radio(row.path == path, &choice.name)
+                            .on_hover_text("Use this file from your data library")
+                            .clicked()
+                        {
+                            row.path = path.clone();
+                        }
+                        ui.label(muted(choice.summary.clone()));
+                        if !choice.ready {
+                            badge(ui, "file moved or changed", Tone::Warn);
+                        }
+                    });
+                }
+            }
+            path_field(ui, &mut row.path, is_folder, root);
+        }
         Choice::Skip => {
             ui.label(muted(format!("If not used: {if_skipped}")));
         }

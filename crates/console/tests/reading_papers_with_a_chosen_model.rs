@@ -178,7 +178,8 @@ fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
     assert_eq!(h.state().wizard.evidence.reader, Some(reader.clone()));
     assert!(h.state().wizard.evidence.reader_signed_in);
     assert!(has(&h, "unmeasured: the gold set has not been scored"));
-    assert!(has(&h, "The gold set cannot be read from this workspace"));
+    // The gold set ships in the program, so any project folder can score.
+    assert!(has(&h, "Scoring reads 40 gold rows"));
 
     h.get_by_label("Sign claude out on this computer").click();
     settle(&mut h);
@@ -231,6 +232,7 @@ fn an_api_reader_cannot_read_in_the_console() {
         &mut e.redundancy,
         &mut e.ema,
         &mut e.cells,
+        &mut e.genes,
     ] {
         row.choice = Choice::Skip;
     }

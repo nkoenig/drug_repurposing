@@ -1,7 +1,7 @@
 //! Scoring a reader on the gold set from the console (`D-081`), the same
 //! measurement `dr extract score --write-trust` makes.
 
-use crate::workspace::{EXTRACTION_GOLD, Workspace};
+use crate::workspace::Workspace;
 use dr_bench::extract_gold::{GoldSet, Scorecard};
 use dr_sources::Fetcher;
 use dr_sources::cache::Cache;
@@ -36,14 +36,12 @@ pub struct ScoreRun {
 impl ScoreRun {
     /// Rows in the workspace's gold set, for the cost shown before scoring.
     pub fn gold_rows(ws: &Workspace) -> Result<usize, String> {
-        GoldSet::from_yaml_file(&ws.root.join(EXTRACTION_GOLD)).map(|g| g.rows.len())
+        GoldSet::from_yaml_bytes(&ws.gold_set()?).map(|g| g.rows.len())
     }
 
     pub fn start(ws: &Workspace, reader: ReaderModel, ctx: egui::Context) -> Result<Self, String> {
-        let gold_path = ws.root.join(EXTRACTION_GOLD);
-        let gold_bytes =
-            std::fs::read(&gold_path).map_err(|e| format!("{}: {e}", gold_path.display()))?;
-        let set = GoldSet::from_yaml_file(&gold_path)?;
+        let gold_bytes = ws.gold_set()?;
+        let set = GoldSet::from_yaml_bytes(&gold_bytes)?;
         let total = set.rows.len();
         let cache = Cache::new(ws.cache_dir());
         let fetcher = Fetcher::new(cache.clone()).map_err(|e| e.to_string())?;

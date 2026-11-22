@@ -82,6 +82,7 @@ impl Entry {
             sha256: Some(self.sha256.clone()),
             format: Some(format),
             mapping,
+            on_trial: self.on_trial,
         })
     }
 

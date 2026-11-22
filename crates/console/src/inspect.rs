@@ -1058,12 +1058,13 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                             ui,
                             &capitalised(role.label()),
                             mono(format!(
-                                "{} ({})",
+                                "{} ({}){}",
                                 source.path.display(),
                                 match &source.sha256 {
                                     Some(h) => format!("contents {}", h.short()),
                                     None => "contents hash not recorded".into(),
-                                }
+                                },
+                                if source.on_trial { ", on trial" } else { "" }
                             )),
                         );
                     }

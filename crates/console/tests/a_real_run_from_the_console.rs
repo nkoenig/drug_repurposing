@@ -13,7 +13,7 @@
 use dr_console::history;
 use dr_console::inspect::Inspector;
 use dr_console::runner::{Outcome, RunHandle};
-use dr_console::workspace::{self, Workspace};
+use dr_console::workspace::Workspace;
 use dr_run::{EvidenceArm, InputSpec};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -28,11 +28,11 @@ fn a_curated_cdkl5_run_emits_allopurinol_is_recorded_and_reads_back() {
     let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::AllHeld);
     spec.set(
         dr_run::library::Role::NonUsApprovals,
-        workspace::EMA_REGISTER,
+        "data/ema/ema_medicines.xlsx",
     );
     spec.set(
         dr_run::library::Role::ParalogScreen,
-        workspace::PARALOG_SCREEN,
+        "data/benchmark/flister2024/h1299_paralog_gi.tsv",
     );
     if dr_sources::foldseek::is_available() {
         spec.structures = Some(".dr-console/structures".into());
@@ -131,11 +131,11 @@ fn a_blind_test_abstains_with_a_proposed_screen_and_compares_cleanly_with_the_cu
     let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::BlindTest);
     spec.set(
         dr_run::library::Role::NonUsApprovals,
-        workspace::EMA_REGISTER,
+        "data/ema/ema_medicines.xlsx",
     );
     spec.set(
         dr_run::library::Role::ParalogScreen,
-        workspace::PARALOG_SCREEN,
+        "data/benchmark/flister2024/h1299_paralog_gi.tsv",
     );
     if dr_sources::foldseek::is_available() {
         spec.structures = Some(".dr-console/structures".into());

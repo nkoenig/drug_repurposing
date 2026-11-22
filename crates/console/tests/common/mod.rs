@@ -213,7 +213,7 @@ pub fn app(ws: Option<&Path>) -> ConsoleApp {
 
 pub fn harness<'a>(app: ConsoleApp) -> Harness<'a, ConsoleApp> {
     Harness::builder()
-        .with_size(egui::vec2(1320.0, 1600.0))
+        .with_size(egui::vec2(1320.0, 2000.0))
         .build_ui_state(|ui, app: &mut ConsoleApp| app.show(ui), app)
 }
 

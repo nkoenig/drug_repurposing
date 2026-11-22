@@ -193,6 +193,8 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     e.ema.choice = Choice::Skip;
     assert!(e.blocks(&ws, true).unwrap().contains("cell-line"));
     e.cells.choice = Choice::Skip;
+    assert!(e.blocks(&ws, true).unwrap().contains("gene index"));
+    e.genes.choice = Choice::Skip;
     // Paper reading is an input like the others: no choice, no run (`D-081`).
     assert!(e.blocks(&ws, true).unwrap().contains("reads papers"));
     e.reading = Choice::Use;
@@ -265,6 +267,9 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     // A file that is not there is refused before the run, not during it.
     e.structures.choice = Choice::Skip;
     e.ema.choice = Choice::Use;
+    // No path is assumed: used with none given, it asks for one.
+    assert!(e.blocks(&ws, true).unwrap().contains("give its path"));
+    e.ema.path = "anywhere/medicines.xlsx".into();
     assert!(
         e.blocks(&ws, true)
             .unwrap()

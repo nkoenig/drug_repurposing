@@ -29,6 +29,10 @@ pub enum Help {
     Compare,
     RunAgain,
     Export,
+    L1000GeneIndex,
+    OwnMeasurements,
+    DataLibrary,
+    Mapping,
 }
 
 /// A topic's text: a title, what the decision is about, and how to choose.
@@ -39,7 +43,7 @@ pub struct Topic {
 }
 
 impl Help {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Workspace,
         Self::CaseSource,
         Self::Variant,
@@ -58,6 +62,10 @@ impl Help {
         Self::Compare,
         Self::RunAgain,
         Self::Export,
+        Self::L1000GeneIndex,
+        Self::OwnMeasurements,
+        Self::DataLibrary,
+        Self::Mapping,
     ];
 
     pub fn topic(self) -> Topic {
@@ -110,7 +118,7 @@ impl Help {
                 title: "The paralog screen",
                 about: "Dimension 7 reads a published double-knockout screen (AbbVie, 36K paralog pairs) for whether one gene buffers the loss of the other. It was run in cancer cell lines, so it measures buffering of cell growth.",
                 choose: &[
-                    "Use it whenever the file is in the workspace.",
+                    "Use it whenever you have the file. It is EMA's public medicines report, downloaded as a workbook.",
                     "A buffering hit counts in full. No hit counts as uninformative, not as evidence against, for brain or muscle genes: growth in a cancer line says nothing about neuron function.",
                 ],
             },
@@ -118,8 +126,44 @@ impl Help {
                 title: "The EMA register",
                 about: "The European Medicines Agency's list of centrally authorised medicines. Without it, a drug approved in the EU but not by the FDA stays unresolved and can never be suggested.",
                 choose: &[
-                    "Use it whenever the file is in the workspace.",
+                    "Use it whenever you have the file. It is EMA's public medicines report, downloaded as a workbook.",
                     "It covers the EU central procedure only: some older drugs and drugs approved elsewhere, such as Japan, are not in it, and their absence proves nothing.",
+                ],
+            },
+            Self::L1000GeneIndex => Topic {
+                title: "The L1000 gene index",
+                about: "L1000 measures 978 genes directly, infers about 9,000 more well, and guesses at the rest. This table from GEO (GSE92742, gene info) says which tier each gene is in. Without it the run cannot tell, so it treats every target as not measured and uses no L1000 signature.",
+                choose: &[
+                    "Use it whenever you have the file.",
+                    "Without it a run still works; it has less tissue evidence to offer and says so.",
+                ],
+            },
+            Self::OwnMeasurements => Topic {
+                title: "Your own compound measurements",
+                about: "A screen or experiment of yours that measured how much a compound changed a gene. Added under Data, where you say which columns hold the compound, the gene and the fold change, and state what the file does not: what was measured, in which cells, at what dose.",
+                choose: &[
+                    "Tick a source to let it fill Slot 2. It is cited to the name you gave it, and runs that use a source still on trial are marked.",
+                    "Run once with it and once without, then compare the two runs, to see exactly what it changed.",
+                    "A measurement in cells unlike the case's tissue fills Slot 2 and not Slot 3.",
+                ],
+            },
+            Self::DataLibrary => Topic {
+                title: "The data library",
+                about: "The files you have given the app, on this computer, for every project. A file stays where it is. It is recognised by what it contains, so its name and folder do not matter, and it is remembered by a fingerprint of its contents, so the app notices if it is later moved or edited.",
+                choose: &[
+                    "Add a file once; every run can then choose it.",
+                    "A file the app recognises is ready at once. A table in a layout of its own needs a mapping first.",
+                    "A file that is not useful to any step can be kept as held: it is listed, and no run reads it.",
+                    "Removing an entry forgets it. The file itself is never deleted.",
+                ],
+            },
+            Self::Mapping => Topic {
+                title: "Mapping a table",
+                about: "A mapping tells the app how to read your table: which column is the compound, which the gene, which the fold change. Whatever the file does not say you state yourself, once, for the whole file, and it is recorded as stated by you. The app then reads every row and lists each one it could not read, with the reason.",
+                choose: &[
+                    "The effect column must be a fold change or a log2 fold change. A z-score, a rank, a p-value or an enrichment score is not an effect size; do not map one.",
+                    "State what was measured truthfully. If you do not know whether it was RNA or protein, choose not stated: the rows are kept and cannot fill Slot 2.",
+                    "Check the rows shown against your file before adding. Look for one row whose answer you already know.",
                 ],
             },
             Self::TumourLineTransfer => Topic {

@@ -209,6 +209,10 @@ fn the_library_keeps_what_was_added_and_notices_a_moved_or_edited_file() {
     assert!(s.on_trial, "a mapped table starts on trial");
     assert!(matches!(s.use_as, Use::Mapped { .. }));
     assert_eq!(s.source_ref().unwrap().mapping, Some(mapping()));
+    assert!(
+        s.source_ref().unwrap().on_trial,
+        "and the run's record says so"
+    );
     let h = lib.get(&held_id).unwrap();
     assert_eq!(
         (h.role(), h.source_ref(), h.status()),
