@@ -20,7 +20,7 @@ Entries record outcomes and their evidence status, not effort. If something was 
 - How often a proposal is right. There is no gold set of tables; one synthetic table is an anecdote.
 - The Codex CLI route was never run. Its schema rules (every property required, no nullable type) are followed from its reference and tested only for shape.
 - The Data screen's "Send to the model" button was not clicked in a test, because it would run the machine's real tool. Everything after the answer arrives is tested.
-- Not looked at on screen.
+- The Data screen was rendered off-screen in both themes and the images read (`render_the_data_screen` in `crates/console/tests/screenshots.rs`, ignored by default). That found a callout's coloured edge drawn the height of the whole page inside a scrolling screen; `widgets::callout` now draws it after its content is laid out. Nobody has used the screen with a mouse.
 
 **Not built.** A proposal for a new role when a table fits none.
 
