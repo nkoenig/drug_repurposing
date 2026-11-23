@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-23 (latest) — A model can propose how to read an unseen table (`D-082`, `OQ-39`)
+## 2026-11-23 (latest) — A mapped table fills Slot 2 end to end, and says it is on trial (`D-082`)
+
+**Done.** Measurements read from a source on trial carry `[supplied by the user; on trial]` in their citation, so an emitted candidate resting on one says so in the report.
+
+**Verified.** One cache (UTC 2026-11-23), `--no-curated --redundancy --ema layer3 run cases/cdkl5_n1.yaml`: without a table, 0 emitted and 37 withheld; with `--source <id>` naming a two-row mapped table (one readable row, the project's own allopurinol and CDKL2 value; one unreadable row, reported), 1 emitted and 36 withheld, Slots 2 and 3 cited to the file's row, the other slots identical to the curated arm's. `cargo test --workspace`: 1,163 passed, 0 failed, 12 ignored. Clippy clean. Line coverage 95.05%.
+
+**Not verified.** The same through a run started from the console (a test loads the wizard's spec and checks the label, but starts no run). The ADSS1 anchor. The generated benchmark.
+
+---
+
+## 2026-11-23 — A model can propose how to read an unseen table (`D-082`, `OQ-39`)
 
 **Done.** On branch `data-library`:
 - `dr_sources::reader::cli::ask`: one structured question to a signed-in tool, outside paper reading. Not cached.

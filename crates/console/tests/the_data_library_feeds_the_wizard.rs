@@ -189,7 +189,9 @@ fn an_unseen_table_is_mapped_checked_and_added_on_trial() {
             .entries
             .iter()
             .any(|e| e.compound == "Example A"
-                && e.source.as_ref().unwrap().name == "Example screen")
+                && e.source.as_ref().unwrap().name
+                    == "Example screen [supplied by the user; on trial]"),
+        "a run from the wizard cites an on-trial source as on trial"
     );
 }
 

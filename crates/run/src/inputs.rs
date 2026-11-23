@@ -393,6 +393,10 @@ pub struct Resolved {
     pub notes: Vec<String>,
 }
 
+/// Appended to the citation of every measurement read from a source that is
+/// on trial, so a report that quotes the citation carries the label.
+pub const ON_TRIAL_MARK: &str = " [supplied by the user; on trial]";
+
 impl Resolved {
     pub fn load(spec: &InputSpec) -> Result<Self> {
         let mut notes = Vec::new();
@@ -418,7 +422,18 @@ impl Resolved {
                 Loaded::NonUsApprovals(r) => ema = Some(r),
                 Loaded::CellLineRegister(r) => cells = Some(r),
                 Loaded::L1000GeneIndex(i) => l1000 = Some(i),
-                Loaded::CompoundMeasurements(s) => screens.entries.extend(s.entries),
+                Loaded::CompoundMeasurements(mut s) => {
+                    // A candidate resting on a source still on trial says so
+                    // in its own citation, not only in the run's record.
+                    if source.on_trial {
+                        for e in &mut s.entries {
+                            if let Some(cited) = &mut e.source {
+                                cited.name.push_str(ON_TRIAL_MARK);
+                            }
+                        }
+                    }
+                    screens.entries.extend(s.entries);
+                }
                 Loaded::Weights(w) => weights = Some(w),
             }
         }

@@ -1072,7 +1072,8 @@ A **Data** screen lists the library, adds a file by its contents, and walks an u
 - **`txgnn/` outputs** are still looked for under the run's root (`Layer2Inputs::kg_root`).
 - **No public file is downloaded for the user**, and no folder is scanned.
 - **Measured:** both anchor reports are byte-identical to `evidence-console`'s on one cache (UTC 2026-11-22), with `--redundancy` and `--ema` and without `--structures`.
-- **Not verified:** the generated benchmark was not re-run, and no case has been run with a mapped table filling Slot 2. The Data screen has been driven only through the test harness and has not been looked at on screen. Windows is unbuilt for this change.
+- **Measured 2026-11-23, one cache (UTC 2026-11-23):** the CDKL5 anchor run blind emits 0 of 37; run blind with a two-row mapped table holding the project's own allopurinol and CDKL2 value it emits 1, withheld 36, with Slots 2 and 3 cited to `file:<sha8>:row2`. Target, target justification, tissue basis and safety are identical to the curated arm's emission; `Levels` is `not_available` because a table states a ratio and no baseline. Every measurement from a source on trial carries `[supplied by the user; on trial]` in its citation (`dr_run::inputs::ON_TRIAL_MARK`), so the emitted candidate says it and not only the run's record; that label was missing until this run showed it.
+- **Not verified:** the generated benchmark was not re-run. The Data screen has been driven only through the test harness and has not been looked at on screen. Windows is unbuilt for this change.
 
 ---
 

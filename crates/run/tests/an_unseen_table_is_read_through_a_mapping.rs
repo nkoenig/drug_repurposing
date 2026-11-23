@@ -168,6 +168,25 @@ fn a_run_reads_a_mapped_table_and_records_the_mapping_with_it() {
         "{:?}",
         r.notes
     );
+
+    // On trial, every measurement's own citation says so; once the trial
+    // is ended it is cited as the person wrote it.
+    let mut source = SourceRef::mapped("s.csv", mapping());
+    for (on_trial, cited) in [
+        (
+            true,
+            "Example screen, unpublished [supplied by the user; on trial]",
+        ),
+        (false, "Example screen, unpublished"),
+    ] {
+        source.on_trial = on_trial;
+        let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::BlindTest);
+        spec.put(source.clone());
+        let r = Resolved::load(&spec).unwrap();
+        for e in &r.screens.entries {
+            assert_eq!(e.source.as_ref().unwrap().name, cited);
+        }
+    }
 }
 
 #[test]
