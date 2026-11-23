@@ -72,76 +72,13 @@ pub struct LiteratureCompoundHit {
     pub measured_effect: Option<MeasuredEffect>,
 }
 
-/// Curated primary-literature measurements from full-text reading of papers
-/// whose abstracts PubTator indexes without numeric fold-change in the abstract sentence.
-#[derive(Debug, Clone)]
-pub struct CuratedPaperMeasurement {
-    pub pmid: u32,
-    pub target_ncbi_gene_id: u32,
-    pub log2_fold_change: f64,
-    /// What the magnitude measures (`D-041`). Both entries below report mRNA
-    /// *and* protein moving together; for row 0 that concordance is stated in
-    /// `data/ADSS1 Myopathy Paralog Compensation Summary.docx` and is not a
-    /// choice this table made, and for row 1 it has no source here either
-    /// (`D-057`).
-    pub measurand: Measurand,
-    pub padj: Option<f64>,
-    pub context: &'static str,
-    /// Which experiment inside `context` produced the magnitude (`D-048`):
-    /// dose, duration, and the molecular form where the paper distinguishes
-    /// them.
-    ///
-    /// **Empty on both entries, and that is the honest value, not a stub.**
-    /// Both numbers were entered into this table without their conditions and
-    /// neither paper is in the repository, so a dose written here now would be
-    /// invented. `ExperimentalCondition::stated` maps the empty string to
-    /// `Unstated`, so the gap is reported rather than papered over.
-    ///
-    /// It is worth closing, and as of `D-057` for a stronger reason than the
-    /// missing field: **neither magnitude has a source anywhere in this
-    /// repository** -- not in `data/`, not in any text the pipeline can
-    /// retrieve (`D-055`). Row 0 carries the ADSS1 anchor's emission; row 1
-    /// carries nothing, because invariant 7 rejects imeglimin (`OQ-25`). The
-    /// CDKL5 anchor's emission rests on `ScreenLibrary::builtin()`, which does
-    /// state its own dose and timepoint. Confirm each number against its
-    /// figure or delete it (`OQ-24`).
-    pub condition: &'static str,
-    pub locus: &'static str,
-    pub isoform_resolution_note: &'static str,
-}
+pub use crate::project::CuratedPaperMeasurement;
 
-/// Verified primary-literature measurements documented in `ARCHITECTURE.md` and `docs/decisions.md`.
-pub const CURATED_LITERATURE_MEASUREMENTS: &[CuratedPaperMeasurement] = &[
-    // Cheng et al. 2022 (PMID:36058289), Eur J Pharmacol:
-    // Metformin upregulates ADSS2 mRNA & protein in rat skeletal muscle / C2C12 myotubes
-    // (~1.8-fold, log2FC = 0.85, p < 0.05). Antibody ABclonal A6516 immunogen residues 1-280
-    // of NP_001117.2 -> UniProt P30520 -> human ADSS2 (NCBIGene:159).
-    CuratedPaperMeasurement {
-        pmid: 36058289,
-        target_ncbi_gene_id: 159,
-        log2_fold_change: 0.85,
-        measurand: Measurand::TranscriptAndProtein,
-        padj: Some(0.03),
-        context: "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)",
-        condition: "",
-        locus: "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)",
-        isoform_resolution_note: "Resolved via antibody immunogen ABclonal A6516 -> residues 1-280 of NP_001117.2 -> UniProt P30520 -> ADSS2 [NCBIGene:159]",
-    },
-    // Inoue et al. 2025 (PMID:40638403), Diabetes:
-    // Imeglimin elevates both mRNA and protein levels of ADSS2 (tagged inline as NCBIGene:159)
-    // in pancreatic islets (~1.68-fold, log2FC = 0.75, p < 0.05).
-    CuratedPaperMeasurement {
-        pmid: 40638403,
-        target_ncbi_gene_id: 159,
-        log2_fold_change: 0.75,
-        measurand: Measurand::TranscriptAndProtein,
-        padj: Some(0.04),
-        context: "Pancreatic islets (mRNA and protein expression)",
-        condition: "",
-        locus: "Abstract & Results",
-        isoform_resolution_note: "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]",
-    },
-];
+/// The paper readings this project entered by hand, from the file that ships
+/// with the program (`crate::project`).
+pub fn curated_literature_measurements() -> &'static [CuratedPaperMeasurement] {
+    &crate::project::shipped().papers
+}
 
 /// Evaluate a set of pre-fetched `(matched_symbol, Relation, Vec<SearchHit>)` tuples
 /// for `target` and `desired_direction`.
@@ -222,7 +159,7 @@ pub fn evaluate_literature_relations_with_figures(
         // readable condition and not a predicate that ignores its argument.
         let curated_hit = if curated.admits_curated() {
             papers.iter().find_map(|p| {
-                CURATED_LITERATURE_MEASUREMENTS.iter().find(|c| {
+                curated_literature_measurements().iter().find(|c| {
                     c.pmid == p.pmid.get()
                         && target.accession() == &Accession::NcbiGene(c.target_ncbi_gene_id)
                 })
@@ -238,15 +175,15 @@ pub fn evaluate_literature_relations_with_figures(
             };
             let prov = Provenance::primary(
                 Pmid::new(cur.pmid).expect("valid curated PMID"),
-                Some(cur.locus.to_string()),
+                Some(cur.locus.clone()),
             );
             let mut eff = MeasuredEffect::new(
                 compound.clone(),
                 target.clone(),
                 signed_lfc,
                 cur.measurand.clone(),
-                cur.context,
-                ExperimentalCondition::stated(cur.condition),
+                cur.context.clone(),
+                ExperimentalCondition::stated(cur.condition.clone()),
                 Levels::NotAvailable,
                 prov,
             )
@@ -254,7 +191,7 @@ pub fn evaluate_literature_relations_with_figures(
             if let Some(q) = cur.padj {
                 eff = eff.with_padj(q);
             }
-            (true, cur.isoform_resolution_note.to_string(), Some(eff))
+            (true, cur.isoform_resolution_note.clone(), Some(eff))
         } else if let Some(eff) = extracted
             .iter()
             .filter(|(c, _)| c.eq_ignore_ascii_case(&compound))

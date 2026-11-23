@@ -1067,7 +1067,7 @@ A **Data** screen lists the library, adds a file by its contents, and walks an u
 ### Not built, and not verified
 
 - **Agent review of an unseen table** (`OQ-39`). The mapping is written by the person. The format an agent would return is the same `Mapping`.
-- **The project's own measurements are still compiled in** (`ScreenLibrary::builtin`, `CURATED_LITERATURE_MEASUREMENTS`), and `EvidenceArm` still selects them. Moving them to a shipped source was step 4 of the plan.
+- **The project's own measurements ship as a file since 2026-11-23**: `crates/layer2/measurements/project.yaml`, embedded in the program and read by `dr_layer2::project`. `dr data list` and the Data screen show it with its hash. The values are unchanged and a test pins each one; `EvidenceArm` still decides whether a run holds them. A user cannot replace or extend that file.
 - **Hand-read paper results from a user** have no route in. Only screen-style tables do.
 - **`txgnn/` outputs** are still looked for under the run's root (`Layer2Inputs::kg_root`).
 - **No public file is downloaded for the user**, and no folder is scanned.

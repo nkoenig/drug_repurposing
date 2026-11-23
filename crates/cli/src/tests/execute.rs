@@ -1415,6 +1415,11 @@ async fn the_data_library_adds_inspects_and_hands_a_run_its_sources() {
     let lib = lib.to_str().unwrap();
     let out = env.ok(&["--library", lib, "data", "list"]).await;
     assert!(out.contains("is empty"), "{out}");
+    // The measurements that ship with the program are listed with their
+    // hash even when the user has added nothing.
+    assert!(out.contains("The project's own measurements"), "{out}");
+    assert!(out.contains("1 screen entry and 2 paper readings"), "{out}");
+    assert!(out.contains("withheld by the blind test"), "{out}");
 
     // A known layout, under a name that says nothing about it.
     let screen = env.path("anything.dat");

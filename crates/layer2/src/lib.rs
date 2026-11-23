@@ -24,6 +24,7 @@ pub mod figure;
 pub mod kg_prior;
 pub mod literature;
 pub mod pathway;
+pub mod project;
 pub mod replication;
 pub mod signature;
 pub mod transfer;

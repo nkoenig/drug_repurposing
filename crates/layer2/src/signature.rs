@@ -17,8 +17,8 @@ use chrono::{TimeZone, Utc};
 use dr_core::candidate::Slot;
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::{
-    ContextMatch, CuratedEvidence, Direction, EffectError, ExperimentalCondition, LevelUnits,
-    Levels, Measurand, MeasuredEffect,
+    CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
+    MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -457,51 +457,11 @@ pub struct ScreenLibrary {
 }
 
 impl ScreenLibrary {
-    /// Built-in verified screen measurements from the project's primary source documents
-    /// (`ARCHITECTURE.md` §1 & §4, `data/CDKL5 Primary Discussion Slide Deck.pptx`).
+    /// The screen entries this project entered by hand, from the file that
+    /// ships with the program (`crate::project`).
     pub fn builtin() -> Self {
         Self {
-            entries: vec![
-                // Rarebase Function(TM) screen in human iPSC-derived NGN2 glutamatergic neurons:
-                // Allopurinol upregulated CDKL2 2.53-fold (log2(2.53) = 1.3391, padj = 0.059)
-                // with preserved neuronal viability.
-                ScreenEntry {
-                    compound: "Allopurinol".into(),
-                    target_symbol: "CDKL2".into(),
-                    target_ncbi_gene_id: Some(8999),
-                    log2_fold_change: 2.53_f64.log2(),
-                    // RNA-seq readout, per `docs/decisions.md` D-010's
-                    // `DirectCellScreenAccession` note.
-                    measurand: Measurand::Transcript,
-                    // CDKL2's and CDKL5's GTEx v8 medians in Brain_Cortex, one
-                    // dataset and one tissue, read from `.dr-cache/gtex/2026-10-24`.
-                    //
-                    // `Transferred`, and that is the point of recording it: the
-                    // 2.53x was measured in iPSC-derived NGN2 neurons and these
-                    // levels are adult post-mortem bulk cortex. The arithmetic
-                    // runs either way; what the type adds is that the transfer
-                    // is now stated next to the number instead of assumed by
-                    // whoever reads it.
-                    levels: Levels::Known {
-                        baseline: 3.57879,
-                        reference: 8.11125,
-                        units: LevelUnits::Tpm,
-                        source: "GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24)".into(),
-                        context_match: ContextMatch::Transferred,
-                    },
-                    padj: Some(0.059),
-                    cell_model:
-                        "Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)"
-                            .into(),
-                    dose: Some("10 uM".into()),
-                    timepoint: Some("24 h".into()),
-                    tissues: vec![Tissue::Brain],
-                    source_kind: SignatureSourceKind::DirectCellScreen,
-                    pmid: None,
-                    dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059".into(),
-                    source: None,
-                },
-            ],
+            entries: crate::project::shipped().screens.clone(),
         }
     }
 

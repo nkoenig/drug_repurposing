@@ -241,6 +241,19 @@ impl DataScreen {
         changed |= self.entries(ui, library);
         ui.add_space(space::S3);
         card(ui, |ui| {
+            section(ui, "Shipped with the app");
+            let shipped = dr_run::library::shipped_project_measurements();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(shipped.name).family(crate::theme::sans_medium()));
+                ui.label(widgets::mono(format!("sha256 {}", shipped.sha256.short())));
+            });
+            ui.label(muted(format!(
+                "{}. Every run uses them unless you choose the blind test, which withholds them.",
+                capital(&shipped.summary)
+            )));
+        });
+        ui.add_space(space::S3);
+        card(ui, |ui| {
             section(ui, "Not added yet");
             let mut any = false;
             for role in Role::ALL {

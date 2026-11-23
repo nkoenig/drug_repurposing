@@ -1,7 +1,7 @@
 //! `D-044` — the anchors' answers are compiled into the binary.
 //!
 //! `ScreenLibrary::builtin()` carries the Rarebase allopurinol -> CDKL2
-//! measurement with its accession, and `CURATED_LITERATURE_MEASUREMENTS`
+//! measurement with its accession, and `curated`
 //! carries the two ADSS2 papers. Both are legitimate evidence: a human read
 //! those sources and the readings carry provenance. Both also make the anchors
 //! useless as a test of the *method*, because the result the run is asked to
@@ -97,15 +97,15 @@ entries:
 
 #[test]
 fn the_curated_literature_table_is_the_adss2_anchors_answer() {
-    use dr_layer2::literature::CURATED_LITERATURE_MEASUREMENTS;
+    let curated = dr_layer2::literature::curated_literature_measurements();
 
     // Two rows, both ADSS2, both typed in by hand. The same situation as the
     // screen library and for the same reason: the metformin result is not
     // something Engine L extracted. It is not the same in provenance — the
     // screen row traces to this project's own study PDF and neither of these
     // two magnitudes traces anywhere (`D-057`, `OQ-24`).
-    assert_eq!(CURATED_LITERATURE_MEASUREMENTS.len(), 2);
-    for c in CURATED_LITERATURE_MEASUREMENTS {
+    assert_eq!(curated.len(), 2);
+    for c in curated {
         assert_eq!(
             c.target_ncbi_gene_id, 159,
             "every curated row is ADSS2 [NCBIGene:159]"
@@ -113,9 +113,7 @@ fn the_curated_literature_table_is_the_adss2_anchors_answer() {
         assert_eq!(c.measurand, Measurand::TranscriptAndProtein);
     }
     assert!(
-        CURATED_LITERATURE_MEASUREMENTS
-            .iter()
-            .any(|c| c.pmid == 36058289),
+        curated.iter().any(|c| c.pmid == 36058289),
         "Cheng 2022 is the metformin -> ADSS2 reading the anchor rests on"
     );
 }

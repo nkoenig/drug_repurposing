@@ -5124,6 +5124,15 @@ fn run_data(
                 writeln!(out, "{}", serde_json::to_string_pretty(&lib.entries)?)?;
                 return Ok(());
             }
+            let shipped = dr_run::library::shipped_project_measurements();
+            writeln!(out, "shipped   {}  [used unless withheld]", shipped.name)?;
+            writeln!(
+                out,
+                "    {} | sha256 {} | withheld by {}",
+                shipped.summary,
+                shipped.sha256.short(),
+                shipped.withheld_by
+            )?;
             if lib.entries.is_empty() {
                 writeln!(
                     out,

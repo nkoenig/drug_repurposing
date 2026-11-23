@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-22 (latest) — A data library in place of fixed data paths (`D-082`)
+## 2026-11-23 (latest) — The project's own measurements ship as a file (`D-082`, step 4)
+
+**Done.** On branch `data-library`:
+- `crates/layer2/measurements/project.yaml` holds the Rarebase screen entry and the two hand-entered paper readings. It is embedded in the program; `dr_layer2::project` reads and checks it. `ScreenLibrary::builtin()` and `curated_literature_measurements()` (was the const `CURATED_LITERATURE_MEASUREMENTS`) return its contents.
+- `dr data list` and the console's Data screen list it with its SHA-256 and say the blind test withholds it.
+
+**Verified.** `cargo test --workspace`: 1,153 passed, 0 failed, 11 ignored. Clippy clean. Line coverage 95.02%. A test pins every value in the file against what the source used to hold, the screen fold change bit for bit. **Anchor A/B, one cache (UTC 2026-11-23), only the binary differing:** `--redundancy --ema layer3 run` on `cases/cdkl5_n1.yaml` and `cases/adss1.yaml`, this branch fetching live and `evidence-console` (`f8d849f`) replaying: both reports byte-identical.
+
+**Not verified.** The blind arm and the generated benchmark were not re-run. The Data screen's new card was driven through the test harness only.
+
+**Not changed.** A user cannot replace or add to the shipped file, and there is still no route in for a user's hand-read paper result.
+
+---
+
+## 2026-11-22 — A data library in place of fixed data paths (`D-082`)
 
 **Done.** On branch `data-library`, off `evidence-console` (PR #47, still open):
 - A run's data files are `SourceRef`s: a role, a path and, once loaded, the SHA-256 of the contents and the format recognised from them. `InputSpec`'s four path fields are gone; old recorded runs read back as sources with no hash.

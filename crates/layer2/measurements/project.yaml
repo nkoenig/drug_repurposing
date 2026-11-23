@@ -1,0 +1,71 @@
+# This project's own hand-entered measurements (D-044, D-057, D-082).
+#
+# They ship inside the program and are the two anchors' Slot 2 answers. A
+# blind test (`--no-curated`) withholds every entry in this file.
+#
+# Edit a value only against the document it is sourced to. A test pins the
+# file's contents, so a change here is a deliberate one.
+
+screens:
+  # Rarebase Function(TM) screen in human iPSC-derived NGN2 glutamatergic
+  # neurons: allopurinol raised CDKL2 2.53-fold, padj 0.059, with neuronal
+  # viability preserved. Sourced to the study document's Figure 1 caption
+  # (`D-057`); the screen itself is unpublished.
+  - compound: Allopurinol
+    target_symbol: CDKL2
+    target_ncbi_gene_id: 8999
+    # log2(2.53)
+    log2_fold_change: 1.3391373849195853
+    # RNA-seq readout (`D-010`).
+    measurand: transcript
+    # CDKL2's and CDKL5's GTEx v8 medians in Brain_Cortex. `transferred`
+    # because the fold change was measured in iPSC-derived neurons and these
+    # levels are adult post-mortem bulk cortex.
+    levels:
+      levels: known
+      baseline: 3.57879
+      reference: 8.11125
+      units: tpm
+      source: GTEx v8 median TPM, Brain_Cortex (cache 2026-10-24)
+      context_match: transferred
+    padj: 0.059
+    cell_model: Human iPSC-derived NGN2 glutamatergic neurons (Rarebase Function screen)
+    dose: "10 uM"
+    timepoint: "24 h"
+    tissues:
+      - brain
+    source_kind: direct_cell_screen
+    pmid: null
+    dataset_accession: "Rarebase:NGN2-CDKL2-Allopurinol-2.53x-q0.059"
+
+# A paper reading applies to a compound reaching `target_ncbi_gene_id`
+# through a relation that cites `pmid`.
+#
+# Neither magnitude below has a source in this repository or in any text the
+# pipeline can retrieve (`D-055`, `D-057`, `OQ-24`). `condition` is empty on
+# both because neither was entered with its dose or duration; an empty
+# condition is reported as unstated.
+papers:
+  # Cheng et al. 2022, Eur J Pharmacol: metformin and ADSS2 mRNA and protein
+  # in rat skeletal muscle. Carries the ADSS1 anchor's emission.
+  - pmid: 36058289
+    target_ncbi_gene_id: 159
+    log2_fold_change: 0.85
+    measurand: transcript_and_protein
+    padj: 0.03
+    context: "Rat skeletal muscle in vivo (qPCR + Western blot ABclonal A6516 -> P30520 ADSS2)"
+    condition: ""
+    locus: "Fig 4 & Methods (ABclonal A6516 -> NP_001117.2 / P30520)"
+    isoform_resolution_note: "Resolved via antibody immunogen ABclonal A6516 -> residues 1-280 of NP_001117.2 -> UniProt P30520 -> ADSS2 [NCBIGene:159]"
+  # Inoue et al. 2025, Diabetes: imeglimin and ADSS2 mRNA and protein in
+  # pancreatic islets. Carries no emission: imeglimin is not an approved
+  # drug in any register the run loads (`OQ-25`).
+  - pmid: 40638403
+    target_ncbi_gene_id: 159
+    log2_fold_change: 0.75
+    measurand: transcript_and_protein
+    padj: 0.04
+    context: "Pancreatic islets (mRNA and protein expression)"
+    condition: ""
+    locus: "Abstract & Results"
+    isoform_resolution_note: "Resolved inline by PubTator 3 to human ADSS2 [NCBIGene:159]"

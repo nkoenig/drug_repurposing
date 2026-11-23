@@ -43,6 +43,12 @@ fn a_known_file_is_added_by_its_contents_and_offered_to_the_wizard() {
     settle(&mut h);
     assert!(has(&h, "Nothing yet. Add the files you have"));
     assert!(has(&h, "Cell-line register"), "what is not added is named");
+    assert!(
+        has(&h, "The project's own measurements")
+            && has(&h, "1 screen entry and 2 paper readings")
+            && has(&h, "blind test"),
+        "what ships with the app is listed, with how to withhold it"
+    );
 
     h.state_mut().data.path = cells.display().to_string();
     settle(&mut h);

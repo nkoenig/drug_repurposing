@@ -495,3 +495,30 @@ pub fn load_source(source: &SourceRef, path: &Path) -> Result<(SourceRef, Loaded
     };
     Ok((recorded, loaded, note))
 }
+
+/// A source that ships inside the program and so needs no file from the
+/// user. It is listed with its hash for the same reason a user's file is:
+/// so a person can say exactly which contents a run held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShippedSource {
+    pub name: &'static str,
+    pub sha256: ContentHash,
+    pub summary: String,
+    /// What a run that does not want it does.
+    pub withheld_by: &'static str,
+}
+
+/// The project's own hand-entered measurements (`dr_layer2::project`).
+pub fn shipped_project_measurements() -> ShippedSource {
+    let held = dr_layer2::project::shipped();
+    ShippedSource {
+        name: "The project's own measurements",
+        sha256: ContentHash::of_bytes(dr_layer2::project::MEASUREMENTS_YAML.as_bytes()),
+        summary: format!(
+            "{} screen entry and {} paper readings, entered by hand",
+            held.screens.len(),
+            held.papers.len()
+        ),
+        withheld_by: "the blind test (--no-curated)",
+    }
+}
