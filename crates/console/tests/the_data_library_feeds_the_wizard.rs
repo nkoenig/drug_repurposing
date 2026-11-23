@@ -429,3 +429,169 @@ fn the_mapping_form_takes_clicks_and_says_when_nothing_can_be_read() {
     assert!(h.state().data.flow.is_none());
     assert_eq!(h.state().library.entries.len(), 1);
 }
+
+fn proposal(
+    table: &dr_run::table::Table,
+    sharing: dr_run::review::Sharing,
+) -> dr_run::review::Proposal {
+    use dr_run::review::{self, RawProposal};
+    let raw = RawProposal {
+        fits: true,
+        reason: "Rows pair a compound with a gene and a fold change.".into(),
+        compound_column: "drug".into(),
+        gene_column: "gene".into(),
+        gene_naming: "symbol".into(),
+        effect_column: "fold".into(),
+        effect_unit: "fold_change".into(),
+        padj_column: "padj".into(),
+        measurand: "transcript".into(),
+        // Outside knowledge: nothing shown says RNA.
+        measurand_basis: "RNA-seq".into(),
+        cell_model: "CDKL2".into(),
+        cell_model_basis: "CDKL2".into(),
+        tissues: vec![],
+        tissues_basis: String::new(),
+        dose: String::new(),
+        dose_basis: String::new(),
+        timepoint: String::new(),
+        timepoint_basis: String::new(),
+    };
+    let shown = review::message(table, &dr_run::table::profile(table), sharing);
+    let reader = dr_sources::reader::ReaderModel::new(
+        dr_sources::reader::Provider::ClaudeCode,
+        "claude-haiku-5-5",
+    );
+    review::check(raw, table, &shown, &reader, sharing)
+}
+
+#[test]
+fn a_model_is_shown_only_what_the_person_previewed_and_its_proposal_fills_the_form() {
+    use dr_console::bg::Task;
+    use dr_run::review::Sharing;
+    use dr_sources::reader::{Provider, ReaderModel};
+
+    let project = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let screen = write(elsewhere.path(), "screen.csv", SCREEN);
+    let mut h = harness(app(Some(project.path())));
+    h.state_mut()
+        .set_library(DataLibrary::open(elsewhere.path().join("library.json")).unwrap());
+    h.state_mut().show_screen(View::Data);
+    h.state_mut().data.path = screen.display().to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+
+    // With no signed-in model chosen, nothing can be asked.
+    assert!(has(&h, "Ask a model to propose this"));
+    assert!(has(&h, "choose a model under Models that signs in"));
+    h.state_mut().config.reader = Some(ReaderModel::new(Provider::Anthropic, "claude-opus-5-5"));
+    settle(&mut h);
+    assert!(
+        has(&h, "choose a model under Models that signs in"),
+        "an API model is not a signed-in tool"
+    );
+
+    h.state_mut().config.reader = Some(ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5"));
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "claude-code:claude-haiku-5-5 is shown a description of the table"
+    ));
+
+    // The preview is the message itself, and backing out sends nothing.
+    h.get_by_label("Ask with column names only").click();
+    settle(&mut h);
+    assert!(has(&h, "This is everything the model will be shown"));
+    assert!(has(&h, "No cell value is shown"));
+    assert!(!has(&h, "Example A\tCDKL2"));
+    h.get_by_label("Do not send").click();
+    settle(&mut h);
+    assert!(!has(&h, "This is everything the model will be shown"));
+    h.get_by_label("Ask with sample rows").click();
+    settle(&mut h);
+    assert!(has(&h, "Example A\tCDKL2\t2.0"));
+    {
+        let flow = h.state().data.flow.as_ref().unwrap();
+        assert!(flow.asking.is_none() && flow.proposal.is_none());
+    }
+
+    // An answer arrives: what the table bears out goes into the form.
+    {
+        let flow = h.state_mut().data.flow.as_mut().unwrap();
+        flow.preview = None;
+        let p = proposal(&flow.table, Sharing::SampleRows);
+        flow.asking = Some(Task::ready(Ok(p)));
+    }
+    settle(&mut h);
+    assert!(has(&h, "The model's proposal is in the form below"));
+    assert!(has(
+        &h,
+        "Its reason: Rows pair a compound with a gene and a fold change."
+    ));
+    assert!(has(
+        &h,
+        "Cells or tissue rests on this text in the table: CDKL2"
+    ));
+    assert!(has(
+        &h,
+        "Not used: adjusted p-value column \"padj\": the table has no column with that name"
+    ));
+    assert!(has(
+        &h,
+        "Not used: what was measured: the text it rests on, \"RNA-seq\""
+    ));
+    {
+        let flow = h.state().data.flow.as_ref().unwrap();
+        let d = &flow.draft;
+        assert_eq!(
+            (d.compound, d.gene, d.effect, d.padj),
+            (Some(0), Some(1), Some(2), None)
+        );
+        assert_eq!(d.effect_unit, dr_run::table::EffectUnit::FoldChange);
+        assert_eq!(d.measurand, None, "an unsupported claim is not prefilled");
+        assert_eq!(d.cell_model, "CDKL2");
+        assert!(flow.asking.is_none());
+    }
+    // The person still owes what the model could not show, and the mapping
+    // records who proposed it.
+    assert!(has(&h, "Say what was measured, or choose not stated."));
+    {
+        let flow = h.state_mut().data.flow.as_mut().unwrap();
+        flow.draft.measurand = Some(Measurand::Transcript);
+        flow.draft.citation = "Example screen".into();
+        let m = flow.draft.mapping(&flow.table).unwrap();
+        assert_eq!(
+            m.proposed_by,
+            dr_run::table::Proposer::Model {
+                reader: "claude-code:claude-haiku-5-5".into()
+            }
+        );
+    }
+    assert!(
+        h.state().library.entries.is_empty(),
+        "a proposal adds nothing"
+    );
+
+    // A table the model says does not fit, and a failed question.
+    {
+        let flow = h.state_mut().data.flow.as_mut().unwrap();
+        let mut p = proposal(&flow.table, Sharing::NamesOnly);
+        p.fits = false;
+        flow.asking = Some(Task::ready(Ok(p)));
+    }
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "The model says this table is not compound measurements"
+    ));
+    {
+        let flow = h.state_mut().data.flow.as_mut().unwrap();
+        flow.asking = Some(Task::ready(Err("the tool is not signed in".into())));
+    }
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "The model gave no usable answer: the tool is not signed in."
+    ));
+}

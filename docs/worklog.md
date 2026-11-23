@@ -6,7 +6,27 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-23 (latest) — The project's own measurements ship as a file (`D-082`, step 4)
+## 2026-11-23 (latest) — A model can propose how to read an unseen table (`D-082`, `OQ-39`)
+
+**Done.** On branch `data-library`:
+- `dr_sources::reader::cli::ask`: one structured question to a signed-in tool, outside paper reading. Not cached.
+- `dr_run::review`: the message a model is shown (profile plus 20 rows, or names and types only; never the file name), the answer's schema, and `check`, which keeps a column only if the table has it and an experiment field only if its basis text is verbatim in the message.
+- `dr data propose <file> [--names-only] [--dry-run]` prints a draft mapping with what is still owed and what was not kept.
+- Data screen: "Ask a model to propose this", with a preview of the exact message before sending. The checked answer fills the form; the mapping records the model as proposer.
+
+**Verified.** `cargo test --workspace`: 1,163 passed, 0 failed, 11 ignored. Clippy clean. Line coverage 95.05%. Run once against real Claude Code (`claude-haiku-5-5`) on a synthetic seven-column table in both sharing modes: columns right, z-score column refused, dose and timepoint split from one cell with their basis.
+
+**Not verified.**
+- How often a proposal is right. There is no gold set of tables; one synthetic table is an anecdote.
+- The Codex CLI route was never run. Its schema rules (every property required, no nullable type) are followed from its reference and tested only for shape.
+- The Data screen's "Send to the model" button was not clicked in a test, because it would run the machine's real tool. Everything after the answer arrives is tested.
+- Not looked at on screen.
+
+**Not built.** A proposal for a new role when a table fits none.
+
+---
+
+## 2026-11-23 — The project's own measurements ship as a file (`D-082`, step 4)
 
 **Done.** On branch `data-library`:
 - `crates/layer2/measurements/project.yaml` holds the Rarebase screen entry and the two hand-entered paper readings. It is embedded in the program; `dr_layer2::project` reads and checks it. `ScreenLibrary::builtin()` and `curated_literature_measurements()` (was the const `CURATED_LITERATURE_MEASUREMENTS`) return its contents.

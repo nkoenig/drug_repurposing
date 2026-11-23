@@ -10,10 +10,12 @@ use dr_core::evidence::Measurand;
 use dr_core::tissue::Tissue;
 use dr_run::library::{ContentHash, Role};
 use dr_run::registry::{Added, DataLibrary, Status, Use};
+use dr_run::review::{self, Proposal, Sharing};
 use dr_run::table::{
     Applied, EffectUnit, GeneNaming, Mapping, Proposer, Table, TableProfile, apply, profile,
     read_table,
 };
+use dr_sources::reader::ReaderModel;
 use egui::{RichText, TextEdit, Ui};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +35,8 @@ pub struct Draft {
     pub dose: String,
     pub timepoint: String,
     pub citation: String,
+    /// The model whose proposal was put into this draft, if one was.
+    pub proposed_by: Option<String>,
 }
 
 impl Default for Draft {
@@ -50,6 +54,7 @@ impl Default for Draft {
             dose: String::new(),
             timepoint: String::new(),
             citation: String::new(),
+            proposed_by: None,
         }
     }
 }
@@ -83,8 +88,50 @@ impl Draft {
             timepoint: text(&self.timepoint),
             citation: text(&self.citation).ok_or("Say how a report should cite this source.")?,
             as_of: chrono::Utc::now(),
-            proposed_by: Proposer::Person,
+            proposed_by: match &self.proposed_by {
+                Some(reader) => Proposer::Model {
+                    reader: reader.clone(),
+                },
+                None => Proposer::Person,
+            },
         })
+    }
+
+    /// Put a checked proposal into the draft. Only what the proposal kept
+    /// is written; what it left out stays as the person had it.
+    pub fn take(&mut self, p: &Proposal) {
+        if p.compound.is_some() {
+            self.compound = p.compound;
+        }
+        if p.gene.is_some() {
+            self.gene = p.gene;
+        }
+        if let Some(n) = p.gene_naming {
+            self.gene_naming = n;
+        }
+        if let (Some(e), Some(u)) = (p.effect, p.effect_unit) {
+            self.effect = Some(e);
+            self.effect_unit = u;
+        }
+        if p.padj.is_some() {
+            self.padj = p.padj;
+        }
+        if let Some(m) = &p.measurand {
+            self.measurand = Some(m.value.clone());
+        }
+        if let Some(c) = &p.cell_model {
+            self.cell_model = c.value.clone();
+        }
+        if let Some(t) = &p.tissues {
+            self.tissues = t.value.clone();
+        }
+        if let Some(d) = &p.dose {
+            self.dose = d.value.clone();
+        }
+        if let Some(t) = &p.timepoint {
+            self.timepoint = t.value.clone();
+        }
+        self.proposed_by = Some(p.reader.clone());
     }
 }
 
@@ -98,10 +145,18 @@ pub struct AddFlow {
     /// The last check: the mapping and what reading through it gave.
     pub checked: Option<(Mapping, Result<Applied, String>)>,
     pub hold_note: String,
+    /// What a model would be shown, while the person decides whether to send it.
+    pub preview: Option<Sharing>,
+    /// A question a model has been sent and not yet answered.
+    pub asking: Option<crate::bg::Task<Result<Proposal, String>>>,
+    /// The last answer, checked against the table.
+    pub proposal: Option<Result<Proposal, String>>,
 }
 
 #[derive(Default)]
 pub struct DataScreen {
+    /// The model chosen under Models, which a table may be shown to.
+    pub reader: Option<ReaderModel>,
     /// The path typed or browsed to.
     pub path: String,
     pub message: Option<(Tone, String)>,
@@ -166,6 +221,9 @@ impl DataScreen {
                             draft: Draft::default(),
                             checked: None,
                             hold_note: String::new(),
+                            preview: None,
+                            asking: None,
+                            proposal: None,
                         });
                     }
                     Err(e) => {
@@ -450,6 +508,9 @@ impl DataScreen {
                 });
 
             ui.add_space(space::S2);
+            ask_a_model(ui, flow, self.reader.as_ref());
+
+            ui.add_space(space::S2);
             section(ui, "2. How to read it");
             let columns = flow.table.columns.clone();
             let d = &mut flow.draft;
@@ -721,6 +782,124 @@ enum Act {
     Readd(PathBuf),
     Accept,
     Remove,
+}
+
+/// The optional step between seeing a table and mapping it: show a model
+/// the table, and put what it proposes into the form for the person to
+/// check. Nothing is sent before the person has seen exactly what would be.
+fn ask_a_model(ui: &mut Ui, flow: &mut AddFlow, reader: Option<&ReaderModel>) {
+    if let Some(task) = flow.asking.as_mut()
+        && let Some(answer) = task.take()
+    {
+        flow.asking = None;
+        if let Ok(p) = &answer {
+            flow.draft.take(p);
+            flow.checked = None;
+        }
+        flow.proposal = Some(answer);
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Ask a model to propose this").family(crate::theme::sans_medium()));
+        ui.label(muted("Optional"));
+    });
+    let tool = reader.filter(|r| r.provider.cli_binary().is_some());
+    let Some(reader) = tool else {
+        ui.label(muted("To use this, choose a model under Models that signs in through Claude Code or the Codex CLI. You can always fill in the form yourself."));
+        return;
+    };
+    ui.label(muted(format!(
+        "{reader} is shown a description of the table and proposes which column is which. It fills in the form below for you to check; it reads no row into a run and adds nothing."
+    )));
+    let idle = flow.asking.is_none();
+    ui.horizontal(|ui| {
+        if widgets::secondary(ui, idle, "Ask with sample rows")
+            .on_hover_text("Show the model the columns and the first 20 rows")
+            .clicked()
+        {
+            flow.preview = Some(Sharing::SampleRows);
+        }
+        if widgets::secondary(ui, idle, "Ask with column names only")
+            .on_hover_text(
+                "Show the model no cell value; for a file that may hold patient information",
+            )
+            .clicked()
+        {
+            flow.preview = Some(Sharing::NamesOnly);
+        }
+        if !idle {
+            ui.spinner();
+            ui.label(muted("Waiting for the model's answer."));
+        }
+    });
+    if let Some(sharing) = flow.preview {
+        let shown = review::message(&flow.table, &flow.profile, sharing);
+        callout(ui, Tone::Neutral, |ui| {
+            ui.label("This is everything the model will be shown. The file's name and location are not sent.");
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("data_ask_preview")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                ui.label(mono(shown));
+            });
+        ui.horizontal(|ui| {
+            if widgets::primary(ui, true, "Send to the model").clicked() {
+                let (reader, table, profile) =
+                    (reader.clone(), flow.table.clone(), flow.profile.clone());
+                flow.asking = Some(crate::bg::Task::spawn(ui.ctx(), move || async move {
+                    review::propose(&reader, &table, &profile, sharing)
+                        .await
+                        .map_err(|e| e.to_string())
+                }));
+                flow.preview = None;
+                flow.proposal = None;
+            }
+            if widgets::ghost(ui, true, "Do not send").clicked() {
+                flow.preview = None;
+            }
+        });
+    }
+    match &flow.proposal {
+        None => {}
+        Some(Err(e)) => callout(ui, Tone::Warn, |ui| {
+            ui.label(format!(
+                "The model gave no usable answer: {e}. Fill in the form yourself, or ask again."
+            ));
+        }),
+        Some(Ok(p)) => {
+            let (tone, lead) = if p.fits {
+                (
+                    Tone::Neutral,
+                    "The model's proposal is in the form below. Check every choice: it is recorded as proposed by the model and approved by you.",
+                )
+            } else {
+                (
+                    Tone::Warn,
+                    "The model says this table is not compound measurements. Consider keeping it as held.",
+                )
+            };
+            callout(ui, tone, |ui| {
+                ui.label(lead);
+            });
+            ui.label(muted(format!("Its reason: {}", p.reason)));
+            for (what, basis) in [
+                ("What was measured", p.measurand.as_ref().map(|s| &s.basis)),
+                ("Cells or tissue", p.cell_model.as_ref().map(|s| &s.basis)),
+                ("Tissue", p.tissues.as_ref().map(|s| &s.basis)),
+                ("Dose", p.dose.as_ref().map(|s| &s.basis)),
+                ("Timepoint", p.timepoint.as_ref().map(|s| &s.basis)),
+            ] {
+                if let Some(basis) = basis {
+                    ui.label(muted(format!(
+                        "{what} rests on this text in the table: {basis}"
+                    )));
+                }
+            }
+            for d in &p.dropped {
+                ui.label(muted(format!("Not used: {d}")));
+            }
+        }
+    }
 }
 
 fn capital(s: &str) -> String {

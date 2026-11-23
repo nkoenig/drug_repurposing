@@ -30,6 +30,12 @@ library (`D-082`): add a file from wherever it is, and it is recognised by
 what it contains. A table in a layout of its own is mapped there first. The
 library is one file in the user's data folder, shared with `dr data`.
 
+A signed-in model can propose a table's mapping. The screen shows exactly
+what the model would be sent before sending it, with a names-only choice for
+a file that may hold patient information. The proposal fills in the form; a
+person still checks the rows and adds the file. The project's own
+hand-entered measurements are listed there too, with their hash.
+
 Settings (the workspace, the theme, the reader) are kept in the user's config folder:
 `%APPDATA%\dr-console\config\config.json` on Windows.
 

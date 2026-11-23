@@ -164,6 +164,7 @@ impl Help {
                     "The effect column must be a fold change or a log2 fold change. A z-score, a rank, a p-value or an enrichment score is not an effect size; do not map one.",
                     "State what was measured truthfully. If you do not know whether it was RNA or protein, choose not stated: the rows are kept and cannot fill Slot 2.",
                     "Check the rows shown against your file before adding. Look for one row whose answer you already know.",
+                    "You can ask a signed-in model to propose the mapping. You see exactly what it will be shown before anything is sent; choose column names only for a file that may hold patient information. Its proposal fills in the form and nothing else: a statement about the experiment is kept only when the text it rests on is in the table, and you still check and add it yourself.",
                 ],
             },
             Self::TumourLineTransfer => Topic {

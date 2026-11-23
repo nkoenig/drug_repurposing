@@ -1630,3 +1630,152 @@ async fn the_data_commands_say_what_went_wrong_and_print_json_when_asked() {
         .await;
     assert!(err.contains("parsing mapping"), "{err}");
 }
+
+/// `dr data propose`: the dry run prints what a model would be shown and
+/// sends nothing; a real one prints a draft that names what is still owed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
+    use dr_run::review::Sharing;
+    use dr_sources::reader::{Provider, ReaderModel};
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Offline::new("propose");
+    let file = env.path("screen.csv");
+    // Example rows, not measurements.
+    std::fs::write(
+        &file,
+        "drug,gene,log2FC_RNAseq,zscore\nExample A,CDKL2,1.0,2.0\nExample B,ADSS2,-0.5,0.1\n",
+    )
+    .unwrap();
+    let f = file.to_str().unwrap();
+
+    let shown = env
+        .ok(&["data", "propose", f, "--names-only", "--dry-run"])
+        .await;
+    assert!(shown.contains("\"log2FC_RNAseq\": numbers"), "{shown}");
+    assert!(!shown.contains("Example A"), "{shown}");
+    let shown = env.ok(&["data", "propose", f, "--dry-run"]).await;
+    assert!(shown.contains("Example A\tCDKL2\t1.0\t2.0"), "{shown}");
+
+    // The default reader is an API model; this question takes a signed-in tool.
+    let err = env.err(&["data", "propose", f]).await;
+    assert!(err.contains("signed-in tool"), "{err}");
+
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output": {
+            "fits": true, "reason": "Rows are compound and gene with a log2 fold change.",
+            "compound_column": "drug", "gene_column": "gene", "gene_naming": "symbol",
+            "effect_column": "log2FC_RNAseq", "effect_unit": "log2_fold_change",
+            "padj_column": "", "measurand": "transcript", "measurand_basis": "log2FC_RNAseq",
+            "cell_model": "HepG2", "cell_model_basis": "known from the dataset",
+            "tissues": [], "tissues_basis": "", "dose": "", "dose_basis": "",
+            "timepoint": "", "timepoint_basis": ""}})
+    .to_string();
+    let tool = env.path("claude");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reader = ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5");
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::SampleRows,
+        false,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let draft = String::from_utf8(out).unwrap();
+    for needle in [
+        "# A draft from claude-code:claude-haiku-5-5",
+        "#   - citation: how a report should cite this source",
+        "#   - cell_model: the cells or tissue measured",
+        "# measurand rests on this text in the table: \"log2FC_RNAseq\"",
+        "# Not kept: cells or tissue measured: the text it rests on",
+        "compound: drug",
+        "effect_unit: log2_fold_change",
+        "measurand: transcript",
+        "reader: \"claude-code:claude-haiku-5-5\"",
+    ] {
+        assert!(draft.contains(needle), "{needle} missing from:\n{draft}");
+    }
+    assert!(!draft.contains("#   - compound:"), "{draft}");
+
+    // The draft parses, and is refused until the person completes it.
+    let mapping = env.path("draft.yaml");
+    std::fs::write(&mapping, &draft).unwrap();
+    let err = env
+        .err(&["data", "check", f, "--mapping", mapping.to_str().unwrap()])
+        .await;
+    assert!(err.contains("cell") || err.contains("citation"), "{err}");
+
+    // A table the model says does not fit: the draft says so and owes
+    // every column.
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output": {
+            "fits": false, "reason": "This is a list of cell lines.",
+            "compound_column": "", "gene_column": "gene", "gene_naming": "hgnc_id",
+            "effect_column": "zscore", "effect_unit": "not_a_fold_change",
+            "padj_column": "", "measurand": "not_stated", "measurand_basis": "",
+            "cell_model": "", "cell_model_basis": "",
+            "tissues": ["liver"], "tissues_basis": "gene", "dose": "10 uM", "dose_basis": "drug",
+            "timepoint": "24 h", "timepoint_basis": "gene"}})
+    .to_string();
+    let tool = env.path("claude-no-fit");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        false,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let draft = String::from_utf8(out).unwrap();
+    for needle in [
+        "shown column names and types only",
+        "# The model says this table is NOT compound measurements.",
+        "#   - compound: the column naming the compound",
+        "#   - gene_naming: symbol or ncbi_gene_id",
+        "#   - effect and effect_unit",
+        "#   - measurand: what was measured",
+        "# tissues rests on this text in the table: \"gene\"",
+        "# dose rests on this text in the table: \"drug\"",
+        "# timepoint rests on this text in the table: \"gene\"",
+        "# Not kept: fold-change column \"zscore\": the model says it is not a fold change",
+    ] {
+        assert!(draft.contains(needle), "{needle} missing from:\n{draft}");
+    }
+    // A tool that fails is an error naming the reader, not a draft.
+    let err = propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        false,
+        &reader,
+        None,
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("asking claude-code:claude-haiku-5-5"),
+        "{err:#}"
+    );
+}

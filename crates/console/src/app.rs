@@ -550,6 +550,7 @@ impl ConsoleApp {
                         ));
                     });
                 }
+                self.data.reader = self.config.reader.clone();
                 if self.data.show(ui, &mut self.library) {
                     self.library_changed(self.library_error.is_none());
                 }

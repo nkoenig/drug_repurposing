@@ -360,6 +360,25 @@ enum DataCmd {
         #[arg(long, default_value_t = 6)]
         show: usize,
     },
+    /// Ask a signed-in model how to read a table in a layout of its own,
+    /// and print a draft mapping. The draft keeps only what the table bears
+    /// out; complete it, then `data check` and `data add` it.
+    ///
+    /// Needs `--reader claude-code:<model>` or `--reader codex:<model>`.
+    /// `--dry-run` prints exactly what would be sent and sends nothing.
+    Propose {
+        file: PathBuf,
+        /// The workbook sheet; the first without it.
+        #[arg(long)]
+        sheet: Option<String>,
+        /// Send column names, types and counts only, and no cell value. For
+        /// a file that may hold patient information.
+        #[arg(long)]
+        names_only: bool,
+        /// Print what the model would be shown, and stop.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Add a file. One in a known layout needs nothing else; a table in a
     /// layout of its own needs `--mapping`, or `--hold` to keep it unused.
     Add {
@@ -872,6 +891,37 @@ async fn execute_with(
     // same code the desktop console uses (`D-080`), so the two entry points
     // cannot load a run differently.
     let cli = match cli {
+        Cli {
+            command:
+                Command::Data {
+                    what:
+                        DataCmd::Propose {
+                            file,
+                            sheet,
+                            names_only,
+                            dry_run,
+                        },
+                },
+            reader,
+            ..
+        } => {
+            let sharing = if names_only {
+                dr_run::review::Sharing::NamesOnly
+            } else {
+                dr_run::review::Sharing::SampleRows
+            };
+            let tool = dr_sources::reader::cli::find(reader.provider);
+            return propose_mapping(
+                &file,
+                sheet.as_deref(),
+                sharing,
+                dry_run,
+                &reader,
+                tool,
+                out,
+            )
+            .await;
+        }
         Cli {
             command: Command::Data { what },
             library,
@@ -5108,6 +5158,131 @@ fn read_mapping(path: &Path) -> Result<dr_run::table::Mapping> {
 
 /// `dr data ...`. Runs before any run input is loaded: it reads the library
 /// and the named file and nothing else.
+/// `dr data propose`: what a model would be shown, or its checked proposal
+/// as a draft mapping.
+async fn propose_mapping(
+    file: &Path,
+    sheet: Option<&str>,
+    sharing: dr_run::review::Sharing,
+    dry_run: bool,
+    reader: &dr_sources::reader::ReaderModel,
+    tool: Option<PathBuf>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_run::{review, table};
+    let t = table::read_table(file, sheet)?;
+    let profile = table::profile(&t);
+    if dry_run {
+        writeln!(out, "{}", review::message(&t, &profile, sharing))?;
+        return Ok(());
+    }
+    let p = review::propose_with(reader, &t, &profile, sharing, tool)
+        .await
+        .map_err(|e| anyhow::anyhow!("asking {reader}: {e}"))?;
+    let column = |i: Option<usize>| i.map(|i| t.columns[i].clone()).unwrap_or_default();
+    let draft = table::Mapping {
+        sheet: match &t.kind {
+            table::TableKind::Workbook { sheet, .. } => Some(sheet.clone()),
+            table::TableKind::Delimited { .. } => None,
+        },
+        compound: column(p.compound),
+        gene: column(p.gene),
+        gene_naming: p.gene_naming.unwrap_or(table::GeneNaming::Symbol),
+        effect: column(p.effect),
+        effect_unit: p.effect_unit.unwrap_or(table::EffectUnit::Log2FoldChange),
+        padj: p.padj.map(|i| t.columns[i].clone()),
+        measurand: p
+            .measurand
+            .as_ref()
+            .map_or(dr_core::evidence::Measurand::Unspecified, |m| {
+                m.value.clone()
+            }),
+        cell_model: p
+            .cell_model
+            .as_ref()
+            .map(|c| c.value.clone())
+            .unwrap_or_default(),
+        tissues: p
+            .tissues
+            .as_ref()
+            .map(|c| c.value.clone())
+            .unwrap_or_default(),
+        dose: p.dose.as_ref().map(|c| c.value.clone()),
+        timepoint: p.timepoint.as_ref().map(|c| c.value.clone()),
+        citation: String::new(),
+        as_of: chrono::Utc::now(),
+        proposed_by: table::Proposer::Model {
+            reader: p.reader.clone(),
+        },
+    };
+    let mut notes = vec![format!(
+        "A draft from {}, shown {}. It is not usable until you complete and check it.",
+        p.reader,
+        match p.sharing {
+            review::Sharing::SampleRows => "the table's profile and its first rows",
+            review::Sharing::NamesOnly => "column names and types only",
+        }
+    )];
+    if !p.fits {
+        notes.push("The model says this table is NOT compound measurements.".into());
+    }
+    notes.push(format!("The model's reason: {}", p.reason));
+    let mut todo = Vec::new();
+    for (missing, what) in [
+        (
+            p.compound.is_none(),
+            "compound: the column naming the compound",
+        ),
+        (p.gene.is_none(), "gene: the column naming the gene"),
+        (
+            p.gene.is_some() && p.gene_naming.is_none(),
+            "gene_naming: symbol or ncbi_gene_id (symbol is a placeholder)",
+        ),
+        (
+            p.effect.is_none(),
+            "effect and effect_unit: the fold-change column and whether it is log2 (the unit is a placeholder)",
+        ),
+        (
+            p.measurand.is_none(),
+            "measurand: what was measured; `unspecified` cannot fill Slot 2",
+        ),
+        (
+            p.cell_model.is_none(),
+            "cell_model: the cells or tissue measured",
+        ),
+        (
+            p.tissues.is_none(),
+            "tissues: the tissue categories it speaks to",
+        ),
+        (true, "citation: how a report should cite this source"),
+    ] {
+        if missing {
+            todo.push(what);
+        }
+    }
+    notes.push("State these yourself:".into());
+    notes.extend(todo.iter().map(|t| format!("  - {t}")));
+    for (what, basis) in [
+        ("measurand", p.measurand.as_ref().map(|s| &s.basis)),
+        ("cell_model", p.cell_model.as_ref().map(|s| &s.basis)),
+        ("tissues", p.tissues.as_ref().map(|s| &s.basis)),
+        ("dose", p.dose.as_ref().map(|s| &s.basis)),
+        ("timepoint", p.timepoint.as_ref().map(|s| &s.basis)),
+    ] {
+        if let Some(basis) = basis {
+            notes.push(format!("{what} rests on this text in the table: {basis:?}"));
+        }
+    }
+    for d in &p.dropped {
+        notes.push(format!("Not kept: {d}"));
+    }
+    for n in notes {
+        writeln!(out, "# {n}")?;
+    }
+    writeln!(out, "{}", draft.to_yaml().trim_end())?;
+    Ok(())
+}
+
 fn run_data(
     what: DataCmd,
     library: Option<PathBuf>,
@@ -5210,6 +5385,7 @@ fn run_data(
             }
             Err(e) => return Err(e.into()),
         },
+        DataCmd::Propose { .. } => unreachable!("handled before the library is opened"),
         DataCmd::Check {
             file,
             mapping,
