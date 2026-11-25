@@ -2,12 +2,13 @@
 
 use crate::library::{Loaded, Role, SourceRef, load_source};
 use anyhow::{Context, Result};
+use chrono::Utc;
 use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
 use dr_layer2::Layer2Inputs;
 use dr_layer2::extract::{ReadingTrust, ReadingTrustScore};
-use dr_layer2::signature::ScreenLibrary;
+use dr_layer2::signature::{ScreenLibrary, ScreenSource};
 use dr_rank::WeightVector;
 use dr_sources::ema::{EmaLookup, EmaRegister};
 use dr_sources::l1000_cells::{CellLineRegister, CellLines};
@@ -15,6 +16,7 @@ use dr_sources::lincs::L1000Index;
 use dr_sources::paralog_redundancy::ParalogRedundancyLibrary;
 use dr_sources::reader::ReaderModel;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// `dr layer3 run --max-targets`'s default.
@@ -303,13 +305,22 @@ impl InputSpec {
         if let Some(p) = &self.structures {
             flag("structures", p);
         }
+        // A table read through a mapping is named by its library entry: a
+        // path alone would lose the mapping.
+        let mut entries = Vec::new();
         for role in Role::ALL {
             for source in self.sources_in(role) {
-                flag(role.flag(), &source.path);
+                match (&source.mapping, &source.sha256) {
+                    (Some(_), Some(hash)) => entries.push(hash.as_str()[..12].to_string()),
+                    _ => flag(role.flag(), &source.path),
+                }
             }
         }
         if let Some(p) = store {
             flag("store", p);
+        }
+        for id in entries {
+            args.push(format!("--source {id}"));
         }
         if let Some(t) = self.transfer_threshold {
             args.push(format!("--transfer-threshold {t}"));
@@ -397,6 +408,68 @@ pub struct Resolved {
 /// on trial, so a report that quotes the citation carries the label.
 pub const ON_TRIAL_MARK: &str = " [supplied by the user; on trial]";
 
+/// Make measurements read from a file the user gave say where they came
+/// from, and drop the ones the file itself contradicts.
+///
+/// - An entry that names no source is cited to the file, never to a source
+///   this project holds.
+/// - While the file is on trial, every entry's citation carries
+///   [`ON_TRIAL_MARK`], and a PMID the file states is quoted in that citation
+///   and not used as the citation: nobody here has read that paper.
+/// - Rows for one compound and gene that disagree in direction are all left
+///   out. Picking the ones that agree with a route would be choosing the
+///   answer.
+///
+/// Returns a note for each thing left out.
+fn user_supplied(lib: &mut ScreenLibrary, source: &SourceRef) -> Vec<String> {
+    let file = source.sha256.as_ref().map_or_else(
+        || "a user file".to_string(),
+        |h| format!("file {}", h.short()),
+    );
+    for e in &mut lib.entries {
+        let cited = e.source.get_or_insert_with(|| ScreenSource {
+            name: file.clone(),
+            as_of: Utc::now(),
+        });
+        if source.on_trial {
+            if let Some(pmid) = e.pmid.take() {
+                cited.name.push_str(&format!(", which cites PMID {pmid}"));
+            }
+            cited.name.push_str(ON_TRIAL_MARK);
+        }
+    }
+    let pair = |e: &dr_layer2::signature::ScreenEntry| {
+        (
+            e.compound.trim().to_lowercase(),
+            e.target_ncbi_gene_id,
+            e.target_symbol.clone(),
+        )
+    };
+    let mut directions: BTreeMap<_, (usize, usize)> = BTreeMap::new();
+    for e in &lib.entries {
+        let d = directions.entry(pair(e)).or_default();
+        if e.log2_fold_change > 0.0 {
+            d.0 += 1;
+        } else if e.log2_fold_change < 0.0 {
+            d.1 += 1;
+        }
+    }
+    let mut notes = Vec::new();
+    for ((compound, gene_id, symbol), (up, down)) in &directions {
+        if *up > 0 && *down > 0 {
+            let gene = gene_id.map_or_else(|| symbol.clone(), |id| format!("gene {id}"));
+            notes.push(format!(
+                "note: {file} has {up} row(s) where {compound} raises {gene} and {down} where it lowers it. None of them was used"
+            ));
+        }
+    }
+    lib.entries.retain(|e| {
+        let (up, down) = directions[&pair(e)];
+        up == 0 || down == 0
+    });
+    notes
+}
+
 impl Resolved {
     pub fn load(spec: &InputSpec) -> Result<Self> {
         let mut notes = Vec::new();
@@ -416,26 +489,18 @@ impl Resolved {
             }
             let (recorded, loaded, note) = load_source(source, &spec.resolve_path(&source.path))?;
             notes.push(note);
-            sources.push(recorded);
             match loaded {
                 Loaded::ParalogScreen(l) => redundancy = Some(l),
                 Loaded::NonUsApprovals(r) => ema = Some(r),
                 Loaded::CellLineRegister(r) => cells = Some(r),
                 Loaded::L1000GeneIndex(i) => l1000 = Some(i),
                 Loaded::CompoundMeasurements(mut s) => {
-                    // A candidate resting on a source still on trial says so
-                    // in its own citation, not only in the run's record.
-                    if source.on_trial {
-                        for e in &mut s.entries {
-                            if let Some(cited) = &mut e.source {
-                                cited.name.push_str(ON_TRIAL_MARK);
-                            }
-                        }
-                    }
+                    notes.extend(user_supplied(&mut s, &recorded));
                     screens.entries.extend(s.entries);
                 }
                 Loaded::Weights(w) => weights = Some(w),
             }
+            sources.push(recorded);
         }
         if l1000.is_none() {
             notes.push(format!(

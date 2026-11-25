@@ -81,16 +81,18 @@ fn a_table_in_no_known_layout_is_unrecognised_and_says_what_it_looked_like() {
         }
         other => panic!("{other:?}"),
     }
-    // A workbook that is not the EMA report is recognised as a workbook and
-    // reported as unreadable, never loaded as an empty register.
+    // A workbook that is not the EMA report is a table to map, not a broken
+    // EMA report.
     let bad = fixture("../../../sources/tests/fixtures/ema_no_header.xlsx");
-    assert!(matches!(
-        inspect(&bad),
-        Err(InspectError::Unreadable {
-            format: Format::EmaMedicinesReport,
-            ..
-        })
-    ));
+    match inspect(&bad) {
+        Err(InspectError::Unrecognised { looked_like, .. }) => {
+            assert_eq!(
+                looked_like,
+                "a workbook that is not the EMA medicines report"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(matches!(
         inspect(&dir.path().join("absent")),
         Err(InspectError::Io { .. })
@@ -213,6 +215,70 @@ fn compound_measurements_from_a_file_join_the_projects_own_or_stand_alone() {
     spec.sources.truncate(1);
     let r = Resolved::load(&spec).unwrap();
     assert_eq!(r.screens.entries.len(), 1);
-    assert_eq!(r.screens.entries[0].compound, "Example compound");
+
+    // A file named by path was cleared by nobody: it is on trial, and an
+    // entry that names no source is cited to the file, never to a source the
+    // project holds. A PMID the file states is quoted, not used as the
+    // citation.
+    let e = &r.screens.entries[0];
+    assert!(spec.sources[0].on_trial);
+    let cited = e.source.as_ref().unwrap();
+    assert!(cited.name.starts_with("file "), "{}", cited.name);
+    assert!(
+        cited.name.ends_with(dr_run::inputs::ON_TRIAL_MARK),
+        "{}",
+        cited.name
+    );
+    assert!(!cited.name.contains("Rarebase"));
+
+    let mut cites = theirs.clone();
+    cites.entries[0].pmid = Some(12345);
+    std::fs::write(
+        dir.path().join("a.yaml"),
+        serde_yml::to_string(&cites).unwrap(),
+    )
+    .unwrap();
+    let r = Resolved::load(&spec).unwrap();
+    let e = &r.screens.entries[0];
+    assert_eq!(e.pmid, None);
+    assert!(
+        e.source
+            .as_ref()
+            .unwrap()
+            .name
+            .contains("which cites PMID 12345"),
+        "{:?}",
+        e.source
+    );
+
+    // Rows that disagree in direction for one compound and gene are all
+    // left out, and the run says so.
+    let mut split = theirs.clone();
+    let mut down = split.entries[0].clone();
+    down.log2_fold_change = -1.0;
+    let mut other = split.entries[0].clone();
+    other.compound = "Another example".into();
+    split.entries.extend([down, other]);
+    std::fs::write(
+        dir.path().join("a.yaml"),
+        serde_yml::to_string(&split).unwrap(),
+    )
+    .unwrap();
+    let r = Resolved::load(&spec).unwrap();
+    let kept: Vec<&str> = r
+        .screens
+        .entries
+        .iter()
+        .map(|e| e.compound.as_str())
+        .collect();
+    assert_eq!(kept, ["Another example"]);
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("1 row(s) where example compound raises")
+                && n.contains("1 where it lowers it. None of them was used")),
+        "{:?}",
+        r.notes
+    );
     assert_eq!(r.layer2_inputs().screens.entries.len(), 1);
 }

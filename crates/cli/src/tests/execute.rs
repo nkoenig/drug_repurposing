@@ -1650,16 +1650,16 @@ async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
     .unwrap();
     let f = file.to_str().unwrap();
 
-    let shown = env
-        .ok(&["data", "propose", f, "--names-only", "--dry-run"])
-        .await;
+    let shown = env.ok(&["data", "propose", f, "--names-only"]).await;
     assert!(shown.contains("\"log2FC_RNAseq\": numbers"), "{shown}");
     assert!(!shown.contains("Example A"), "{shown}");
-    let shown = env.ok(&["data", "propose", f, "--dry-run"]).await;
+    // Without --send the command shows the message and says nothing went.
+    let shown = env.ok(&["data", "propose", f]).await;
     assert!(shown.contains("Example A\tCDKL2\t1.0\t2.0"), "{shown}");
+    assert!(shown.contains("# Nothing was sent."), "{shown}");
 
     // The default reader is an API model; this question takes a signed-in tool.
-    let err = env.err(&["data", "propose", f]).await;
+    let err = env.err(&["data", "propose", f, "--send"]).await;
     assert!(err.contains("signed-in tool"), "{err}");
 
     let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
@@ -1685,7 +1685,7 @@ async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
         &file,
         None,
         Sharing::SampleRows,
-        false,
+        true,
         &reader,
         Some(tool),
         &mut out,
@@ -1716,11 +1716,10 @@ async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
         .await;
     assert!(err.contains("cell") || err.contains("citation"), "{err}");
 
-    // A table the model says does not fit: the draft says so and owes
-    // every column.
+    // A proposal that kept little: the draft owes every column.
     let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
         "structured_output": {
-            "fits": false, "reason": "This is a list of cell lines.",
+            "fits": true, "reason": "The effect column is a z-score.",
             "compound_column": "", "gene_column": "gene", "gene_naming": "hgnc_id",
             "effect_column": "zscore", "effect_unit": "not_a_fold_change",
             "padj_column": "", "measurand": "not_stated", "measurand_basis": "",
@@ -1740,7 +1739,7 @@ async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
         &file,
         None,
         Sharing::NamesOnly,
-        false,
+        true,
         &reader,
         Some(tool),
         &mut out,
@@ -1750,24 +1749,62 @@ async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
     let draft = String::from_utf8(out).unwrap();
     for needle in [
         "shown column names and types only",
-        "# The model says this table is NOT compound measurements.",
         "#   - compound: the column naming the compound",
         "#   - gene_naming: symbol or ncbi_gene_id",
         "#   - effect and effect_unit",
         "#   - measurand: what was measured",
         "# tissues rests on this text in the table: \"gene\"",
-        "# dose rests on this text in the table: \"drug\"",
-        "# timepoint rests on this text in the table: \"gene\"",
+        "# Not kept: dose: \"10 uM\" is in no column name, and no cell was shown",
+        "# Not kept: timepoint: \"24 h\" is in no column name, and no cell was shown",
         "# Not kept: fold-change column \"zscore\": the model says it is not a fold change",
     ] {
         assert!(draft.contains(needle), "{needle} missing from:\n{draft}");
     }
+    // A table the model says does not fit gets its reason and no mapping.
+    let tool = env.path("claude-not-a-fit");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\ncat > /dev/null\nprintf '%s' '{}'\n",
+            answer.replace("\"fits\":true", "\"fits\":false")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        true,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(
+        said.contains("NOT compound measurements, so no mapping is drafted"),
+        "{said}"
+    );
+    assert!(!said.contains("compound:"), "{said}");
+
+    // A file with no header row is not sent as "names only": its first row
+    // is data.
+    let bare = env.path("bare.csv");
+    std::fs::write(&bare, "Example A,CDKL2,1.0\nExample B,ADSS2,-0.5\n").unwrap();
+    let err = env
+        .err(&["data", "propose", bare.to_str().unwrap(), "--names-only"])
+        .await;
+    assert!(err.contains("looks like a row of data"), "{err}");
+
     // A tool that fails is an error naming the reader, not a draft.
     let err = propose_mapping(
         &file,
         None,
         Sharing::NamesOnly,
-        false,
+        true,
         &reader,
         None,
         &mut Vec::new(),

@@ -447,12 +447,28 @@ impl DataScreen {
                     Act::Relink(p) => library.relink(&id, &p),
                     Act::Accept => library.clear_trial(&id),
                     Act::Remove => library.remove(&id).map(|_| ()),
-                    Act::Readd(p) => {
-                        self.path = p.display().to_string();
-                        let _ = library.remove(&id);
-                        self.add(library, &p);
-                        Ok(())
-                    }
+                    // The entry is replaced only once the file has been
+                    // read again, and a mapped table keeps its mapping.
+                    Act::Readd(p) => match library.get(&id).map(|e| e.use_as.clone()) {
+                        Some(Use::Mapped { mapping }) => {
+                            library.add_mapped(&p, *mapping).and_then(|new| {
+                                if new != id {
+                                    library.remove(&id)?;
+                                }
+                                Ok(())
+                            })
+                        }
+                        _ => {
+                            self.path = p.display().to_string();
+                            if self.add(library, &p) {
+                                library.remove(&id).map(|_| ())
+                            } else {
+                                Err(anyhow::anyhow!(
+                                    "the file as it is now was not added, so the entry is kept as it was"
+                                ))
+                            }
+                        }
+                    },
                 };
                 match result {
                     Ok(()) => changed = true,
@@ -792,7 +808,10 @@ fn ask_a_model(ui: &mut Ui, flow: &mut AddFlow, reader: Option<&ReaderModel>) {
         && let Some(answer) = task.take()
     {
         flow.asking = None;
-        if let Ok(p) = &answer {
+        // A table the model says is not compound measurements fills nothing.
+        if let Ok(p) = &answer
+            && p.fits
+        {
             flow.draft.take(p);
             flow.checked = None;
         }
@@ -831,6 +850,12 @@ fn ask_a_model(ui: &mut Ui, flow: &mut AddFlow, reader: Option<&ReaderModel>) {
             ui.label(muted("Waiting for the model's answer."));
         }
     });
+    if let Some(sharing) = flow.preview
+        && let Some(why) = review::refusal(&flow.table, sharing)
+    {
+        flow.preview = None;
+        flow.proposal = Some(Err(format!("nothing was sent, because {why}")));
+    }
     if let Some(sharing) = flow.preview {
         let shown = review::message(&flow.table, &flow.profile, sharing);
         callout(ui, Tone::Neutral, |ui| {

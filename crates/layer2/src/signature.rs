@@ -522,7 +522,9 @@ pub fn evaluate_signatures(
             || target
                 .query_symbols()
                 .iter()
-                .any(|s| s.eq_ignore_ascii_case(&entry.target_symbol));
+                // Exact, because case is part of a symbol: `Cdkl2` is the
+                // mouse gene.
+                .any(|s| *s == entry.target_symbol);
         if !matches_gene {
             continue;
         }

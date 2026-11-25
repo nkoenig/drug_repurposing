@@ -448,3 +448,62 @@ fn the_library_refuses_what_it_cannot_find_or_read() {
     }
     assert!(lib.get("nope").is_none());
 }
+
+#[test]
+fn a_row_is_cited_by_where_it_is_in_the_file() {
+    // Comment lines, a blank line and a quoted cell that runs over two lines
+    // all sit above rows a citation has to name.
+    let text = "# exported 2026-11-25\n# example rows\ncmpd_name,gene,fold,padj,plate\n\n\
+                Example A,CDKL2,2.0,0.01,P1\n\"Example\nB\",CDKL2,x,0.01,P1\nExample C,ADSS2,4.0,0.01,P1\n";
+    let dir = tempfile::tempdir().unwrap();
+    let table = read_table(&write(dir.path(), "s.csv", text), None).unwrap();
+    assert_eq!(table.row_numbers, [5, 6, 8]);
+    let hash = ContentHash::of_bytes(text.as_bytes());
+    let got = apply(&table, &mapping(), &hash).unwrap();
+    assert_eq!(got.rows, [5, 8]);
+    assert_eq!(
+        got.library.entries[1].dataset_accession,
+        format!("file:{}:row8", hash.short())
+    );
+    assert_eq!(got.skipped[0].row, 6);
+}
+
+#[test]
+fn one_column_cannot_be_two_things_and_an_unnamed_column_cannot_be_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = read_table(&write(dir.path(), "s.csv", SCREEN), None).unwrap();
+    let hash = ContentHash::of_bytes(SCREEN.as_bytes());
+    // The p-value column read as the fold change is D-033's substitution.
+    let mut m = mapping();
+    m.effect = "padj".into();
+    let e = apply(&table, &m, &hash).unwrap_err().to_string();
+    assert!(e.contains("one column is named for two things"), "{e}");
+
+    // A table whose first column has no name, as a data-frame export writes
+    // its index. An empty column name in a mapping does not reach it.
+    let text = ",cmpd_name,gene,fold,padj\n0,Example A,CDKL2,2.0,0.01\n";
+    let table = read_table(&write(dir.path(), "i.csv", text), None).unwrap();
+    let mut m = mapping();
+    m.effect = String::new();
+    assert!(apply(&table, &m, &ContentHash::of_bytes(text.as_bytes())).is_err());
+}
+
+#[test]
+fn a_library_changed_by_another_program_is_not_saved_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.json");
+    let screen = write(dir.path(), "s.csv", SCREEN);
+    let mut here = DataLibrary::open(&file).unwrap();
+    let mut there = DataLibrary::open(&file).unwrap();
+    there.add_mapped(&screen, mapping()).unwrap();
+    there.save().unwrap();
+    assert!(!there.stale());
+
+    assert!(here.stale());
+    here.add_mapped(&screen, mapping()).unwrap();
+    let e = format!("{:#}", here.save().unwrap_err());
+    assert!(e.contains("changed by another program"), "{e}");
+    assert_eq!(DataLibrary::open(&file).unwrap().entries.len(), 1);
+    // A second save from the copy that is current goes through.
+    there.save().unwrap();
+}

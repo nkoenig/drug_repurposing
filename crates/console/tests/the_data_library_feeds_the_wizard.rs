@@ -289,6 +289,37 @@ fn an_edited_file_is_refused_until_added_again_and_a_trial_can_be_ended() {
     assert_ne!(now.sha256, before);
     assert_eq!(now.summary, "3 cell lines");
     assert_eq!(now.status(), Status::Ready);
+
+    // A mapped table added again keeps its mapping, and is on trial again.
+    std::fs::write(&screen, format!("{SCREEN}Example Z,CDKL2,2.0,0.01\n")).unwrap();
+    h.get_by_label("Check files").click();
+    settle(&mut h);
+    h.get_by_label("Add as it is now").click();
+    settle(&mut h);
+    assert_eq!(h.state().library.entries.len(), 2);
+    let now = h
+        .state()
+        .library
+        .entries
+        .iter()
+        .find(|e| e.name == "screen.csv")
+        .unwrap();
+    assert_eq!(now.status(), Status::Ready);
+    assert!(now.on_trial);
+    match &now.use_as {
+        dr_run::registry::Use::Mapped { mapping } => assert_eq!(mapping.citation, "Example screen"),
+        other => panic!("the mapping was lost: {other:?}"),
+    }
+
+    // `dr data` changes the library while the app is open: the screen shows
+    // what is there now and does not save its own copy over it.
+    let file = h.state().library.file().to_path_buf();
+    let mut other = DataLibrary::open(&file).unwrap();
+    let id = other.entries[0].id.clone();
+    other.remove(&id).unwrap();
+    other.save().unwrap();
+    settle(&mut h);
+    assert_eq!(h.state().library.entries.len(), 1);
 }
 
 #[test]
@@ -458,12 +489,11 @@ fn proposal(
         timepoint: String::new(),
         timepoint_basis: String::new(),
     };
-    let shown = review::message(table, &dr_run::table::profile(table), sharing);
     let reader = dr_sources::reader::ReaderModel::new(
         dr_sources::reader::Provider::ClaudeCode,
         "claude-haiku-5-5",
     );
-    review::check(raw, table, &shown, &reader, sharing)
+    review::check(raw, table, &dr_run::table::profile(table), &reader, sharing)
 }
 
 #[test]
@@ -580,6 +610,7 @@ fn a_model_is_shown_only_what_the_person_previewed_and_its_proposal_fills_the_fo
         let flow = h.state_mut().data.flow.as_mut().unwrap();
         let mut p = proposal(&flow.table, Sharing::NamesOnly);
         p.fits = false;
+        flow.draft.compound = None;
         flow.asking = Some(Task::ready(Ok(p)));
     }
     settle(&mut h);
@@ -587,6 +618,26 @@ fn a_model_is_shown_only_what_the_person_previewed_and_its_proposal_fills_the_fo
         &h,
         "The model says this table is not compound measurements"
     ));
+    assert_eq!(
+        h.state().data.flow.as_ref().unwrap().draft.compound,
+        None,
+        "a table that does not fit fills nothing in"
+    );
+
+    // A file with no header row: names-only would send its first row.
+    let bare = write(
+        elsewhere.path(),
+        "bare.csv",
+        "Example A,CDKL2,1.0\nExample B,ADSS2,2.0\n",
+    );
+    h.state_mut().data.path = bare.display().to_string();
+    settle(&mut h);
+    h.get_by_label("Add").click();
+    settle(&mut h);
+    h.get_by_label("Ask with column names only").click();
+    settle(&mut h);
+    assert!(has(&h, "nothing was sent, because the first row holds"));
+    assert!(!has(&h, "This is everything the model will be shown"));
     {
         let flow = h.state_mut().data.flow.as_mut().unwrap();
         flow.asking = Some(Task::ready(Err("the tool is not signed in".into())));

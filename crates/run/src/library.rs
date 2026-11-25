@@ -215,6 +215,8 @@ pub struct SourceRef {
 
 impl SourceRef {
     /// A source named by its path alone, to be hashed when the run loads it.
+    /// Measurements named this way came through no library entry a person
+    /// cleared, so they are on trial.
     pub fn at(role: Role, path: impl Into<PathBuf>) -> Self {
         Self {
             role,
@@ -222,7 +224,7 @@ impl SourceRef {
             sha256: None,
             format: None,
             mapping: None,
-            on_trial: false,
+            on_trial: role == Role::CompoundMeasurements,
         }
     }
 
@@ -301,10 +303,37 @@ fn text_of(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// Whether a workbook's first sheet has the EMA report's header row.
+fn is_ema_report(bytes: &[u8]) -> bool {
+    use calamine::{Reader, Xlsx};
+    let Ok(mut wb) = Xlsx::new(std::io::Cursor::new(bytes)) else {
+        return false;
+    };
+    let Some(name) = wb.sheet_names().first().cloned() else {
+        return false;
+    };
+    let Ok(range) = wb.worksheet_range(&name) else {
+        return false;
+    };
+    range.rows().any(|row| {
+        row.first()
+            .is_some_and(|c| c.to_string().trim() == "Category")
+            && row
+                .iter()
+                .any(|c| c.to_string().trim().starts_with("EMA product number"))
+    })
+}
+
 /// The format a file's contents have, from its bytes and never its name.
 fn sniff(bytes: &[u8]) -> Result<Format, String> {
     if bytes.starts_with(b"PK\x03\x04") {
-        return Ok(Format::EmaMedicinesReport);
+        // A workbook is the EMA report only if it reads as one; any other
+        // workbook is a table to map.
+        return if is_ema_report(bytes) {
+            Ok(Format::EmaMedicinesReport)
+        } else {
+            Err("a workbook that is not the EMA medicines report".into())
+        };
     }
     let Some(text) = text_of(bytes) else {
         return Err("a binary file".into());
@@ -398,6 +427,17 @@ fn load_as(path: &Path, format: Format) -> Result<Loaded, String> {
     })
 }
 
+/// The file is read once to hash it and once to parse it. This refuses when
+/// it changed in between, so the hash recorded is the hash of what was read.
+fn unchanged(path: &Path, sha256: &ContentHash) -> Result<(), String> {
+    let again = std::fs::read(path).map_err(|e| e.to_string())?;
+    if &ContentHash::of_bytes(&again) == sha256 {
+        Ok(())
+    } else {
+        Err("the file changed while it was being read".into())
+    }
+}
+
 /// Hash a file, recognise its format from its contents, and read it.
 pub fn open(path: &Path) -> Result<(Inspection, Loaded), InspectError> {
     let bytes = std::fs::read(path).map_err(|source| InspectError::Io {
@@ -410,6 +450,11 @@ pub fn open(path: &Path) -> Result<(Inspection, Loaded), InspectError> {
         looked_like,
     })?;
     let loaded = load_as(path, format).map_err(|reason| InspectError::Unreadable {
+        path: path.to_path_buf(),
+        format,
+        reason,
+    })?;
+    unchanged(path, &sha256).map_err(|reason| InspectError::Unreadable {
         path: path.to_path_buf(),
         format,
         reason,
@@ -432,6 +477,7 @@ pub fn open_mapped(path: &Path, mapping: &crate::table::Mapping) -> Result<(Insp
     let table = crate::table::read_table(path, mapping.sheet.as_deref())?;
     let applied = crate::table::apply(&table, mapping, &sha256)
         .with_context(|| format!("reading {} through its mapping", path.display()))?;
+    unchanged(path, &sha256).map_err(|reason| anyhow::anyhow!("{}: {reason}", path.display()))?;
     Ok((
         Inspection {
             sha256,

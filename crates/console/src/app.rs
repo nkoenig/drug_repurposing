@@ -550,6 +550,14 @@ impl ConsoleApp {
                         ));
                     });
                 }
+                // `dr data` may have changed the library while this app
+                // was open; show what is there now.
+                if self.library.stale()
+                    && let Ok(lib) = dr_run::registry::DataLibrary::open(self.library.file())
+                {
+                    self.library = lib;
+                    self.library_changed(false);
+                }
                 self.data.reader = self.config.reader.clone();
                 if self.data.show(ui, &mut self.library) {
                     self.library_changed(self.library_error.is_none());

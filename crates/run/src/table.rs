@@ -46,22 +46,36 @@ pub struct Table {
     pub columns: Vec<String>,
     /// Each row padded or cut to the header's width.
     pub rows: Vec<Vec<String>>,
+    /// Where each row is in the file: its line in a text file, its row in a
+    /// sheet. Blank and comment lines are counted, so a citation by row
+    /// number names the row a person finds there.
+    pub row_numbers: Vec<usize>,
 }
 
 impl Table {
+    /// The column called `name`. An unnamed column cannot be asked for.
     fn column(&self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
         self.columns.iter().position(|c| c == name)
     }
 }
 
-/// Split delimited text into records, honouring double-quoted fields.
-fn parse_delimited(text: &str, delimiter: char) -> Vec<Vec<String>> {
+/// Split delimited text into records, honouring double-quoted fields. Each
+/// record carries the line it starts on, counted from 1.
+fn parse_delimited(text: &str, delimiter: char) -> Vec<(usize, Vec<String>)> {
     let mut records = Vec::new();
+    let mut line = 1;
+    let mut start = 1;
     let mut record = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        if c == '\n' {
+            line += 1;
+        }
         if quoted {
             match c {
                 '"' if chars.peek() == Some(&'"') => {
@@ -77,14 +91,15 @@ fn parse_delimited(text: &str, delimiter: char) -> Vec<Vec<String>> {
             record.push(std::mem::take(&mut field));
         } else if c == '\n' {
             record.push(std::mem::take(&mut field));
-            records.push(std::mem::take(&mut record));
+            records.push((start, std::mem::take(&mut record)));
+            start = line;
         } else if c != '\r' {
             field.push(c);
         }
     }
     if !field.is_empty() || !record.is_empty() {
         record.push(field);
-        records.push(record);
+        records.push((start, record));
     }
     records
 }
@@ -92,9 +107,9 @@ fn parse_delimited(text: &str, delimiter: char) -> Vec<Vec<String>> {
 fn from_records(
     path: &Path,
     kind: TableKind,
-    records: Vec<Vec<String>>,
+    records: Vec<(usize, Vec<String>)>,
 ) -> Result<Table, TableError> {
-    let mut records = records.into_iter().filter(|r| {
+    let mut records = records.into_iter().filter(|(_, r)| {
         r.iter().any(|c| !c.trim().is_empty()) && !r.first().is_some_and(|c| c.starts_with('#'))
     });
     let no_table = |reason: &str| TableError::NoTable {
@@ -104,6 +119,7 @@ fn from_records(
     let columns: Vec<String> = records
         .next()
         .ok_or_else(|| no_table("it is empty"))?
+        .1
         .iter()
         .map(|c| c.trim().to_string())
         .collect();
@@ -115,16 +131,20 @@ fn from_records(
         return Err(no_table("two columns have the same name"));
     }
     let width = columns.len();
-    let rows = records
-        .map(|mut r| {
+    let (row_numbers, rows) = records
+        .map(|(number, mut r)| {
             r.resize(width, String::new());
-            r.into_iter().map(|c| c.trim().to_string()).collect()
+            (
+                number,
+                r.into_iter().map(|c| c.trim().to_string()).collect(),
+            )
         })
-        .collect();
+        .unzip();
     Ok(Table {
         kind,
         columns,
         rows,
+        row_numbers,
     })
 }
 
@@ -157,9 +177,12 @@ pub fn read_table(path: &Path, sheet: Option<&str>) -> Result<Table, TableError>
         let range = wb
             .worksheet_range(&name)
             .map_err(|e| unreadable(e.to_string()))?;
+        // A sheet's used range can start below its first row.
+        let first = range.start().map_or(0, |(row, _)| row as usize);
         let records = range
             .rows()
-            .map(|r| r.iter().map(|c| c.to_string()).collect())
+            .enumerate()
+            .map(|(i, r)| (first + i + 1, r.iter().map(|c| c.to_string()).collect()))
             .collect();
         return from_records(
             path,
@@ -375,7 +398,7 @@ pub enum MappingError {
 /// A row the mapping could not read, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedRow {
-    /// 1-based, counting the header as row 1, as a spreadsheet shows it.
+    /// The row's place in the file, counted from 1.
     pub row: usize,
     pub reason: String,
 }
@@ -417,6 +440,16 @@ pub fn apply(
         col(&mapping.effect)?,
     );
     let padj = mapping.padj.as_deref().map(col).transpose()?;
+    // One column cannot be two things: a p-value column read as the fold
+    // change is `D-033`'s substitution.
+    let mut used = vec![compound, gene, effect];
+    used.extend(padj);
+    used.sort_unstable();
+    if used.windows(2).any(|w| w[0] == w[1]) {
+        return Err(MappingError::Invalid(
+            "one column is named for two things; the compound, gene, fold change and adjusted p-value are four different columns".into(),
+        ));
+    }
     if mapping.cell_model.trim().is_empty() {
         return Err(MappingError::NotStated("cell model"));
     }
@@ -429,7 +462,7 @@ pub fn apply(
         skipped: Vec::new(),
     };
     for (i, row) in table.rows.iter().enumerate() {
-        let number = i + 2;
+        let number = table.row_numbers[i];
         let mut skip = |reason: String| {
             out.skipped.push(SkippedRow {
                 row: number,

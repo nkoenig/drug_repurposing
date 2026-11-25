@@ -6,7 +6,21 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-23 (latest) — A mapped table fills Slot 2 end to end, and says it is on trial (`D-082`)
+## 2026-11-25 (latest) — PR #49 reviewed adversarially and its defects fixed (`D-082`)
+
+**Done.** Three independent reviews of `origin/evidence-console...data-library`: the data path and invariants, the model-proposal path and privacy, and claims against code. No blocker. Twelve defects fixed; `D-082` lists each. The ones that changed what a run emits or cites: a user's screen-library YAML was unlabelled and could be cited to Rarebase; opposing rows of one file were dropped while agreeing rows each counted as support; row citations named the wrong row after comment lines; the model's basis check accepted the software's own wording; `dr data propose` sent without a preview.
+
+**Changed interface.** `dr data propose` prints what would be sent and stops; `--send` sends it. `--dry-run` is gone. `review::check` takes the table's profile, not the message text. `Table` carries `row_numbers`.
+
+**Verified.** `cargo test --workspace`: 1,170 passed, 0 failed, 12 ignored. Clippy clean. Line coverage 95.01%. Each fix has a test that fails without it.
+
+**Not verified.** The anchor A/B was not re-run after these fixes: the warm cache is dated UTC 2026-11-23 and a run today would fetch live. The support label is unchanged for the shipped screen entry (its cell model already names its source) and gains the source's name for any other. The real Claude Code was not re-run against the tightened check. The Codex route, the 16-entry benchmark, Windows and a mouse on the Data screen remain as before.
+
+**Not fixed, recorded in `D-082`.** A person's declaration that a column is a fold change is believed; `padj` is not gated (`OQ-27`); an NCBI-id row matches only an NCBI-accession target; one file holds one mapping.
+
+---
+
+## 2026-11-23 — A mapped table fills Slot 2 end to end, and says it is on trial (`D-082`)
 
 **Done.** Measurements read from a source on trial carry `[supplied by the user; on trial]` in their citation, so an emitted candidate resting on one says so in the report.
 

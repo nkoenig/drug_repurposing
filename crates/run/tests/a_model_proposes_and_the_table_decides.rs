@@ -1,7 +1,6 @@
 //! A model may propose how to read an unseen table (`OQ-39`). What it says
 //! is kept only where the table bears it out, and it is shown no more than
 //! the person allowed.
-#![cfg(unix)]
 
 use dr_core::evidence::Measurand;
 use dr_core::tissue::Tissue;
@@ -51,8 +50,7 @@ fn reader() -> ReaderModel {
 fn checked(raw: RawProposal, sharing: Sharing) -> Proposal {
     let dir = tempfile::tempdir().unwrap();
     let t = table(dir.path());
-    let shown = review::message(&t, &profile(&t), sharing);
-    review::check(raw, &t, &shown, &reader(), sharing)
+    review::check(raw, &t, &profile(&t), &reader(), sharing)
 }
 
 #[test]
@@ -97,7 +95,7 @@ fn a_column_the_table_lacks_and_a_claim_with_no_text_are_dropped_with_reasons() 
     for needle in [
         "compound column \"compound_name\": the table has no column",
         "gene naming \"ensembl\"",
-        "timepoint: the text it rests on, \"treated for 24 h\", is not in what the model was shown",
+        "timepoint: the text it rests on, \"treated for 24 h\", is not a column name or a cell the model was shown",
         "dose: the model gave no text",
         "tissue \"spleenish\": not a tissue category",
     ] {
@@ -160,6 +158,7 @@ fn only_the_first_twenty_rows_are_shown() {
     assert!(!shown.contains("GENE20\t") && !shown.contains("GENE29"));
 }
 
+#[cfg(unix)]
 fn stand_in(dir: &Path, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join("claude");
@@ -168,6 +167,7 @@ fn stand_in(dir: &Path, script: &str) -> PathBuf {
     p
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_signed_in_tool_is_sent_the_message_and_its_answer_is_checked() {
     let dir = tempfile::tempdir().unwrap();
@@ -197,6 +197,7 @@ async fn the_signed_in_tool_is_sent_the_message_and_its_answer_is_checked() {
     assert!(!sent.contains("HepG2\t"), "no row was sent");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_tool_that_is_missing_fails_or_answers_off_schema_is_an_error_not_a_proposal() {
     let dir = tempfile::tempdir().unwrap();
@@ -266,5 +267,90 @@ fn the_schema_requires_every_field_and_allows_no_other() {
             .unwrap()
             .iter()
             .any(|v| v == "not_a_fold_change")
+    );
+}
+
+#[test]
+fn a_basis_must_be_table_text_and_not_the_wording_around_it() {
+    // Every one of these is in the message the model is sent, as wording
+    // the software wrote around the table. None is a column name or a cell.
+    for basis in [
+        "numbers", "text", "rows", "filled", "distinct", "under", "2",
+    ] {
+        let mut r = raw();
+        r.cell_model_basis = basis.into();
+        let p = checked(r, Sharing::SampleRows);
+        assert!(p.cell_model.is_none(), "{basis:?} was accepted as a basis");
+    }
+    // With names only, a column called "cells" does not say which cells.
+    let mut r = raw();
+    r.cell_model_basis = "cells".into();
+    let p = checked(r, Sharing::NamesOnly);
+    assert!(p.cell_model.is_none());
+    assert!(
+        p.dropped
+            .iter()
+            .any(|d| d.contains("\"HepG2\" is in no column name")),
+        "{:?}",
+        p.dropped
+    );
+    // A piece of a cell counts when it is long enough to mean something; a
+    // short one must be the whole cell or column name.
+    let mut r = raw();
+    r.cell_model_basis = "Hep".into();
+    assert!(checked(r, Sharing::SampleRows).cell_model.is_some());
+    let mut r = raw();
+    r.cell_model_basis = "G2".into();
+    assert!(checked(r, Sharing::SampleRows).cell_model.is_none());
+    let mut r = raw();
+    r.tissues_basis = "FDR".into();
+    assert!(checked(r, Sharing::NamesOnly).tissues.is_some());
+}
+
+#[test]
+fn a_column_is_one_thing_and_the_effect_column_holds_numbers() {
+    let mut r = raw();
+    r.effect_column = "cells".into();
+    let p = checked(r, Sharing::SampleRows);
+    assert_eq!(p.effect, None);
+    assert!(
+        p.dropped
+            .iter()
+            .any(|d| d.contains("fold-change column \"cells\": it holds no numbers")),
+        "{:?}",
+        p.dropped
+    );
+
+    // A p-value column offered as the fold change too is `D-033`'s shape.
+    let mut r = raw();
+    r.padj_column = "log2FC_RNAseq".into();
+    let p = checked(r, Sharing::SampleRows);
+    assert_eq!((p.effect, p.padj), (Some(2), None));
+    let mut r = raw();
+    r.gene_column = "drug".into();
+    let p = checked(r, Sharing::SampleRows);
+    assert_eq!((p.compound, p.gene), (Some(0), None));
+    assert!(
+        p.dropped
+            .iter()
+            .any(|d| d.contains("already named for something else"))
+    );
+}
+
+#[test]
+fn a_file_with_no_header_row_is_not_shared_as_names_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("bare.csv");
+    std::fs::write(&p, "Example A,CDKL2,1.0\nExample B,ADSS2,-0.5\n").unwrap();
+    let t = read_table(&p, None).unwrap();
+    let why = review::refusal(&t, Sharing::NamesOnly).unwrap();
+    assert!(
+        why.contains("\"1.0\"") && why.contains("row of data"),
+        "{why}"
+    );
+    assert_eq!(review::refusal(&t, Sharing::SampleRows), None);
+    assert_eq!(
+        review::refusal(&table(dir.path()), Sharing::NamesOnly),
+        None
     );
 }

@@ -3,8 +3,8 @@
 # They ship inside the program and are the two anchors' Slot 2 answers. A
 # blind test (`--no-curated`) withholds every entry in this file.
 #
-# Edit a value only against the document it is sourced to. A test pins the
-# file's contents, so a change here is a deliberate one.
+# Edit a value only against the document it is sourced to. A test pins every
+# value in it, so a change here is a deliberate one.
 
 screens:
   # Rarebase Function(TM) screen in human iPSC-derived NGN2 glutamatergic

@@ -132,6 +132,52 @@ pub fn message(table: &Table, profile: &TableProfile, sharing: Sharing) -> Strin
     out
 }
 
+/// Why `table` may not be shared this way, when it may not.
+///
+/// Names-only sharing sends the first row as the column names. A first row
+/// that holds a number is a row of data in a file with no header, and sending
+/// it would send cell values under a promise that none is sent.
+pub fn refusal(table: &Table, sharing: Sharing) -> Option<String> {
+    if sharing != Sharing::NamesOnly {
+        return None;
+    }
+    let data = table
+        .columns
+        .iter()
+        .find(|c| c.trim().parse::<f64>().is_ok())?;
+    Some(format!(
+        "the first row holds {data:?}, so it looks like a row of data and not column names. \
+         Sharing names only would send that row. Give the file a header row first"
+    ))
+}
+
+/// The pieces of the table a model was shown: every column name, and with
+/// [`Sharing::SampleRows`] the example values and the cells of the sampled
+/// rows. A basis has to be found in one of these, so the wording around them
+/// in [`message`] cannot stand in for the table.
+fn shown_pieces<'a>(table: &'a Table, profile: &'a TableProfile, sharing: Sharing) -> Vec<&'a str> {
+    let mut pieces: Vec<&str> = table.columns.iter().map(String::as_str).collect();
+    if sharing == Sharing::SampleRows {
+        pieces.extend(
+            profile
+                .columns
+                .iter()
+                .flat_map(|c| c.examples.iter().map(String::as_str)),
+        );
+        pieces.extend(
+            table
+                .rows
+                .iter()
+                .take(SAMPLE_ROWS)
+                .flat_map(|r| r.iter().map(String::as_str)),
+        );
+    }
+    pieces
+}
+
+/// A basis shorter than this must be a whole column name or cell.
+const SHORT_BASIS: usize = 3;
+
 /// The model's answer, as it wrote it. Not trusted; see [`check`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,11 +245,12 @@ pub struct Proposal {
 pub fn check(
     raw: RawProposal,
     table: &Table,
-    shown: &str,
+    profile: &TableProfile,
     reader: &ReaderModel,
     sharing: Sharing,
 ) -> Proposal {
     let dropped = std::cell::RefCell::new(Vec::new());
+    let pieces = shown_pieces(table, profile, sharing);
     let column = |name: &str, what: &str| -> Option<usize> {
         let name = name.trim();
         if name.is_empty() {
@@ -220,7 +267,52 @@ pub fn check(
     let compound = column(&raw.compound_column, "compound");
     let gene = column(&raw.gene_column, "gene");
     let mut effect = column(&raw.effect_column, "fold-change");
-    let padj = column(&raw.padj_column, "adjusted p-value");
+    let mut padj = column(&raw.padj_column, "adjusted p-value");
+    // `Mixed` is allowed: real tables write NA in some cells, and those
+    // rows are skipped and reported when the table is read.
+    let is_number = |i: usize| {
+        profile
+            .columns
+            .get(i)
+            .is_some_and(|c| matches!(c.kind, ColumnKind::Number | ColumnKind::Mixed))
+    };
+    if let Some(i) = effect
+        && !is_number(i)
+    {
+        effect = None;
+        dropped.borrow_mut().push(format!(
+            "fold-change column {:?}: it holds no numbers",
+            table.columns[i]
+        ));
+    }
+    if let Some(i) = padj
+        && !is_number(i)
+    {
+        padj = None;
+        dropped.borrow_mut().push(format!(
+            "adjusted p-value column {:?}: it holds no numbers",
+            table.columns[i]
+        ));
+    }
+    // One column cannot be two things. The later claim is the one dropped.
+    let mut taken: Vec<usize> = Vec::new();
+    let mut once = |slot: Option<usize>, what: &str| -> Option<usize> {
+        let i = slot?;
+        if taken.contains(&i) {
+            dropped.borrow_mut().push(format!(
+                "{what} column {:?}: already named for something else",
+                table.columns[i]
+            ));
+            None
+        } else {
+            taken.push(i);
+            Some(i)
+        }
+    };
+    let compound = once(compound, "compound");
+    let gene = once(gene, "gene");
+    let mut effect = once(effect, "fold-change");
+    let padj = once(padj, "adjusted p-value");
 
     let effect_unit = match raw.effect_unit.as_str() {
         "log2_fold_change" => Some(EffectUnit::Log2FoldChange),
@@ -261,9 +353,12 @@ pub fn check(
                 "{what}: the model gave no text from the table for it"
             ));
             None
-        } else if !shown.contains(basis) {
+        } else if !pieces
+            .iter()
+            .any(|p| *p == basis || (basis.chars().count() >= SHORT_BASIS && p.contains(basis)))
+        {
             dropped.borrow_mut().push(format!(
-                "{what}: the text it rests on, {basis:?}, is not in what the model was shown"
+                "{what}: the text it rests on, {basis:?}, is not a column name or a cell the model was shown"
             ));
             None
         } else {
@@ -283,6 +378,15 @@ pub fn check(
     let text = |what: &str, value: &str, basis: &str| -> Option<Stated<String>> {
         let value = value.trim();
         if value.is_empty() {
+            return None;
+        }
+        // With names only, no cell was shown: a value can only have come
+        // from a column name, so it has to be written in one. A column
+        // merely called "cells" does not say which cells.
+        if sharing == Sharing::NamesOnly && !table.columns.iter().any(|c| c.contains(value)) {
+            dropped.borrow_mut().push(format!(
+                "{what}: {value:?} is in no column name, and no cell was shown"
+            ));
             return None;
         }
         based(what, basis).map(|basis| Stated {
@@ -356,6 +460,12 @@ pub async fn propose_with(
     sharing: Sharing,
     bin: Option<std::path::PathBuf>,
 ) -> Result<Proposal, ModelError> {
+    if let Some(why) = refusal(table, sharing) {
+        return Err(ModelError::ToolUnavailable {
+            provider: reader.provider.label().to_string(),
+            why,
+        });
+    }
     let shown = message(table, profile, sharing);
     let answer = cli::ask_with(
         reader,
@@ -370,5 +480,5 @@ pub async fn propose_with(
     let raw: RawProposal = serde_json::from_value(answer).map_err(|e| ModelError::Unparseable {
         reason: format!("the proposal does not have the expected fields: {e}"),
     })?;
-    Ok(check(raw, table, &shown, reader, sharing))
+    Ok(check(raw, table, profile, reader, sharing))
 }

@@ -364,8 +364,9 @@ enum DataCmd {
     /// and print a draft mapping. The draft keeps only what the table bears
     /// out; complete it, then `data check` and `data add` it.
     ///
-    /// Needs `--reader claude-code:<model>` or `--reader codex:<model>`.
-    /// `--dry-run` prints exactly what would be sent and sends nothing.
+    /// Without `--send` it prints exactly what the model would be shown and
+    /// sends nothing. Read that, then repeat the command with `--send`,
+    /// which needs `--reader claude-code:<model>` or `--reader codex:<model>`.
     Propose {
         file: PathBuf,
         /// The workbook sheet; the first without it.
@@ -375,9 +376,9 @@ enum DataCmd {
         /// a file that may hold patient information.
         #[arg(long)]
         names_only: bool,
-        /// Print what the model would be shown, and stop.
+        /// Send what the command printed without it.
         #[arg(long)]
-        dry_run: bool,
+        send: bool,
     },
     /// Add a file. One in a known layout needs nothing else; a table in a
     /// layout of its own needs `--mapping`, or `--hold` to keep it unused.
@@ -899,7 +900,7 @@ async fn execute_with(
                             file,
                             sheet,
                             names_only,
-                            dry_run,
+                            send,
                         },
                 },
             reader,
@@ -911,16 +912,8 @@ async fn execute_with(
                 dr_run::review::Sharing::SampleRows
             };
             let tool = dr_sources::reader::cli::find(reader.provider);
-            return propose_mapping(
-                &file,
-                sheet.as_deref(),
-                sharing,
-                dry_run,
-                &reader,
-                tool,
-                out,
-            )
-            .await;
+            return propose_mapping(&file, sheet.as_deref(), sharing, send, &reader, tool, out)
+                .await;
         }
         Cli {
             command: Command::Data { what },
@@ -5164,7 +5157,7 @@ async fn propose_mapping(
     file: &Path,
     sheet: Option<&str>,
     sharing: dr_run::review::Sharing,
-    dry_run: bool,
+    send: bool,
     reader: &dr_sources::reader::ReaderModel,
     tool: Option<PathBuf>,
     out: &mut dyn Write,
@@ -5172,8 +5165,15 @@ async fn propose_mapping(
     use dr_run::{review, table};
     let t = table::read_table(file, sheet)?;
     let profile = table::profile(&t);
-    if dry_run {
+    if let Some(why) = review::refusal(&t, sharing) {
+        anyhow::bail!("{}: {why}", file.display());
+    }
+    if !send {
         writeln!(out, "{}", review::message(&t, &profile, sharing))?;
+        writeln!(
+            out,
+            "# Nothing was sent. The text above is all a model would be shown; repeat with --send to send it."
+        )?;
         return Ok(());
     }
     let p = review::propose_with(reader, &t, &profile, sharing, tool)
@@ -5223,10 +5223,16 @@ async fn propose_mapping(
             review::Sharing::NamesOnly => "column names and types only",
         }
     )];
-    if !p.fits {
-        notes.push("The model says this table is NOT compound measurements.".into());
-    }
     notes.push(format!("The model's reason: {}", p.reason));
+    if !p.fits {
+        writeln!(
+            out,
+            "# {} says this table is NOT compound measurements, so no mapping is drafted.",
+            p.reader
+        )?;
+        writeln!(out, "# The model's reason: {}", p.reason)?;
+        return Ok(());
+    }
     let mut todo = Vec::new();
     for (missing, what) in [
         (

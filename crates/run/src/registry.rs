@@ -42,8 +42,8 @@ pub struct Entry {
     /// What it holds, in one line.
     pub summary: String,
     pub added: DateTime<Utc>,
-    /// Whether runs that use it are marked. Set on anything read through a
-    /// mapping until the person clears it.
+    /// Whether runs that use it are marked. Set on any compound measurements
+    /// until the person clears it.
     pub on_trial: bool,
 }
 
@@ -120,6 +120,11 @@ pub enum Added {
 pub struct DataLibrary {
     #[serde(skip)]
     file: PathBuf,
+    /// The file's text when this copy last read or wrote it; `None` when
+    /// there was no file. A save over anything else would discard another
+    /// program's change.
+    #[serde(skip)]
+    on_disk: std::cell::RefCell<Option<String>>,
     pub entries: Vec<Entry>,
 }
 
@@ -145,33 +150,59 @@ impl DataLibrary {
     /// library; one that cannot be read is an error, never an empty library.
     pub fn open(file: impl Into<PathBuf>) -> Result<Self> {
         let file = file.into();
-        let mut lib = match std::fs::read_to_string(&file) {
-            Ok(text) => serde_json::from_str::<Self>(&text)
+        let text = Self::text_at(&file)?;
+        let mut lib = match &text {
+            Some(text) => serde_json::from_str::<Self>(text)
                 .with_context(|| format!("reading the data library {}", file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("reading the data library {}", file.display()));
-            }
+            None => Self::default(),
         };
         lib.file = file;
+        lib.on_disk = std::cell::RefCell::new(text);
         Ok(lib)
+    }
+
+    fn text_at(file: &Path) -> Result<Option<String>> {
+        match std::fs::read_to_string(file) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => {
+                Err(e).with_context(|| format!("reading the data library {}", file.display()))
+            }
+        }
+    }
+
+    /// Whether another program has written the library file since this copy
+    /// read or wrote it.
+    pub fn stale(&self) -> bool {
+        !self.file.as_os_str().is_empty()
+            && Self::text_at(&self.file).is_ok_and(|now| now != *self.on_disk.borrow())
     }
 
     pub fn file(&self) -> &Path {
         &self.file
     }
 
-    /// Write the library, by renaming a finished file into place.
+    /// Write the library, by renaming a finished file into place. Refuses
+    /// when another program changed the file since this copy read it.
     pub fn save(&self) -> Result<()> {
+        if Self::text_at(&self.file)? != *self.on_disk.borrow() {
+            bail!(
+                "the data library {} was changed by another program since it was read here, so this change was not saved. Open it again and repeat the change",
+                self.file.display()
+            );
+        }
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)
-            .with_context(|| format!("writing {}", tmp.display()))?;
+        let text = serde_json::to_string_pretty(self)?;
+        let tmp = self
+            .file
+            .with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &self.file)
-            .with_context(|| format!("writing {}", self.file.display()))
+            .with_context(|| format!("writing {}", self.file.display()))?;
+        *self.on_disk.borrow_mut() = Some(text);
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Option<&Entry> {
@@ -191,7 +222,13 @@ impl DataLibrary {
 
     fn insert(&mut self, path: &Path, sha256: ContentHash, use_as: Use, summary: String) -> String {
         let id = sha256.as_str()[..12].to_string();
-        let on_trial = matches!(use_as, Use::Mapped { .. });
+        // Any measurements a user supplies start on trial, whatever layout
+        // they arrive in.
+        let on_trial = match &use_as {
+            Use::Mapped { .. } => true,
+            Use::Known { format } => format.role() == Role::CompoundMeasurements,
+            Use::Held { .. } => false,
+        };
         self.entries.retain(|e| e.id != id);
         self.entries.push(Entry {
             id: id.clone(),

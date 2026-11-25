@@ -221,7 +221,6 @@ fn render_the_data_screen() {
         {
             let flow = h.state_mut().data.flow.as_mut().unwrap();
             flow.preview = None;
-            let shown = review::message(&flow.table, &flow.profile, Sharing::SampleRows);
             let raw = RawProposal {
                 fits: true,
                 reason: "Each row pairs a compound with a gene and a log2 fold change.".into(),
@@ -242,7 +241,13 @@ fn render_the_data_screen() {
                 timepoint: String::new(),
                 timepoint_basis: String::new(),
             };
-            let p = review::check(raw, &flow.table, &shown, &reader, Sharing::SampleRows);
+            let p = review::check(
+                raw,
+                &flow.table,
+                &flow.profile,
+                &reader,
+                Sharing::SampleRows,
+            );
             flow.asking = Some(Task::ready(Ok(p)));
         }
         shoot(&mut h, &out, &format!("{tag}-data-4-proposal"));
