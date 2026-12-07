@@ -1003,6 +1003,27 @@ impl Fetcher {
         Ok(self.cache.put(key, body)?)
     }
 
+    /// A reading made by running a command-line tool rather than fetching a
+    /// URL, counted as a live fetch so a run's traffic says it was not a
+    /// replay (`D-032`).
+    pub fn count_tool_run(&self) {
+        self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A command-line tool run that produced no usable reading, counted and
+    /// logged as a failure with the tool's name where a URL would be.
+    pub fn record_tool_failure(&self, key: &CacheKey, tool: &str) {
+        self.traffic.failures.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut log) = self.traffic.failed.lock() {
+            log.record(FailedRequest {
+                source: key.source.clone(),
+                url: format!("{tool} (command-line tool)"),
+                kind: FailureKind::BodyUnusable,
+                attempts: 1,
+            });
+        }
+    }
+
     /// Classify a failed live fetch and keep its identity (`OQ-22`).
     ///
     /// A 404 lands in `absent` and not in `failures`, because `D-029` decided

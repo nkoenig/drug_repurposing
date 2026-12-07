@@ -69,7 +69,7 @@ pub(crate) const EFFORT: &str = "high";
 /// this model and its tokens count against this ceiling, so the headroom is
 /// sized for the reasoning rather than the JSON. A truncated response is an
 /// error here, not a partial answer, so headroom is the cheap side of the trade.
-pub(crate) const MAX_TOKENS: u32 = 16_000;
+pub const MAX_TOKENS: u32 = 16_000;
 
 /// Server-side fallback on a policy decline, so a refusal on one passage does
 /// not end a 40-row measurement run.
@@ -91,6 +91,12 @@ pub enum ModelError {
          Export it, or run `ant auth login` and export a token."
     )]
     NoApiKey,
+    /// No credential for a provider other than Anthropic (`D-081`).
+    #[error("{env} is not set; reading with {provider} needs it")]
+    NoKeyFor { provider: String, env: String },
+    /// A command-line reader that cannot run here (`D-081`).
+    #[error("{provider} cannot read here: {why}")]
+    ToolUnavailable { provider: String, why: String },
     #[error(transparent)]
     Fetch(#[from] FetchError),
     /// The API returned 200 with `stop_reason: refusal`. A distinct state
@@ -214,7 +220,7 @@ pub struct RawProposal {
 ///
 /// Structured outputs reject numerical and string constraints, so the bounds
 /// that matter are enforced in `verify` rather than declared here.
-fn response_schema() -> serde_json::Value {
+pub(crate) fn response_schema() -> serde_json::Value {
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -301,16 +307,24 @@ pub struct ExtractionRequest<'a> {
 }
 
 impl ExtractionRequest<'_> {
-    fn user_message(&self) -> String {
+    pub(crate) fn user_message(&self) -> String {
         format!(
             "PMID: {}\nSection: {}\nCandidate chemical mention: {}\nCandidate gene mention: {}\n\nPassage:\n{}",
             self.pmid, self.section, self.chemical, self.gene, self.passage
         )
     }
 
-    fn body(&self) -> serde_json::Value {
+    #[cfg(test)]
+    pub(crate) fn body(&self) -> serde_json::Value {
+        self.body_for(MODEL)
+    }
+
+    /// The request for `model`. For [`MODEL`] it is byte-identical to the
+    /// request every cached reading was keyed on, so choosing the scored
+    /// model explicitly still finds them.
+    pub(crate) fn body_for(&self, model: &str) -> serde_json::Value {
         json!({
-            "model": MODEL,
+            "model": model,
             "max_tokens": MAX_TOKENS,
             "system": SYSTEM_PROMPT,
             "fallbacks": "default",
@@ -382,7 +396,7 @@ fn api_key_from(value: Option<String>) -> Result<String, ModelError> {
 /// This is not `D-029`'s rejected stale-cache fallback. Nothing is served from
 /// another date unless a caller names that date; a miss is still a miss, and
 /// the provenance still carries the date the question was actually asked.
-fn cache_key(body: &serde_json::Value, as_of: Option<NaiveDate>) -> CacheKey {
+pub(crate) fn cache_key(body: &serde_json::Value, as_of: Option<NaiveDate>) -> CacheKey {
     let source = DbSource::Other("anthropic-extraction".into());
     match as_of {
         Some(d) => CacheKey::new(source, body.to_string(), d),
@@ -420,6 +434,19 @@ pub async fn extract_as_of(
     extract_at(fetcher, ENDPOINT, api_key, request, as_of).await
 }
 
+/// [`extract_as_of`] with another Claude model. A reading from any model
+/// other than [`MODEL`] is unmeasured until the gold set is scored with it
+/// (`D-081`); `dr_layer2::extract::ReadingTrust` is what says so.
+pub async fn extract_with_model(
+    fetcher: &Fetcher,
+    model: &str,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
+    extract_model_at(fetcher, ENDPOINT, model, api_key, request, as_of).await
+}
+
 /// [`extract_as_of`], sending a miss to `endpoint`.
 async fn extract_at(
     fetcher: &Fetcher,
@@ -428,7 +455,18 @@ async fn extract_at(
     request: &ExtractionRequest<'_>,
     as_of: Option<NaiveDate>,
 ) -> Result<(RawProposal, CachedResponse), ModelError> {
-    let body = request.body();
+    extract_model_at(fetcher, endpoint, MODEL, api_key, request, as_of).await
+}
+
+async fn extract_model_at(
+    fetcher: &Fetcher,
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
+    let body = request.body_for(model);
     // Two keys, and the difference is invariant 4. The read may be directed at
     // an earlier date, because a reading is immutable. The write never is: a
     // question asked today is recorded as asked today, so `--as-of` can never
@@ -436,11 +474,11 @@ async fn extract_at(
     let read_key = cache_key(&body, as_of);
     let write_key = cache_key(&body, None);
 
-    if let Ok(Some(hit)) = fetcher.cache().get(&read_key) {
+    if let Ok(Some(hit)) = fetcher.cached(&read_key) {
         return Ok((parse_response(&hit.body)?, hit));
     }
     if as_of.is_some()
-        && let Ok(Some(hit)) = fetcher.cache().get(&write_key)
+        && let Ok(Some(hit)) = fetcher.cached(&write_key)
     {
         return Ok((parse_response(&hit.body)?, hit));
     }

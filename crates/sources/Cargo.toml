@@ -7,6 +7,7 @@ license.workspace = true
 description = "Typed clients for external biomedical sources, with a provenance-carrying cache."
 
 [dependencies]
+tempfile.workspace = true
 dr-core = { path = "../core" }
 base64.workspace = true
 chrono.workspace = true
@@ -19,6 +20,6 @@ thiserror.workspace = true
 tokio.workspace = true
 urlencoding.workspace = true
 calamine = { version = "0.38.0", default-features = false }
+getrandom = "0.3.4"
 
 [dev-dependencies]
-tempfile.workspace = true

@@ -1,0 +1,1086 @@
+//! A run opened from the history panel: its report, read back from the
+//! store, in tabs. Read-only -- nothing here can change a stored run.
+//!
+//! The drawing functions take a [`CaseView`] so the wizard's results step
+//! shows a fresh run exactly as the inspector will show it later.
+
+use crate::history::{Inputs, RunSummary, arm_label};
+use crate::theme::{Palette, space};
+use crate::widgets::{self, Tone, badge, card, kv, mono, muted, section, slot_row, title};
+use dr_bench::metrics::{AbstentionStage, DrugCounts, SlotTally};
+use dr_core::screen::Shortlist;
+use dr_layer1::{Layer1Report, Layer1Verdict, TopRank};
+use dr_layer3::{Layer3Report, VerifiedCandidate, WithheldCandidate};
+use dr_store::{EvidenceStore, RunId};
+use egui::{CollapsingHeader, RichText, ScrollArea, Ui};
+use std::path::Path;
+
+/// One case's reports, parsed.
+#[derive(Debug, Clone)]
+pub struct CaseView {
+    pub report: Layer3Report,
+    pub layer1: Option<Layer1Report>,
+    pub abstention: Option<AbstentionStage>,
+}
+
+impl CaseView {
+    pub fn new(report: Layer3Report, layer1: Option<Layer1Report>) -> Self {
+        let abstention = report
+            .emitted_candidates
+            .is_empty()
+            .then(|| dr_bench::classify_abstention(&report));
+        Self {
+            report,
+            layer1,
+            abstention,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Summary,
+    Candidates,
+    Layer1,
+    Experiments,
+    Inputs,
+    Raw,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [
+        Tab::Summary,
+        Tab::Candidates,
+        Tab::Layer1,
+        Tab::Experiments,
+        Tab::Inputs,
+        Tab::Raw,
+    ];
+    /// What the tab shows, for its tooltip.
+    fn tip(self) -> &'static str {
+        match self {
+            Tab::Summary => "The verdict and why",
+            Tab::Candidates => "Every drug considered, and which evidence slots each filled",
+            Tab::Layer1 => "How the paralogs ranked, and whether the order is decided",
+            Tab::Experiments => "The lab screen that would change the answer",
+            Tab::Inputs => "What this run was given",
+            Tab::Raw => "The report exactly as recorded",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Summary => "Summary",
+            Tab::Candidates => "Candidates",
+            Tab::Layer1 => "Layer 1",
+            Tab::Experiments => "Proposed experiment",
+            Tab::Inputs => "Inputs",
+            Tab::Raw => "Raw report",
+        }
+    }
+}
+
+/// What the inspector asks the app to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InspectAction {
+    CompareWith(RunId),
+    RunAgain,
+    Export { case_report_id: i64 },
+}
+
+pub struct Inspector {
+    pub run: RunSummary,
+    pub case_index: usize,
+    view: Option<Result<CaseView, String>>,
+    /// The stored report as JSON, kept unmasked; [`masked_case`] is applied
+    /// when it is drawn.
+    raw: Option<serde_json::Value>,
+    /// Whether the Raw tab shows the case's patient fields.
+    pub reveal: bool,
+    pub tab: Tab,
+    filter: String,
+    eligible_only: bool,
+}
+
+impl Inspector {
+    pub fn open(run: RunSummary, store: &Path) -> Self {
+        let mut me = Self {
+            run,
+            case_index: 0,
+            view: None,
+            raw: None,
+            reveal: false,
+            tab: Tab::Summary,
+            filter: String::new(),
+            eligible_only: false,
+        };
+        me.load(store);
+        me
+    }
+
+    /// For a run the wizard has just finished: the reports are in hand.
+    pub fn with_view(run: RunSummary, view: CaseView) -> Self {
+        let raw = serde_json::to_value(&view.report).ok();
+        Self {
+            run,
+            case_index: 0,
+            view: Some(Ok(view)),
+            raw,
+            reveal: false,
+            tab: Tab::Summary,
+            filter: String::new(),
+            eligible_only: false,
+        }
+    }
+
+    pub fn view(&self) -> Option<&CaseView> {
+        self.view.as_ref().and_then(|v| v.as_ref().ok())
+    }
+
+    /// Show the `i`th case of a run of several, as the case picker does.
+    pub fn select_case(&mut self, i: usize, store: &Path) {
+        if i < self.run.cases.len() && i != self.case_index {
+            self.case_index = i;
+            self.load(store);
+        }
+    }
+
+    fn load(&mut self, store: &Path) {
+        let Some(case) = self.run.cases.get(self.case_index) else {
+            self.view = Some(Err("This run recorded no case.".into()));
+            return;
+        };
+        if !case.ran {
+            self.view = Some(Err(format!(
+                "This case failed and produced no report: {}",
+                case.error
+                    .clone()
+                    .unwrap_or_else(|| "no error was recorded".into())
+            )));
+            return;
+        }
+        let id = case.case_report_id;
+        let loaded = crate::bg::block_on(async {
+            let store = EvidenceStore::open_existing(store)
+                .await
+                .map_err(|e| e.to_string())?;
+            let report = store.report_json(id).await.map_err(|e| e.to_string())?;
+            let layer1 = store.layer1_json(id).await.map_err(|e| e.to_string())?;
+            Ok::<_, String>((report, layer1))
+        });
+        self.view = Some(loaded.and_then(|(report, layer1)| {
+            let json = report.ok_or("The stored row has no report body.")?;
+            self.raw = serde_json::from_str::<serde_json::Value>(&json).ok();
+            let report: Layer3Report = serde_json::from_str(&json)
+                .map_err(|e| format!("This build cannot read the stored report: {e}"))?;
+            // A Layer 1 report this build cannot read is shown as not
+            // available, with the reason, rather than dropped silently.
+            let layer1 = layer1.and_then(|j| serde_json::from_str(&j).ok());
+            Ok(CaseView::new(report, layer1))
+        }));
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        store: &Path,
+        others: &[RunSummary],
+    ) -> Option<InspectAction> {
+        let mut action = None;
+        let p = Palette::current(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            widgets::headline(ui, &self.run.title());
+            badge(
+                ui,
+                self.run.arm_label(),
+                if self.run.is_blind_test() {
+                    Tone::Warn
+                } else {
+                    Tone::Neutral
+                },
+            );
+            let v = self.run.verdict();
+            badge(ui, v.label(), v.tone());
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(muted(format!("Run {} · started", self.run.row.run_id)));
+            ui.label(mono(
+                self.run
+                    .started()
+                    .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| self.run.row.started_at.clone()),
+            ));
+            ui.label(muted("· cache"));
+            ui.label(mono(self.run.row.cache_date.clone()));
+        });
+        ui.add_space(space::S2);
+        ui.horizontal_wrapped(|ui| {
+            let candidates: Vec<&RunSummary> = others
+                .iter()
+                .filter(|o| o.row.run_id != self.run.row.run_id)
+                .collect();
+            egui::ComboBox::from_id_salt("compare-with")
+                .selected_text("Compare with…")
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    if candidates.is_empty() {
+                        ui.label(muted("No other run to compare with."));
+                    }
+                    for o in candidates {
+                        let label = format!(
+                            "{} · {} · {} {}",
+                            o.title(),
+                            o.arm_label(),
+                            o.row.cache_date,
+                            o.time()
+                        );
+                        if ui.selectable_label(false, label).clicked() {
+                            action = Some(InspectAction::CompareWith(o.id()));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Choose another run to compare this one with");
+            crate::help::button(ui, crate::help::Help::Compare);
+            // A run that read papers can be repeated here only if it read
+            // through a signed-in tool; an API reader is the command line's.
+            let api_reader = |s: &dr_run::InputSpec| {
+                s.reader()
+                    .is_some_and(|r| r.provider.cli_binary().is_none())
+            };
+            let can_repeat = matches!(&self.run.inputs, Inputs::Recorded(s) if !api_reader(s))
+                && self.run.cases.len() == 1
+                && self.view().is_some();
+            let why = match &self.run.inputs {
+                Inputs::NotRecorded => {
+                    "This run's inputs were not recorded (written before store schema 3)."
+                        .to_string()
+                }
+                Inputs::Unreadable(e) => format!("This run's inputs cannot be read: {e}"),
+                Inputs::Recorded(s) if api_reader(s) => {
+                    "This run read papers with an API key, which only the command line uses.".into()
+                }
+                _ if self.run.cases.len() != 1 => {
+                    "Only a single-case run can be repeated here.".into()
+                }
+                _ => String::new(),
+            };
+            let r = widgets::secondary(ui, can_repeat, "Run again with these inputs")
+                .on_hover_text("Set up a new run with this run's case and inputs");
+            if r.clicked() {
+                action = Some(InspectAction::RunAgain);
+            }
+            if !can_repeat && !why.is_empty() {
+                r.on_disabled_hover_text(why);
+            }
+            crate::help::button(ui, crate::help::Help::RunAgain);
+            if self.run.cases.get(self.case_index).is_some_and(|c| c.ran) {
+                crate::help::button(ui, crate::help::Help::Export);
+            }
+            if let Some(case) = self.run.cases.get(self.case_index).filter(|c| c.ran)
+                && widgets::secondary(ui, true, "Export…")
+                    .on_hover_text("Save this case's candidates as a CSV file")
+                    .clicked()
+            {
+                action = Some(InspectAction::Export {
+                    case_report_id: case.case_report_id,
+                });
+            }
+        });
+        if self.run.cases.len() > 1 {
+            ui.add_space(space::S2);
+            let mut chosen = self.case_index;
+            egui::ComboBox::from_id_salt("case-in-run")
+                .selected_text(case_label(&self.run, self.case_index))
+                .width(320.0)
+                .show_ui(ui, |ui| {
+                    for i in 0..self.run.cases.len() {
+                        ui.selectable_value(&mut chosen, i, case_label(&self.run, i));
+                    }
+                })
+                .response
+                .on_hover_text("Which case of this run to show");
+            self.select_case(chosen, store);
+        }
+        ui.add_space(space::S3);
+        ui.horizontal_wrapped(|ui| {
+            for t in Tab::ALL {
+                let selected = self.tab == t;
+                let text = RichText::new(t.label())
+                    .family(crate::theme::sans_medium())
+                    .color(if selected { p.fg } else { p.fg_muted });
+                if ui
+                    .selectable_label(selected, text)
+                    .on_hover_text(t.tip())
+                    .clicked()
+                {
+                    self.tab = t;
+                }
+            }
+        });
+        ui.separator();
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match self.tab {
+                Tab::Inputs => inputs_tab(ui, &self.run),
+                Tab::Raw => match &self.raw {
+                    Some(raw) => {
+                        ui.checkbox(&mut self.reveal, "Show patient details")
+                            .on_hover_text("Show this patient's details instead of masking them");
+                        let shown = if self.reveal {
+                            raw.clone()
+                        } else {
+                            masked_case(raw)
+                        };
+                        let pretty = serde_json::to_string_pretty(&shown).unwrap_or_default();
+                        let mut text = pretty.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    None => {
+                        ui.label(muted("No report body to show."));
+                    }
+                },
+                tab => match &self.view {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => widgets::callout(ui, Tone::Bad, |ui| {
+                        ui.label(e.as_str());
+                    }),
+                    Some(Ok(view)) => match tab {
+                        Tab::Summary => summary(ui, view),
+                        Tab::Candidates => {
+                            candidates(ui, view, &mut self.filter, &mut self.eligible_only)
+                        }
+                        Tab::Layer1 => layer1(ui, view.layer1.as_ref()),
+                        Tab::Experiments => experiments(ui, &view.report),
+                        Tab::Inputs | Tab::Raw => unreachable!("handled above"),
+                    },
+                },
+            });
+        action
+    }
+}
+
+/// The case fields the wizard masks, as `CaseInput` serializes them.
+pub const PATIENT_FIELDS: [&str; 6] = [
+    "variant_hgvs",
+    "sex",
+    "age_at_onset",
+    "phenotypes_hpo",
+    "prior_treatments",
+    "current_medications_rxnorm",
+];
+
+/// A report with the case's patient fields replaced by `•••`, so the raw
+/// view masks what the case step masks. Present-but-empty fields stay as
+/// they are, because an empty list says nothing about the person.
+pub fn masked_case(report: &serde_json::Value) -> serde_json::Value {
+    let mut out = report.clone();
+    if let Some(case) = out.get_mut("case").and_then(|c| c.as_object_mut()) {
+        for key in PATIENT_FIELDS {
+            if let Some(v) = case.get_mut(key) {
+                let hidden = match v {
+                    serde_json::Value::Null => continue,
+                    serde_json::Value::Array(a) if a.is_empty() => continue,
+                    serde_json::Value::Array(a) => format!("••• ({} entries)", a.len()),
+                    _ => "•••".to_string(),
+                };
+                *v = serde_json::Value::String(hidden);
+            }
+        }
+    }
+    out
+}
+
+fn case_label(run: &RunSummary, i: usize) -> String {
+    let c = &run.cases[i];
+    let mut s = match &c.entry_id {
+        Some(e) => format!("{e} · {}", c.case_id),
+        None => c.case_id.clone(),
+    };
+    if !c.ran {
+        s.push_str(" · failed");
+    } else if let Some(n) = c.emitted.filter(|n| *n > 0) {
+        s.push_str(&format!(" · emitted {n}"));
+    }
+    s
+}
+
+/// The verdict in plain words, with the evidence count behind it.
+pub fn summary(ui: &mut Ui, view: &CaseView) {
+    let r = &view.report;
+    card(ui, |ui| {
+        section(ui, "Verdict");
+        match &view.abstention {
+            None => {
+                title(
+                    ui,
+                    format!(
+                        "{} candidate(s) emitted · {} withheld",
+                        r.emitted_candidates.len(),
+                        r.withheld_candidates.len()
+                    ),
+                );
+                ui.label(muted(
+                    "An emitted candidate has all four slots filled, each with a source, and is an approved drug.",
+                ));
+            }
+            Some(stage) => abstention(ui, stage),
+        }
+    });
+    ui.add_space(space::S3);
+    card(ui, |ui| {
+        section(ui, "Case");
+        kv(ui, "Disease", r.case.disease_name.clone());
+        kv(
+            ui,
+            "Disease gene",
+            mono(format!(
+                "{} · {}",
+                r.disease_gene.symbol(),
+                r.disease_gene.accession()
+            )),
+        );
+        kv(
+            ui,
+            "Target tissues",
+            if r.case.target_tissues.is_empty() {
+                "none named".to_string()
+            } else {
+                r.case.target_tissues.join(", ")
+            },
+        );
+        kv(
+            ui,
+            "Layer 1 targets",
+            format!(
+                "{} ranked, {} examined",
+                r.layer1_targets, r.targets_examined
+            ),
+        );
+        if r.hazard_keywords.is_empty() {
+            kv(
+                ui,
+                "Hazard keywords",
+                "none could be derived, so Slot 4 fails closed",
+            );
+        } else {
+            kv(ui, "Hazard keywords", r.hazard_keywords.join(", "));
+        }
+    });
+    if !r.emitted_candidates.is_empty() {
+        ui.add_space(space::S3);
+        for v in &r.emitted_candidates {
+            emitted(ui, v);
+            ui.add_space(space::S2);
+        }
+    }
+    if !r.proposed_screens.is_empty() && view.abstention.is_some() {
+        ui.add_space(space::S3);
+        widgets::callout(ui, Tone::Accent, |ui| {
+            ui.label(format!(
+                "Nothing was emitted, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
+                r.proposed_screens.len()
+            ));
+        });
+    }
+}
+
+fn abstention(ui: &mut Ui, stage: &AbstentionStage) {
+    match stage {
+        AbstentionStage::NoTarget => {
+            title(ui, "Abstained: no target");
+            ui.label("Layer 1 ranked no target. The variant gate blocked it, or no paralog survived scoring.");
+        }
+        AbstentionStage::NoCompound { targets_examined } => {
+            title(ui, "Abstained: no compound");
+            ui.label(format!(
+                "{targets_examined} target(s) were believed in, but no engine proposed a single compound."
+            ));
+        }
+        AbstentionStage::AllWithheld {
+            considered,
+            eligible,
+            drugs,
+            eligible_slots,
+            hazard_keywords_missing,
+            ..
+        } => {
+            title(ui, "Abstained: every candidate was withheld");
+            let (cd, ed) = match drugs {
+                DrugCounts::Counted {
+                    considered,
+                    eligible,
+                } => (
+                    format!("{considered} distinct drug(s)"),
+                    format!("{eligible} distinct drug(s)"),
+                ),
+                DrugCounts::NotCarried => (
+                    "a drug count this report does not carry".to_string(),
+                    "a drug count this report does not carry".to_string(),
+                ),
+            };
+            ui.label(format!(
+                "{considered} candidate record(s) over {cd} were considered. {} were not approved drugs and were never eligible. That leaves {eligible} record(s) over {ed} eligible.",
+                stage.not_approved()
+            ));
+            ui.add_space(space::S2);
+            section(
+                ui,
+                &format!("What blocked the {eligible} eligible record(s)"),
+            );
+            tally(ui, eligible_slots);
+            if *hazard_keywords_missing {
+                widgets::callout(ui, Tone::Warn, |ui| {
+                    ui.label("No hazard keyword could be derived for this disease, so Slot 4 could not be evaluated for any compound. This abstention reflects our keyword table, not the evidence (OQ-6).");
+                });
+            }
+        }
+    }
+}
+
+/// Unfilled and failed per slot, both always shown (`D-035`).
+pub fn tally(ui: &mut Ui, t: &SlotTally) {
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(3)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(muted("Slot"));
+            ui.label(muted("Unfilled"));
+            ui.label(muted("Failed"));
+            ui.end_row();
+            for (i, (slot, c)) in t.all().iter().enumerate() {
+                ui.label(format!("{} · {slot}", i + 1));
+                ui.label(mono(format!("{} of {}", c.unfilled, t.population)));
+                ui.label(mono(format!("{} of {}", c.failed, t.population)));
+                ui.end_row();
+            }
+        });
+}
+
+fn emitted(ui: &mut Ui, v: &VerifiedCandidate) {
+    let c = &v.candidate;
+    card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            title(
+                ui,
+                format!("{} on {}", c.compound().name(), c.target().symbol()),
+            );
+            badge(ui, "emitted", Tone::Good);
+            badge(
+                ui,
+                format!("risk {:?}", c.safety().risk).to_lowercase(),
+                Tone::Neutral,
+            );
+            if v.rests_on_inference {
+                badge(ui, "rests on inference", Tone::Warn);
+            }
+        });
+        ui.label(muted(format!(
+            "{} · {}",
+            v.source_engine,
+            c.compound().status().summary()
+        )));
+        ui.add_space(space::S2);
+        let eff = c.compound_to_target();
+        kv(
+            ui,
+            "1 · Target",
+            format!(
+                "{} [{}]",
+                c.target_justification().statement,
+                c.target_justification().provenance.citation()
+            ),
+        );
+        kv(
+            ui,
+            "2 · Effect",
+            format!(
+                "{:.2}x {} in {} [{}]",
+                eff.fold_change(),
+                eff.measurand(),
+                eff.context(),
+                eff.provenance().citation()
+            ),
+        );
+        kv(
+            ui,
+            "3 · Tissue",
+            format!(
+                "{} [{}]",
+                c.tissue_context().statement,
+                c.tissue_context().provenance.citation()
+            ),
+        );
+        if let dr_core::transfer::TissueBasis::Transferred(t) = c.tissue_basis() {
+            widgets::callout(ui, Tone::Warn, |ui| {
+                ui.label(format!(
+                    "Slot 3 is a transfer, not a measurement in the case's tissue: {}",
+                    t.describe()
+                ));
+            });
+        }
+        kv(
+            ui,
+            "4 · Safety",
+            if c.safety().direction_check_passed {
+                "direction check passed"
+            } else {
+                "direction check failed"
+            },
+        );
+        flags(ui, &c.safety().flags);
+        counter(ui, &v.counter_evidence);
+    });
+}
+
+fn flags(ui: &mut Ui, flags: &[dr_core::candidate::SafetyFlag]) {
+    // Blocking flags first: the ordering is `D-042`'s decision.
+    for f in flags.iter().filter(|f| f.blocks()) {
+        ui.horizontal_wrapped(|ui| {
+            badge(ui, f.kind.label(), Tone::Bad);
+            ui.label(f.message.as_str());
+        });
+    }
+    for f in flags.iter().filter(|f| !f.blocks()) {
+        ui.horizontal_wrapped(|ui| {
+            badge(ui, f.kind.label(), Tone::Neutral);
+            ui.label(muted(f.message.clone()));
+        });
+    }
+}
+
+fn counter(ui: &mut Ui, ce: &dr_layer3::counter_evidence::CounterEvidenceReport) {
+    for item in &ce.items {
+        ui.horizontal_wrapped(|ui| {
+            badge(
+                ui,
+                format!("counter-evidence · {:?}", item.severity).to_lowercase(),
+                Tone::Warn,
+            );
+            ui.label(item.summary.as_str());
+        });
+    }
+}
+
+fn candidates(ui: &mut Ui, view: &CaseView, filter: &mut String, eligible_only: &mut bool) {
+    let r = &view.report;
+    for v in &r.emitted_candidates {
+        emitted(ui, v);
+        ui.add_space(space::S2);
+    }
+    ui.add_space(space::S2);
+    let eligible = r
+        .withheld_candidates
+        .iter()
+        .filter(|w| w.compound_ref.is_emittable())
+        .count();
+    section(
+        ui,
+        &format!(
+            "Withheld · {} record(s), {eligible} of them approved drugs",
+            r.withheld_candidates.len()
+        ),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(filter)
+                .hint_text("filter by compound or target")
+                .desired_width(240.0),
+        )
+        .on_hover_text("Show only candidates naming this compound or target");
+        ui.checkbox(eligible_only, "Approved drugs only")
+            .on_hover_text("Hide compounds that are not approved drugs");
+    });
+    ui.label(muted("Slots: 1 target · 2 effect · 3 tissue · 4 safety. Green is filled, a dashed outline is unfilled, red ran and failed."));
+    ui.add_space(space::S2);
+    let f = filter.to_lowercase();
+    for w in r.withheld_candidates.iter().filter(|w| {
+        (!*eligible_only || w.compound_ref.is_emittable())
+            && (f.is_empty()
+                || w.compound.to_lowercase().contains(&f)
+                || w.target.symbol().to_lowercase().contains(&f))
+    }) {
+        withheld(ui, w);
+    }
+}
+
+fn withheld(ui: &mut Ui, w: &WithheldCandidate) {
+    ui.horizontal_wrapped(|ui| {
+        slot_row(ui, &w.slots);
+        ui.label(
+            RichText::new(format!("{} on {}", w.compound, w.target.symbol()))
+                .family(crate::theme::sans_medium()),
+        );
+        ui.label(muted(w.source_engine.clone()));
+        if !w.compound_ref.is_emittable() {
+            badge(ui, "not an approved drug", Tone::Neutral);
+        }
+    });
+    CollapsingHeader::new(muted("details"))
+        .id_salt((&w.compound, w.target.symbol(), &w.source_engine))
+        .show(ui, |ui| {
+            kv(ui, "Why withheld", w.rationale.clone());
+            kv(ui, "Identity", w.compound_ref.status().summary());
+            if let Some(reason) = w.compound_ref.status().rejection_reason() {
+                kv(ui, "Not emittable", reason);
+            }
+            kv(ui, "Safety", w.safety_summary());
+            flags(ui, w.safety.flags());
+            counter(ui, &w.counter_evidence);
+            if !w.build_error.is_empty() {
+                kv(ui, "Blocked by", w.build_error.clone());
+            }
+        });
+}
+
+fn layer1(ui: &mut Ui, l1: Option<&Layer1Report>) {
+    let Some(l1) = l1 else {
+        widgets::callout(ui, Tone::Neutral, |ui| {
+            ui.label("This run's Layer 1 report was not recorded. Runs recorded before store schema 3, and benchmark runs, keep only the Layer 3 report.");
+        });
+        return;
+    };
+    card(ui, |ui| {
+        section(ui, "Weights");
+        ui.label(l1.weights.label());
+        ui.label(muted("Every score below is a share of this vector. A different vector can change an order with nothing remeasured."));
+    });
+    ui.add_space(space::S3);
+    match &l1.verdict {
+        Layer1Verdict::Abstained {
+            reason,
+            would_change_this,
+            ..
+        } => card(ui, |ui| {
+            title(ui, "Layer 1 abstained");
+            ui.label(reason.as_str());
+            for w in would_change_this {
+                ui.label(format!("• {w}"));
+            }
+        }),
+        Layer1Verdict::Targets { candidates, .. } => {
+            card(ui, |ui| {
+                section(ui, "Top rank");
+                match l1.verdict.top_rank() {
+                    TopRank::NoCandidates => {
+                        ui.label("No candidates.");
+                    }
+                    TopRank::Decided { symbol, margin } => {
+                        ui.horizontal_wrapped(|ui| {
+                            title(ui, symbol);
+                            badge(ui, "decided", Tone::Good);
+                            ui.label(muted(format!(
+                                "its floor clears every rival's ceiling, by at least {margin:.3}"
+                            )));
+                        });
+                    }
+                    TopRank::Contested {
+                        symbol,
+                        contested_by,
+                        decided_against,
+                    } => {
+                        ui.horizontal_wrapped(|ui| {
+                            title(ui, symbol);
+                            badge(ui, format!("decided vs {decided_against}"), Tone::Good);
+                            badge(
+                                ui,
+                                format!("contested by {}", contested_by.join(", ")),
+                                Tone::Warn,
+                            );
+                        });
+                        ui.label(muted("An order is a finding only when the higher floor clears the lower ceiling. These intervals overlap, so first place is not decided against them."));
+                    }
+                }
+            });
+            ui.add_space(space::S3);
+            egui::Grid::new("layer1-ranking")
+                .striped(true)
+                .num_columns(5)
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for h in [
+                        "#",
+                        "Target",
+                        "Composite interval",
+                        "Point (an assumption)",
+                        "Scored",
+                    ] {
+                        ui.label(muted(h));
+                    }
+                    ui.end_row();
+                    for (i, c) in candidates.iter().enumerate() {
+                        ui.label(mono(format!("{}", i + 1)));
+                        ui.label(mono(c.target.symbol().to_string()));
+                        ui.label(mono(format!(
+                            "[{:.3}, {:.3}]",
+                            c.composite.floor(),
+                            c.composite.ceiling()
+                        )));
+                        ui.label(mono(match c.composite.point_estimate() {
+                            Some(p) => format!("{p:.3}"),
+                            None => "none".into(),
+                        }));
+                        ui.label(mono(format!("{} of 7", c.scored_dimensions)));
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+}
+
+/// The proposed screens: when nothing is emitted, these are the result.
+pub fn experiments(ui: &mut Ui, r: &Layer3Report) {
+    if r.proposed_screens.is_empty() {
+        ui.label(muted("No screen was proposed for this case."));
+        return;
+    }
+    for ps in &r.proposed_screens {
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                title(ui, format!("Screen for {}", ps.target.symbol()));
+                badge(
+                    ui,
+                    format!("{:?}", ps.direction).to_lowercase(),
+                    Tone::Neutral,
+                );
+                badge(ui, ps.target_class.to_string(), Tone::Neutral);
+            });
+            let basis = match ps.cell_model.basis {
+                Some(t) => format!("chosen by tissue category: {}", t.label()),
+                None if ps.cell_model.resolved.is_empty() => {
+                    "generic: this case names no tissue the vocabulary resolves".to_string()
+                }
+                None => "generic: no model for this case's tissues in the table".to_string(),
+            };
+            kv(
+                ui,
+                "Cell model",
+                format!("{} ({basis})", ps.cell_model.model),
+            );
+            let rd = &ps.readouts;
+            kv(
+                ui,
+                "Measure",
+                format!(
+                    "{} · {} [ceiling: {}]",
+                    rd.abundance.measurand,
+                    rd.abundance.assay,
+                    rd.abundance_ceiling()
+                ),
+            );
+            if let Some(f) = &rd.functional {
+                kv(
+                    ui,
+                    "And",
+                    format!(
+                        "{} · {} [ceiling: {}]",
+                        f.measurand,
+                        f.assay,
+                        f.ceiling(rd.class)
+                    ),
+                );
+            }
+            if let Some(why) = rd.why_functional() {
+                ui.label(muted(why.to_string()));
+            }
+            let fills = ps.fills();
+            kv(
+                ui,
+                "A result fills",
+                if fills.is_empty() {
+                    "no slot: this screen confirms a direction and cannot complete a candidate on its own".to_string()
+                } else {
+                    fills
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                },
+            );
+            if fills.contains(&dr_core::Slot::CompoundToTarget) {
+                ui.label(muted("A result fills Slot 2 only if it carries:"));
+                for req in dr_core::screen::SLOT2_RESULT_REQUIREMENTS {
+                    ui.label(muted(format!("  • {req}")));
+                }
+            }
+            kv(ui, "Rationale", ps.rationale.clone());
+            ui.add_space(space::S2);
+            match &ps.shortlist {
+                Shortlist::NotAssembled => {
+                    ui.label(muted("Shortlist not assembled: no compound was resolved for this target. That is not the same as no drug waiting on this screen."));
+                }
+                Shortlist::Assembled(a) => {
+                    section(
+                        ui,
+                        &format!(
+                            "Shortlist · {} approved of {} record(s) · {} unblocked by this screen alone",
+                            a.entries.len(),
+                            a.considered,
+                            a.unblocked_count()
+                        ),
+                    );
+                    if a.not_approved > 0 {
+                        let kinds = a
+                            .not_approved_by_kind
+                            .iter()
+                            .map(|(k, n)| format!("{n} {k}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(muted(format!(
+                            "{} record(s) did not clear invariant 7 and are not listed ({kinds}).",
+                            a.not_approved
+                        )));
+                    }
+                    for e in &a.entries {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(e.compound.to_string())
+                                    .family(crate::theme::sans_medium()),
+                            );
+                            if e.unblocked_by_this_screen {
+                                badge(ui, "only this screen missing", Tone::Good);
+                            } else if e.blocked_by.is_empty() {
+                                badge(ui, "nothing blocking", Tone::Neutral);
+                            } else {
+                                ui.label(muted(format!(
+                                    "blocked by {}",
+                                    e.blocked_by
+                                        .iter()
+                                        .map(|s| s.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )));
+                            }
+                        });
+                    }
+                    ui.label(muted("Ordered by distance from emission. This is not a rank and not a recommendation."));
+                    if a.lists_a_drug_whose_safety_check_passed() {
+                        widgets::callout(ui, Tone::Warn, |ui| {
+                            ui.label(dr_core::screen::SLOT4_ON_A_SHORTLISTED_DRUG);
+                        });
+                    }
+                }
+            }
+            for lead in &ps.transfer_leads {
+                let why = match lead.decision {
+                    dr_core::transfer::TransferDecision::BelowThreshold { threshold } => {
+                        format!("below threshold {threshold:.3}")
+                    }
+                    dr_core::transfer::TransferDecision::ThresholdNotSet => {
+                        "no threshold set".to_string()
+                    }
+                    dr_core::transfer::TransferDecision::Admitted => "admitted".to_string(),
+                };
+                kv(
+                    ui,
+                    "Transfer lead",
+                    format!(
+                        "{} · {} ({why})",
+                        lead.compound,
+                        lead.transferred.describe()
+                    ),
+                );
+            }
+        });
+        ui.add_space(space::S3);
+    }
+}
+
+fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
+    card(ui, |ui| {
+        section(ui, "Run");
+        kv(ui, "Evidence", arm_label(&run.row.arm));
+        kv(ui, "Cache date", mono(run.row.cache_date.clone()));
+        kv(ui, "Cache folder", mono(run.row.cache_dir.clone()));
+        kv(ui, "Version", mono(run.row.dr_version.clone()));
+        let weights = serde_json::from_str::<dr_rank::WeightVector>(&run.row.weights)
+            .map(|w| w.label())
+            .unwrap_or_else(|_| "recorded, in a form this build cannot read".into());
+        kv(ui, "Weights", weights);
+        match run.row.traffic {
+            Some(t) => kv(
+                ui,
+                "Requests",
+                mono(format!(
+                    "{} cached · {} live · {} absent · {} failed",
+                    t.cached, t.live, t.absent, t.failed
+                )),
+            ),
+            None => kv(ui, "Requests", "not recorded"),
+        }
+        kv(
+            ui,
+            "Finished",
+            match &run.row.finished_at {
+                Some(t) => mono(t.clone()),
+                None => mono("no finish time: it stopped, or is still running elsewhere"),
+            },
+        );
+    });
+    ui.add_space(space::S3);
+    card(ui, |ui| {
+        section(ui, "Optional inputs");
+        match &run.inputs {
+            Inputs::NotRecorded => {
+                ui.label("Not recorded. This run was written before store schema 3, so which inputs it loaded is known only from its command line below.");
+            }
+            Inputs::Unreadable(e) => {
+                ui.label(format!("Recorded, but this build cannot read them: {e}"));
+            }
+            Inputs::Recorded(s) => {
+                let show = |p: &Option<std::path::PathBuf>| match p {
+                    Some(p) => mono(p.display().to_string()),
+                    None => muted("not used"),
+                };
+                kv(
+                    ui,
+                    "Workspace",
+                    mono(if s.workspace.as_os_str().is_empty() {
+                        "the command line's current folder".into()
+                    } else {
+                        s.workspace.display().to_string()
+                    }),
+                );
+                kv(ui, "Structures", show(&s.structures));
+                kv(ui, "Paralog screen", show(&s.redundancy));
+                kv(ui, "EMA register", show(&s.ema));
+                kv(ui, "Weights file", show(&s.weights));
+                kv(ui, "L1000 cell lines", show(&s.l1000_cell_info));
+                kv(
+                    ui,
+                    "Transfer threshold",
+                    match s.transfer_threshold {
+                        Some(t) => mono(format!("{t}")),
+                        None => muted("not set"),
+                    },
+                );
+                kv(
+                    ui,
+                    "Targets / signatures",
+                    mono(format!("{} / {}", s.max_targets, s.sigcom_limit)),
+                );
+                kv(
+                    ui,
+                    "Paper reading",
+                    if s.extract {
+                        "on (command line)"
+                    } else {
+                        "off"
+                    },
+                );
+            }
+        }
+    });
+    ui.add_space(space::S3);
+    card(ui, |ui| {
+        section(ui, "Command");
+        ui.label(mono(run.row.command.clone()));
+        widgets::copy_button(ui, &run.row.command);
+    });
+}

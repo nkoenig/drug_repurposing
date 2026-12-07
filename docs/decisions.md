@@ -1022,6 +1022,148 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-081 — A chosen model reads papers, and its readings fill Slot 2 only once the gold set has measured it
+
+**2026-11-21 · Status: built; Claude Opus 5.5 measured over the API (from cached readings) and through Claude Code (all 40 rows); Codex, OpenAI and Gemini never called · Supersedes `D-080` Decision 3's "paid extraction stays on the command line" · No published figure moves**
+
+### What was asked
+
+The human asked to sign in to a Claude, Gemini or ChatGPT account from the console and choose the model that reads and parses papers. They chose: a model's readings fill Slot 2 only once it has been scored on the gold set; and the console offers reading inside a run, a screen for reviewing one paper, and scoring a model on the gold set. They then asked that signing in go through each AI's own command-line tool and a browser login, not an API key, and chose Claude Code and the Codex CLI.
+
+### Decision 1 — the console signs in through Claude Code or the Codex CLI
+
+The console reads through each provider's own command-line tool, signed in to the person's account: Claude Code (`claude`) for a Claude account, the Codex CLI (`codex`) for a ChatGPT account. **Sign in** runs the tool's own login (`claude auth login --claudeai`, `codex login`), which opens a browser. The console then asks the tool whether it is signed in (`claude auth status --json`, `codex login status`) until it is. It never sees a password, token or key, and keeps only the plan the tool names, never the account's email. **Sign out** runs the tool's logout, which signs that tool out on the whole computer, and the button says so. When no browser opens, the screen gives the terminal command.
+
+A reading runs the tool once, in an empty folder, with no tools and no saved session. Claude Code also runs with `--setting-sources ""` and `--strict-mcp-config`. Codex is not isolated that way: by its documentation it still reads `~/.codex/config.toml` and `~/.codex/AGENTS.md`, so a machine's reasoning-effort setting can change its answer under the same fingerprint (unverified; Codex is not installed here). The system prompt and schema are the same as every other reader's, and the prompt is passed as a file, because an npm install on Windows is `claude.cmd` and Rust refuses a batch-file argument containing a newline. **Every tool run and every sign-in check has the API-key variables removed from its environment** (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `CODEX_API_KEY`): Claude Code in `-p` mode uses an exported `ANTHROPIC_API_KEY` ahead of the account, so a key exported for the command line would otherwise move the console's readings onto it while the screen said "signed in". A status that reports an API key reads as signed out. A tool run counts as live traffic, and a failed or missing tool as a failed request, so a run that read through a tool is not recorded as a replay (`D-032`). Claude Code returns `structured_output` against `--json-schema`; Codex writes its final message to a file under `--output-schema`. A failed run is never cached.
+
+Gemini is left out. Since 18 June 2026 the Gemini CLI no longer serves personal Google accounts, has no non-interactive login, and cannot constrain its answer to a schema. The command line keeps API keys for scripted use: it reads `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, only the chosen reader's, and sends it only to that provider. The console no longer takes API keys.
+
+### Decision 2 — one task, three wire formats (`dr_sources::reader`)
+
+Every provider gets the same system prompt, the same passage and candidate pair, and a reply constrained to the same schema, returned as the same `RawProposal`. So `verify` checks every model's answer the same way and the gold set scores every model on the same rows. `--reader provider:model` chooses it on the command line and defaults to `anthropic:claude-opus-5-5`; `claude-code:<model>` and `codex:<model>` read through the tools. Choosing that model sends the request byte for byte as before, so every reading already cached is still found. Readings cache per provider, and a Gemini request's cache key includes its model, which Gemini names in the URL rather than the body. OpenAI requests set `store: false`. Each key travels in a header, never in a URL, because a failed request's URL is kept in the run's traffic record. The figure reader stays Claude-only: with another reader, figures are not read, and `--figures` with another reader is refused.
+
+### Decision 3 — a reading fills Slot 2 only from a measured reader
+
+`dr_layer2::extract::ReadingTrust` is `Unmeasured` or `Measured(ReadingTrustScore)`, and is a required part of `ExtractionRoute::On` (`D-028`). A verified reading fills Slot 2 only when the score:
+
+- covers every gold row, since a score over part of the set is not written;
+- has no proposal on a row a person judged unusable;
+- has at least 10 proposals;
+- reaches **60% precision as a true reading of the article**, counting a hand-verified alternate (`D-045`).
+
+The human chose the 60% bar and the true-reading figure over the strict one. Strict, Claude itself would not pass at 54.5%. The minimum of 10 proposals is this record's addition: without it, a reader that proposes two rows and gets both right clears the bar on two rows. Every other reading is still read, verified and counted (`readings_not_admitted`), and the funnel says why none fills Slot 2.
+
+Two more bars hold for every score. **It must be over `bench/extract/effect_size_gold.yaml` itself**: `GOLD_SET_SHA256` pins that file's hash (CRLF read as LF, so a Windows checkout matches), and a score over a subset, an edited copy or a stale workspace copy is neither written nor admitted. Before this, a 35-row copy with the five rows a reader got wrong removed produced a trust file that admitted it. **And no agreed proposal may name the wrong measurand** where the gold set knows the right one: a right number on the wrong measurand is a wrong Slot 2 fill (`D-043`), so it refuses like a false positive and is not counted as right in the precision. The field is required, so a trust file written before it does not parse; both files in the workspace were re-scored from cache and each has 0.
+
+A score is tied to the reader's **fingerprint**: provider, model, prompt, schema and settings. A score for another reader, or one taken under an earlier prompt, is refused rather than treated as no score. The fingerprint does not include a command-line tool's version, and Claude Code updates itself, so a score survives a change to the tool's own framing. A trust file is a local file, and the gate guards against mistakes, not against someone editing it. `dr extract score --write-trust` writes one. `--reader-trust` loads one, and so does the console, from `.dr-console/reader-trust/`.
+
+**This changes the command line's `--extract`**, which before this filled Slot 2 from any verified reading. Without a trust file a run now reports its readings and fills nothing from them. No figure in this repository moves, because extraction is off in all of them.
+
+### Decision 4 — the console's three screens
+
+- **Models** shows whether each tool is installed and signed in, signs in and out through it, takes the model's full name (offered for Claude Code; an alias such as `opus` is not offered, because a score belongs to one model and an alias can move), records the chosen reader in the config, shows its gold-set score, and scores it on the workspace's gold set. The screen states how many model calls that may take.
+- **The wizard's evidence step** has paper reading as one more optional input that needs a choice. With it on, the run needs the reader signed in and a usable score file if one exists, and the review step and equivalent command show the reader. The spec records the reader, its trust file, **the score loaded from that file** (the file is rewritten by every re-score, so its path alone does not say what a run read under) and the cap per paper. A run recorded before this records no cap, and reads back as not recorded, never as 3 (`D-023`). Comparing two runs that both read papers checks the reader, the cap and the score, and a repeat says when the current score differs from the one the repeated run read under. Free copies and figures stay on the command line.
+- **Papers** opens a PMID, or one of the papers the inspected run cites, and lists its candidate statements: every chemical and gene mentioned together in a magnitude-bearing sentence. That is wider than Engine L's selection, which keeps only sentences about one candidate pair, and a review sends the mentions' own text, so a review's request is not one a run sends and does not share its cache entry. Any statement can be put to the reader, and the answer goes through `verify` as in a run. A person can record agree or disagree with a note, which is appended to `.dr-console/reviews/readings.jsonl`. **A review fills no slot and changes no run.** Turning reviews into evidence, or into gold-set rows, would need its own decision.
+
+### What was measured
+
+**Claude Opus 5.5 through Claude Code clears the gate.** Scored from the console on all 40 rows: 12 proposed (8 agreed, 3 on an alternate, 1 disagreed), 0 false positives, 0 wrong measurands, **91.7% true-reading precision**. Re-scored from those cached readings by `dr --reader claude-code:claude-opus-5-5 extract score --as-of 2026-11-21 --write-trust`, with no tool on `PATH`, it reproduced the same figures. It is a different reader from the API's, with its own fingerprint, so the two scores are two measurements, one run each.
+
+**Claude Opus 5.5 over the API clears the gate without a new model call.** `dr extract score --as-of 2026-11-06 --write-trust` re-scored the 40 readings cached on 2026-11-06 at no cost. It reproduced `D-053` exactly: 40 attempted, 11 proposed (6 agreed, 3 on an alternate, 2 disagreed), 0 false positives, 54.5% strict and 81.8% true-reading precision. The resulting file names `readings_from: 2026-11-06`.
+
+### Not verified
+
+- **The Codex CLI has never been run here**: it is not installed on this machine. Its flags follow its published reference, and it is tested against a stand-in script.
+- **The console's browser login has not been run.** Started without a terminal, `claude auth login` printed nothing within ten seconds, so whether its browser flow completes when started from the app is unconfirmed; the screen gives the terminal command as a fallback. Status, login, logout and reading are tested against stand-in scripts.
+- **No OpenAI or Gemini API request has been sent.** Both request and response shapes follow each provider's API reference as read on 2026-11-21, and their parsers are tested against documented shapes, not against a response either API sent (`D-038`). Unconfirmed in those docs: OpenAI's usage field names, and whether Gemini's `generateContent` accepts the `x-goog-api-key` header and `responseJsonSchema` for this schema. Neither provider has been scored, so both fill nothing until someone with a key scores them.
+- **Listing models was tested against canned lists only.** No provider's real model list has been read.
+- **On Windows**, finding `claude.exe` or `claude.cmd` on `PATH`, and passing the prompt as a file to `claude.cmd`, are built and untested; the Windows CI job does not run the `dr-sources` tests. A timeout kills `cmd.exe` and not the tool under it.
+- **Known gaps left open:** under `--as-of`, a reading missing from that date is read live and the trust file still names the `--as-of` date; signing out blocks the window until the tool returns; a sign-in is not re-checked when it expires, so readings then fail rather than the run being refused.
+
+**Reverses if:** the human sets a different bar, or decides that reviewed readings should count. Each is a change to `ReadingTrust` or a new evidence tier, not to the screen.
+
+---
+
+## D-080 — A desktop console that runs a case through the command line's own wiring
+
+**2026-11-20 · Status: built; verified on Linux by real runs on a warm cache; on Windows it builds and passes its tests in CI (PR #47) and has not been launched · `D-079` is taken by the open `screens-input-and-pathway-shortlist` branch · No published figure moves**
+
+### What was asked, and the scope it sits in
+
+The human asked for a Rust-native desktop app, opened from a desktop icon and working on Windows, styled after their Halyard project, that walks a run through the pipeline one step at a time and keeps every past run inspectable in a panel on the left. `D-001` scopes this project to an internal research tool with "no hosted UI" and no patient-facing output. A local desktop app for the research team stays inside that: it opens no network port, sends nothing anywhere the command line does not, and shows nothing to a family. It goes past `D-001`'s "CLI and notebook-equivalent is sufficient", and it does so because it was asked for. If it is ever opened by anyone outside the team, `OQ-32` (who may read a stored run) has to be decided first.
+
+### Decision 1 — one wiring for both entry points (`crates/run`)
+
+`D-028` happened because a second entry point resolved its inputs with its own defaults, and `--structures` and `--redundancy` were parsed and then dropped by three commands. A desktop app is a second entry point. So the input loaders moved out of `crates/cli/src/main.rs` into `dr-run`, which both binaries call: an `InputSpec` says what a run is given (every optional input an `Option` of a path), `Resolved::load` turns it into the states that say what was loaded (`EmaLookup::NotConfigured`, `CellLines::NotLoaded`, `TransferPolicy::NotSet`), `run_case` runs it, and `Recording` writes it to the store. `dr layer3 run` now goes through `run_case` too. Layer 3 gained `run_live_case_reporting`, which announces its two stages; `run_live_case` is that function with a callback that does nothing, so a caller showing progress cannot run a different pipeline from one that does not. The source-level guard in `crates/layer2/tests/layer1_inputs_are_threaded.rs` now scans `run` and `console` as well as `layer2` and `layer3`.
+
+### Decision 2 — the store records what a run was given (schema 3)
+
+Schema 3 adds three nullable columns: the run's `InputSpec` as JSON, its request counts (cached, live, absent, failed), and each case's Layer 1 report. A schema 2 store is migrated in place, because the new columns are new facts and nothing is inferred from old ones; its runs read back with all three **not recorded**, never as "no inputs" or "nothing failed" (`D-023`). Version 1 is still refused, for its original reason. Without the inputs, "run again with these inputs" could only be done by parsing a command line; without the counts, whether a comparison is clean (`D-032`) could not be checked at all. `dr layer3 run` records all three; `bench run --live` records the inputs and the counts and no Layer 1 report. The extraction route's own settings (`--free-copies`, `--figures`, `--figure-trust`, `--extract-max-statements`) are not recorded; `extract` says only whether it was on. **The migration is one-way:** once a schema 3 binary opens a store, a schema 2 binary (`main` before this) refuses it.
+
+### Decision 3 — no silent defaults, and paid extraction stays on the command line (the extraction half superseded by `D-081`)
+
+Every optional input in the wizard's evidence step starts unchosen, and Next stays disabled until each one is either used or explicitly skipped. Each row states what skipping it costs. A tool the machine lacks (Foldseek on Windows) can only be skipped, and is shown as unavailable rather than left unscored. The hand-entered measurements default to **used**, labelled "Use all evidence we hold". Hiding them is offered as a "blind test" and named for what it checks, which is the situation for a new case that has no screen. The paid model-extraction route (`--extract`) is not offered. It needs a credential and costs money per run, and the console says so and points to the command line.
+
+### Decision 4 — paths resolve from a workspace, never the current directory
+
+The command line's cache default is `./.dr-cache`. A desktop shortcut starts the app in its own folder, so it would have created an empty cache there and quietly re-fetched everything live, which reads as slow rather than broken. Step 1 asks for a workspace folder and resolves every path from it. The path is stored absolute, so a later launch from another folder finds it. It refuses a network path, and a folder inside OneDrive, Dropbox, Google Drive or iCloud by path and folder name, where SQLite file locking can corrupt the store. A network share or sync client mounted as a drive letter (Google Drive's `G:`) is not detected, and the screen says so.
+
+### Decision 5 — patient detail is masked, kept out of the repository, and declared before export
+
+The CDKL5 case is a real patient. The case step and the inspector's Raw tab mask the variant, sex, age at onset, HPO terms, treatments and medications until asked. The disease, gene and tissues are shown, since every screen is about them. A case typed into the wizard is saved to `<workspace>/.dr-console/cases/`, never to the committed `cases/`, and `.dr-console/` is gitignored. A different case already saved under the same id is refused, not overwritten. Export writes a CSV of candidate rows only, and the dialog before it says exactly that: no case field, the case id in the file name, and targets that imply the diagnosis.
+
+### Decision 6 — runs go side by side
+
+Starting a run never waits for, replaces or cancels another. The wizard keeps every run it started apart from its setup steps, so a second case can be set up and started while the first is going. Each run in progress has its own row in the history panel, and clicking a row shows its progress. A run that ends while something else is on screen is read anyway: it goes into the history, and a notice says whether it finished or failed. The workspace step stays locked while any run is going, because a run records to the workspace it began in. Each run has its own fetcher, so its request counts are its own.
+
+Two shared resources had to be made safe for this. **The cache now writes each response to a temporary file and renames it into place.** `Cache::get` serves a truncated file as a hit, and an empty one as a hit with no body. Two runs of one case on one day fetch the same queries, so a reader could see the other run's half-written file. A test races four writers against a reader and fails against a direct write. **A new evidence store's schema is created on the UI thread before a run's worker starts**, so two workers never both find no schema and both try to create it. SQLite's busy timeout covers concurrent writes to an existing store. Running side by side also sends more requests at once to the same hosts; `D-029`'s retries absorb a `429`, and how far that holds was not measured.
+
+### Look
+
+Halyard's design tokens (`kitefold-labs/halyard/design/halyard-design/tokens.json`) are transcribed into `crates/console/src/theme.rs` with a test pinning the values. The theme is dark by default with a light alternative; the cyan accent darkens to its AA-safe value on light. Badges are mono pills that always carry a text label. The fonts are Halyard's bundled Space Grotesk and JetBrains Mono (SIL OFL), decoded from its WOFF2 files. **Each of Halyard's "400/500/600" files turned out to be one identical variable font**, so egui would have drawn every weight at the font's default (Light). The weights are set on the `wght` axis instead, which egui 0.37 supports. The Latin subset has no "→" or "●", so the UI writes "ALLOPURINOL on CDKL2" and masks with "•••".
+
+### What was measured
+
+All on cache date 2026-11-20 (UTC), from a workspace whose cache held that day's responses, with the paralog screen and the EMA register loaded:
+
+- **A curated CDKL5 run through the console's runner replayed entirely: 477 requests, 477 cached, 0 live, 0 failed.** It emitted `ALLOPURINOL` for CDKL2, and was recorded with its inputs, its counts and its Layer 1 report. The history and the inspector read it back.
+- **The blind test of the same case: 475 cached, 0 failed, nothing emitted, two screens proposed.** The comparison view calls the pair a clean comparison (same cache date, both finished, nothing failed, same case), with only the evidence arm differing and `ALLOPURINOL on CDKL2` only in the curated run. Withheld records 33 vs 34, proposed screens 1 vs 2.
+- **The inspector's Layer 1 tab reproduces the documented anchor figures exactly:** CDKL2 at 0.653 in [0.588, 0.688], decided against 24 and contested by CDKL1 [0.484, 0.684].
+- **A run clicked through the GUI with protein structures skipped scored CDKL2 on 5 of 7 dimensions (composite 0.61) instead of 6 of 7 (0.65).** That is `D-028`'s documented difference, reached by an explicit choice whose cost the evidence step had shown.
+
+### Found while building, and fixed
+
+- **`crates/sources/src/pdftotext.rs` read `/dev/urandom` with no platform gate.** It compiled on Windows and then failed every PDF conversion with a bare I/O error. It now uses `getrandom`, and the existing test pinning 128 random bits passes unchanged.
+- **A finished run reported itself as running again** once the wizard took its outcome to show it, so after a failure the screen would have kept a spinner and a Cancel button. Completion is now tracked separately; a headless test caught it.
+- **The first Windows CI run failed to build `dr-sources`' tests**, on two pre-existing Unix-only spots in `pdftotext.rs`: a test stand-in that writes a shell script with an executable mode, and a `mut` that only Unix uses. The stand-in and the six tests that drive it are now `cfg(unix)`, since a shell script is not a program on Windows.
+- **`Ui::set_max_width(1100)` widened a column narrower than 1100**, pushing the content and the Next button off the right edge of the window. Seen in the first screenshot.
+
+### Not verified
+
+- **The Windows app has not been launched.** On PR #47 the `windows-latest` job builds the whole workspace, passes the `dr-console`, `dr-run` and `dr-store` tests, and builds the release `.exe` with its icon embedded (11 MB artifact). Nobody has opened that `.exe`, so no window, renderer or `windows_subsystem` behaviour has been seen. The rest of the suite drives stand-in shell scripts and is Linux-only.
+- **`packaging/windows/install-dr-console.ps1` has never been run.**
+- **The renderer fallback** (Windows starts on wgpu, then relaunches once with OpenGL if that fails) **has never been triggered**, and nothing has been tried over Remote Desktop.
+- **No window has been opened on a desktop.** Every screen was rendered off-screen through wgpu, in both themes, and looked at.
+- **CI does not cover a successful run.** That needs a warm cache, so it is an `#[ignore]`d test that names the workspace it needs. `main.rs` is not covered either, since it needs a window.
+
+### What the adversarial review of PR #47 found, and what changed
+
+The review assumed the author was overconfident. Seven findings were real defects, every one now fixed and tested:
+
+- **The export dialog described a different file.** It listed the stored case's HPO terms, treatments, sex and age as the CSV's contents. The CSV holds candidate rows only. The dialog now describes the file actually written, which is `D-042`'s error caught in the one screen read before sharing.
+- **The Raw tab showed every patient field** while the PR said patient fields were masked. It masks them now unless asked.
+- **"Run again with these inputs" silently cancelled a run in progress.** Replacing the wizard's state dropped the run's handle, which cancels it. Runs are now tracked apart from the wizard's setup (Decision 6), so a repeat sets up a second run beside the first, and a dropped handle's cancel is explicit.
+- **A run that ended while a past run was on screen went unread** until the wizard was reopened. Progress is now read every frame, and the history panel shows a run in progress.
+- **`bench run --live` recorded the default targets and signatures** whatever it ran with. Its configuration and its record are now built from one value.
+- **Saving a typed case overwrote a different case with the same id**, which could be another patient's. It is refused now.
+- **A relative workspace path was stored as typed**, so it resolved against the next launch's folder, the failure Decision 4 exists to prevent. It is stored absolute. Separately, a Windows verbatim path (`\\?\C:\`) had been refused as a network path.
+
+Also fixed: Space Grotesk's copyright notice was missing from the bundled licence (OFL condition 2). "Stopped part-way" now reads "unfinished", because the store cannot tell a cancelled run from one still going in another process. The theme follows the operating system until one is chosen (Halyard's rule). The comparison now fails when the two runs were given different inputs. And `runs()` and `run()` share one query.
+
+**Reverses if:** a second entry point needs a default the command line does not have, which would mean the run belongs in its own spec field rather than in the app. Or `OQ-32` decides a stored run may not sit in a workspace folder, which would move the store and the private cases.
+
+---
+
 ## D-078 — `OQ-36` resolved: records and drugs are counted apart, and a label that names another product does not lend it its identity
 
 **2026-11-20 · Status: built and measured on the same UTC cache date as `D-077`'s A/B · Resolves `OQ-36` · Opens `OQ-38` · No published figure moves**

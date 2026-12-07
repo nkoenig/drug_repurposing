@@ -21,6 +21,7 @@ use dr_layer2::{Layer2Config, Layer2Report, TargetCompoundReport};
 use dr_layer3::Layer3Report;
 use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
+#[cfg(test)]
 use dr_sources::hgnc;
 use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
 use dr_sources::pubtator::{self, EntityId};
@@ -98,6 +99,21 @@ struct Cli {
     #[arg(long, global = true, default_value_t = 3)]
     extract_max_statements: usize,
 
+    /// The model that reads papers, as `provider:model`, where provider is
+    /// `anthropic`, `openai` or `google` (`D-081`). The key comes from
+    /// `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`. Applies to
+    /// `--extract`, `dr extract score` and `dr extract probe`.
+    #[arg(long, global = true, default_value = "anthropic:claude-opus-5-5")]
+    reader: dr_sources::reader::ReaderModel,
+
+    /// A trust score `dr extract score --write-trust` wrote for this reader.
+    /// Under `--extract`, a verified reading fills Slot 2 only when this
+    /// score clears the bar: precision 60% as a true reading of the article,
+    /// over at least 10 proposals, with no proposal on a row a person judged
+    /// unusable (`D-081`). Without it, readings are reported and fill nothing.
+    #[arg(long, global = true, value_name = "PATH")]
+    reader_trust: Option<PathBuf>,
+
     /// Read a paper PubTator has no full text for from a free copy instead:
     /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
     /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
@@ -164,22 +180,6 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
-}
-
-/// Create the dimension-2 working directory, and say plainly when Foldseek is
-/// missing rather than letting the dimension quietly report `Unscored`.
-fn prepare_structure_dir(dir: Option<&Path>) -> Result<Option<PathBuf>> {
-    let Some(dir) = dir else { return Ok(None) };
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("creating structure working directory {}", dir.display()))?;
-    if !dr_sources::foldseek::is_available() {
-        eprintln!(
-            "warning: --structures was given but the `foldseek` binary is not on PATH. \
-             Dimension 2 (structural similarity) will report Unscored rather than being \
-             estimated. Install from https://github.com/steineggerlab/foldseek."
-        );
-    }
-    Ok(Some(dir.to_path_buf()))
 }
 
 /// The figure route (`D-068`), with a line on stderr saying whether its
@@ -254,68 +254,6 @@ fn parse_transfer_threshold(
     dr_core::transfer::TransferThreshold::new(v).map_err(|e| e.to_string())
 }
 
-/// Load L1000's cell-line register if a path was given. A bad path fails the
-/// run rather than reading as "no tumour lines".
-fn load_cell_info(
-    path: Option<&Path>,
-) -> Result<Option<dr_sources::l1000_cells::CellLineRegister>> {
-    let Some(path) = path else { return Ok(None) };
-    let reg = dr_sources::l1000_cells::CellLineRegister::from_path(path)
-        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))?;
-    Ok(Some(reg))
-}
-
-/// Load EMA's centralised medicines report if a path was given.
-fn load_ema(path: Option<&Path>) -> Result<Option<dr_sources::ema::EmaRegister>> {
-    let Some(path) = path else { return Ok(None) };
-    let reg = dr_sources::ema::EmaRegister::from_xlsx(path)
-        .with_context(|| format!("loading EMA medicines report {}", path.display()))?;
-    Ok(Some(reg))
-}
-
-/// Load the weight vector a run ranks under, or the designed one.
-///
-/// Failing loudly on a bad path for `load_redundancy`'s reason: falling back
-/// to the designed vector would silently produce a run whose figures are
-/// shares of a different scale than the one the caller asked for, which is the
-/// whole defect `D-072` exists to close.
-fn load_weights(path: Option<&Path>) -> Result<dr_rank::WeightVector> {
-    let Some(path) = path else {
-        return Ok(dr_rank::WeightVector::designed());
-    };
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading weight vector {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("parsing weight vector {}", path.display()))
-}
-
-/// Load the redundancy library if a path was given.
-///
-/// Failing loudly rather than falling back to `None` on a bad path: a silent
-/// fallback would report every pair `Unscored` with the reason "dataset not
-/// loaded", which is indistinguishable from not passing the flag at all. The
-/// user asked for dimension 7; a typo in the path should say so.
-fn load_redundancy(
-    path: Option<&Path>,
-) -> Result<Option<dr_sources::paralog_redundancy::ParalogRedundancyLibrary>> {
-    let Some(path) = path else { return Ok(None) };
-    // Two formats, picked by extension: the Flister 2024 TSV emitted by
-    // bench/extract/paralog_redundancy_flister2024.py, or Dede 2020's raw
-    // Additional file 3.
-    use dr_sources::paralog_redundancy::ParalogRedundancyLibrary as Lib;
-    let lib = if path.extension().and_then(|e| e.to_str()) == Some("tsv") {
-        Lib::load_flister_2024_gi(path)
-    } else {
-        Lib::load_dede_2020_zdlfc(path, Utc::now())
-    }
-    .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
-    eprintln!(
-        "redundancy: {} paralog pairs loaded from {}",
-        lib.len(),
-        path.display()
-    );
-    Ok(Some(lib))
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
     Table,
@@ -373,9 +311,14 @@ enum Command {
 enum ExtractCmd {
     /// Score the model extraction route against `bench/extract/effect_size_gold.yaml`.
     ///
-    /// Needs `ANTHROPIC_API_KEY`. Readings cache by request body and date, so a
-    /// re-score is free and a prompt change misses the cache by construction.
+    /// Reads with `--reader` and needs that provider's key. Readings cache by
+    /// request body and date, so a re-score is free and a prompt change
+    /// misses the cache by construction.
     Score {
+        /// Write the reader's trust score here, for `--reader-trust`. Refused
+        /// unless every gold row was attempted (`D-081`).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["rows", "dry_run"])]
+        write_trust: Option<PathBuf>,
         /// Path to the hand-labeled gold set.
         #[arg(long, default_value = "bench/extract/effect_size_gold.yaml")]
         gold: PathBuf,
@@ -829,7 +772,9 @@ async fn main() -> Result<()> {
 
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let fetcher = Fetcher::new(Cache::new(&cli.cache)).context("building http client")?;
-    let api_key = dr_sources::anthropic::api_key_from_env().ok();
+    // The chosen reader's key, and only that one: a key is sent to the
+    // provider it belongs to and nowhere else.
+    let api_key = dr_sources::reader::api_key_from_env(cli.reader.provider);
     execute_with(cli, &fetcher, api_key, out).await
 }
 
@@ -848,31 +793,31 @@ async fn execute_with(
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
     // `dr bench run` and were then silently dropped: the redundancy table even
     // logged "35108 paralog pairs loaded" before being thrown away.
-    let redundancy = load_redundancy(cli.redundancy.as_deref())?;
-    let structures = prepare_structure_dir(cli.structures.as_deref())?;
+    // Every input below comes from one `dr_run::InputSpec`, resolved by the
+    // same code the desktop console uses (`D-080`), so the two entry points
+    // cannot load a run differently.
+    let mut spec = input_spec(&cli);
+    let resolved = dr_run::Resolved::load(&spec)?;
+    // Recorded with the trust score it loaded: the file can be re-scored.
+    spec = resolved.recorded(&spec);
+    for note in &resolved.notes {
+        eprintln!("{note}");
+    }
     // The scale every composite in this run is a share of. Resolved once and
     // passed down with the other Layer 1 inputs, so one run cannot report
     // figures from two vectors (`D-072`), and announced on stderr for the same
     // reason `--ema` and `--no-curated` are: a figure whose scale is not
     // stated cannot be reproduced.
-    let weights = load_weights(cli.weights.as_deref())?;
+    let weights = resolved.weights.clone();
     if !weights.is_designed() {
         eprintln!("note: weights -- {}", weights.label());
     }
-    let l1_inputs = dr_layer1::Layer1Inputs {
-        redundancy: redundancy.as_ref(),
-        structure_dir: structures.as_deref(),
-        weights: &weights,
-    };
+    let l1_inputs = resolved.layer1_inputs();
     // Same treatment and the same reason (`D-028`). The provenance line always
     // prints, including when the file is absent: "no non-US approval found"
     // and "no non-US register loaded" are different claims, and a report that
     // cannot tell them apart asserts the first from the second (`D-023`).
-    let ema_register = load_ema(cli.ema.as_deref())?;
-    let ema = match ema_register.as_ref() {
-        Some(r) => dr_sources::ema::EmaLookup::Register(r),
-        None => dr_sources::ema::EmaLookup::NotConfigured,
-    };
+    let ema = resolved.ema_lookup();
     // A store query runs no engine and consults no register, so the register
     // provenance lines would describe inputs it never used.
     let querying_store = matches!(cli.command, Command::Store { .. });
@@ -882,15 +827,8 @@ async fn execute_with(
     // Both resolved here and threaded down for `D-028`'s reason. The two
     // lines always print, because "no transfer admitted" means something
     // different under each setting (`D-067`).
-    let cell_register = load_cell_info(cli.l1000_cell_info.as_deref())?;
-    let cell_lines = match cell_register.as_ref() {
-        Some(r) => dr_sources::l1000_cells::CellLines::Register(r),
-        None => dr_sources::l1000_cells::CellLines::NotLoaded,
-    };
-    let transfer = match cli.transfer_threshold {
-        Some(at_least) => dr_core::transfer::TransferPolicy::Threshold { at_least },
-        None => dr_core::transfer::TransferPolicy::NotSet,
-    };
+    let cell_lines = resolved.cell_lines();
+    let transfer = resolved.transfer;
     if matches!(
         cli.command,
         Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
@@ -901,25 +839,13 @@ async fn execute_with(
     // Resolved once, next to the other two global inputs and for the same
     // reason: a run mode that reaches some commands and not others reports
     // different answers for the same case without saying so (`D-028`).
-    let curated = if cli.no_curated {
-        CuratedEvidence::Withheld
-    } else {
-        CuratedEvidence::Admitted
-    };
+    let curated = resolved.curated;
     if cli.no_curated {
         eprintln!(
             "note: {} -- hand-entered anchor measurements are not available to this run",
             CuratedEvidence::Withheld
         );
     }
-    // The same fact as `curated`, in the vocabulary the evidence store records
-    // runs in. Derived here rather than inside the store so there is one place
-    // the flag becomes an arm (`D-072`).
-    let store_arm = if cli.no_curated {
-        dr_rank::Arm::Blinded
-    } else {
-        dr_rank::Arm::Curated
-    };
 
     // Built once, next to `curated`, and passed down every path for `D-028`'s
     // reason. `Off` costs nothing and is what the benchmarks measured.
@@ -931,16 +857,28 @@ async fn execute_with(
     .context("building the extraction http client")?;
     let extract_key = if cli.extract {
         let k = api_key.clone();
-        if k.is_none() {
+        if k.is_none() && cli.reader.provider.cli_binary().is_none() {
             eprintln!(
-                "note: --extract without ANTHROPIC_API_KEY -- cached readings only; \
-                 an uncached sentence reports as unread, not as an absent effect size"
+                "note: --extract without {} -- cached readings only; \
+                 an uncached sentence reports as unread, not as an absent effect size",
+                cli.reader.provider.env_var()
             );
         }
+        eprintln!(
+            "reader: {} -- trust {}",
+            cli.reader,
+            resolved.reading_trust.label()
+        );
         k
     } else {
         None
     };
+    if cli.figures && cli.reader.provider != dr_sources::reader::Provider::Anthropic {
+        anyhow::bail!(
+            "--figures reads figures with Claude only; it cannot be combined with --reader {}",
+            cli.reader
+        );
+    }
     // Resolved once and threaded down for `D-028`'s reason. The provenance
     // line says which indexes will be asked, because a run without Unpaywall
     // finds fewer copies and must not read as a literature with fewer.
@@ -955,6 +893,8 @@ async fn execute_with(
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
+            reader: &cli.reader,
+            trust: &resolved.reading_trust,
             api_key: extract_key.as_deref(),
             max_statements_per_paper: cli.extract_max_statements,
             free_copies: &free_copies,
@@ -1083,29 +1023,17 @@ async fn execute_with(
             } => {
                 let case = CaseInput::from_yaml_file(&case_file)
                     .with_context(|| format!("loading case {}", case_file.display()))?;
-                let config = Layer2Config {
-                    max_targets,
-                    sigcom_limit,
-                    curated,
-                    ..Layer2Config::default()
-                };
-                let recording =
-                    Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
-                        .await?;
-                let (_l1, _l2, l3) = dr_layer3::run_live_case(
-                    fetcher,
-                    Path::new("."),
-                    &case,
-                    &config,
-                    l1_inputs,
-                    &route,
-                    &ema,
-                    cell_lines,
-                    &transfer,
-                )
-                .await?;
-                recording.case(None, &l3).await?;
-                recording.finish().await?;
+                // The Layer 2 configuration is `dr_run::layer2_config(&spec)`,
+                // built from these two and the arm, as the console builds it.
+                spec.max_targets = max_targets;
+                spec.sigcom_limit = sigcom_limit;
+                let before = fetcher.traffic();
+                let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
+                let run =
+                    dr_run::run_case(fetcher, &spec, &resolved, &case, &route, &mut |_| {}).await?;
+                recording.case(None, &run.layer3, Some(&run.layer1)).await?;
+                recording.finish(fetcher.traffic().since(before)).await?;
+                let l3 = run.layer3;
                 render_layer3(&l3, cli.format, out)?;
             }
             Layer3Cmd::Direction {
@@ -1258,12 +1186,13 @@ async fn execute_with(
                 // stays deterministic and offline.
                 let mut reports: Vec<(String, Result<Layer3Report, String>)> = Vec::new();
                 if live {
-                    let config = Layer2Config {
-                        max_targets,
-                        sigcom_limit,
-                        curated,
-                        ..Layer2Config::default()
-                    };
+                    // The configuration the entries run under and the inputs
+                    // the store records come from one value, so they cannot
+                    // disagree: the recorded spec used to keep the defaults
+                    // whatever `--max-targets` was.
+                    spec.max_targets = max_targets;
+                    spec.sigcom_limit = sigcom_limit;
+                    let config = dr_run::layer2_config(&spec);
                     // Progress to stderr, one line per entry, before and
                     // after (`D-052`). A live run is 1-2 hours and used to
                     // print nothing until it finished, so a slow run and a
@@ -1275,9 +1204,7 @@ async fn execute_with(
                     let run_started = std::time::Instant::now();
                     let run_traffic_before = fetcher.traffic();
                     let run_failed_before = fetcher.failures();
-                    let recording =
-                        Recording::begin(store_path.as_deref(), &cli.cache, store_arm, &weights)
-                            .await?;
+                    let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
 
                     for (i, entry) in entries.into_iter().enumerate() {
                         let case_path = entry
@@ -1348,7 +1275,7 @@ async fn execute_with(
                             );
                         }
                         match &outcome {
-                            Ok(l3) => recording.case(Some(&entry.entry_id), l3).await?,
+                            Ok(l3) => recording.case(Some(&entry.entry_id), l3, None).await?,
                             Err(e) => {
                                 recording
                                     .failure(
@@ -1361,7 +1288,9 @@ async fn execute_with(
                         }
                         reports.push((entry.entry_id.clone(), outcome));
                     }
-                    recording.finish().await?;
+                    recording
+                        .finish(fetcher.traffic().since(run_traffic_before))
+                        .await?;
 
                     // The run-level figure a reader needs next to any metric
                     // (`D-032`): how much of this was live rather than replayed.
@@ -1416,6 +1345,7 @@ async fn execute_with(
         },
         Command::Extract { what } => match what {
             ExtractCmd::Score {
+                write_trust,
                 gold,
                 rows,
                 verbose,
@@ -1434,7 +1364,12 @@ async fn execute_with(
                 if dry_run {
                     let mut prepared = Vec::with_capacity(selected.len());
                     for row in &selected {
-                        prepared.push((row.n, prepare_row(fetcher, row).await.map(|_| ())));
+                        prepared.push((
+                            row.n,
+                            dr_bench::extract_gold::prepare_row(fetcher, row)
+                                .await
+                                .map(|_| ()),
+                        ));
                     }
                     render_extraction_dry_run(&prepared, &set, cli.format, out)?;
                     return Ok(());
@@ -1443,10 +1378,15 @@ async fn execute_with(
                 // Absent is not fatal: every reading already cached is
                 // served from disk, so a re-score after a change to the
                 // scorer costs nothing and needs no credential.
-                if api_key.is_none() {
+                if let Some(tool) = cli.reader.provider.cli_binary() {
                     eprintln!(
-                        "ANTHROPIC_API_KEY is not set: scoring cached readings only. \
-                         A row with no cached reading will report as not attempted."
+                        "reading with the `{tool}` command-line tool, signed in to your account"
+                    );
+                } else if api_key.is_none() {
+                    eprintln!(
+                        "{} is not set: scoring cached readings only. \
+                         A row with no cached reading will report as not attempted.",
+                        cli.reader.provider.env_var()
                     );
                 }
                 // A separate fetcher over the same cache: the shared one holds
@@ -1459,10 +1399,10 @@ async fn execute_with(
                 )
                 .context("building the extraction http client")?;
                 eprintln!(
-                    "extracting {} of {} gold rows with {} (effort high){}",
+                    "extracting {} of {} gold rows with {}{}",
                     selected.len(),
                     set.rows.len(),
-                    dr_sources::anthropic::MODEL,
+                    cli.reader,
                     match as_of {
                         Some(d) => format!(", reading readings cached on {d}"),
                         None => String::new(),
@@ -1473,13 +1413,42 @@ async fn execute_with(
                 for row in &selected {
                     outcomes.push((
                         row.n,
-                        extract_one_row(fetcher, &model_fetcher, api_key.as_deref(), row, as_of)
-                            .await,
+                        dr_bench::extract_gold::read_row(
+                            fetcher,
+                            &model_fetcher,
+                            &cli.reader,
+                            api_key.as_deref(),
+                            row,
+                            as_of,
+                        )
+                        .await,
                     ));
                 }
 
                 let card = dr_bench::extract_gold::score(&set, &outcomes);
-                render_extraction_scorecard(&card, &set, verbose, cli.format, out)?;
+                render_extraction_scorecard(&cli.reader, &card, &set, verbose, cli.format, out)?;
+                if let Some(path) = write_trust {
+                    let text = std::fs::read(&gold)
+                        .with_context(|| format!("reading {}", gold.display()))?;
+                    let score = card
+                        .reading_trust_score(
+                            &cli.reader,
+                            &dr_layer2::extract::gold_set_sha256(&text),
+                            chrono::Utc::now().date_naive(),
+                            as_of,
+                        )
+                        .map_err(|e| anyhow::anyhow!(e))
+                        .context("no trust score written")?;
+                    let verdict = dr_layer2::extract::ReadingTrust::Measured(score.clone());
+                    std::fs::write(&path, serde_json::to_string_pretty(&score)?)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    writeln!(
+                        out,
+                        "trust score written to {}: {}",
+                        path.display(),
+                        verdict.label()
+                    )?;
+                }
             }
             ExtractCmd::Figures {
                 gold,
@@ -1785,8 +1754,11 @@ async fn execute_with(
                             break;
                         }
                         let outcome = probe_read(
-                            &model_fetcher,
-                            api_key.as_deref(),
+                            &ProbeReader {
+                                reader: &cli.reader,
+                                model_fetcher: &model_fetcher,
+                                api_key: api_key.as_deref(),
+                            },
                             dry_run,
                             &doc,
                             &c,
@@ -1849,8 +1821,11 @@ async fn execute_with(
                                 break;
                             }
                             let outcome = probe_read(
-                                &model_fetcher,
-                                api_key.as_deref(),
+                                &ProbeReader {
+                                    reader: &cli.reader,
+                                    model_fetcher: &model_fetcher,
+                                    api_key: api_key.as_deref(),
+                                },
                                 dry_run,
                                 &doc,
                                 &c,
@@ -1873,77 +1848,6 @@ async fn execute_with(
         },
     }
     Ok(())
-}
-
-/// Put one gold row to the model and verify the answer.
-///
-/// `Err` is "this row could not be asked", which the scorer counts as not
-/// attempted rather than as a miss. A model refusal is not an error here — it
-/// is a reading, and `verify` turns it into an outcome.
-/// Retrieve a row's article and find the passage its hand-read quote sits in.
-///
-/// Separate from [`extract_one_row`] so the coverage ceiling can be measured
-/// without a credential: a row that fails here would never have reached the
-/// model, and counting it as a miss would blame extraction for retrieval.
-async fn prepare_row(
-    fetcher: &Fetcher,
-    row: &dr_bench::extract_gold::GoldRow,
-) -> Result<(dr_sources::bioc::BiocDocument, usize), String> {
-    let pmid = dr_core::Pmid::new(row.pmid).map_err(|e| e.to_string())?;
-    let url = pubtator::urls::export_biocjson(&[pmid], true);
-    let key = CacheKey::new(DbSource::PubTator, &url, Utc::now().date_naive());
-    let resp = fetcher
-        .get(&key)
-        .await
-        .map_err(|e| format!("fetching full text for PMID {}: {e}", row.pmid))?;
-    let docs = dr_sources::bioc::parse_biocjson(&resp.body)
-        .map_err(|e| format!("parsing full text for PMID {}: {e}", row.pmid))?;
-    let doc = docs
-        .into_iter()
-        .find(|d| d.pmid.get() == row.pmid)
-        .ok_or_else(|| format!("PMID {} is not in the response", row.pmid))?;
-
-    // The passage the hand-read quote sits in. Not the sentence: rule 2 — whose
-    // number is this — cannot be applied without the surrounding experiment.
-    let location = doc.locate_verbatim(&row.quote).ok_or_else(|| {
-        format!(
-            "the gold quote for row {} is not in the retrieved full text",
-            row.n
-        )
-    })?;
-    if location.passage_index >= doc.passages.len() {
-        return Err(format!("row {}: passage index out of range", row.n));
-    }
-    Ok((doc, location.passage_index))
-}
-
-async fn extract_one_row(
-    fetcher: &Fetcher,
-    model_fetcher: &Fetcher,
-    api_key: Option<&str>,
-    row: &dr_bench::extract_gold::GoldRow,
-    as_of: Option<chrono::NaiveDate>,
-) -> Result<dr_layer2::extract::ExtractionOutcome, String> {
-    let (doc, passage_index) = prepare_row(fetcher, row).await?;
-    let passage = &doc.passages[passage_index];
-
-    let request = dr_sources::anthropic::ExtractionRequest {
-        pmid: row.pmid,
-        section: passage.section.as_str(),
-        passage: &passage.text,
-        chemical: &row.chemical.text,
-        gene: &row.gene.text,
-    };
-    let (proposal, _response) =
-        dr_sources::anthropic::extract_as_of(model_fetcher, api_key, &request, as_of)
-            .await
-            .map_err(|e| format!("row {}: {e}", row.n))?;
-    Ok(dr_layer2::extract::verify(
-        &proposal,
-        &doc,
-        &row.chemical.text,
-        &row.gene.text,
-    ))
 }
 
 /// What one pair's probe found at each stage.
@@ -2066,9 +1970,15 @@ fn normalised_sentence(s: &str) -> String {
 
 /// Put one candidate sentence's passage to the model and verify the answer,
 /// or report that the dry run stopped before it.
+/// The model a probe reads with: which one, its client and its key.
+struct ProbeReader<'a> {
+    reader: &'a dr_sources::reader::ReaderModel,
+    model_fetcher: &'a Fetcher,
+    api_key: Option<&'a str>,
+}
+
 async fn probe_read(
-    model_fetcher: &Fetcher,
-    api_key: Option<&str>,
+    model: &ProbeReader<'_>,
     dry_run: bool,
     doc: &dr_sources::bioc::BiocDocument,
     c: &dr_sources::bioc::CandidateStatement<'_>,
@@ -2086,7 +1996,15 @@ async fn probe_read(
         chemical,
         gene,
     };
-    match dr_sources::anthropic::extract(model_fetcher, api_key, &request).await {
+    match dr_sources::reader::extract(
+        model.model_fetcher,
+        model.reader,
+        model.api_key,
+        &request,
+        None,
+    )
+    .await
+    {
         Ok((proposal, _)) => Ok(dr_layer2::extract::verify(&proposal, doc, chemical, gene)),
         Err(e) => Err(e.to_string()),
     }
@@ -2376,12 +2294,20 @@ fn render_extraction_dry_run(
 }
 
 fn render_extraction_scorecard(
+    reader: &dr_sources::reader::ReaderModel,
     card: &dr_bench::extract_gold::Scorecard,
     set: &dr_bench::extract_gold::GoldSet,
     verbose: bool,
     format: Format,
     out: &mut dyn Write,
 ) -> Result<()> {
+    // The API reader prints its bare model id, as every recorded scorecard
+    // has; a command-line or other provider's reader prints which it is.
+    let reader_name = if reader.provider == dr_sources::reader::Provider::Anthropic {
+        reader.model.clone()
+    } else {
+        reader.to_string()
+    };
     if matches!(format, Format::Json) {
         let rows: Vec<serde_json::Value> = card
             .scores
@@ -2397,7 +2323,7 @@ fn render_extraction_scorecard(
             })
             .collect();
         let doc = serde_json::json!({
-            "model": dr_sources::anthropic::MODEL,
+            "model": reader_name,
             "baseline": {
                 "rows": card.baseline.rows,
                 "usable": card.baseline.usable,
@@ -2431,11 +2357,7 @@ fn render_extraction_scorecard(
     }
 
     let b = card.baseline;
-    writeln!(
-        out,
-        "EXTRACTION SCORECARD  {}",
-        dr_sources::anthropic::MODEL
-    )?;
+    writeln!(out, "EXTRACTION SCORECARD  {}", reader_name)?;
     writeln!(
         out,
         "  gold set        {} rows, {} usable ({} wrong)",
@@ -2993,21 +2915,7 @@ fn render_layer1(report: &Layer1Report, format: Format, out: &mut dyn Write) -> 
 }
 
 async fn resolve_gene_for_cli(fetcher: &Fetcher, symbol: &str) -> Result<dr_core::GeneRef> {
-    let url = hgnc::urls::fetch_symbol(symbol);
-    let resp = fetcher.get(&CacheKey::today(DbSource::Hgnc, &url)).await?;
-    let docs = hgnc::parse_fetch(&resp.body)?;
-    if let Some(doc) = docs.into_iter().next() {
-        return Ok(doc.to_gene_ref()?);
-    }
-    let prev_url = hgnc::urls::fetch_prev_symbol(symbol);
-    let prev_resp = fetcher
-        .get(&CacheKey::today(DbSource::Hgnc, &prev_url))
-        .await?;
-    let prev_docs = hgnc::parse_fetch(&prev_resp.body)?;
-    if let Some(doc) = prev_docs.into_iter().next() {
-        return Ok(doc.to_gene_ref()?);
-    }
-    anyhow::bail!("could not resolve gene symbol {symbol:?} in HGNC")
+    Ok(dr_run::resolve_gene(fetcher, symbol).await?.gene)
 }
 
 fn render_target_compound_report(
@@ -3332,6 +3240,14 @@ fn write_target_compound_table(
             f.readings_verified,
             f.sentences_unread,
         )?;
+        if let Some(reader) = &f.reader {
+            writeln!(
+                out,
+                "               reader {reader}: {} | {} verified reading(s) kept out of Slot 2",
+                f.reader_trust.as_deref().unwrap_or("trust not recorded"),
+                f.readings_not_admitted
+            )?;
+        }
         if f.free_copies.route_on {
             let fc = &f.free_copies;
             let verdicts: Vec<String> = fc
@@ -4397,73 +4313,49 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
     }
 }
 
-/// Where this run's Layer 3 reports are recorded (`D-069`). A state rather
-/// than an `Option`, and announced on stderr either way, so "nothing was
-/// recorded" and "the run was not asked to record" stay different (`D-023`).
-enum Recording {
-    Off,
-    On {
-        store: dr_store::EvidenceStore,
-        run: dr_store::RunId,
-    },
+/// The run this command line describes, as the data the console also builds
+/// (`D-080`). `workspace` is empty, so every path stays relative to the
+/// current directory exactly as it always has.
+fn input_spec(cli: &Cli) -> dr_run::InputSpec {
+    let mut spec = dr_run::InputSpec::new(
+        PathBuf::new(),
+        cli.cache.clone(),
+        if cli.no_curated {
+            dr_run::EvidenceArm::BlindTest
+        } else {
+            dr_run::EvidenceArm::AllHeld
+        },
+    );
+    spec.structures = cli.structures.clone();
+    spec.redundancy = cli.redundancy.clone();
+    spec.ema = cli.ema.clone();
+    spec.weights = cli.weights.clone();
+    spec.l1000_cell_info = cli.l1000_cell_info.clone();
+    spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
+    spec.extract = cli.extract;
+    spec.reader = cli.extract.then(|| cli.reader.clone());
+    spec.reader_trust = cli.reader_trust.clone();
+    spec.extract_max_statements = Some(cli.extract_max_statements);
+    spec
 }
 
-impl Recording {
-    async fn begin(
-        path: Option<&Path>,
-        cache: &Path,
-        arm: dr_rank::Arm,
-        weights: &dr_rank::WeightVector,
-    ) -> Result<Self> {
-        let Some(path) = path else {
-            eprintln!("evidence store: not recording (--store)");
-            return Ok(Self::Off);
-        };
-        let store = dr_store::EvidenceStore::open(path).await?;
-        let now = chrono::Utc::now();
-        let run = store
-            .begin_run(&dr_store::RunMeta {
-                started_at: now,
-                command: command_line(),
-                dr_version: env!("CARGO_PKG_VERSION").to_string(),
-                cache_dir: cache.display().to_string(),
-                cache_date: now.date_naive(),
-                arm,
-                weights: weights.clone(),
-            })
-            .await?;
-        eprintln!(
+/// Begin recording to the evidence store, and say so on stderr either way
+/// (`D-023`).
+async fn begin_recording(
+    store: Option<&Path>,
+    spec: &dr_run::InputSpec,
+    weights: &dr_rank::WeightVector,
+) -> Result<dr_run::Recording> {
+    let recording = dr_run::Recording::begin(store, spec, command_line(), weights).await?;
+    match (&recording, recording.run_id(), recording.store_path()) {
+        (dr_run::Recording::On { .. }, Some(run), Some(path)) => eprintln!(
             "evidence store: recording run {} to {}",
             run.0,
-            store.path().display()
-        );
-        Ok(Self::On { store, run })
+            path.display()
+        ),
+        _ => eprintln!("evidence store: not recording (--store)"),
     }
-
-    /// A write that fails fails the command: a run asked to record that
-    /// silently did not would leave a store that looks complete.
-    async fn case(&self, entry_id: Option<&str>, report: &Layer3Report) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store.record_case(*run, entry_id, report).await?;
-        }
-        Ok(())
-    }
-
-    async fn failure(&self, entry_id: Option<&str>, case_id: &str, error: &str) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store
-                .record_case_failure(*run, entry_id, case_id, error)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn finish(&self) -> Result<()> {
-        if let Self::On { store, run } = self {
-            store.finish_run(*run, chrono::Utc::now()).await?;
-        }
-        Ok(())
-    }
+    Ok(recording)
 }
 
 /// The command line as given, each argument quoted when it holds whitespace.

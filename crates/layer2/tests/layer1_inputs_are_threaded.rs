@@ -71,7 +71,10 @@ fn is_comment(line: &str) -> bool {
 fn pipeline_crates_never_reach_for_the_cheap_layer1_inputs() {
     let mut offenders = Vec::new();
 
-    for krate in ["layer2", "layer3"] {
+    // `run` and `console` since `D-080`: the shared run library and the
+    // desktop app are entry points, and an entry point that defaulted these
+    // inputs is the original defect.
+    for krate in ["layer2", "layer3", "run", "console"] {
         let src = crate_src(krate);
         for file in rust_files(&src) {
             let body = std::fs::read_to_string(&file).expect("reading source");
@@ -101,7 +104,7 @@ fn pipeline_crates_never_reach_for_the_cheap_layer1_inputs() {
 /// test above passes having read no source at all.
 #[test]
 fn the_guard_actually_reads_the_pipeline_sources() {
-    for krate in ["layer2", "layer3"] {
+    for krate in ["layer2", "layer3", "run", "console"] {
         let files = rust_files(&crate_src(krate));
         assert!(
             files.len() >= 2,

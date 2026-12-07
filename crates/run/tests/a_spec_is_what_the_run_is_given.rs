@@ -1,0 +1,180 @@
+//! `InputSpec` is recorded with every run and read back to repeat one, so
+//! what it says must be what the run used.
+
+use dr_run::{DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm, InputSpec, Resolved};
+use std::path::{Path, PathBuf};
+
+#[test]
+fn the_layer2_configuration_is_built_from_the_spec_and_nothing_else() {
+    let mut s = InputSpec::new(PathBuf::new(), "./.dr-cache", EvidenceArm::BlindTest);
+    s.max_targets = 5;
+    s.sigcom_limit = 7;
+    let c = dr_run::layer2_config(&s);
+    assert_eq!((c.max_targets, c.sigcom_limit), (5, 7));
+    assert_eq!(c.curated, dr_core::evidence::CuratedEvidence::Withheld);
+    assert_eq!(EvidenceArm::AllHeld.arm(), dr_rank::Arm::Curated);
+    assert_eq!(EvidenceArm::BlindTest.label(), "blind test");
+}
+
+#[test]
+fn a_spec_round_trips_and_an_older_shape_is_refused_not_guessed() {
+    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    s.ema = Some("data/ema/ema_medicines.xlsx".into());
+    s.transfer_threshold = Some(0.6);
+    assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
+    // A field missing from a recorded spec is not read as "not used".
+    assert!(InputSpec::from_json(r#"{"workspace":"/w"}"#).is_err());
+}
+
+#[test]
+fn paths_resolve_from_the_workspace_and_an_empty_workspace_is_the_current_folder() {
+    let ws = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    assert_eq!(ws.cache_dir(), Path::new("/w").join(".dr-cache"));
+    assert_eq!(ws.run_root(), PathBuf::from("/w"));
+    let cli = InputSpec::new(PathBuf::new(), "./.dr-cache", EvidenceArm::AllHeld);
+    assert_eq!(cli.cache_dir(), PathBuf::from("./.dr-cache"));
+    assert_eq!(cli.run_root(), PathBuf::from("."));
+    let abs = std::env::temp_dir();
+    assert_eq!(ws.resolve_path(&abs), abs);
+}
+
+#[test]
+fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
+    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::BlindTest);
+    s.redundancy = Some("data/screen.tsv".into());
+    s.structures = Some("my structures".into());
+    s.transfer_threshold = Some(0.5);
+    let c = s.equivalent_command(
+        Path::new("cases/x.yaml"),
+        Some(Path::new(".dr-console/e.sqlite")),
+    );
+    assert!(c.starts_with("dr --cache .dr-cache"));
+    assert!(c.contains("--redundancy data/screen.tsv"));
+    assert!(
+        c.contains("--structures \"my structures\""),
+        "a path with a space is quoted: {c}"
+    );
+    assert!(c.contains("--transfer-threshold 0.5"));
+    assert!(c.contains("--no-curated"));
+    assert!(c.contains("--store .dr-console/e.sqlite"));
+    assert!(c.ends_with("layer3 run cases/x.yaml"), "{c}");
+    s.max_targets = DEFAULT_MAX_TARGETS + 1;
+    s.sigcom_limit = DEFAULT_SIGCOM_LIMIT + 1;
+    let c = s.equivalent_command(Path::new("cases/x.yaml"), None);
+    assert!(
+        c.contains("--max-targets 3") && c.contains("--sigcom-limit 4"),
+        "{c}"
+    );
+}
+
+#[test]
+fn a_missing_input_file_fails_loading_and_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    s.ema = Some("nope.xlsx".into());
+    let e = format!("{:#}", Resolved::load(&s).err().unwrap());
+    assert!(
+        e.contains("loading EMA medicines report") && e.contains("nope.xlsx"),
+        "{e}"
+    );
+    s.ema = None;
+    s.transfer_threshold = Some(2.0);
+    assert!(
+        Resolved::load(&s).is_err(),
+        "an out-of-range threshold is refused"
+    );
+    s.transfer_threshold = None;
+    let r = Resolved::load(&s).unwrap();
+    assert!(r.weights.is_designed());
+    assert!(r.notes.is_empty());
+}
+
+/// `D-081`: the reader and its trust file are part of what a run is given,
+/// and a score that is not this reader's is an error, never "no score".
+#[test]
+fn a_readers_trust_file_is_loaded_for_that_reader_only() {
+    use dr_layer2::extract::{ReadingTrust, ReadingTrustScore};
+    use dr_sources::reader::{Provider, ReaderModel};
+    let dir = tempfile::tempdir().unwrap();
+    let reader = ReaderModel::new(Provider::Google, "gemini-test");
+    let score = ReadingTrustScore {
+        reader: reader.clone(),
+        fingerprint: reader.fingerprint(),
+        gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
+        gold_rows: 40,
+        attempted: 40,
+        proposed: 12,
+        agreed: 8,
+        agreed_on_alternate: 1,
+        false_positives: 0,
+        wrong_measurand: 0,
+        scored_on: "2026-11-21".parse().unwrap(),
+        readings_from: None,
+    };
+    std::fs::write(
+        dir.path().join("trust.json"),
+        serde_json::to_string(&score).unwrap(),
+    )
+    .unwrap();
+
+    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    s.extract = true;
+    s.reader = Some(reader.clone());
+    s.reader_trust = Some("trust.json".into());
+    s.extract_max_statements = Some(5);
+    let r = Resolved::load(&s).unwrap();
+    assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
+    assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
+    let cmd = s.equivalent_command(Path::new("cases/x.yaml"), None);
+    assert!(
+        cmd.contains("--extract --reader google:gemini-test --reader-trust trust.json --extract-max-statements 5"),
+        "{cmd}"
+    );
+
+    // Another reader's score is refused, not ignored.
+    s.reader = Some(ReaderModel::new(Provider::OpenAi, "gpt-test"));
+    let err = Resolved::load(&s)
+        .err()
+        .expect("another reader's score is an error");
+    assert!(format!("{err:#}").contains("google:gemini-test"), "{err:#}");
+
+    // Without extraction the file has nothing to gate, and loading says so.
+    s.extract = false;
+    let r = Resolved::load(&s).unwrap();
+    assert_eq!(r.reading_trust, ReadingTrust::Unmeasured);
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("--reader-trust takes effect only"))
+    );
+
+    // A run recorded before readers could be chosen read with the default.
+    let mut old = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    old.extract = true;
+    assert_eq!(old.reader(), Some(ReaderModel::scored_default()));
+}
+
+/// A spec recorded before readers could be chosen reads back with the
+/// reader it actually used, its cap as not recorded (`D-023`), and as a run
+/// whose readings were not gated.
+#[test]
+fn a_spec_recorded_before_readers_reads_back_with_what_it_used() {
+    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    s.extract = true;
+    let mut v: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
+    let o = v.as_object_mut().unwrap();
+    o.remove("reader");
+    o.remove("reader_trust");
+    o.remove("extract_max_statements");
+    let old = InputSpec::from_json(&v.to_string()).unwrap();
+    assert_eq!(old.extract_max_statements, None, "not recorded, not 3");
+    assert!(old.read_before_readers_were_gated());
+    assert!(
+        !old.equivalent_command(std::path::Path::new("c.yaml"), None)
+            .contains("--extract-max-statements")
+    );
+    assert_eq!(
+        old.reader(),
+        Some(dr_sources::reader::ReaderModel::scored_default())
+    );
+}

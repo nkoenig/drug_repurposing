@@ -1,0 +1,433 @@
+//! What a run was given, and the one place those inputs are loaded.
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use dr_core::evidence::CuratedEvidence;
+use dr_core::transfer::{TransferPolicy, TransferThreshold};
+use dr_layer1::Layer1Inputs;
+use dr_layer2::extract::{ReadingTrust, ReadingTrustScore};
+use dr_rank::WeightVector;
+use dr_sources::ema::{EmaLookup, EmaRegister};
+use dr_sources::l1000_cells::{CellLineRegister, CellLines};
+use dr_sources::paralog_redundancy::ParalogRedundancyLibrary;
+use dr_sources::reader::ReaderModel;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// `dr layer3 run --max-targets`'s default.
+pub const DEFAULT_MAX_TARGETS: usize = 2;
+/// `dr layer3 run --sigcom-limit`'s default.
+pub const DEFAULT_SIGCOM_LIMIT: usize = 3;
+/// `--extract-max-statements`'s default.
+pub const DEFAULT_EXTRACT_MAX_STATEMENTS: usize = 3;
+
+/// Whether a run held this project's hand-entered measurements (`D-044`).
+///
+/// The names say what each arm is for. Holding them is the ordinary run: the
+/// Rarebase screen is a measurement, cited to the document and figure it came
+/// from. Withholding them is a test of what the pipeline finds for a case
+/// that has no such measurement, which is every new case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceArm {
+    /// Every measurement the project holds, including the hand-entered ones.
+    AllHeld,
+    /// The hand-entered measurements withheld (`--no-curated`).
+    BlindTest,
+}
+
+impl EvidenceArm {
+    pub fn curated(self) -> CuratedEvidence {
+        match self {
+            Self::AllHeld => CuratedEvidence::Admitted,
+            Self::BlindTest => CuratedEvidence::Withheld,
+        }
+    }
+
+    /// The same fact in the vocabulary the evidence store records (`D-072`).
+    pub fn arm(self) -> dr_rank::Arm {
+        match self {
+            Self::AllHeld => dr_rank::Arm::Curated,
+            Self::BlindTest => dr_rank::Arm::Blinded,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllHeld => "all evidence",
+            Self::BlindTest => "blind test",
+        }
+    }
+}
+
+/// Everything a case run is given apart from the case, as data.
+///
+/// Recorded with every run (store schema 3), so a past run can be repeated
+/// with the same inputs and a reader can see what was loaded without parsing
+/// a command line. Every optional input is an `Option` of a *path*: `None`
+/// means the run was not given one, and [`Resolved`] turns each into the
+/// state that says so (`EmaLookup::NotConfigured`, `CellLines::NotLoaded`,
+/// `TransferPolicy::NotSet`), never into a silent default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputSpec {
+    /// The folder relative paths resolve from. Empty means the current
+    /// directory, which is what the command line has always used.
+    pub workspace: PathBuf,
+    pub cache: PathBuf,
+    pub evidence: EvidenceArm,
+    /// Working directory for AlphaFold models and Foldseek (dimension 2).
+    pub structures: Option<PathBuf>,
+    /// The paralog redundancy screen (dimension 7).
+    pub redundancy: Option<PathBuf>,
+    /// The EMA medicines report (non-US approvals, `D-056`).
+    pub ema: Option<PathBuf>,
+    /// A weight vector file; `None` is the designed vector.
+    pub weights: Option<PathBuf>,
+    /// The L1000 cell-line register (`D-067`).
+    pub l1000_cell_info: Option<PathBuf>,
+    pub transfer_threshold: Option<f64>,
+    pub max_targets: usize,
+    pub sigcom_limit: usize,
+    /// Whether the paid model-extraction route was on. `--free-copies`,
+    /// `--figures` and `--figure-trust` are not recorded; the console never
+    /// turns them on.
+    pub extract: bool,
+    /// The model that read, under `extract` (`D-081`). `None` on a run
+    /// recorded before readers could be chosen, which read with
+    /// [`ReaderModel::scored_default`]; see [`InputSpec::reader`].
+    #[serde(default)]
+    pub reader: Option<ReaderModel>,
+    /// The reader's trust score file, if the run was given one.
+    #[serde(default)]
+    pub reader_trust: Option<PathBuf>,
+    /// The trust score the run read under, as loaded from `reader_trust`.
+    /// Recorded because that file is rewritten by every re-score, so the
+    /// path alone does not say what the run was given. `None` when no score
+    /// was loaded, and on a run recorded before this field.
+    #[serde(default)]
+    pub reader_trust_score: Option<ReadingTrustScore>,
+    /// Sentences read per paper under `extract`. `None` on a run recorded
+    /// before `D-081`, which did not record it (`D-023`).
+    #[serde(default)]
+    pub extract_max_statements: Option<usize>,
+}
+
+impl InputSpec {
+    /// A spec with every optional input unset, for `workspace`.
+    pub fn new(
+        workspace: impl Into<PathBuf>,
+        cache: impl Into<PathBuf>,
+        evidence: EvidenceArm,
+    ) -> Self {
+        Self {
+            workspace: workspace.into(),
+            cache: cache.into(),
+            evidence,
+            structures: None,
+            redundancy: None,
+            ema: None,
+            weights: None,
+            l1000_cell_info: None,
+            transfer_threshold: None,
+            max_targets: DEFAULT_MAX_TARGETS,
+            sigcom_limit: DEFAULT_SIGCOM_LIMIT,
+            extract: false,
+            reader: None,
+            reader_trust: None,
+            reader_trust_score: None,
+            extract_max_statements: Some(DEFAULT_EXTRACT_MAX_STATEMENTS),
+        }
+    }
+
+    /// The model that reads under `extract`. A run recorded before readers
+    /// could be chosen names none, and the only reader then was the scored
+    /// default, so that is a fact about the run and not a default.
+    pub fn reader(&self) -> Option<ReaderModel> {
+        self.extract.then(|| {
+            self.reader
+                .clone()
+                .unwrap_or_else(ReaderModel::scored_default)
+        })
+    }
+
+    /// Whether this run read papers before `D-081`: its readings filled
+    /// Slot 2 with no trust score, and its statement cap was not recorded,
+    /// so no run today repeats it.
+    pub fn read_before_readers_were_gated(&self) -> bool {
+        self.extract && self.reader.is_none()
+    }
+
+    /// Where a path the spec names actually is. An absolute path is itself; a
+    /// relative one is under the workspace.
+    pub fn resolve_path(&self, p: &Path) -> PathBuf {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.workspace.join(p)
+        }
+    }
+
+    /// The root the run reads bundled data from (the L1000 gene index).
+    pub fn run_root(&self) -> PathBuf {
+        if self.workspace.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            self.workspace.clone()
+        }
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.resolve_path(&self.cache)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("an InputSpec always serializes")
+    }
+
+    pub fn from_json(json: &str) -> Result<Self> {
+        serde_json::from_str(json).context("reading a recorded run's inputs")
+    }
+
+    /// The `dr` command that runs this spec on `case_file`, from the
+    /// workspace directory. Every screen in the console has one, so nothing the
+    /// console shows depends on the console to reproduce.
+    pub fn equivalent_command(&self, case_file: &Path, store: Option<&Path>) -> String {
+        let mut args: Vec<String> = vec!["dr".into()];
+        let mut flag = |name: &str, value: &Path| {
+            args.push(format!("--{name}"));
+            args.push(quote(&value.display().to_string()));
+        };
+        flag("cache", &self.cache);
+        if let Some(p) = &self.structures {
+            flag("structures", p);
+        }
+        if let Some(p) = &self.redundancy {
+            flag("redundancy", p);
+        }
+        if let Some(p) = &self.ema {
+            flag("ema", p);
+        }
+        if let Some(p) = &self.weights {
+            flag("weights", p);
+        }
+        if let Some(p) = &self.l1000_cell_info {
+            flag("l1000-cell-info", p);
+        }
+        if let Some(p) = store {
+            flag("store", p);
+        }
+        if let Some(t) = self.transfer_threshold {
+            args.push(format!("--transfer-threshold {t}"));
+        }
+        if self.evidence == EvidenceArm::BlindTest {
+            args.push("--no-curated".into());
+        }
+        if let Some(reader) = self.reader() {
+            args.push("--extract".into());
+            args.push(format!("--reader {reader}"));
+            if let Some(p) = &self.reader_trust {
+                args.push("--reader-trust".into());
+                args.push(quote(&p.display().to_string()));
+            }
+            if let Some(n) = self
+                .extract_max_statements
+                .filter(|n| *n != DEFAULT_EXTRACT_MAX_STATEMENTS)
+            {
+                args.push(format!("--extract-max-statements {n}"));
+            }
+        }
+        args.push("layer3 run".into());
+        args.push(quote(&case_file.display().to_string()));
+        if self.max_targets != DEFAULT_MAX_TARGETS {
+            args.push(format!("--max-targets {}", self.max_targets));
+        }
+        if self.sigcom_limit != DEFAULT_SIGCOM_LIMIT {
+            args.push(format!("--sigcom-limit {}", self.sigcom_limit));
+        }
+        args.join(" ")
+    }
+}
+
+fn quote(s: &str) -> String {
+    if s.chars().any(char::is_whitespace) {
+        format!("\"{s}\"")
+    } else {
+        s.to_string()
+    }
+}
+
+impl Resolved {
+    /// `spec` as it should be recorded: with the trust score this run
+    /// actually loaded, not only the path it came from.
+    pub fn recorded(&self, spec: &InputSpec) -> InputSpec {
+        let mut s = spec.clone();
+        s.reader_trust_score = match &self.reading_trust {
+            ReadingTrust::Measured(score) => Some(score.clone()),
+            ReadingTrust::Unmeasured => None,
+        };
+        s
+    }
+}
+
+/// An [`InputSpec`] with its files loaded, ready to hand to a run.
+pub struct Resolved {
+    pub redundancy: Option<ParalogRedundancyLibrary>,
+    pub structures: Option<PathBuf>,
+    pub weights: WeightVector,
+    pub ema: Option<EmaRegister>,
+    pub cells: Option<CellLineRegister>,
+    pub transfer: TransferPolicy,
+    pub curated: CuratedEvidence,
+    pub arm: dr_rank::Arm,
+    /// Whether the reader's verified readings may fill Slot 2 (`D-081`).
+    pub reading_trust: ReadingTrust,
+    /// What loading said, in order, for the caller to show: the command line
+    /// prints these to stderr and the console puts them on the review screen.
+    pub notes: Vec<String>,
+}
+
+impl Resolved {
+    pub fn load(spec: &InputSpec) -> Result<Self> {
+        let mut notes = Vec::new();
+        let redundancy = match &spec.redundancy {
+            Some(p) => {
+                let (lib, note) = load_redundancy(&spec.resolve_path(p))?;
+                notes.push(note);
+                Some(lib)
+            }
+            None => None,
+        };
+        let structures = match &spec.structures {
+            Some(p) => {
+                let (dir, note) = prepare_structure_dir(&spec.resolve_path(p))?;
+                notes.extend(note);
+                Some(dir)
+            }
+            None => None,
+        };
+        let weights = load_weights(
+            spec.weights
+                .as_ref()
+                .map(|p| spec.resolve_path(p))
+                .as_deref(),
+        )?;
+        let ema = spec
+            .ema
+            .as_ref()
+            .map(|p| load_ema(&spec.resolve_path(p)))
+            .transpose()?;
+        let cells = spec
+            .l1000_cell_info
+            .as_ref()
+            .map(|p| load_cell_info(&spec.resolve_path(p)))
+            .transpose()?;
+        let transfer = match spec.transfer_threshold {
+            Some(v) => TransferPolicy::Threshold {
+                at_least: TransferThreshold::new(v).map_err(|e| anyhow::anyhow!(e))?,
+            },
+            None => TransferPolicy::NotSet,
+        };
+        let reading_trust = match (spec.reader(), &spec.reader_trust) {
+            (Some(reader), Some(p)) => {
+                let path = spec.resolve_path(p);
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading trust score {}", path.display()))?;
+                let score: ReadingTrustScore = serde_json::from_str(&text)
+                    .with_context(|| format!("parsing trust score {}", path.display()))?;
+                ReadingTrust::measured(score, &reader)
+                    .map_err(|e| anyhow::anyhow!(e))
+                    .with_context(|| format!("trust score {}", path.display()))?
+            }
+            (None, Some(_)) => {
+                notes.push("note: --reader-trust takes effect only with --extract".into());
+                ReadingTrust::Unmeasured
+            }
+            (_, None) => ReadingTrust::Unmeasured,
+        };
+        Ok(Self {
+            reading_trust,
+            redundancy,
+            structures,
+            weights,
+            ema,
+            cells,
+            transfer,
+            curated: spec.evidence.curated(),
+            arm: spec.evidence.arm(),
+            notes,
+        })
+    }
+
+    pub fn layer1_inputs(&self) -> Layer1Inputs<'_> {
+        Layer1Inputs {
+            redundancy: self.redundancy.as_ref(),
+            structure_dir: self.structures.as_deref(),
+            weights: &self.weights,
+        }
+    }
+
+    pub fn ema_lookup(&self) -> EmaLookup<'_> {
+        match self.ema.as_ref() {
+            Some(r) => EmaLookup::Register(r),
+            None => EmaLookup::NotConfigured,
+        }
+    }
+
+    pub fn cell_lines(&self) -> CellLines<'_> {
+        match self.cells.as_ref() {
+            Some(r) => CellLines::Register(r),
+            None => CellLines::NotLoaded,
+        }
+    }
+}
+
+/// Create the structure working directory, and say when Foldseek is missing:
+/// dimension 2 then reports Unscored rather than being estimated.
+pub fn prepare_structure_dir(dir: &Path) -> Result<(PathBuf, Option<String>)> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating structure working directory {}", dir.display()))?;
+    let note = (!dr_sources::foldseek::is_available()).then(|| {
+        "warning: --structures was given but the `foldseek` binary is not on PATH. \
+         Dimension 2 (structural similarity) will report Unscored rather than being \
+         estimated. Install from https://github.com/steineggerlab/foldseek."
+            .to_string()
+    });
+    Ok((dir.to_path_buf(), note))
+}
+
+pub fn load_cell_info(path: &Path) -> Result<CellLineRegister> {
+    CellLineRegister::from_path(path)
+        .with_context(|| format!("loading L1000 cell-line register {}", path.display()))
+}
+
+pub fn load_ema(path: &Path) -> Result<EmaRegister> {
+    EmaRegister::from_xlsx(path)
+        .with_context(|| format!("loading EMA medicines report {}", path.display()))
+}
+
+pub fn load_weights(path: Option<&Path>) -> Result<WeightVector> {
+    let Some(path) = path else {
+        return Ok(WeightVector::designed());
+    };
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading weight vector {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing weight vector {}", path.display()))
+}
+
+/// Load a paralog redundancy table, returning the line that says how many
+/// pairs it held.
+pub fn load_redundancy(path: &Path) -> Result<(ParalogRedundancyLibrary, String)> {
+    use ParalogRedundancyLibrary as Lib;
+    let lib = if path.extension().and_then(|e| e.to_str()) == Some("tsv") {
+        Lib::load_flister_2024_gi(path)
+    } else {
+        Lib::load_dede_2020_zdlfc(path, Utc::now())
+    }
+    .with_context(|| format!("loading paralog redundancy table {}", path.display()))?;
+    let note = format!(
+        "redundancy: {} paralog pairs loaded from {}",
+        lib.len(),
+        path.display()
+    );
+    Ok((lib, note))
+}

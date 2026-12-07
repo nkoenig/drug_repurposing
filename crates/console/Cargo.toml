@@ -1,0 +1,41 @@
+[package]
+name = "dr-console"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Evidence Console: a desktop app that walks a run through the pipeline and keeps every past run inspectable"
+
+[[bin]]
+name = "dr-console"
+path = "src/main.rs"
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-sources = { path = "../sources" }
+dr-rank = { path = "../rank" }
+dr-layer1 = { path = "../layer1" }
+dr-layer2 = { path = "../layer2" }
+dr-layer3 = { path = "../layer3" }
+dr-bench = { path = "../bench" }
+dr-store = { path = "../store" }
+dr-run = { path = "../run" }
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yml.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "accesskit", "clipboard"] }
+egui = "0.37.0"
+egui_extras = "0.37.0"
+directories = "6.0.0"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.37.0", features = ["wgpu", "snapshot"] }
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

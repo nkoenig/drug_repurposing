@@ -44,6 +44,7 @@ fn meta(command: &str, arm: Arm) -> RunMeta {
         cache_date: "2026-11-16".parse().unwrap(),
         arm,
         weights: WeightVector::designed(),
+        inputs: None,
     }
 }
 
@@ -104,7 +105,10 @@ async fn a_store_from_before_the_arm_was_recorded_is_refused_not_migrated() {
     // Filling `arm` and `weights` in from a version 1 row would mean inferring
     // them from the `command` string. Invariant 2's shape: a provenance that
     // was never recorded does not become one by being derived.
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
+    // Version 1 specifically: version 2 is migrated in place, because the
+    // columns schema 3 adds are new facts and not inferred from old ones.
+    const V1: i64 = 1;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.sqlite");
     {
@@ -115,19 +119,16 @@ async fn a_store_from_before_the_arm_was_recorded_is_refused_not_migrated() {
             .connect()
             .await
             .unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 1
-        )))
-        .execute(&mut conn)
-        .await
-        .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {}", V1)))
+            .execute(&mut conn)
+            .await
+            .unwrap();
     }
     let Err(err) = EvidenceStore::open(&path).await else {
-        panic!("a version {} store must be refused", SCHEMA_VERSION - 1);
+        panic!("a version {} store must be refused", V1);
     };
     assert!(
-        matches!(err, StoreError::UnknownSchema { found, .. } if found == SCHEMA_VERSION - 1),
+        matches!(err, StoreError::UnknownSchema { found, .. } if found == V1),
         "{err}"
     );
 }

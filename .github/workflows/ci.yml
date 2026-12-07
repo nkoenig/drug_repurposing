@@ -68,6 +68,28 @@ jobs:
           name: lcov
           path: lcov.info
 
+  windows:
+    name: Windows build and console tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+      # The console ships on Windows, so every crate must compile there.
+      - run: cargo build --workspace --all-targets
+      # The crates a console run goes through. The rest of the suite drives
+      # stand-in shell scripts and Unix file modes, and is Linux-only for now.
+      - run: cargo test -p dr-console -p dr-run -p dr-store
+      - run: cargo build -p dr-console --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dr-console-windows
+          path: |
+            target/release/dr-console.exe
+            packaging/windows/install-dr-console.ps1
+
   hooks:
     name: pre-commit hooks
     runs-on: ubuntu-latest

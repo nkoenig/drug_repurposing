@@ -1,0 +1,2693 @@
+{
+ "case": {
+  "case_id": "cdkl5_n1",
+  "disease_name": "CDKL5 deficiency disorder",
+  "disease_id": "MONDO:0010396",
+  "gene_symbol": "CDKL5",
+  "variant_hgvs": "NC_000023.11:g.(?_18443700)_(18453700_?)del (10kb deletion of exon 1)",
+  "consequence": "deletion_no_transcript",
+  "zygosity": "heterozygous",
+  "sex": "female",
+  "target_tissues": [
+   "Brain_Cortex",
+   "Brain_Frontal_Cortex_BA9",
+   "Brain_Hippocampus"
+  ],
+  "phenotypes_hpo": [
+   "HP:0011097",
+   "HP:0001344",
+   "HP:0001290",
+   "HP:0012758",
+   "HP:0000505",
+   "HP:0002019",
+   "HP:0002360",
+   "HP:0002307",
+   "HP:0002371"
+  ],
+  "current_medications_rxnorm": [],
+  "age_at_onset": "seizure onset ~20 days of life; patient 5.5 years at assessment",
+  "prior_treatments": [
+   "levetiracetam",
+   "cannabidiol",
+   "soticlestat",
+   "clonazepam",
+   "vigabatrin",
+   "phenobarbital",
+   "oxcarbazepine"
+  ]
+ },
+ "disease_gene": {
+  "accession": {
+   "namespace": "ncbi_gene",
+   "id": 6792
+  },
+  "symbol": "CDKL5",
+  "prior_symbols": [
+   "STK9"
+  ]
+ },
+ "hazard_keywords": [
+  "seizure",
+  "convulsion",
+  "epilep",
+  "status epilepticus",
+  "encephalopathy"
+ ],
+ "emitted_candidates": [],
+ "withheld_candidates": [
+  {
+   "compound": "pinitol",
+   "compound_ref": {
+    "name": "pinitol",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "pinitol"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for pinitol: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): pinitol -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 PC3 single-gene rank enrichment z=1.6074 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.125 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "regorafenib",
+   "compound_ref": {
+    "name": "regorafenib",
+    "resolved_as": "REGORAFENIB",
+    "status": {
+     "status": "approved",
+     "pathway": "new_drug",
+     "application_number": "NDA203085",
+     "accession": {
+      "unii": "MGN125FS9D"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "high",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "blocking_hazard",
+      "message": "OpenFDA warnings_and_cautions on REGORAFENIB matches disease phenotype hazard \"seizure\": \"occurred in one of 4800 STIVARGA-treated patients across all clinical trials. Perform an evaluation for RPLS in any patient presenting with seizures, severe headache, visual disturbances, confusion or altered mental function. Discontinue STIVARGA in patients who develop RPLS. 5.9 Risk o\""
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): regorafenib -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HCC515 single-gene rank enrichment z=1.5771 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.12 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "BRD-K79410674",
+   "compound_ref": {
+    "name": "BRD-K79410674",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "BRD-K79410674"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for BRD-K79410674: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): BRD-K79410674 -> CDKL2 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 VCAP single-gene rank enrichment z=1.5768 (not a fold change), FDR=1.000, L1000 tier Bing, dose=4 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "nemonapride",
+   "compound_ref": {
+    "name": "nemonapride",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "nemonapride"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for nemonapride: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): nemonapride -> CDKL2 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 10718 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 5 signature(s) (binomial p=0.023, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 5 signature(s) (binomial p=0.023, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "pregnenolone",
+   "compound_ref": {
+    "name": "pregnenolone",
+    "resolved_as": "DEHYDROEPIANDROSTERONE, ESTRADIOL, PREGNENOLONE, PROGESTERONE, TESTOSTERONE",
+    "status": {
+     "status": "ambiguous_combination",
+     "label_name": "DEHYDROEPIANDROSTERONE, ESTRADIOL, PREGNENOLONE, PROGESTERONE, TESTOSTERONE",
+     "substance_count": 5
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): pregnenolone -> CDKL2 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 10641 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 5 signature(s) (binomial p=0.023, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 5 signature(s) (binomial p=0.023, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "PF-573228",
+   "compound_ref": {
+    "name": "PF-573228",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "PF-573228"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for PF-573228: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL2 (NCBIGene:8999)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): PF-573228 -> CDKL2 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 11175 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 6 signature(s) (binomial p=0.033, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=1.11 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9596, 5.0% of 4452 signatures in NEU) in 2 of this drug's 6 signature(s) (binomial p=0.033, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Cytarabine",
+   "compound_ref": {
+    "name": "Cytarabine",
+    "resolved_as": "CYTARABINE",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA206190",
+     "accession": {
+      "unii": "04079A1RDZ"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "informational",
+      "message": "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING Only physicians experienced in cancer chemotherapy should use cytarabine. For induction therapy patients should ..."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 2 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Calcimycin",
+   "compound_ref": {
+    "name": "Calcimycin",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Calcimycin"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Calcimycin: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Calcimycin: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Calcium",
+   "compound_ref": {
+    "name": "Calcium",
+    "resolved_as": "CALCIUM ACETATE",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA203135",
+     "accession": {
+      "unii": "Y882YXF34X"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Chlorides",
+   "compound_ref": {
+    "name": "Chlorides",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Chlorides"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Chlorides: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Chlorides: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Decitabine",
+   "compound_ref": {
+    "name": "Decitabine",
+    "resolved_as": "DECITABINE",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA212826",
+     "accession": {
+      "unii": "776B62CQ27"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Genistein",
+   "compound_ref": {
+    "name": "Genistein",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Genistein"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Genistein: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Genistein: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [
+     {
+      "compound": "Genistein",
+      "target_symbol": "CDKL2",
+      "severity": "weakens_mechanistic_claim",
+      "summary": "PubTator 3 indexes 1 publication(s) for Genistein moving CDKL2 against the route (NegativeCorrelate x1) and 1 for it (PositiveCorrelate x1); mixed evidence, reported and not blocking",
+      "source_type": "curated_database",
+      "provenance": {
+       "kind": "database",
+       "source": "pub_tator",
+       "accession": "https://www.ncbi.nlm.nih.gov/research/pubtator3-api/relations?e1=%40GENE_CDKL2",
+       "queried": "2026-11-20T00:00:00Z"
+      },
+      "contrasts_with": null
+     }
+    ],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Hydrogen Peroxide",
+   "compound_ref": {
+    "name": "Hydrogen Peroxide",
+    "resolved_as": "HYDROGEN PEROXIDE",
+    "status": {
+     "status": "marketed_under_monograph",
+     "reference": "M003",
+     "accession": {
+      "unii": "BBX060AN9V"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [
+     {
+      "compound": "Hydrogen Peroxide",
+      "target_symbol": "CDKL2",
+      "severity": "weakens_mechanistic_claim",
+      "summary": "PubTator 3 indexes 1 publication(s) for Hydrogen Peroxide moving CDKL2 against the route (NegativeCorrelate x1) and 1 for it (PositiveCorrelate x1); mixed evidence, reported and not blocking",
+      "source_type": "curated_database",
+      "provenance": {
+       "kind": "database",
+       "source": "pub_tator",
+       "accession": "https://www.ncbi.nlm.nih.gov/research/pubtator3-api/relations?e1=%40GENE_CDKL2",
+       "queried": "2026-11-20T00:00:00Z"
+      },
+      "contrasts_with": null
+     }
+    ],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Ionomycin",
+   "compound_ref": {
+    "name": "Ionomycin",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Ionomycin"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Ionomycin: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Ionomycin: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Mitomycin",
+   "compound_ref": {
+    "name": "Mitomycin",
+    "resolved_as": "MITOMYCIN",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA216648",
+     "accession": {
+      "unii": "50SG953SK6"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "informational",
+      "message": "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING Mitomycin should be administered under the supervision of a qualified physician experienced in the use of cancer..."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Potassium Dichromate",
+   "compound_ref": {
+    "name": "Potassium Dichromate",
+    "resolved_as": "GOLDENSEAL - POTASSIUM DICHROMATE - PULSATILLA VULGARIS",
+    "status": {
+     "status": "ambiguous_combination",
+     "label_name": "GOLDENSEAL - POTASSIUM DICHROMATE - PULSATILLA VULGARIS",
+     "substance_count": 3
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Reactive Oxygen Species",
+   "compound_ref": {
+    "name": "Reactive Oxygen Species",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Reactive Oxygen Species"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Reactive Oxygen Species: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Reactive Oxygen Species: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "Tyrosine",
+   "compound_ref": {
+    "name": "Tyrosine",
+    "resolved_as": "PHYTOLACCA AMERICANA ROOT, SPONGIA OFFICINALIS SKELETON, ROASTED, FUCUS VESICULOSUS, THYROID, UNSPECIFIED, OYSTER SHELL CALCIUM CARBONATE, CRUDE, ARGININE, TYROSINE, AND NIACIN",
+    "status": {
+     "status": "ambiguous_combination",
+     "label_name": "PHYTOLACCA AMERICANA ROOT, SPONGIA OFFICINALIS SKELETON, ROASTED, FUCUS VESICULOSUS, THYROID, UNSPECIFIED, OYSTER SHELL CALCIUM CARBONATE, CRUDE, ARGININE, TYROSINE, AND NIACIN",
+     "substance_count": 8
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL2 has 1 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "p Methoxy N methylphenethylamine",
+   "compound_ref": {
+    "name": "p Methoxy N methylphenethylamine",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "p Methoxy N methylphenethylamine"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasm_Metastasis (1 pub(s))"
+     },
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL2 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for p Methoxy N methylphenethylamine: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8999"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for p Methoxy N methylphenethylamine: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 15
+    }
+   }
+  },
+  {
+   "compound": "aminolevulinic-acid",
+   "compound_ref": {
+    "name": "aminolevulinic-acid",
+    "resolved_as": "AMINOLEVULINIC ACID HYDROCHLORIDE",
+    "status": {
+     "status": "approved",
+     "pathway": "new_drug",
+     "application_number": "NDA208081",
+     "accession": {
+      "unii": "V35KBM8JGR"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): aminolevulinic-acid -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HELA single-gene rank enrichment z=1.6774 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.74 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "BRD-A47364545",
+   "compound_ref": {
+    "name": "BRD-A47364545",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "BRD-A47364545"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for BRD-A47364545: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): BRD-A47364545 -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 HT29 single-gene rank enrichment z=1.6760 (not a fold change), FDR=1.000, L1000 tier Bing, dose=0.03 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "oncrasin-1",
+   "compound_ref": {
+    "name": "oncrasin-1",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "oncrasin-1"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for oncrasin-1: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): oncrasin-1 -> CDKL1 was measured only in an L1000 cell line outside the case's tissues (SigCom LINCS L1000 XC.P905 single-gene rank enrichment z=1.6737 (not a fold change), FDR=1.000, L1000 tier Bing, dose=1.11 uM, time=24 h), with no transfer weight: no L1000 cell-line register loaded; demoted to ProposedScreen shortlist per OQ-1.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "vinorelbine",
+   "compound_ref": {
+    "name": "vinorelbine",
+    "resolved_as": "VINORELBINE",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA091106",
+     "accession": {
+      "unii": "253GQW851Q"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "informational",
+      "message": "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING: MYELOSUPPRESSION Severe myelosuppression resulting in serious infection, septic shock, hospitalization and deat..."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): vinorelbine -> CDKL1 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 10409 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 2 signature(s) (binomial p=0.003, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 2 signature(s) (binomial p=0.003, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "BRD-K18135438",
+   "compound_ref": {
+    "name": "BRD-K18135438",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "BRD-K18135438"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for BRD-K18135438: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): BRD-K18135438 -> CDKL1 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 11664 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 3 signature(s) (binomial p=0.007, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=6 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 3 signature(s) (binomial p=0.007, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "BL-077",
+   "compound_ref": {
+    "name": "BL-077",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "BL-077"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine S (SigComLincsL1000)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for BL-077: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "l1000_probe_gene_id",
+    "note": "L1000 gene-info probe pr_gene_id resolved to CDKL1 (NCBIGene:8814)"
+   },
+   "rationale": "Withheld on Slot 3 (TissueContext): BL-077 -> CDKL1 has an L1000 signature in the target tissue (SigCom LINCS L1000 NEU gene rank 10828 of 12327 in the drug's most extreme signature there (not a fold change); gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 3 signature(s) (binomial p=0.007, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent); L1000 tier Bing, that signature's dose=10 uM, time=24 h), and the effect does not replicate across the drug's own signatures there: gene in its own most extreme 5% (rank cutoff 9887, 5.0% of 4452 signatures in NEU) in 2 of this drug's 3 signature(s) (binomial p=0.007, BH q=1.000 over 5202 tests across the case's targets and tissues, threshold 0.05; repeat signatures treated as independent).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "Adenosine",
+   "compound_ref": {
+    "name": "Adenosine",
+    "resolved_as": "ADENOSINE, NIACINAMIDE",
+    "status": {
+     "status": "ambiguous_combination",
+     "label_name": "ADENOSINE, NIACINAMIDE",
+     "substance_count": 2
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8814"
+   },
+   "rationale": "Withheld on Slot 2 (CompoundToTarget): PubTator 3 relation PositiveCorrelate on CDKL1 has 2 paper(s) but no extracted quantitative fold-change / effect size.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "Lysophosphatidylcholines",
+   "compound_ref": {
+    "name": "Lysophosphatidylcholines",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "Lysophosphatidylcholines"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for Lysophosphatidylcholines: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8814"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for Lysophosphatidylcholines: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "hydroxycamptothecinum",
+   "compound_ref": {
+    "name": "hydroxycamptothecinum",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "hydroxycamptothecinum"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "source_engine": "Engine L (Literature)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "moderate",
+    "flags": [
+     {
+      "kind": "target_ceiling",
+      "message": "Target CDKL1 ceiling [Moderate]: PubTator directional oncogenic relation: Stimulate @DISEASE_Neoplasms (1 pub(s))"
+     },
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for hydroxycamptothecinum: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Inline PubTator 3 annotation matches target accession NCBIGene:8814"
+   },
+   "rationale": "Phenotype direction NOT EVALUATED for hydroxycamptothecinum: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied.",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "searched",
+     "opposing_on_target": 2
+    }
+   }
+  },
+  {
+   "compound": "ALLOPURINOL",
+   "compound_ref": {
+    "name": "ALLOPURINOL",
+    "resolved_as": "ALLOPURINOL",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA075798",
+     "accession": {
+      "unii": "63CZ7GJN5I"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": []
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): bypasses CDKL5 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  },
+  {
+   "compound": "BENDAZAC",
+   "compound_ref": {
+    "name": "BENDAZAC",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "BENDAZAC"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": [
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for BENDAZAC: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): bypasses CDKL5 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  },
+  {
+   "compound": "FEBUXOSTAT",
+   "compound_ref": {
+    "name": "FEBUXOSTAT",
+    "resolved_as": "FEBUXOSTAT",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA210741",
+     "accession": {
+      "unii": "101V0R1N2E"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": [
+     {
+      "kind": "informational",
+      "message": "OpenFDA general boxed warning (non-phenotype-causing; monitor clinically): WARNING: CARDIOVASCULAR DEATH Gout patients with established cardiovascular (CV) disease treated with febuxostat tablets..."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): bypasses CDKL5 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  },
+  {
+   "compound": "TOPIROXOSTAT",
+   "compound_ref": {
+    "name": "TOPIROXOSTAT",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "TOPIROXOSTAT"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": [
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for TOPIROXOSTAT: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): bypasses CDKL5 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  },
+  {
+   "compound": "ALLOPURINOL SODIUM",
+   "compound_ref": {
+    "name": "ALLOPURINOL SODIUM",
+    "resolved_as": "ALLOPURINOL",
+    "status": {
+     "status": "approved",
+     "pathway": "abbreviated_new_drug",
+     "application_number": "ANDA075798",
+     "accession": {
+      "unii": "63CZ7GJN5I"
+     }
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": []
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): bypasses CDKL5 via downstream pathway node rather than upregulating a compensating paralog (Slot 2 MeasuredEffect unfilled).",
+   "counter_evidence": {
+    "items": [],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  },
+  {
+   "compound": "OXYPURINOL",
+   "compound_ref": {
+    "name": "OXYPURINOL",
+    "resolved_as": null,
+    "status": {
+     "status": "unresolved",
+     "queried_as": "OXYPURINOL"
+    }
+   },
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "CDKL5",
+    "prior_symbols": [
+     "STK9"
+    ]
+   },
+   "source_engine": "Engine P (Pathway -> XDH)",
+   "build_error": "candidate withheld; 2 of 4 slots unfilled: compound -> target effect, tissue/context plausibility",
+   "slots": {
+    "target_justification": {
+     "state": "filled"
+    },
+    "compound_to_target": {
+     "state": "unfilled"
+    },
+    "tissue_context": {
+     "state": "unfilled"
+    },
+    "safety_direction": {
+     "state": "filled_but_failed",
+     "failure": "direction_check_not_passed"
+    }
+   },
+   "safety": {
+    "state": "evaluated",
+    "risk": "low",
+    "flags": [
+     {
+      "kind": "check_not_performed",
+      "message": "Phenotype direction NOT EVALUATED for OXYPURINOL: no OpenFDA SPL drug label was retrieved, so the label was never scanned for [\"seizure\", \"convulsion\", \"epilep\", \"status epilepticus\", \"encephalopathy\"]. Slot 4 is unfilled, not satisfied."
+     }
+    ]
+   },
+   "isoform_resolution": {
+    "status": "resolved",
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 6792
+    },
+    "symbol": "XDH",
+    "method": "inline_pub_tator_gene_accession",
+    "note": "Open Targets pathway node ENSG00000158125"
+   },
+   "rationale": "Pathway comparator on XDH (Xanthine dehydrogenase inhibitor): withheld on Slot 2 (no paralog MeasuredEffect); counter-evidence: Sekine et al. 2023 (J Biol Chem) demonstrated that standalone oxypurinol is measurably less potent than allopurinol at inhibiting XDH: spontaneous re-oxidation of the Mo(IV) cofactor to Mo(VI) causes oxypurinol dissociation, whereas allopurinol's own catalytic hydroxylation reduces Mo(VI)->Mo(IV) to continuously regenerate the tight inhibit complex. In addition, Rarebase NGN2 neuron screening tested allopurinol (2.53x CDKL2 upregulation), not standalone oxypurinol.",
+   "counter_evidence": {
+    "items": [
+     {
+      "compound": "OXYPURINOL",
+      "target_symbol": "XDH",
+      "severity": "weakens_mechanistic_claim",
+      "summary": "Sekine et al. 2023 (J Biol Chem) demonstrated that standalone oxypurinol is measurably less potent than allopurinol at inhibiting XDH: spontaneous re-oxidation of the Mo(IV) cofactor to Mo(VI) causes oxypurinol dissociation, whereas allopurinol's own catalytic hydroxylation reduces Mo(VI)->Mo(IV) to continuously regenerate the tight inhibit complex. In addition, Rarebase NGN2 neuron screening tested allopurinol (2.53x CDKL2 upregulation), not standalone oxypurinol.",
+      "source_type": "peer_reviewed",
+      "provenance": {
+       "kind": "primary",
+       "pmid": 36642191,
+       "locus": "Sekine et al. 2023 J Biol Chem 299(2):102899"
+      },
+      "contrasts_with": "ExpertCorrespondence: Dr. Frame physician letter proposing standalone oxypurinol as equivalent/superior XO inhibitor"
+     }
+    ],
+    "literature": {
+     "state": "not_searched"
+    }
+   }
+  }
+ ],
+ "proposed_screens": [
+  {
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8999
+    },
+    "symbol": "CDKL2",
+    "prior_symbols": []
+   },
+   "direction": "up",
+   "target_class": "kinase_or_phosphatase",
+   "cell_model": {
+    "resolved": [
+     "brain"
+    ],
+    "basis": "brain",
+    "model": "Human iPSC-derived NGN2 glutamatergic cortical neurons"
+   },
+   "readouts": {
+    "class": "kinase_or_phosphatase",
+    "abundance": {
+     "measurand": "transcript_and_protein",
+     "assay": "isoform-specific qPCR or bulk RNA-seq plus isoform-specific Western blot, with a viability control"
+    },
+    "functional": {
+     "measurand": "activity",
+     "assay": "phospho-occupancy on a named substrate, by phospho-specific immunoassay or targeted phosphoproteomics"
+    },
+    "reach": "does_not_reach"
+   },
+   "rationale": "CDKL2 [NCBIGene:8999] sits in L1000 tier Bing, but its signatures here come from cancer cell lines rather than Human iPSC-derived NGN2 glutamatergic cortical neurons, and `D-063` measured that a tumour-line direction predicts the one in brain or muscle barely above chance.",
+   "shortlist": {
+    "assembled": {
+     "considered": 19,
+     "not_approved": 14,
+     "not_approved_by_kind": {
+      "ambiguous_combination": 3,
+      "marketed_under_monograph": 1,
+      "unresolved": 10
+     },
+     "entries": [
+      {
+       "compound": {
+        "name": "Calcium",
+        "resolved_as": "CALCIUM ACETATE",
+        "status": {
+         "status": "approved",
+         "pathway": "abbreviated_new_drug",
+         "application_number": "ANDA203135",
+         "accession": {
+          "unii": "Y882YXF34X"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      },
+      {
+       "compound": {
+        "name": "Cytarabine",
+        "resolved_as": "CYTARABINE",
+        "status": {
+         "status": "approved",
+         "pathway": "abbreviated_new_drug",
+         "application_number": "ANDA206190",
+         "accession": {
+          "unii": "04079A1RDZ"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      },
+      {
+       "compound": {
+        "name": "Decitabine",
+        "resolved_as": "DECITABINE",
+        "status": {
+         "status": "approved",
+         "pathway": "abbreviated_new_drug",
+         "application_number": "ANDA212826",
+         "accession": {
+          "unii": "776B62CQ27"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      },
+      {
+       "compound": {
+        "name": "Mitomycin",
+        "resolved_as": "MITOMYCIN",
+        "status": {
+         "status": "approved",
+         "pathway": "abbreviated_new_drug",
+         "application_number": "ANDA216648",
+         "accession": {
+          "unii": "50SG953SK6"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      },
+      {
+       "compound": {
+        "name": "regorafenib",
+        "resolved_as": "REGORAFENIB",
+        "status": {
+         "status": "approved",
+         "pathway": "new_drug",
+         "application_number": "NDA203085",
+         "accession": {
+          "unii": "MGN125FS9D"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context",
+        "safety_direction"
+       ],
+       "unblocked_by_this_screen": false
+      }
+     ]
+    }
+   },
+   "transfer_leads": []
+  },
+  {
+   "target": {
+    "accession": {
+     "namespace": "ncbi_gene",
+     "id": 8814
+    },
+    "symbol": "CDKL1",
+    "prior_symbols": []
+   },
+   "direction": "up",
+   "target_class": "kinase_or_phosphatase",
+   "cell_model": {
+    "resolved": [
+     "brain"
+    ],
+    "basis": "brain",
+    "model": "Human iPSC-derived NGN2 glutamatergic cortical neurons"
+   },
+   "readouts": {
+    "class": "kinase_or_phosphatase",
+    "abundance": {
+     "measurand": "transcript_and_protein",
+     "assay": "isoform-specific qPCR or bulk RNA-seq plus isoform-specific Western blot, with a viability control"
+    },
+    "functional": {
+     "measurand": "activity",
+     "assay": "phospho-occupancy on a named substrate, by phospho-specific immunoassay or targeted phosphoproteomics"
+    },
+    "reach": "does_not_reach"
+   },
+   "rationale": "CDKL1 [NCBIGene:8814] sits in L1000 tier Bing, but its signatures here come from cancer cell lines rather than Human iPSC-derived NGN2 glutamatergic cortical neurons, and `D-063` measured that a tumour-line direction predicts the one in brain or muscle barely above chance.",
+   "shortlist": {
+    "assembled": {
+     "considered": 9,
+     "not_approved": 7,
+     "not_approved_by_kind": {
+      "ambiguous_combination": 1,
+      "unresolved": 6
+     },
+     "entries": [
+      {
+       "compound": {
+        "name": "aminolevulinic-acid",
+        "resolved_as": "AMINOLEVULINIC ACID HYDROCHLORIDE",
+        "status": {
+         "status": "approved",
+         "pathway": "new_drug",
+         "application_number": "NDA208081",
+         "accession": {
+          "unii": "V35KBM8JGR"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      },
+      {
+       "compound": {
+        "name": "vinorelbine",
+        "resolved_as": "VINORELBINE",
+        "status": {
+         "status": "approved",
+         "pathway": "abbreviated_new_drug",
+         "application_number": "ANDA091106",
+         "accession": {
+          "unii": "253GQW851Q"
+         }
+        }
+       },
+       "blocked_by": [
+        "compound_to_target",
+        "tissue_context"
+       ],
+       "unblocked_by_this_screen": true
+      }
+     ]
+    }
+   },
+   "transfer_leads": []
+  }
+ ],
+ "layer1_targets": 26,
+ "targets_examined": 2
+}

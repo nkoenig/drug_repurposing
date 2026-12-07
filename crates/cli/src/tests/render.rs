@@ -217,8 +217,16 @@ fn a_magnitude_the_hand_read_does_not_carry_is_sent_to_a_human() {
     assert_eq!(card.disagreed(), 1);
     assert_eq!(card.false_positives(), 1);
 
-    let table =
-        render_to_string(|w| render_extraction_scorecard(&card, &set, true, Format::Table, w));
+    let table = render_to_string(|w| {
+        render_extraction_scorecard(
+            &dr_sources::reader::ReaderModel::scored_default(),
+            &card,
+            &set,
+            true,
+            Format::Table,
+            w,
+        )
+    });
     assert!(
         table.contains("proposed      3 = 1 agreed + 0 on an alternate reading + 1 disagreed + 1 false positive"),
         "{table}"
@@ -232,13 +240,28 @@ fn a_magnitude_the_hand_read_does_not_carry_is_sent_to_a_human() {
     assert!(table.contains("gold note: "), "{table}");
     assert!(table.contains("PER ROW"), "{table}");
 
-    let terse =
-        render_to_string(|w| render_extraction_scorecard(&card, &set, false, Format::Table, w));
+    let terse = render_to_string(|w| {
+        render_extraction_scorecard(
+            &dr_sources::reader::ReaderModel::scored_default(),
+            &card,
+            &set,
+            false,
+            Format::Table,
+            w,
+        )
+    });
     assert!(!terse.contains("PER ROW"), "{terse}");
     assert!(terse.contains("NEEDS A HUMAN"), "{terse}");
 
     let json: serde_json::Value = serde_json::from_str(&render_to_string(|w| {
-        render_extraction_scorecard(&card, &set, false, Format::Json, w)
+        render_extraction_scorecard(
+            &dr_sources::reader::ReaderModel::scored_default(),
+            &card,
+            &set,
+            false,
+            Format::Json,
+            w,
+        )
     }))
     .unwrap();
     assert_eq!(json["model_route"]["disagreed_on_magnitude"], 1);
@@ -246,7 +269,14 @@ fn a_magnitude_the_hand_read_does_not_carry_is_sent_to_a_human() {
 
     for (verbose, fmt) in [(true, Format::Table), (false, Format::Json)] {
         assert_write_errors_propagate(|w| {
-            render_extraction_scorecard(&card, &set, verbose, fmt, w)
+            render_extraction_scorecard(
+                &dr_sources::reader::ReaderModel::scored_default(),
+                &card,
+                &set,
+                verbose,
+                fmt,
+                w,
+            )
         });
     }
 }

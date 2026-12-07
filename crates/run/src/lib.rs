@@ -1,0 +1,78 @@
+//! One wiring for running a case, shared by the `dr` command line and the
+//! `dr-console` desktop app (`D-080`).
+//!
+//! `D-028` is why this exists. A second entry point that resolved its own
+//! inputs, with its own defaults, is how `--structures` and `--redundancy`
+//! were parsed and then silently dropped by three commands. A desktop app is a
+//! second entry point. So both binaries describe a run as an [`InputSpec`],
+//! resolve it through [`Resolved::load`], run it through [`run_case`] and
+//! record it through [`Recording`], and neither has a default the other lacks.
+
+pub mod gene;
+pub mod inputs;
+pub mod record;
+
+pub use gene::{ResolvedGene, resolve_gene};
+pub use inputs::{
+    DEFAULT_EXTRACT_MAX_STATEMENTS, DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm,
+    InputSpec, Resolved,
+};
+pub use record::Recording;
+
+use dr_layer1::{CaseInput, Layer1Report};
+use dr_layer2::extract::ExtractionRoute;
+use dr_layer2::{Layer2Config, Layer2Report};
+use dr_layer3::{Layer3Error, Layer3Report, RunStage};
+use dr_sources::Fetcher;
+
+/// The three reports one case run produces.
+#[derive(Debug, Clone)]
+pub struct CaseRun {
+    pub layer1: Layer1Report,
+    pub layer2: Layer2Report,
+    pub layer3: Layer3Report,
+}
+
+/// The Layer 2 configuration a spec describes.
+pub fn layer2_config(spec: &InputSpec) -> Layer2Config {
+    Layer2Config {
+        max_targets: spec.max_targets,
+        sigcom_limit: spec.sigcom_limit,
+        curated: spec.evidence.curated(),
+        ..Layer2Config::default()
+    }
+}
+
+/// Run one case through all three layers, announcing each stage.
+///
+/// `route` is the caller's because the paid extraction route needs a model
+/// client and a credential that only the command line builds; the console
+/// always passes [`ExtractionRoute::Off`].
+pub async fn run_case(
+    fetcher: &Fetcher,
+    spec: &InputSpec,
+    resolved: &Resolved,
+    case: &CaseInput,
+    route: &ExtractionRoute<'_>,
+    on_stage: &mut (dyn FnMut(RunStage) + Send),
+) -> Result<CaseRun, Layer3Error> {
+    let config = layer2_config(spec);
+    let (layer1, layer2, layer3) = dr_layer3::run_live_case_reporting(
+        fetcher,
+        spec.run_root(),
+        case,
+        &config,
+        resolved.layer1_inputs(),
+        route,
+        &resolved.ema_lookup(),
+        resolved.cell_lines(),
+        &resolved.transfer,
+        on_stage,
+    )
+    .await?;
+    Ok(CaseRun {
+        layer1,
+        layer2,
+        layer3,
+    })
+}

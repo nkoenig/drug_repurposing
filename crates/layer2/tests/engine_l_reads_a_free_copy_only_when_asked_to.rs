@@ -120,7 +120,11 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
     let (dir, fetcher) = seeded("on");
     let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let free = reader();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &model,
         api_key: None,
         max_statements_per_paper: 2,
@@ -177,7 +181,11 @@ async fn with_the_route_off_the_abstract_is_all_that_is_read() {
     let (dir, fetcher) = seeded("off");
     let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let off = FreeCopyRoute::Off;
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &model,
         api_key: None,
         max_statements_per_paper: 2,
@@ -217,7 +225,11 @@ async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_doe
         pdf: PdfToText::default(),
         max_copies_tried: 3,
     });
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &model,
         api_key: None,
         max_statements_per_paper: 2,
@@ -258,7 +270,11 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
         .unwrap();
     let model = Fetcher::new(Cache::new(dir.path().join("model"))).unwrap();
     let free = reader();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &model,
         api_key: None,
         max_statements_per_paper: 2,
@@ -286,4 +302,27 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
         "not sent to the free-copy route"
     );
     assert_eq!(r.full_text_read, 0);
+}
+
+/// A trust that clears the bar, so a test of what a reading does once
+/// admitted is not also a test of the gate (`D-081`).
+fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::ReadingTrust {
+    dr_layer2::extract::ReadingTrust::measured(
+        dr_layer2::extract::ReadingTrustScore {
+            reader: reader.clone(),
+            fingerprint: reader.fingerprint(),
+            gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
+            gold_rows: 40,
+            attempted: 40,
+            proposed: 11,
+            agreed: 6,
+            agreed_on_alternate: 3,
+            false_positives: 0,
+            wrong_measurand: 0,
+            scored_on: "2026-11-06".parse().unwrap(),
+            readings_from: None,
+        },
+        reader,
+    )
+    .unwrap()
 }

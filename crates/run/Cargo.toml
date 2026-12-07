@@ -1,0 +1,24 @@
+[package]
+name = "dr-run"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-sources = { path = "../sources" }
+dr-rank = { path = "../rank" }
+dr-layer1 = { path = "../layer1" }
+dr-layer2 = { path = "../layer2" }
+dr-layer3 = { path = "../layer3" }
+dr-store = { path = "../store" }
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

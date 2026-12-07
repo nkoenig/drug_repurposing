@@ -836,10 +836,16 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
 #[test]
 fn the_structure_directory_is_created_when_asked_for_and_absent_otherwise() {
     let env = Offline::new("structures");
-    assert_eq!(prepare_structure_dir(None).unwrap(), None);
+    let mut spec = dr_run::InputSpec::new(
+        std::path::PathBuf::new(),
+        env.path("cache"),
+        dr_run::EvidenceArm::AllHeld,
+    );
+    assert_eq!(dr_run::Resolved::load(&spec).unwrap().structures, None);
     let dir = env.path("structures/nested");
+    spec.structures = Some(dir.clone());
     assert_eq!(
-        prepare_structure_dir(Some(&dir)).unwrap(),
+        dr_run::Resolved::load(&spec).unwrap().structures,
         Some(dir.clone())
     );
     assert!(dir.is_dir());
@@ -1296,6 +1302,7 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
                 cache_date: "2026-11-16".parse().unwrap(),
                 arm: dr_rank::Arm::Curated,
                 weights: dr_rank::WeightVector::designed(),
+                inputs: None,
             })
             .await
             .unwrap();

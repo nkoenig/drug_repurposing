@@ -36,3 +36,7 @@
 # change that has nothing to do with the code.
 __pycache__/
 *.pyc
+
+# Evidence Console: the evidence store and the cases entered in the console,
+# which can hold a real patient's details (`D-080`).
+.dr-console/

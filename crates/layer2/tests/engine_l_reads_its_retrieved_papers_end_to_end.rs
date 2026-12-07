@@ -217,7 +217,11 @@ async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_say
         .put(&reading_key("Nabumetone", "UTRN"), READING)
         .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 4,
@@ -279,11 +283,115 @@ async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_say
     assert!(out.hits.iter().all(|h| h.compound != "Melatonin"));
 }
 
+/// `D-081`: the same verified reading, from a reader the gold set has not
+/// measured, is reported and fills nothing; and a score that misses the bar
+/// is no better than none.
+#[tokio::test]
+async fn a_reading_from_an_unmeasured_reader_is_reported_and_fills_nothing() {
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let mut below = dr_layer2::extract::ReadingTrustScore {
+        reader: reader.clone(),
+        fingerprint: reader.fingerprint(),
+        gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
+        gold_rows: 40,
+        attempted: 40,
+        proposed: 11,
+        agreed: 6,
+        agreed_on_alternate: 3,
+        false_positives: 1,
+        wrong_measurand: 0,
+        scored_on: "2026-11-06".parse().unwrap(),
+        readings_from: None,
+    };
+    let one_false_positive =
+        dr_layer2::extract::ReadingTrust::measured(below.clone(), &reader).unwrap();
+    below.false_positives = 0;
+    below.proposed = 9;
+    let too_few = dr_layer2::extract::ReadingTrust::measured(below, &reader).unwrap();
+    for trust in [
+        dr_layer2::extract::ReadingTrust::Unmeasured,
+        one_false_positive,
+        too_few,
+    ] {
+        assert!(!trust.admits(), "{}", trust.label());
+        let (_tmp, cache) = seeded_cache("engine-l-unmeasured");
+        cache
+            .put(&reading_key("Nabumetone", "UTRN"), READING)
+            .unwrap();
+        let fetcher = Fetcher::new(cache).unwrap();
+        let route = ExtractionRoute::On {
+            reader: &reader,
+            trust: &trust,
+            model: &fetcher,
+            api_key: None,
+            max_statements_per_paper: 4,
+            free_copies: &FreeCopyRoute::Off,
+            figures: &dr_layer2::figure::FigureRoute::Off,
+        };
+        let out = run(&fetcher, &route).await;
+        let f = &out.funnel;
+        assert_eq!(
+            f.readings_verified, 1,
+            "the reading was still read and verified"
+        );
+        assert_eq!(f.readings_not_admitted, 1);
+        assert_eq!(f.reader.as_deref(), Some(reader.to_string().as_str()));
+        assert!(
+            f.why_no_reading()
+                .is_some_and(|w| w.contains("none fills Slot 2")),
+            "{:?}",
+            f.why_no_reading()
+        );
+        let nab = out
+            .hits
+            .iter()
+            .find(|h| h.compound == "Nabumetone")
+            .unwrap();
+        assert!(nab.measured_effect.is_none(), "{}", trust.label());
+    }
+}
+
+/// A score is the reader's only under the request it was taken with.
+#[test]
+fn a_trust_score_for_another_reader_or_request_is_refused() {
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let score = dr_layer2::extract::ReadingTrustScore {
+        reader: reader.clone(),
+        fingerprint: reader.fingerprint(),
+        gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
+        gold_rows: 40,
+        attempted: 40,
+        proposed: 11,
+        agreed: 6,
+        agreed_on_alternate: 3,
+        false_positives: 0,
+        wrong_measurand: 0,
+        scored_on: "2026-11-06".parse().unwrap(),
+        readings_from: None,
+    };
+    let other =
+        dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::OpenAi, "gpt-test");
+    assert!(matches!(
+        dr_layer2::extract::ReadingTrust::measured(score.clone(), &other),
+        Err(dr_layer2::extract::ReadingTrustError::AnotherReader { .. })
+    ));
+    let mut stale = score;
+    stale.fingerprint = "an earlier prompt".into();
+    assert!(matches!(
+        dr_layer2::extract::ReadingTrust::measured(stale, &reader),
+        Err(dr_layer2::extract::ReadingTrustError::Stale { .. })
+    ));
+}
+
 #[tokio::test]
 async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
     let (_tmp, cache) = seeded_cache("engine-l-unread");
     let fetcher = Fetcher::new(cache).unwrap();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 4,
@@ -321,7 +429,11 @@ async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
         .put(&reading_key("Nabumetone", "UTRN"), &paraphrased)
         .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 4,
@@ -359,7 +471,11 @@ async fn a_model_that_finds_no_effect_size_is_neither_a_reading_nor_a_rule_refus
         .put(&reading_key("Nabumetone", "UTRN"), &declined)
         .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 4,
@@ -398,7 +514,11 @@ async fn the_per_paper_cap_bounds_what_is_put_to_the_model() {
         .put(&reading_key("Nabumetone", "UTRN"), READING)
         .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 0,
@@ -454,7 +574,11 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
     let fetcher = Fetcher::new(cache).unwrap();
     let (vocab, _) = gene_vocabulary(&fetcher, &utrn()).await;
     let nabumetone = ChemicalNames::new("MESH:D000077430", ["Nabumetone".to_string()]);
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let trust = admitted(&reader);
     let route = ExtractionRoute::On {
+        reader: &reader,
+        trust: &trust,
         model: &fetcher,
         api_key: None,
         max_statements_per_paper: 4,
@@ -489,4 +613,27 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
     .await;
     assert_eq!(off.full_text_read, 0);
     assert_eq!(fetcher.traffic().live_fetches, 0);
+}
+
+/// A trust that clears the bar, so a test of what a reading does once
+/// admitted is not also a test of the gate (`D-081`).
+fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::ReadingTrust {
+    dr_layer2::extract::ReadingTrust::measured(
+        dr_layer2::extract::ReadingTrustScore {
+            reader: reader.clone(),
+            fingerprint: reader.fingerprint(),
+            gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
+            gold_rows: 40,
+            attempted: 40,
+            proposed: 11,
+            agreed: 6,
+            agreed_on_alternate: 3,
+            false_positives: 0,
+            wrong_measurand: 0,
+            scored_on: "2026-11-06".parse().unwrap(),
+            readings_from: None,
+        },
+        reader,
+    )
+    .unwrap()
 }

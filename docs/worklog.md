@@ -6,7 +6,115 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-20 (latest) — records and drugs are now counted apart, and the resolver was handing out borrowed identities
+## 2026-11-21 (latest) — An adversarial review of the reader and the console, and its fixes (`D-081`)
+
+**Done.** Three independent reviews of the work since the last review found these defects, each now fixed with a test:
+- **The trust gate admitted a score taken on any gold file.** A 35-row copy with five rows removed wrote a trust file that would admit its reader. `GOLD_SET_SHA256` now pins `bench/extract/effect_size_gold.yaml`, with CRLF read as LF, and both the writer and the gate refuse any other file.
+- **The bar never checked the measurand.** A reader that got magnitudes right on the wrong measurand could clear 60%. An agreement on a known-wrong measurand now refuses, and it does not count as right. The field is required, so older trust files do not parse.
+- **Claude Code billed an exported `ANTHROPIC_API_KEY`, and the screen called that signed in.** Tool runs and sign-in checks now drop the API-key variables, and a status that reports an API key reads as signed out.
+- **On Windows an npm install (`claude.cmd`) could not be started**, because the prompt has newlines. The prompt is now passed as a file.
+- **Tool readings were missing from a run's traffic record**, so a run that called Claude Code live 40 times recorded as a replay. Tool runs now count as live traffic, and a failed or missing tool counts as a failure.
+- **Two runs read by different models compared clean.** The comparison now checks the reader, the cap per paper and the trust score. A run records the score it loaded, since a re-score rewrites the file. A repeat says when the current score differs from the one recorded.
+- **A cap a run never recorded was read back as 3.** It now reads back as not recorded (`D-023`).
+- **Back reached the Workspace step during a run**, so the run's results then pointed at another store. The workspace is now locked while any run is going.
+- Smaller fixes:
+  - A run that ended while another screen was open gave no notice.
+  - A second notice hid the first.
+  - Run again lost the chosen reader.
+  - A failed status check left Sign in disabled.
+  - Two case tooltips claimed checks no code runs.
+  - The scoring result did not name its reader.
+  - The trust file is now written atomically.
+  - Claude Code's error category and stderr are now kept.
+
+**Verified.**
+- `cargo test --workspace`: 1,126 passed, 0 failed, 11 ignored. Clippy is clean, and coverage is 95.02%.
+- The real Claude Code accepts `--system-prompt-file` in `-p` mode.
+- Both workspace trust files were re-scored from cache with no tool on `PATH` and no key set: Claude Opus 5.5 over the API at 81.8% over 11, and through Claude Code at 91.7% over 12. Each has 0 false positives and 0 wrong measurands.
+
+**Not verified.**
+- None of the Windows fixes has run on Windows.
+- Codex still reads `~/.codex/config.toml` and `AGENTS.md` under the same fingerprint.
+- A tool's version is not in the fingerprint.
+- Still open from the review, and recorded in `D-081`:
+  - Readings under `--as-of` that miss the cache are read live and keep the `--as-of` date.
+  - Sign-out blocks the window.
+  - An expired sign-in is not re-checked.
+  - The Papers screen's request is not the one a run sends.
+
+---
+
+## 2026-11-21 — Every decision in the console says what it is about
+
+**Done.** Every control where a person decides something has a one-phrase tooltip. The 18 harder decisions also have a "?" that opens a short explainer: what the decision is, and how to choose. Examples: the evidence arm, each optional input, the transfer threshold, the weights, paper reading, the reader model, gold-set scoring, signing out, a review verdict, comparing, repeating and exporting. Models and Papers gained a Back button. A run that read papers through Claude Code or Codex can now be repeated from the inspector; only an API-key reader is left to the command line.
+
+**Verified.** `cargo test --workspace`: 1,121 passed, 0 failed, 11 ignored. Clippy is clean, and coverage is 95.08%. A headless test hovers a choice and sees its tooltip, then opens a "?" and closes its explainer.
+
+**Not verified.** The explainer text has not been reviewed by the team.
+
+---
+
+## 2026-11-21 — The console signs in through Claude Code or the Codex CLI, not with an API key (`D-081`)
+
+**Done.** The Models screen finds `claude` and `codex` on `PATH`, shows whether each is signed in, signs in by running the tool's own browser login, and signs out through the tool. Readings run the tool once (`claude -p --json-schema …`, `codex exec --output-schema …`) with the same prompt and schema as every reader, and are cached per tool. API keys and the keychain are gone from the console; the command line keeps them. Gemini is left out: its CLI no longer serves personal Google accounts and cannot constrain its answer to a schema.
+
+**Verified.** `cargo test --workspace`: 1,117 passed, 0 failed, 11 ignored. Clippy is clean, and line coverage is 95.05%. The real Claude Code read gold row 5 through `dr --reader claude-code:claude-haiku-5-5 extract score --rows 5`; the reading was verified and agreed with the hand-read row. The real `claude auth status --json` is read correctly, and the email it reports is not kept. Status, login, logout and reading for both tools are tested against stand-in scripts.
+
+**Not verified.** The console's browser login has not been completed from the app: started without a terminal, `claude auth login` printed nothing within ten seconds. Codex is not installed here and has never run. A Claude Code reader is unmeasured until its 40 gold rows are scored.
+
+---
+
+## 2026-11-21 — Papers are read by a chosen model, and only a measured one fills Slot 2 (`D-081`)
+
+**Done.** `dr_sources::reader` asks Claude, ChatGPT or Gemini the extraction question under one prompt and schema. `ReadingTrust` gates Slot 2 on a gold-set score: every row attempted, 0 false positives, at least 10 proposals, and 60% true-reading precision. The same gate applies on the command line (`--reader`, `--reader-trust`, `extract score --write-trust`) and in the console. The console gains **Models** (API keys in the OS keychain, model choice, gold-set scoring), paper reading as an evidence-step input, and **Papers** (read one paper statement by statement and record agree or disagree, which fills no slot). `--extract` without a trust file now fills nothing.
+
+**Verified.** `cargo test --workspace`: 1,107 passed, 0 failed, 11 ignored. Clippy is clean. Line coverage 95.01%. Claude Opus 5.5's trust file was re-scored for free from the 2026-11-06 readings and reproduced `D-053` exactly: 11 proposed, 0 false positives, 81.8%. The real keychain saves, reads back and deletes a key on this Linux machine. Headless tests cover sign-in with a refused and an accepted key, choosing a model, and reading and reviewing a paper from a cached reading.
+
+**Not verified.** No OpenAI or Gemini request has been sent, and no real model list has been read; both formats follow the published references only. The console's scoring screen has not run all 40 rows. The keychain has not run on Windows.
+
+---
+
+## 2026-11-21 (latest) — Evidence Console: runs go side by side, and the evidence step no longer blocks on a hidden field (`D-080`)
+
+**Done.** A second run can be set up and started while one is going (`D-080` Decision 6). Each running run has a history row, and one that ends off screen is read and announced. The cache writes through a temporary file and a rename, and a new store's schema is created before a run's worker starts. Separately, a transfer threshold left in its field after the L1000 register was switched to "Don't use" kept Next disabled with no field on screen to clear. It now counts only while the register is in use. The register's path also defaults to the workspace's GSE92742 file.
+
+**Verified.** `cargo test --workspace`: 1,077 passed, 0 failed, 10 ignored. Clippy is clean under `-D warnings`. A headless test drives two runs at once through starting, failing off screen, a new setup and cancelling on screen. The cache race test fails three times out of three against a direct write. The hidden-threshold bug was found by reading the open window's accessibility tree.
+
+**Not verified.** No two real runs have been run at once against live hosts, so rate limiting under concurrency is unmeasured. Not tried on Windows.
+
+---
+
+## 2026-11-20 — Evidence Console: a desktop app that runs a case step by step and keeps every run inspectable (`D-080`)
+
+**What was asked.** A Rust-native desktop UI, launched from an icon and working on Windows, styled after the human's Halyard project. It walks a run through the pipeline like a wizard and lists past runs on the left for inspection.
+
+**Built.** `crates/console` (`dr-console`, egui/eframe 0.37) with a six-step wizard (Workspace → Case → Evidence → Review → Run → Results), a history panel over the evidence store, a six-tab inspector, a run comparison that checks whether the comparison is clean before showing differences, and an export gated by the disclosure check. `crates/run` (`dr-run`) is the one wiring both binaries use: inputs, resolution, run and recording moved out of `crates/cli/src/main.rs`, and `dr layer3 run` goes through it. The store is at schema 3 (inputs, request counts and Layer 1 report per run), and schema 2 stores migrate in place. A Windows CI job, an install script with desktop and Start-menu shortcuts, and an icon generated from code and embedded on Windows.
+
+**Verified, on Linux, cache date 2026-11-20:**
+- A curated CDKL5 run through the console's runner: 477 requests, all cached, 0 failed. It emitted `ALLOPURINOL` for CDKL2, was recorded with its inputs, counts and Layer 1 report, and read back through the history and the inspector.
+- The blind test: 475 cached, 0 failed, nothing emitted, 2 screens proposed. The comparison view calls the pair clean, with the evidence arm as the only difference.
+- The Layer 1 tab shows CDKL2 0.653 in [0.588, 0.688], decided against 24 and contested by CDKL1, which is the documented anchor figure.
+- A run clicked through the GUI with protein structures skipped scored CDKL2 on 5 of 7 dimensions (0.61) instead of 6 of 7 (0.65), which is `D-028`'s difference reached by an explicit, explained choice.
+- Every screen was rendered off-screen in both themes and looked at. 27 headless tests drive the app with no GPU and no network.
+
+**Fixed along the way:** `pdftotext.rs` read `/dev/urandom` ungated, which failed every PDF conversion on Windows; it now uses `getrandom`. A finished run reported itself as running again once its outcome was taken. A width cap that widened a narrow column instead of capping it.
+
+**Adversarial review of PR #47, and its fixes.** Seven real defects were found, none caught by the tests that existed, and all are now fixed and tested:
+- the export dialog described the stored case rather than the CSV being written;
+- the Raw tab showed every patient field;
+- "run again" silently cancelled a run in progress;
+- a run that ended while a past run was on screen went unread;
+- `bench run --live` recorded default limits;
+- a typed case could overwrite another patient's;
+- a relative workspace path was stored as typed.
+
+Also: Space Grotesk's copyright notice, an "unfinished" label in place of "stopped part-way", a theme that follows the OS until chosen, and a comparison that fails when the two runs were given different inputs. The last was found in the PR's own compare screenshot. Details in `D-080`.
+
+**Windows:** on PR #47 the Windows job builds the workspace, passes the console, run and store tests, and uploads `dr-console.exe` (11 MB, icon embedded). Its first run caught two Unix-only spots in `pdftotext.rs`'s tests. **NOT verified:** the `.exe` has not been launched. Also untested: the install script, the renderer fallback, Remote Desktop, and a window on a real desktop (all rendering was off-screen). The success path of a run needs a warm cache and is an `#[ignore]`d test, not CI. Paper reading by model is deliberately not in the console.
+
+---
+
+## 2026-11-20 — records and drugs are now counted apart, and the resolver was handing out borrowed identities
 
 **What was done.** `D-077` left `OQ-36` open: a `WithheldCandidate` is a record and not a drug, the abstention tally counted records, and every population figure this repository publishes about that tally reads as a drug count. `D-078` reports both counts and names which is which.
 

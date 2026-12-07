@@ -895,10 +895,59 @@ pub async fn run_live_case(
     cell_lines: CellLines<'_>,
     transfer: &TransferPolicy,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
+    run_live_case_reporting(
+        fetcher,
+        repo_root,
+        case,
+        config,
+        l1_inputs,
+        route,
+        ema,
+        cell_lines,
+        transfer,
+        &mut |_| {},
+    )
+    .await
+}
+
+/// Which half of a live case run is under way, as [`run_live_case_reporting`]
+/// announces it.
+///
+/// Two stages and not three because Layers 1 and 2 run as one call
+/// (`dr_layer2::run_live_case`): a progress display that claimed a Layer 1
+/// boundary would be reporting one this code cannot see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStage {
+    /// Layer 1 target selection and Layer 2 compound selection.
+    SelectingTargetsAndCompounds,
+    /// Layer 3: identity, direction, tissue and counter-evidence checks.
+    Verifying,
+}
+
+/// [`run_live_case`], announcing each stage as it begins.
+///
+/// The one composition of the three layers; [`run_live_case`] is this with a
+/// callback that does nothing, so a caller that shows progress cannot run a
+/// different pipeline from one that does not.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_live_case_reporting(
+    fetcher: &Fetcher,
+    repo_root: impl AsRef<Path>,
+    case: &CaseInput,
+    config: &Layer2Config,
+    l1_inputs: Layer1Inputs<'_>,
+    route: &ExtractionRoute<'_>,
+    ema: &EmaLookup<'_>,
+    cell_lines: CellLines<'_>,
+    transfer: &TransferPolicy,
+    on_stage: &mut (dyn FnMut(RunStage) + Send),
+) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
+    on_stage(RunStage::SelectingTargetsAndCompounds);
     let (l1, l2) = dr_layer2::run_live_case(
         fetcher, repo_root, case, config, l1_inputs, route, cell_lines,
     )
     .await?;
+    on_stage(RunStage::Verifying);
     let l3 = verify_live(fetcher, case, &l1, &l2, ema, transfer).await?;
     Ok((l1, l2, l3))
 }
