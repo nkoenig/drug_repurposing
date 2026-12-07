@@ -48,8 +48,14 @@ pub fn layer1() -> serde_json::Value {
 
 pub fn spec(root: &Path, arm: EvidenceArm) -> InputSpec {
     let mut s = InputSpec::new(root, ".dr-cache", arm);
-    s.ema = Some("data/ema/ema_medicines.xlsx".into());
-    s.redundancy = Some("data/benchmark/flister2024/h1299_paralog_gi.tsv".into());
+    s.set(
+        dr_run::library::Role::NonUsApprovals,
+        "data/ema/ema_medicines.xlsx",
+    );
+    s.set(
+        dr_run::library::Role::ParalogScreen,
+        "data/benchmark/flister2024/h1299_paralog_gi.tsv",
+    );
     s
 }
 
@@ -207,7 +213,7 @@ pub fn app(ws: Option<&Path>) -> ConsoleApp {
 
 pub fn harness<'a>(app: ConsoleApp) -> Harness<'a, ConsoleApp> {
     Harness::builder()
-        .with_size(egui::vec2(1320.0, 1600.0))
+        .with_size(egui::vec2(1320.0, 2000.0))
         .build_ui_state(|ui, app: &mut ConsoleApp| app.show(ui), app)
 }
 

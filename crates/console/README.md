@@ -16,14 +16,25 @@ same run. The review step prints the equivalent `dr` command.
 cargo run -p dr-console --release
 ```
 
-On first launch it asks for a **workspace**: the folder holding `.dr-cache/`,
-`cases/` and `data/` (the repository root works). Every path resolves from
-there, never from the folder the app was started in. The console keeps its
-own files in `<workspace>/.dr-console/`: the evidence store
+On first launch it asks for a **workspace**: any local folder. The cache
+(`.dr-cache/`), the evidence store and the cases live there, and every such
+path resolves from it, never from the folder the app was started in. The
+console keeps its own files in `<workspace>/.dr-console/`: the evidence store
 (`evidence.sqlite`) and any case entered in the wizard (`cases/`). That
 folder is gitignored, because a case can hold a real patient's details. The
 case step and the Raw tab mask patient fields until asked. Export writes
 candidate rows only, and says so before writing.
+
+Data files are not kept in the workspace. **Data** (top right) is the data
+library (`D-082`): add a file from wherever it is, and it is recognised by
+what it contains. A table in a layout of its own is mapped there first. The
+library is one file in the user's data folder, shared with `dr data`.
+
+A signed-in model can propose a table's mapping. The screen shows exactly
+what the model would be sent before sending it, with a names-only choice for
+a file that may hold patient information. The proposal fills in the form; a
+person still checks the rows and adds the file. The project's own
+hand-entered measurements are listed there too, with their hash.
 
 Settings (the workspace, the theme, the reader) are kept in the user's config folder:
 `%APPDATA%\dr-console\config\config.json` on Windows.

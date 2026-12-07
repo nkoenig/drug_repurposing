@@ -820,7 +820,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
             "CDKL2",
         ])
         .await;
-    assert!(err.contains("loading paralog redundancy table"), "{err}");
+    assert!(err.contains("loading the paralog screen"), "{err}");
     let err = env
         .err(&[
             "--ema",
@@ -830,7 +830,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
             "CDKL2",
         ])
         .await;
-    assert!(err.contains("loading EMA medicines report"), "{err}");
+    assert!(err.contains("loading the non-US approvals"), "{err}");
 }
 
 #[test]
@@ -1403,5 +1403,416 @@ async fn store_queries_answer_from_a_recorded_report_and_refuse_a_missing_store(
         env.err(&["--store", p, "store", "pmid", "PMC123"])
             .await
             .contains("not a PMID")
+    );
+}
+
+/// `dr data`: a file is added by what it holds, a table in its own layout
+/// needs a mapping, and a run is given a library entry by id.
+#[tokio::test]
+async fn the_data_library_adds_inspects_and_hands_a_run_its_sources() {
+    let env = Offline::new("data");
+    let lib = env.path("library.json");
+    let lib = lib.to_str().unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("is empty"), "{out}");
+    // The measurements that ship with the program are listed with their
+    // hash even when the user has added nothing.
+    assert!(out.contains("The project's own measurements"), "{out}");
+    assert!(out.contains("1 screen entry and 2 paper readings"), "{out}");
+    assert!(out.contains("withheld by the blind test"), "{out}");
+
+    // A known layout, under a name that says nothing about it.
+    let screen = env.path("anything.dat");
+    std::fs::copy(
+        repo_path("crates/cli/tests/fixtures/flister2024_h1299_excerpt.tsv"),
+        &screen,
+    )
+    .unwrap();
+    let screen = screen.to_str().unwrap();
+    let out = env.ok(&["data", "inspect", screen]).await;
+    assert!(
+        out.contains("Flister 2024 paralog screen (paralog screen), 3 gene pairs"),
+        "{out}"
+    );
+    let out = env.ok(&["--library", lib, "data", "add", screen]).await;
+    let id = out.split_whitespace().next().unwrap().to_string();
+    assert_eq!(id.len(), 12, "{out}");
+
+    // A table in a layout of its own: profiled, refused without a mapping,
+    // checked and added with one. The rows are examples, not measurements.
+    let table = env.write(
+        "screen.csv",
+        "drug,gene,log2fc\nExample A,CDKL2,1.0\nExample B,CDKL2,n/a\n",
+    );
+    let table = table.to_str().unwrap();
+    let out = env.ok(&["data", "inspect", table]).await;
+    assert!(
+        out.contains("in no layout this version reads. 2 rows"),
+        "{out}"
+    );
+    assert!(out.contains("log2fc") && out.contains("Mixed"), "{out}");
+    let err = env.err(&["--library", lib, "data", "add", table]).await;
+    assert!(err.contains("--mapping <FILE>"), "{err}");
+    let mapping = env.write(
+        "mapping.yaml",
+        "compound: drug\ngene: gene\ngene_naming: symbol\neffect: log2fc\n\
+         effect_unit: log2_fold_change\nmeasurand: transcript\ncell_model: Example cells\n\
+         tissues: [brain]\ncitation: Example screen\nas_of: 2026-11-22T00:00:00Z\n\
+         proposed_by: {by: person}\n",
+    );
+    let mapping = mapping.to_str().unwrap();
+    let out = env
+        .ok(&["data", "check", table, "--mapping", mapping])
+        .await;
+    assert!(out.contains("1 measurements read, 1 rows skipped"), "{out}");
+    assert!(out.contains("Example A on CDKL2, 2.00x"), "{out}");
+    assert!(
+        out.contains("row 3 skipped: \"n/a\" is not a number"),
+        "{out}"
+    );
+    let out = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "add",
+            table,
+            "--mapping",
+            mapping,
+            "--name",
+            "Mine",
+        ])
+        .await;
+    let mapped = out.split_whitespace().next().unwrap().to_string();
+
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(
+        out.contains("[ready]") && out.contains("[ready, on trial]"),
+        "{out}"
+    );
+    assert!(out.contains("Mine"), "{out}");
+
+    // A run takes both by id, and an unknown id is an error.
+    env.ok(&[
+        "--library",
+        lib,
+        "--source",
+        &id,
+        "--source",
+        &mapped,
+        "rank",
+        "weights",
+    ])
+    .await;
+    let err = env
+        .err(&["--library", lib, "--source", "nope", "rank", "weights"])
+        .await;
+    assert!(err.contains("has no entry nope"), "{err}");
+
+    // Edited after it was added, the file is refused by a run that names it.
+    std::fs::write(table, "drug,gene,log2fc\nExample A,CDKL2,3.0\n").unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("FILE CHANGED"), "{out}");
+    let err = env
+        .err(&["--library", lib, "--source", &mapped, "rank", "weights"])
+        .await;
+    assert!(err.contains("has changed since it was recorded"), "{err}");
+
+    env.ok(&["--library", lib, "data", "accept", &mapped]).await;
+    let out = env.ok(&["--library", lib, "data", "remove", &mapped]).await;
+    assert!(out.contains("The file is still at"), "{out}");
+    let held = env.write("other.csv", "a,b\n1,2\n");
+    env.ok(&[
+        "--library",
+        lib,
+        "data",
+        "add",
+        held.to_str().unwrap(),
+        "--hold",
+        "no role",
+    ])
+    .await;
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("[held, not used]"), "{out}");
+}
+
+#[tokio::test]
+async fn the_data_commands_say_what_went_wrong_and_print_json_when_asked() {
+    let env = Offline::new("data-edges");
+    let lib = env.path("library.json");
+    let lib = lib.to_str().unwrap();
+    let cells = env.write("cells.txt", "cell_id\tsample_type\nA549\ttumor\n");
+    let cells = cells.to_str().unwrap();
+    let id = env
+        .ok(&["--library", lib, "data", "add", cells])
+        .await
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let again = env.ok(&["--library", lib, "data", "add", cells]).await;
+    assert!(again.contains("Already in the library"), "{again}");
+
+    let json = env
+        .ok(&["--library", lib, "--format", "json", "data", "list"])
+        .await;
+    let entries: Vec<dr_run::registry::Entry> = serde_json::from_str(&json).unwrap();
+    assert_eq!(entries[0].id, id);
+
+    // Moved: the list says so, and relink takes only the same contents.
+    let moved = env.path("moved.txt");
+    std::fs::rename(cells, &moved).unwrap();
+    let out = env.ok(&["--library", lib, "data", "list"]).await;
+    assert!(out.contains("FILE MISSING"), "{out}");
+    let other = env.write("other.txt", "cell_id\tsample_type\nHT29\ttumor\n");
+    let err = env
+        .err(&[
+            "--library",
+            lib,
+            "data",
+            "relink",
+            &id,
+            other.to_str().unwrap(),
+        ])
+        .await;
+    assert!(err.contains("its contents differ"), "{err}");
+    let out = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "relink",
+            &id,
+            moved.to_str().unwrap(),
+        ])
+        .await;
+    assert!(out.contains("now points at"), "{out}");
+
+    // A table's profile as JSON, and a held file refused as a run's source.
+    let table = env.write("t.csv", "a,b\n1,x\n");
+    let table = table.to_str().unwrap();
+    let json = env
+        .ok(&["--format", "json", "data", "inspect", table])
+        .await;
+    let profile: dr_run::table::TableProfile = serde_json::from_str(&json).unwrap();
+    assert_eq!(profile.rows, 1);
+    let held = env
+        .ok(&[
+            "--library",
+            lib,
+            "data",
+            "add",
+            table,
+            "--hold",
+            "not measurements",
+        ])
+        .await
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let err = env
+        .err(&["--library", lib, "--source", &held, "rank", "weights"])
+        .await;
+    assert!(err.contains("is held and not used by any run"), "{err}");
+
+    for args in [
+        vec!["data", "inspect", "/nonexistent/file"],
+        vec!["data", "check", table, "--mapping", "/nonexistent/m.yaml"],
+        vec!["--library", lib, "data", "remove", "nope"],
+        vec!["--library", lib, "data", "accept", "nope"],
+    ] {
+        env.err(&args).await;
+    }
+    let bad = env.write("bad.yaml", "compound: [1]\n");
+    let err = env
+        .err(&["data", "check", table, "--mapping", bad.to_str().unwrap()])
+        .await;
+    assert!(err.contains("parsing mapping"), "{err}");
+}
+
+/// `dr data propose`: the dry run prints what a model would be shown and
+/// sends nothing; a real one prints a draft that names what is still owed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_proposed_mapping_is_a_draft_that_says_what_is_still_owed() {
+    use dr_run::review::Sharing;
+    use dr_sources::reader::{Provider, ReaderModel};
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Offline::new("propose");
+    let file = env.path("screen.csv");
+    // Example rows, not measurements.
+    std::fs::write(
+        &file,
+        "drug,gene,log2FC_RNAseq,zscore\nExample A,CDKL2,1.0,2.0\nExample B,ADSS2,-0.5,0.1\n",
+    )
+    .unwrap();
+    let f = file.to_str().unwrap();
+
+    let shown = env.ok(&["data", "propose", f, "--names-only"]).await;
+    assert!(shown.contains("\"log2FC_RNAseq\": numbers"), "{shown}");
+    assert!(!shown.contains("Example A"), "{shown}");
+    // Without --send the command shows the message and says nothing went.
+    let shown = env.ok(&["data", "propose", f]).await;
+    assert!(shown.contains("Example A\tCDKL2\t1.0\t2.0"), "{shown}");
+    assert!(shown.contains("# Nothing was sent."), "{shown}");
+
+    // The default reader is an API model; this question takes a signed-in tool.
+    let err = env.err(&["data", "propose", f, "--send"]).await;
+    assert!(err.contains("signed-in tool"), "{err}");
+
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output": {
+            "fits": true, "reason": "Rows are compound and gene with a log2 fold change.",
+            "compound_column": "drug", "gene_column": "gene", "gene_naming": "symbol",
+            "effect_column": "log2FC_RNAseq", "effect_unit": "log2_fold_change",
+            "padj_column": "", "measurand": "transcript", "measurand_basis": "log2FC_RNAseq",
+            "cell_model": "HepG2", "cell_model_basis": "known from the dataset",
+            "tissues": [], "tissues_basis": "", "dose": "", "dose_basis": "",
+            "timepoint": "", "timepoint_basis": ""}})
+    .to_string();
+    let tool = env.path("claude");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reader = ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5");
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::SampleRows,
+        true,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let draft = String::from_utf8(out).unwrap();
+    for needle in [
+        "# A draft from claude-code:claude-haiku-5-5",
+        "#   - citation: how a report should cite this source",
+        "#   - cell_model: the cells or tissue measured",
+        "# measurand rests on this text in the table: \"log2FC_RNAseq\"",
+        "# Not kept: cells or tissue measured: the text it rests on",
+        "compound: drug",
+        "effect_unit: log2_fold_change",
+        "measurand: transcript",
+        "reader: \"claude-code:claude-haiku-5-5\"",
+    ] {
+        assert!(draft.contains(needle), "{needle} missing from:\n{draft}");
+    }
+    assert!(!draft.contains("#   - compound:"), "{draft}");
+
+    // The draft parses, and is refused until the person completes it.
+    let mapping = env.path("draft.yaml");
+    std::fs::write(&mapping, &draft).unwrap();
+    let err = env
+        .err(&["data", "check", f, "--mapping", mapping.to_str().unwrap()])
+        .await;
+    assert!(err.contains("cell") || err.contains("citation"), "{err}");
+
+    // A proposal that kept little: the draft owes every column.
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output": {
+            "fits": true, "reason": "The effect column is a z-score.",
+            "compound_column": "", "gene_column": "gene", "gene_naming": "hgnc_id",
+            "effect_column": "zscore", "effect_unit": "not_a_fold_change",
+            "padj_column": "", "measurand": "not_stated", "measurand_basis": "",
+            "cell_model": "", "cell_model_basis": "",
+            "tissues": ["liver"], "tissues_basis": "gene", "dose": "10 uM", "dose_basis": "drug",
+            "timepoint": "24 h", "timepoint_basis": "gene"}})
+    .to_string();
+    let tool = env.path("claude-no-fit");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        true,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let draft = String::from_utf8(out).unwrap();
+    for needle in [
+        "shown column names and types only",
+        "#   - compound: the column naming the compound",
+        "#   - gene_naming: symbol or ncbi_gene_id",
+        "#   - effect and effect_unit",
+        "#   - measurand: what was measured",
+        "# tissues rests on this text in the table: \"gene\"",
+        "# Not kept: dose: \"10 uM\" is in no column name, and no cell was shown",
+        "# Not kept: timepoint: \"24 h\" is in no column name, and no cell was shown",
+        "# Not kept: fold-change column \"zscore\": the model says it is not a fold change",
+    ] {
+        assert!(draft.contains(needle), "{needle} missing from:\n{draft}");
+    }
+    // A table the model says does not fit gets its reason and no mapping.
+    let tool = env.path("claude-not-a-fit");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\ncat > /dev/null\nprintf '%s' '{}'\n",
+            answer.replace("\"fits\":true", "\"fits\":false")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut out = Vec::new();
+    propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        true,
+        &reader,
+        Some(tool),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(
+        said.contains("NOT compound measurements, so no mapping is drafted"),
+        "{said}"
+    );
+    assert!(!said.contains("compound:"), "{said}");
+
+    // A file with no header row is not sent as "names only": its first row
+    // is data.
+    let bare = env.path("bare.csv");
+    std::fs::write(&bare, "Example A,CDKL2,1.0\nExample B,ADSS2,-0.5\n").unwrap();
+    let err = env
+        .err(&["data", "propose", bare.to_str().unwrap(), "--names-only"])
+        .await;
+    assert!(err.contains("looks like a row of data"), "{err}");
+
+    // A tool that fails is an error naming the reader, not a draft.
+    let err = propose_mapping(
+        &file,
+        None,
+        Sharing::NamesOnly,
+        true,
+        &reader,
+        None,
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("asking claude-code:claude-haiku-5-5"),
+        "{err:#}"
     );
 }

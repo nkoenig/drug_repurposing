@@ -267,7 +267,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
     // A run whose inputs cannot load fails, and the run step says why.
     let ws = dr_console::workspace::Workspace::new(dir.path());
     let mut bad = dr_run::InputSpec::new(dir.path(), ".dr-cache", dr_run::EvidenceArm::AllHeld);
-    bad.weights = Some("missing-weights.json".into());
+    bad.set(dr_run::library::Role::Weights, "missing-weights.json");
     let handle = dr_console::runner::RunHandle::start(
         bad,
         common::curated().case,
@@ -278,7 +278,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
     .unwrap();
     h.state_mut().wizard.track(handle, "cdkl5_n1".into());
     settle(&mut h);
-    assert!(has(&h, "weight vector"));
+    assert!(has(&h, "loading the weights"));
     assert!(has(&h, "Back to review"));
 
     // Results, for a run that abstained: the experiment is shown with it.

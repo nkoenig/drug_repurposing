@@ -6,7 +6,87 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-21 (latest) — An adversarial review of the reader and the console, and its fixes (`D-081`)
+## 2026-11-25 (latest) — PR #49 reviewed adversarially and its defects fixed (`D-082`)
+
+**Done.** Three independent reviews of `origin/evidence-console...data-library`: the data path and invariants, the model-proposal path and privacy, and claims against code. No blocker. Twelve defects fixed; `D-082` lists each. The ones that changed what a run emits or cites: a user's screen-library YAML was unlabelled and could be cited to Rarebase; opposing rows of one file were dropped while agreeing rows each counted as support; row citations named the wrong row after comment lines; the model's basis check accepted the software's own wording; `dr data propose` sent without a preview.
+
+**Changed interface.** `dr data propose` prints what would be sent and stops; `--send` sends it. `--dry-run` is gone. `review::check` takes the table's profile, not the message text. `Table` carries `row_numbers`.
+
+**Verified.** `cargo test --workspace`: 1,170 passed, 0 failed, 12 ignored. Clippy clean. Line coverage 95.01%. Each fix has a test that fails without it.
+
+**Not verified.** The anchor A/B was not re-run after these fixes: the warm cache is dated UTC 2026-11-23 and a run today would fetch live. The support label is unchanged for the shipped screen entry (its cell model already names its source) and gains the source's name for any other. The real Claude Code was not re-run against the tightened check. The Codex route, the 16-entry benchmark, Windows and a mouse on the Data screen remain as before.
+
+**Not fixed, recorded in `D-082`.** A person's declaration that a column is a fold change is believed; `padj` is not gated (`OQ-27`); an NCBI-id row matches only an NCBI-accession target; one file holds one mapping.
+
+---
+
+## 2026-11-23 — A mapped table fills Slot 2 end to end, and says it is on trial (`D-082`)
+
+**Done.** Measurements read from a source on trial carry `[supplied by the user; on trial]` in their citation, so an emitted candidate resting on one says so in the report.
+
+**Verified.** One cache (UTC 2026-11-23), `--no-curated --redundancy --ema layer3 run cases/cdkl5_n1.yaml`: without a table, 0 emitted and 37 withheld; with `--source <id>` naming a two-row mapped table (one readable row, the project's own allopurinol and CDKL2 value; one unreadable row, reported), 1 emitted and 36 withheld, Slots 2 and 3 cited to the file's row, the other slots identical to the curated arm's. `cargo test --workspace`: 1,163 passed, 0 failed, 12 ignored. Clippy clean. Line coverage 95.05%.
+
+**Not verified.** The same through a run started from the console (a test loads the wizard's spec and checks the label, but starts no run). The ADSS1 anchor. The generated benchmark.
+
+---
+
+## 2026-11-23 — A model can propose how to read an unseen table (`D-082`, `OQ-39`)
+
+**Done.** On branch `data-library`:
+- `dr_sources::reader::cli::ask`: one structured question to a signed-in tool, outside paper reading. Not cached.
+- `dr_run::review`: the message a model is shown (profile plus 20 rows, or names and types only; never the file name), the answer's schema, and `check`, which keeps a column only if the table has it and an experiment field only if its basis text is verbatim in the message.
+- `dr data propose <file> [--names-only] [--dry-run]` prints a draft mapping with what is still owed and what was not kept.
+- Data screen: "Ask a model to propose this", with a preview of the exact message before sending. The checked answer fills the form; the mapping records the model as proposer.
+
+**Verified.** `cargo test --workspace`: 1,163 passed, 0 failed, 11 ignored. Clippy clean. Line coverage 95.05%. Run once against real Claude Code (`claude-haiku-5-5`) on a synthetic seven-column table in both sharing modes: columns right, z-score column refused, dose and timepoint split from one cell with their basis.
+
+**Not verified.**
+- How often a proposal is right. There is no gold set of tables; one synthetic table is an anecdote.
+- The Codex CLI route was never run. Its schema rules (every property required, no nullable type) are followed from its reference and tested only for shape.
+- The Data screen's "Send to the model" button was not clicked in a test, because it would run the machine's real tool. Everything after the answer arrives is tested.
+- The Data screen was rendered off-screen in both themes and the images read (`render_the_data_screen` in `crates/console/tests/screenshots.rs`, ignored by default). That found a callout's coloured edge drawn the height of the whole page inside a scrolling screen; `widgets::callout` now draws it after its content is laid out. Nobody has used the screen with a mouse.
+
+**Not built.** A proposal for a new role when a table fits none.
+
+---
+
+## 2026-11-23 — The project's own measurements ship as a file (`D-082`, step 4)
+
+**Done.** On branch `data-library`:
+- `crates/layer2/measurements/project.yaml` holds the Rarebase screen entry and the two hand-entered paper readings. It is embedded in the program; `dr_layer2::project` reads and checks it. `ScreenLibrary::builtin()` and `curated_literature_measurements()` (was the const `CURATED_LITERATURE_MEASUREMENTS`) return its contents.
+- `dr data list` and the console's Data screen list it with its SHA-256 and say the blind test withholds it.
+
+**Verified.** `cargo test --workspace`: 1,153 passed, 0 failed, 11 ignored. Clippy clean. Line coverage 95.02%. A test pins every value in the file against what the source used to hold, the screen fold change bit for bit. **Anchor A/B, one cache (UTC 2026-11-23), only the binary differing:** `--redundancy --ema layer3 run` on `cases/cdkl5_n1.yaml` and `cases/adss1.yaml`, this branch fetching live and `evidence-console` (`f8d849f`) replaying: both reports byte-identical.
+
+**Not verified.** The blind arm and the generated benchmark were not re-run. The Data screen's new card was driven through the test harness only.
+
+**Not changed.** A user cannot replace or add to the shipped file, and there is still no route in for a user's hand-read paper result.
+
+---
+
+## 2026-11-22 — A data library in place of fixed data paths (`D-082`)
+
+**Done.** On branch `data-library`, off `evidence-console` (PR #47, still open):
+- A run's data files are `SourceRef`s: a role, a path and, once loaded, the SHA-256 of the contents and the format recognised from them. `InputSpec`'s four path fields are gone; old recorded runs read back as sources with no hash.
+- `Resolved::load` refuses a file in the wrong role, two files in a one-file role, and a file whose contents differ from the hash the spec names.
+- Layer 2 takes its L1000 gene index and screens as a required `Layer2Inputs`. A run with no gene index says so. New flags: `--l1000-gene-info`, `--screens`, `--library`, `--source`.
+- `dr_run::table`: read a delimited file or workbook sheet, profile it, and read it as compound measurements through a `Mapping`. `ScreenEntry` can name a gene by symbol only and cites its own source.
+- `dr_run::registry::DataLibrary`: per-user, entries `Known`, `Mapped` (on trial) or `Held`, with `Missing` and `Changed` detection and relinking by contents.
+- `dr data list | inspect | check | add | relink | accept | remove`.
+- Console: a Data screen; the wizard's optional inputs choose from the library and assume no path; the gene index is a choice; own measurements are ticked per run; the gold set ships in the program; four new help topics.
+
+**Verified.** `cargo test --workspace`: 1,150 passed, 0 failed, 11 ignored. `cargo clippy --workspace --all-targets -- -D warnings` clean. Line coverage 95.03% (`cargo llvm-cov --workspace`). **Anchor A/B, one cache (UTC 2026-11-22), only the binary differing:** `--redundancy --ema layer3 run` on `cases/cdkl5_n1.yaml` and `cases/adss1.yaml`, this branch fetching live and `evidence-console` (`f8d849f`) replaying the same cache. Both JSON reports are byte-identical (one emitted and 36 withheld candidates each). `--structures` was not passed in either arm. The real files load through the new path with the counts they had: Flister 35,108 pairs, EMA 2,310 products (1,564 authorised), GEO cell info 98 lines, GEO gene info 12,328 genes.
+
+**Not verified.**
+- The generated 16-entry benchmark was not re-run, and no run was made with a mapped table as a source beyond loading it. The blind arm and `--structures` were not in the A/B.
+- The Data screen was driven through the test harness only. Nobody has looked at it.
+- Not built on Windows. `std::path::absolute` and the user data folder are the new platform-dependent parts.
+
+**Not built** (`D-082`): agent review of an unseen table (`OQ-39`); moving the project's own measurements out of the binary; a route in for a user's hand-read paper results; downloading public files; `txgnn/` still read from the run's root.
+
+---
+
+## 2026-11-21 — An adversarial review of the reader and the console, and its fixes (`D-081`)
 
 **Done.** Three independent reviews of the work since the last review found these defects, each now fixed with a test:
 - **The trust gate admitted a score taken on any gold file.** A 35-row copy with five rows removed wrote a trust file that would admit its reader. `GOLD_SET_SHA256` now pins `bench/extract/effect_size_gold.yaml`, with CRLF read as LF, and both the writer and the gate refuse any other file.

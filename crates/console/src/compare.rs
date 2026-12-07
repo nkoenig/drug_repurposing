@@ -157,10 +157,17 @@ pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
         "protein structures",
         a.structures.is_some() == b.structures.is_some(),
     );
-    check("paralog screen", a.redundancy == b.redundancy);
-    check("EMA register", a.ema == b.ema);
-    check("weights", a.weights == b.weights);
-    check("L1000 cell lines", a.l1000_cell_info == b.l1000_cell_info);
+    use dr_run::library::Role;
+    for (name, role) in [
+        ("paralog screen", Role::ParalogScreen),
+        ("EMA register", Role::NonUsApprovals),
+        ("weights", Role::Weights),
+        ("L1000 cell lines", Role::CellLineRegister),
+        ("L1000 gene index", Role::L1000GeneIndex),
+        ("compound measurements", Role::CompoundMeasurements),
+    ] {
+        check(name, a.same_sources(b, role));
+    }
     check(
         "transfer threshold",
         a.transfer_threshold == b.transfer_threshold,

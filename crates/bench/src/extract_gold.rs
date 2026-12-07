@@ -273,6 +273,11 @@ impl GoldSet {
         serde_yml::from_str(&raw).map_err(|e| format!("parsing {}: {e}", path.display()))
     }
 
+    pub fn from_yaml_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let raw = std::str::from_utf8(bytes).map_err(|e| format!("the gold set: {e}"))?;
+        serde_yml::from_str(raw).map_err(|e| format!("parsing the gold set: {e}"))
+    }
+
     pub fn row(&self, n: usize) -> Option<&GoldRow> {
         self.rows.iter().find(|r| r.n == n)
     }

@@ -23,7 +23,7 @@ use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
 #[cfg(test)]
 use dr_sources::hgnc;
-use dr_sources::lincs::{DEFAULT_GENE_INFO_GZ_PATH, L1000Index};
+use dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 use dr_sources::pubtator::{self, EntityId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -140,6 +140,31 @@ struct Cli {
     /// run reports rather than treating every line as a non-tumour line.
     #[arg(long, global = true)]
     l1000_cell_info: Option<PathBuf>,
+
+    /// The L1000 gene table (`GSE92742_Broad_LINCS_gene_info.txt.gz`), which
+    /// says how well L1000 measures each gene. Without the flag the copy at
+    /// `tahoe_check/` under the current directory is used when it is there,
+    /// and otherwise every target is treated as not measured by L1000; the
+    /// run says which on stderr.
+    #[arg(long, global = true)]
+    l1000_gene_info: Option<PathBuf>,
+
+    /// A file of direct compound-on-gene measurements a run may fill Slot 2
+    /// from, in the screen-library YAML layout. Repeatable. These are read
+    /// in addition to the project's own, which `--no-curated` withholds.
+    #[arg(long, global = true)]
+    screens: Vec<PathBuf>,
+
+    /// The data library file `dr data` keeps and `--source` reads. Defaults
+    /// to this user's, which the desktop console shares.
+    #[arg(long, global = true)]
+    library: Option<PathBuf>,
+
+    /// A library entry to give the run, by the id `dr data list` prints.
+    /// Repeatable. The run refuses an entry whose file has changed since it
+    /// was added.
+    #[arg(long, global = true)]
+    source: Vec<String>,
 
     /// The smallest measured transfer weight at which a tumour-line L1000 hit
     /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
@@ -305,6 +330,76 @@ enum Command {
         #[command(subcommand)]
         what: ExtractCmd,
     },
+    /// The data library: the files a run can be given, known by their
+    /// contents and not by where they are kept.
+    Data {
+        #[command(subcommand)]
+        what: DataCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DataCmd {
+    /// What the library holds, and whether each file is still as added.
+    List,
+    /// What a file is, without adding it: its format and contents hash, or
+    /// for a table in a layout of its own, what each column holds.
+    Inspect {
+        file: PathBuf,
+        /// The workbook sheet to profile; the first without it.
+        #[arg(long)]
+        sheet: Option<String>,
+    },
+    /// Read a table through a mapping without adding it, and print what
+    /// was read and every row that was not, with the reason.
+    Check {
+        file: PathBuf,
+        #[arg(long)]
+        mapping: PathBuf,
+        /// How many read rows to print beside their source row.
+        #[arg(long, default_value_t = 6)]
+        show: usize,
+    },
+    /// Ask a signed-in model how to read a table in a layout of its own,
+    /// and print a draft mapping. The draft keeps only what the table bears
+    /// out; complete it, then `data check` and `data add` it.
+    ///
+    /// Without `--send` it prints exactly what the model would be shown and
+    /// sends nothing. Read that, then repeat the command with `--send`,
+    /// which needs `--reader claude-code:<model>` or `--reader codex:<model>`.
+    Propose {
+        file: PathBuf,
+        /// The workbook sheet; the first without it.
+        #[arg(long)]
+        sheet: Option<String>,
+        /// Send column names, types and counts only, and no cell value. For
+        /// a file that may hold patient information.
+        #[arg(long)]
+        names_only: bool,
+        /// Send what the command printed without it.
+        #[arg(long)]
+        send: bool,
+    },
+    /// Add a file. One in a known layout needs nothing else; a table in a
+    /// layout of its own needs `--mapping`, or `--hold` to keep it unused.
+    Add {
+        file: PathBuf,
+        /// A YAML mapping saying how to read the table as compound
+        /// measurements. The entry starts on trial.
+        #[arg(long, conflicts_with = "hold")]
+        mapping: Option<PathBuf>,
+        /// Keep the file without using it, with this note.
+        #[arg(long)]
+        hold: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Point an entry at where its file now is. The contents must match.
+    Relink { id: String, file: PathBuf },
+    /// Stop marking runs that use this entry as on trial.
+    Accept { id: String },
+    /// Forget an entry. The file is left where it is.
+    Remove { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -796,7 +891,39 @@ async fn execute_with(
     // Every input below comes from one `dr_run::InputSpec`, resolved by the
     // same code the desktop console uses (`D-080`), so the two entry points
     // cannot load a run differently.
-    let mut spec = input_spec(&cli);
+    let cli = match cli {
+        Cli {
+            command:
+                Command::Data {
+                    what:
+                        DataCmd::Propose {
+                            file,
+                            sheet,
+                            names_only,
+                            send,
+                        },
+                },
+            reader,
+            ..
+        } => {
+            let sharing = if names_only {
+                dr_run::review::Sharing::NamesOnly
+            } else {
+                dr_run::review::Sharing::SampleRows
+            };
+            let tool = dr_sources::reader::cli::find(reader.provider);
+            return propose_mapping(&file, sheet.as_deref(), sharing, send, &reader, tool, out)
+                .await;
+        }
+        Cli {
+            command: Command::Data { what },
+            library,
+            format,
+            ..
+        } => return run_data(what, library, format, out),
+        other => other,
+    };
+    let mut spec = input_spec(&cli)?;
     let resolved = dr_run::Resolved::load(&spec)?;
     // Recorded with the trust score it loaded: the file can be re-scored.
     spec = resolved.recorded(&spec);
@@ -969,7 +1096,7 @@ async fn execute_with(
                 };
                 let (_l1, l2) = dr_layer2::run_live_case(
                     fetcher,
-                    Path::new("."),
+                    resolved.layer2_inputs(),
                     &case,
                     &config,
                     l1_inputs,
@@ -986,21 +1113,19 @@ async fn execute_with(
                 sigcom_limit,
             } => {
                 let target = resolve_gene_for_cli(fetcher, &symbol).await?;
-                let l1000_path = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
-                let l1000_index = if l1000_path.exists() {
-                    L1000Index::from_gzip_path(l1000_path)?
-                } else {
-                    L1000Index::default()
-                };
-                let screens = dr_layer2::signature::ScreenLibrary::for_run(curated);
+                let dr_layer2::Layer2Inputs {
+                    l1000: l1000_index,
+                    screens,
+                    ..
+                } = resolved.layer2_inputs();
                 let rep = dr_layer2::run_for_target(
                     fetcher,
                     &target,
                     direction.into(),
                     &tissues,
                     None,
-                    &l1000_index,
-                    &screens,
+                    l1000_index,
+                    screens,
                     sigcom_limit,
                     curated,
                     // This arm has no Layer 1 report to take a class from and
@@ -1167,6 +1292,8 @@ async fn execute_with(
 
         Command::Rank { what } => render_rank(what, &weights, cli.format, out)?,
 
+        Command::Data { .. } => unreachable!("handled before the run's inputs are loaded"),
+
         Command::Bench { what } => match what {
             BenchCmd::Run {
                 labeled_set,
@@ -1225,7 +1352,7 @@ async fn execute_with(
                         let outcome = match CaseInput::from_yaml_file(case_path) {
                             Ok(case) => dr_layer3::run_live_case(
                                 fetcher,
-                                Path::new("."),
+                                resolved.layer2_inputs(),
                                 &case,
                                 &config,
                                 l1_inputs,
@@ -4316,7 +4443,7 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
 /// The run this command line describes, as the data the console also builds
 /// (`D-080`). `workspace` is empty, so every path stays relative to the
 /// current directory exactly as it always has.
-fn input_spec(cli: &Cli) -> dr_run::InputSpec {
+fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
     let mut spec = dr_run::InputSpec::new(
         PathBuf::new(),
         cli.cache.clone(),
@@ -4326,17 +4453,49 @@ fn input_spec(cli: &Cli) -> dr_run::InputSpec {
             dr_run::EvidenceArm::AllHeld
         },
     );
+    use dr_run::library::Role;
     spec.structures = cli.structures.clone();
-    spec.redundancy = cli.redundancy.clone();
-    spec.ema = cli.ema.clone();
-    spec.weights = cli.weights.clone();
-    spec.l1000_cell_info = cli.l1000_cell_info.clone();
+    let default_gene_info = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
+    let gene_info = cli.l1000_gene_info.clone().or_else(|| {
+        default_gene_info
+            .is_file()
+            .then(|| default_gene_info.into())
+    });
+    for (role, path) in [
+        (Role::ParalogScreen, cli.redundancy.clone()),
+        (Role::NonUsApprovals, cli.ema.clone()),
+        (Role::Weights, cli.weights.clone()),
+        (Role::CellLineRegister, cli.l1000_cell_info.clone()),
+        (Role::L1000GeneIndex, gene_info),
+    ] {
+        if let Some(path) = path {
+            spec.set(role, path);
+        }
+    }
+    for path in &cli.screens {
+        spec.set(Role::CompoundMeasurements, path.clone());
+    }
+    if !cli.source.is_empty() {
+        let library = open_library(cli.library.as_deref())?;
+        for id in &cli.source {
+            let entry = library
+                .get(id)
+                .with_context(|| format!("the data library has no entry {id}"))?;
+            let source = entry.source_ref().with_context(|| {
+                format!("{} ({id}) is held and not used by any run", entry.name)
+            })?;
+            if entry.on_trial {
+                eprintln!("note: {} ({id}) is on trial", entry.name);
+            }
+            spec.put(source);
+        }
+    }
     spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
     spec.extract_max_statements = Some(cli.extract_max_statements);
-    spec
+    Ok(spec)
 }
 
 /// Begin recording to the evidence store, and say so on stderr either way
@@ -4972,4 +5131,352 @@ fn weights_label(stored: &str) -> String {
         Ok(v) => v.label(),
         Err(e) => format!("unreadable by this build ({e}): {stored}"),
     }
+}
+
+fn open_library(path: Option<&Path>) -> Result<dr_run::registry::DataLibrary> {
+    let file = match path {
+        Some(p) => p.to_path_buf(),
+        None => dr_run::registry::DataLibrary::default_path()
+            .context("no home directory to keep a data library in; pass --library <PATH>")?,
+    };
+    dr_run::registry::DataLibrary::open(file)
+}
+
+fn read_mapping(path: &Path) -> Result<dr_run::table::Mapping> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading mapping {}", path.display()))?;
+    dr_run::table::Mapping::from_yaml(&text)
+        .with_context(|| format!("parsing mapping {}", path.display()))
+}
+
+/// `dr data ...`. Runs before any run input is loaded: it reads the library
+/// and the named file and nothing else.
+/// `dr data propose`: what a model would be shown, or its checked proposal
+/// as a draft mapping.
+async fn propose_mapping(
+    file: &Path,
+    sheet: Option<&str>,
+    sharing: dr_run::review::Sharing,
+    send: bool,
+    reader: &dr_sources::reader::ReaderModel,
+    tool: Option<PathBuf>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_run::{review, table};
+    let t = table::read_table(file, sheet)?;
+    let profile = table::profile(&t);
+    if let Some(why) = review::refusal(&t, sharing) {
+        anyhow::bail!("{}: {why}", file.display());
+    }
+    if !send {
+        writeln!(out, "{}", review::message(&t, &profile, sharing))?;
+        writeln!(
+            out,
+            "# Nothing was sent. The text above is all a model would be shown; repeat with --send to send it."
+        )?;
+        return Ok(());
+    }
+    let p = review::propose_with(reader, &t, &profile, sharing, tool)
+        .await
+        .map_err(|e| anyhow::anyhow!("asking {reader}: {e}"))?;
+    let column = |i: Option<usize>| i.map(|i| t.columns[i].clone()).unwrap_or_default();
+    let draft = table::Mapping {
+        sheet: match &t.kind {
+            table::TableKind::Workbook { sheet, .. } => Some(sheet.clone()),
+            table::TableKind::Delimited { .. } => None,
+        },
+        compound: column(p.compound),
+        gene: column(p.gene),
+        gene_naming: p.gene_naming.unwrap_or(table::GeneNaming::Symbol),
+        effect: column(p.effect),
+        effect_unit: p.effect_unit.unwrap_or(table::EffectUnit::Log2FoldChange),
+        padj: p.padj.map(|i| t.columns[i].clone()),
+        measurand: p
+            .measurand
+            .as_ref()
+            .map_or(dr_core::evidence::Measurand::Unspecified, |m| {
+                m.value.clone()
+            }),
+        cell_model: p
+            .cell_model
+            .as_ref()
+            .map(|c| c.value.clone())
+            .unwrap_or_default(),
+        tissues: p
+            .tissues
+            .as_ref()
+            .map(|c| c.value.clone())
+            .unwrap_or_default(),
+        dose: p.dose.as_ref().map(|c| c.value.clone()),
+        timepoint: p.timepoint.as_ref().map(|c| c.value.clone()),
+        citation: String::new(),
+        as_of: chrono::Utc::now(),
+        proposed_by: table::Proposer::Model {
+            reader: p.reader.clone(),
+        },
+    };
+    let mut notes = vec![format!(
+        "A draft from {}, shown {}. It is not usable until you complete and check it.",
+        p.reader,
+        match p.sharing {
+            review::Sharing::SampleRows => "the table's profile and its first rows",
+            review::Sharing::NamesOnly => "column names and types only",
+        }
+    )];
+    notes.push(format!("The model's reason: {}", p.reason));
+    if !p.fits {
+        writeln!(
+            out,
+            "# {} says this table is NOT compound measurements, so no mapping is drafted.",
+            p.reader
+        )?;
+        writeln!(out, "# The model's reason: {}", p.reason)?;
+        return Ok(());
+    }
+    let mut todo = Vec::new();
+    for (missing, what) in [
+        (
+            p.compound.is_none(),
+            "compound: the column naming the compound",
+        ),
+        (p.gene.is_none(), "gene: the column naming the gene"),
+        (
+            p.gene.is_some() && p.gene_naming.is_none(),
+            "gene_naming: symbol or ncbi_gene_id (symbol is a placeholder)",
+        ),
+        (
+            p.effect.is_none(),
+            "effect and effect_unit: the fold-change column and whether it is log2 (the unit is a placeholder)",
+        ),
+        (
+            p.measurand.is_none(),
+            "measurand: what was measured; `unspecified` cannot fill Slot 2",
+        ),
+        (
+            p.cell_model.is_none(),
+            "cell_model: the cells or tissue measured",
+        ),
+        (
+            p.tissues.is_none(),
+            "tissues: the tissue categories it speaks to",
+        ),
+        (true, "citation: how a report should cite this source"),
+    ] {
+        if missing {
+            todo.push(what);
+        }
+    }
+    notes.push("State these yourself:".into());
+    notes.extend(todo.iter().map(|t| format!("  - {t}")));
+    for (what, basis) in [
+        ("measurand", p.measurand.as_ref().map(|s| &s.basis)),
+        ("cell_model", p.cell_model.as_ref().map(|s| &s.basis)),
+        ("tissues", p.tissues.as_ref().map(|s| &s.basis)),
+        ("dose", p.dose.as_ref().map(|s| &s.basis)),
+        ("timepoint", p.timepoint.as_ref().map(|s| &s.basis)),
+    ] {
+        if let Some(basis) = basis {
+            notes.push(format!("{what} rests on this text in the table: {basis:?}"));
+        }
+    }
+    for d in &p.dropped {
+        notes.push(format!("Not kept: {d}"));
+    }
+    for n in notes {
+        writeln!(out, "# {n}")?;
+    }
+    writeln!(out, "{}", draft.to_yaml().trim_end())?;
+    Ok(())
+}
+
+fn run_data(
+    what: DataCmd,
+    library: Option<PathBuf>,
+    format: Format,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use dr_run::library::{InspectError, inspect};
+    use dr_run::registry::{Added, Status, Use};
+    use dr_run::table;
+    match what {
+        DataCmd::List => {
+            let lib = open_library(library.as_deref())?;
+            if format == Format::Json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&lib.entries)?)?;
+                return Ok(());
+            }
+            let shipped = dr_run::library::shipped_project_measurements();
+            writeln!(out, "shipped   {}  [used unless withheld]", shipped.name)?;
+            writeln!(
+                out,
+                "    {} | sha256 {} | withheld by {}",
+                shipped.summary,
+                shipped.sha256.short(),
+                shipped.withheld_by
+            )?;
+            if lib.entries.is_empty() {
+                writeln!(
+                    out,
+                    "The data library at {} is empty.",
+                    lib.file().display()
+                )?;
+                return Ok(());
+            }
+            for e in &lib.entries {
+                let state = match e.status() {
+                    Status::Ready if e.on_trial => "ready, on trial".to_string(),
+                    Status::Ready => "ready".to_string(),
+                    Status::Missing => "FILE MISSING".to_string(),
+                    Status::Changed { now } => {
+                        format!("FILE CHANGED (now {})", now.short())
+                    }
+                    Status::Held => "held, not used".to_string(),
+                };
+                let used = match &e.use_as {
+                    Use::Known { format } => {
+                        format!("{} ({})", format.role().label(), format.label())
+                    }
+                    Use::Mapped { mapping } => format!(
+                        "compound measurements (mapped; cited as {:?})",
+                        mapping.citation
+                    ),
+                    Use::Held { looked_like, note } => format!("{looked_like}: {note}"),
+                };
+                writeln!(out, "{}  {}  [{state}]", e.id, e.name)?;
+                writeln!(out, "    {used}")?;
+                writeln!(out, "    {} | {}", e.summary, e.path.display())?;
+            }
+        }
+        DataCmd::Inspect { file, sheet } => match inspect(&file) {
+            Ok(found) => {
+                writeln!(
+                    out,
+                    "{}: {} ({}), {}. sha256 {}",
+                    file.display(),
+                    found.format.label(),
+                    found.format.role().label(),
+                    found.summary,
+                    found.sha256
+                )?;
+            }
+            Err(InspectError::Unrecognised { looked_like, .. }) => {
+                let t = table::read_table(&file, sheet.as_deref())?;
+                let p = table::profile(&t);
+                if format == Format::Json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&p)?)?;
+                    return Ok(());
+                }
+                writeln!(
+                    out,
+                    "{}: {looked_like}, in no layout this version reads. {} rows.",
+                    file.display(),
+                    p.rows
+                )?;
+                writeln!(out, "To use it as compound measurements, write a mapping.")?;
+                for c in &p.columns {
+                    let range = c
+                        .range
+                        .map(|(lo, hi)| format!(", {lo} to {hi}"))
+                        .unwrap_or_default();
+                    writeln!(
+                        out,
+                        "  {:<24} {:?}, {} filled, {} distinct{range}; e.g. {}",
+                        c.name,
+                        c.kind,
+                        c.filled,
+                        c.distinct,
+                        c.examples.join(" | ")
+                    )?;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        },
+        DataCmd::Propose { .. } => unreachable!("handled before the library is opened"),
+        DataCmd::Check {
+            file,
+            mapping,
+            show,
+        } => {
+            let mapping = read_mapping(&mapping)?;
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let hash = dr_run::library::ContentHash::of_bytes(&bytes);
+            let t = table::read_table(&file, mapping.sheet.as_deref())?;
+            let applied = table::apply(&t, &mapping, &hash)?;
+            writeln!(out, "{}: {}", file.display(), applied.summary())?;
+            for (entry, row) in applied.library.entries.iter().zip(&applied.rows).take(show) {
+                writeln!(
+                    out,
+                    "  row {row}: {}  ->  {} on {}, {:.2}x",
+                    t.rows[row - 2].join(", "),
+                    entry.compound,
+                    entry
+                        .target_ncbi_gene_id
+                        .map_or(entry.target_symbol.clone(), |id| format!("NCBIGene:{id}")),
+                    entry.log2_fold_change.exp2()
+                )?;
+            }
+            for s in &applied.skipped {
+                writeln!(out, "  row {} skipped: {}", s.row, s.reason)?;
+            }
+        }
+        DataCmd::Add {
+            file,
+            mapping,
+            hold,
+            name,
+        } => {
+            let mut lib = open_library(library.as_deref())?;
+            let id = if let Some(m) = mapping {
+                lib.add_mapped(&file, read_mapping(&m)?)?
+            } else {
+                match lib.add(&file)? {
+                    Added::Entry(id) => id,
+                    Added::AlreadyHeld(id) => {
+                        writeln!(out, "Already in the library as {id}; its path is updated.")?;
+                        id
+                    }
+                    Added::NeedsMapping { looked_like } => match hold {
+                        Some(note) => lib.hold(&file, looked_like, note)?,
+                        None => anyhow::bail!(
+                            "{} is {looked_like}, in no layout this version reads. \
+                             Run `dr data inspect` to see its columns, then add it with \
+                             --mapping <FILE>, or keep it unused with --hold <NOTE>",
+                            file.display()
+                        ),
+                    },
+                }
+            };
+            if let Some(name) = name {
+                lib.rename(&id, &name)?;
+            }
+            lib.save()?;
+            let e = lib.get(&id).expect("just added");
+            writeln!(out, "{}  {}: {}", e.id, e.name, e.summary)?;
+        }
+        DataCmd::Relink { id, file } => {
+            let mut lib = open_library(library.as_deref())?;
+            lib.relink(&id, &file)?;
+            lib.save()?;
+            writeln!(out, "{id} now points at {}", file.display())?;
+        }
+        DataCmd::Accept { id } => {
+            let mut lib = open_library(library.as_deref())?;
+            lib.clear_trial(&id)?;
+            lib.save()?;
+            writeln!(out, "{id} is no longer on trial")?;
+        }
+        DataCmd::Remove { id } => {
+            let mut lib = open_library(library.as_deref())?;
+            let e = lib.remove(&id)?;
+            lib.save()?;
+            writeln!(
+                out,
+                "Forgot {} ({id}). The file is still at {}.",
+                e.name,
+                e.path.display()
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -54,6 +54,7 @@ use dr_core::candidate::{
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
+use dr_core::provenance::Provenance;
 use dr_core::transfer::{TransferDecision, TransferPolicy};
 use dr_layer1::{
     CaseInput, CeilingAssessment, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict,
@@ -70,7 +71,6 @@ use dr_sources::l1000_cells::CellLines;
 use isoform::{IsoformResolution, verify_literature_isoform, verify_signature_isoform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use tissue::evaluate_tissue_context;
 
 #[derive(Debug, thiserror::Error)]
@@ -351,18 +351,42 @@ fn direct_measurements(
     tr: &dr_layer2::TargetCompoundReport,
     compound: &str,
 ) -> Vec<SupportingMeasurement> {
-    tr.signature_report
-        .hits
-        .iter()
+    supporting_measurements(&tr.signature_report.hits, compound, tr.direction)
+}
+
+/// One support per source: the rows of one file are one experiment's word,
+/// not several independent ones. Each says which source it is, so a
+/// candidate that survives on a user's file still on trial shows that.
+fn supporting_measurements(
+    hits: &[dr_layer2::signature::SignatureCompoundHit],
+    compound: &str,
+    direction: Direction,
+) -> Vec<SupportingMeasurement> {
+    let mut sources = Vec::new();
+    hits.iter()
         .filter(|h| {
             h.source_kind == SignatureSourceKind::DirectCellScreen
                 && h.compound.eq_ignore_ascii_case(compound)
         })
         .filter_map(|h| match &h.effect {
-            EffectEvidence::Quantified(e) if e.direction() == tr.direction => {
-                Some(SupportingMeasurement {
-                    label: format!("{:.2}x in {}", e.fold_change(), h.cell_line_or_model),
-                })
+            EffectEvidence::Quantified(e) if e.direction() == direction => {
+                let source = match e.provenance() {
+                    Provenance::Primary { pmid, .. } => pmid.to_string(),
+                    Provenance::Database { source, .. } => match source {
+                        dr_core::provenance::DbSource::Other(name) => name.clone(),
+                        other => format!("{other:?}"),
+                    },
+                    other => other.citation(),
+                };
+                if sources.contains(&source) {
+                    return None;
+                }
+                let mut label = format!("{:.2}x in {}", e.fold_change(), h.cell_line_or_model);
+                if !h.cell_line_or_model.contains(&source) {
+                    label.push_str(&format!(", from {source}"));
+                }
+                sources.push(source);
+                Some(SupportingMeasurement { label })
             }
             _ => None,
         })
@@ -883,7 +907,7 @@ pub fn verify_case(
 #[allow(clippy::too_many_arguments)]
 pub async fn run_live_case(
     fetcher: &Fetcher,
-    repo_root: impl AsRef<Path>,
+    l2_inputs: dr_layer2::Layer2Inputs<'_>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
@@ -897,7 +921,7 @@ pub async fn run_live_case(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     run_live_case_reporting(
         fetcher,
-        repo_root,
+        l2_inputs,
         case,
         config,
         l1_inputs,
@@ -932,7 +956,7 @@ pub enum RunStage {
 #[allow(clippy::too_many_arguments)]
 pub async fn run_live_case_reporting(
     fetcher: &Fetcher,
-    repo_root: impl AsRef<Path>,
+    l2_inputs: dr_layer2::Layer2Inputs<'_>,
     case: &CaseInput,
     config: &Layer2Config,
     l1_inputs: Layer1Inputs<'_>,
@@ -944,7 +968,7 @@ pub async fn run_live_case_reporting(
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     on_stage(RunStage::SelectingTargetsAndCompounds);
     let (l1, l2) = dr_layer2::run_live_case(
-        fetcher, repo_root, case, config, l1_inputs, route, cell_lines,
+        fetcher, l2_inputs, case, config, l1_inputs, route, cell_lines,
     )
     .await?;
     on_stage(RunStage::Verifying);
@@ -1061,6 +1085,56 @@ mod tests {
     /// `Unresolved`, which is what they are: `PINITOL` is a dietary
     /// supplement, `OXYPURINOL` is allopurinol's active metabolite and was
     /// never marketed, and `2 4 THIAZOLIDINEDIONE` is a bare chemical name.
+    #[test]
+    fn rows_of_one_source_are_one_support_and_each_support_names_its_source() {
+        let hit = |fold: f64, source: &str| {
+            let eff = MeasuredEffect::new(
+                "Example compound",
+                known::cdkl2().unwrap(),
+                fold.log2(),
+                Measurand::Transcript,
+                "example cells",
+                ExperimentalCondition::Unstated,
+                Levels::NotAvailable,
+                Provenance::database(
+                    dr_core::provenance::DbSource::Other(source.into()),
+                    "row",
+                    Utc.with_ymd_and_hms(2026, 11, 25, 0, 0, 0).unwrap(),
+                ),
+            )
+            .unwrap();
+            SignatureCompoundHit {
+                compound: "Example compound".into(),
+                source_kind: SignatureSourceKind::DirectCellScreen,
+                cell_line_or_model: "example cells".into(),
+                dose: None,
+                timepoint: None,
+                tissue_matched: true,
+                effect: EffectEvidence::Quantified(Box::new(eff)),
+                tissue_replication: TissueReplication::NotApplicable,
+                transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
+            }
+        };
+        let trial = "a table [supplied by the user; on trial]";
+        let hits = [
+            hit(2.0, trial),
+            hit(3.0, trial),
+            hit(4.0, trial),
+            hit(2.0, "another file"),
+            hit(0.5, "a third file"),
+        ];
+        let support = supporting_measurements(&hits, "example COMPOUND", Direction::Up);
+        let labels: Vec<&str> = support.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "2.00x in example cells, from a table [supplied by the user; on trial]",
+                "2.00x in example cells, from another file",
+            ],
+            "three rows of one file count once, and a row the other way not at all"
+        );
+    }
+
     fn compound_identities() -> BTreeMap<String, CompoundRef> {
         use dr_core::compound::{ApprovalPathway, CompoundAccession, RegulatoryStatus};
         let approved = |name: &str, app: &str, unii: &str| {

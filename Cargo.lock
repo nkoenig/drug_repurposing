@@ -1282,7 +1282,9 @@ name = "dr-run"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "calamine",
  "chrono",
+ "directories",
  "dr-core",
  "dr-layer1",
  "dr-layer2",
@@ -1290,9 +1292,13 @@ dependencies = [
  "dr-rank",
  "dr-sources",
  "dr-store",
+ "flate2",
  "serde",
  "serde_json",
+ "serde_yml",
+ "sha2 0.11.1",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

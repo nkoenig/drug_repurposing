@@ -261,7 +261,7 @@ fn a_blank_condition_is_unstated_rather_than_an_empty_description() {
 /// Why `Unstated` is reported and not gated, as a measurement rather than a
 /// preference.
 ///
-/// Both anchors' Slot 2 comes from `CURATED_LITERATURE_MEASUREMENTS` and the
+/// Both anchors' Slot 2 comes from `curated` and the
 /// Rarebase screen. The two literature rows were entered *without* their
 /// conditions and the papers are not in this repository, so a dose written
 /// there now would be invented. Gating Slot 2 on a stated condition would
@@ -273,12 +273,12 @@ fn a_blank_condition_is_unstated_rather_than_an_empty_description() {
 /// This test is also the reminder that the gap is real and worth closing.
 #[test]
 fn the_anchors_do_not_record_their_conditions_and_still_fill_slot_two() {
-    use dr_layer2::literature::CURATED_LITERATURE_MEASUREMENTS;
+    let curated = dr_layer2::literature::curated_literature_measurements();
 
-    assert_eq!(CURATED_LITERATURE_MEASUREMENTS.len(), 2);
-    for c in CURATED_LITERATURE_MEASUREMENTS {
+    assert_eq!(curated.len(), 2);
+    for c in curated {
         assert!(
-            ExperimentalCondition::stated(c.condition) == ExperimentalCondition::Unstated,
+            ExperimentalCondition::stated(c.condition.clone()) == ExperimentalCondition::Unstated,
             "PMID {} now records a condition; update this test and `D-048`'s note",
             c.pmid
         );

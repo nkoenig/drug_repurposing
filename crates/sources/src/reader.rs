@@ -628,9 +628,16 @@ pub mod cli {
         };
         fetcher.count_tool_run();
         // Parsed before it is kept: a failed run is never cached.
-        let proposal = match run(&bin, reader, &request.user_message())
-            .await
-            .and_then(|output| Ok((parse(&output)?, output)))
+        let proposal = match run(
+            &bin,
+            reader,
+            anthropic::SYSTEM_PROMPT,
+            &anthropic::response_schema(),
+            &nullable_by_type(),
+            &request.user_message(),
+        )
+        .await
+        .and_then(|output| Ok((parse(&output)?, output)))
         {
             Ok(p) => p,
             Err(e) => {
@@ -654,6 +661,9 @@ pub mod cli {
     async fn run(
         bin: &std::path::Path,
         reader: &ReaderModel,
+        system: &str,
+        claude_schema: &serde_json::Value,
+        codex_schema: &serde_json::Value,
         user: &str,
     ) -> Result<String, ModelError> {
         use tokio::io::AsyncWriteExt;
@@ -675,10 +685,8 @@ pub mod cli {
                 // `claude.cmd`, and Rust refuses a batch-file argument with a
                 // newline in it, which the prompt has.
                 let prompt = dir.path().join("system-prompt.txt");
-                std::fs::write(&prompt, anthropic::SYSTEM_PROMPT).map_err(|e| {
-                    ModelError::Unparseable {
-                        reason: format!("writing the prompt: {e}"),
-                    }
+                std::fs::write(&prompt, system).map_err(|e| ModelError::Unparseable {
+                    reason: format!("writing the prompt: {e}"),
                 })?;
                 cmd.args(CLAUDE_CODE_ARGS)
                     .arg("--model")
@@ -686,17 +694,17 @@ pub mod cli {
                     .arg("--system-prompt-file")
                     .arg(&prompt)
                     .arg("--json-schema")
-                    .arg(anthropic::response_schema().to_string());
+                    .arg(claude_schema.to_string());
             }
             Provider::Codex => {
                 let schema = dir.path().join("schema.json");
-                std::fs::write(&schema, nullable_by_type().to_string()).map_err(|e| {
+                std::fs::write(&schema, codex_schema.to_string()).map_err(|e| {
                     ModelError::Unparseable {
                         reason: format!("writing the schema: {e}"),
                     }
                 })?;
-                let instructions = serde_json::to_string(anthropic::SYSTEM_PROMPT)
-                    .expect("a string always serializes");
+                let instructions =
+                    serde_json::to_string(system).expect("a string always serializes");
                 cmd.args(CODEX_ARGS)
                     .arg("--model")
                     .arg(&reader.model)
@@ -754,6 +762,62 @@ pub mod cli {
                 })
             }
         }
+    }
+
+    #[derive(Debug)]
+    /// One structured question for a signed-in tool that is not a paper
+    /// reading. `schema` must suit both tools: every property required, no
+    /// extra properties, no nullable types.
+    pub struct ToolQuestion<'a> {
+        pub system: &'a str,
+        pub schema: serde_json::Value,
+        pub user: &'a str,
+    }
+
+    /// Ask `reader`'s signed-in tool one question and return its structured
+    /// answer. Nothing is cached: the answer is a draft for a person, not a
+    /// source a run reads.
+    pub async fn ask(
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+    ) -> Result<serde_json::Value, ModelError> {
+        ask_with(reader, question, find(reader.provider)).await
+    }
+
+    /// [`ask`] with the tool at `bin`, or none installed.
+    pub async fn ask_with(
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        bin: Option<std::path::PathBuf>,
+    ) -> Result<serde_json::Value, ModelError> {
+        let Some(name) = reader.provider.cli_binary() else {
+            return Err(unavailable(
+                reader.provider,
+                "this question goes through a signed-in tool: Claude Code or the Codex CLI".into(),
+            ));
+        };
+        let Some(bin) = bin else {
+            return Err(unavailable(
+                reader.provider,
+                format!("the `{name}` command-line tool is not installed"),
+            ));
+        };
+        let output = run(
+            &bin,
+            reader,
+            question.system,
+            &question.schema,
+            &question.schema,
+            question.user,
+        )
+        .await?;
+        let text = match reader.provider {
+            Provider::ClaudeCode => claude_code_text(&output)?,
+            _ => output,
+        };
+        serde_json::from_str(text.trim()).map_err(|e| ModelError::Unparseable {
+            reason: format!("{}'s answer is not JSON: {e}", reader.provider.label()),
+        })
     }
 
     fn failed(provider: Provider, stderr: &[u8]) -> ModelError {

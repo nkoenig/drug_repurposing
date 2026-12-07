@@ -1,5 +1,6 @@
-//! The workspace folder: where the cache, the evidence store, the cases and
-//! the data files live (wizard step 1).
+//! The project folder: where the cache, the evidence store and the cases
+//! live (wizard step 1). Any local folder will do; nothing is expected to be
+//! in it. Data files are not kept here: they are in the data library.
 //!
 //! Every path the console uses resolves from here and never from the current
 //! directory. A desktop shortcut starts the app in its own folder, and the
@@ -9,13 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
-/// Files the pipeline reads when they exist, relative to the workspace.
-pub const EMA_REGISTER: &str = "data/ema/ema_medicines.xlsx";
-pub const PARALOG_SCREEN: &str = "data/benchmark/flister2024/h1299_paralog_gi.tsv";
-pub const L1000_CELL_INFO: &str = "data/benchmark/l1000_meta/GSE92742_Broad_LINCS_cell_info.txt.gz";
-/// The hand-read gold set a reader is scored on (`D-041`, `D-081`).
+/// Where a checkout of the project keeps the hand-read gold set a reader is
+/// scored on (`D-041`, `D-081`). The console carries its own copy, so a
+/// project folder needs no such file; see [`Workspace::gold_set`].
 pub const EXTRACTION_GOLD: &str = "bench/extract/effect_size_gold.yaml";
-pub const L1000_GENE_INDEX: &str = dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
+const SHIPPED_GOLD: &[u8] = include_bytes!("../../../bench/extract/effect_size_gold.yaml");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
@@ -187,8 +186,17 @@ impl Workspace {
         self.console_dir().join("structures")
     }
 
-    pub fn has(&self, relative: &str) -> bool {
-        self.root.join(relative).is_file()
+    /// The gold set a reader is scored on: the copy shipped in the program.
+    /// A project folder that is a checkout holds its own copy, and that one
+    /// is read instead, so an edited copy is refused by the score's hash
+    /// check and never silently passed over.
+    pub fn gold_set(&self) -> Result<Vec<u8>, String> {
+        let own = self.root.join(EXTRACTION_GOLD);
+        if own.is_file() {
+            std::fs::read(&own).map_err(|e| format!("{}: {e}", own.display()))
+        } else {
+            Ok(SHIPPED_GOLD.to_vec())
+        }
     }
 
     /// Every `.yaml` case file in `cases/` and the console's private folder.
@@ -242,24 +250,6 @@ impl Workspace {
                 } else {
                     "not found; reading free PDF copies is unavailable (command line only)".into()
                 },
-            },
-            Capability {
-                name: "EMA register",
-                available: exists && self.has(EMA_REGISTER),
-                detail: format!("{EMA_REGISTER} (non-US approvals)"),
-            },
-            Capability {
-                name: "Paralog screen",
-                available: exists && self.has(PARALOG_SCREEN),
-                detail: format!("{PARALOG_SCREEN} (dimension 7)"),
-            },
-            Capability {
-                name: "L1000 gene index",
-                available: exists && self.has(L1000_GENE_INDEX),
-                detail: format!(
-                    "{L1000_GENE_INDEX}; without it Engine S cannot tell which L1000 tier a \
-                     target is in"
-                ),
             },
         ];
         WorkspaceCheck {

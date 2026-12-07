@@ -6,6 +6,7 @@ pub mod app;
 pub mod bg;
 pub mod compare;
 pub mod config;
+pub mod data;
 pub mod export;
 pub mod help;
 pub mod history;

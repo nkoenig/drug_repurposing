@@ -124,13 +124,22 @@ pub fn callout(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui)) {
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let r = ui.max_rect();
-            ui.painter().vline(
-                r.left() - 10.0,
-                r.y_range().expand(6.0),
-                Stroke::new(3.0, edge),
-            );
+            // Drawn once the content is laid out: before that the only
+            // height known is everything left on the page.
+            let slot = ui.painter().add(egui::Shape::Noop);
             add(ui);
+            let r = ui.min_rect();
+            let x = r.left() - 10.0;
+            ui.painter().set(
+                slot,
+                egui::Shape::line_segment(
+                    [
+                        egui::pos2(x, r.top() - 6.0),
+                        egui::pos2(x, r.bottom() + 6.0),
+                    ],
+                    Stroke::new(3.0, edge),
+                ),
+            );
         });
 }
 
