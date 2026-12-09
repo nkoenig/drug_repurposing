@@ -182,6 +182,7 @@ fn report(emitted: Vec<VerifiedCandidate>, withheld: Vec<WithheldCandidate>) -> 
         proposed_screens: vec![],
         layer1_targets: 1,
         targets_examined: 1,
+        literature: Default::default(),
     }
 }
 

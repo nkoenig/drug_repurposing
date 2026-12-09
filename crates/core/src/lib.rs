@@ -21,6 +21,7 @@
 
 pub mod candidate;
 pub mod compound;
+pub mod disease_model;
 pub mod evidence;
 pub mod gene;
 pub mod gene_class;

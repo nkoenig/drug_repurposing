@@ -208,8 +208,16 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
             .contains("Sign in to ChatGPT (Codex CLI)")
     );
     e.reader_signed_in = true;
+    // The literature survey is an input like the others (`D-084`).
+    assert!(
+        e.blocks(&ws, true)
+            .unwrap()
+            .contains("surveys the literature")
+    );
+    e.survey = Choice::Skip;
     assert_eq!(e.blocks(&ws, true), None);
     let spec = e.spec(&ws);
+    assert!(spec.survey.is_none());
     assert!(spec.extract);
     assert_eq!(spec.reader(), Some(reader.clone()));
     assert_eq!(

@@ -245,6 +245,13 @@ impl ConsoleApp {
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
+        self.wizard.evidence.reader_tool = self
+            .wizard
+            .evidence
+            .reader
+            .as_ref()
+            .and_then(|r| self.accounts.get(r.provider))
+            .and_then(|a| a.bin.clone());
         // The wizard learns whether its reader's tool is signed in.
         self.wizard.evidence.reader_signed_in = self
             .wizard
@@ -748,6 +755,12 @@ impl ConsoleApp {
             InspectAction::CompareWith(other) => {
                 let this = insp.run.row.run_id;
                 self.compare_runs(other.0.min(this), other.0.max(this));
+            }
+            InspectAction::OpenSurvey(slug) => {
+                if let Some(ws) = self.workspace() {
+                    self.literature.open_survey(&ws, &slug);
+                }
+                self.show_screen(View::Literature);
             }
             InspectAction::RunAgain => {
                 let (Some(ws), Some(view)) = (self.workspace(), insp.view()) else {

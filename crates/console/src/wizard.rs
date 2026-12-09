@@ -401,6 +401,22 @@ pub struct EvidenceStep {
     pub repeated_trust: Option<dr_layer2::extract::ReadingTrustScore>,
     /// Sentences put to the model per paper.
     pub reading_max: usize,
+    /// Whether the run surveys the literature on the case's gene (`D-084`).
+    /// Unset until chosen, like every optional input.
+    pub survey: Choice,
+    /// Papers whose files the survey fetches.
+    pub survey_fetch: usize,
+    /// Fetched papers the chosen model reads; 0 reads none.
+    pub survey_read: usize,
+    /// The disease-model route's replication rule; 0 is "not set".
+    pub survey_min_papers: usize,
+    /// The bar a survey reader's score must clear, as a percentage; empty
+    /// is "no bar", and then readings fill nothing.
+    pub survey_bar: String,
+    /// The findings that score must be over.
+    pub survey_min_proposed: usize,
+    /// Where the reader's signed-in tool is. Set by the app.
+    pub reader_tool: Option<PathBuf>,
 }
 
 impl Default for EvidenceStep {
@@ -428,6 +444,13 @@ impl Default for EvidenceStep {
             reader_signed_in: false,
             repeated_trust: None,
             reading_max: dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS,
+            survey: Choice::Unset,
+            survey_fetch: dr_run::SurveySpec::DEFAULT_FETCH_TOP,
+            survey_read: 0,
+            survey_min_papers: 0,
+            survey_bar: String::new(),
+            survey_min_proposed: 10,
+            reader_tool: None,
         }
     }
 }
@@ -479,6 +502,29 @@ impl EvidenceStep {
             reading_max: spec
                 .extract_max_statements
                 .unwrap_or(dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS),
+            survey: if spec.survey.is_some() {
+                Choice::Use
+            } else {
+                Choice::Skip
+            },
+            survey_fetch: spec
+                .survey
+                .as_ref()
+                .map_or(dr_run::SurveySpec::DEFAULT_FETCH_TOP, |s| s.fetch_top),
+            survey_read: spec.survey.as_ref().map_or(0, |s| s.read_top),
+            survey_min_papers: spec.survey.as_ref().and_then(|s| s.min_papers).unwrap_or(0),
+            survey_bar: spec
+                .survey
+                .as_ref()
+                .and_then(|s| s.bar)
+                .map(|b| format!("{}", b.min_precision * 100.0))
+                .unwrap_or_default(),
+            survey_min_proposed: spec
+                .survey
+                .as_ref()
+                .and_then(|s| s.bar)
+                .map_or(10, |b| b.min_proposed),
+            reader_tool: None,
         }
     }
 
@@ -573,6 +619,50 @@ impl EvidenceStep {
             }
             (Choice::Skip, _) => {}
         }
+        match self.survey {
+            Choice::Unset => {
+                return Some(
+                    "Choose whether the run surveys the literature. No input is used or skipped without a choice."
+                        .into(),
+                );
+            }
+            Choice::Skip => {}
+            Choice::Use => {
+                if self.survey_read > 0 {
+                    match &self.reader {
+                        None => {
+                            return Some(
+                                "The survey is set to read papers: choose the model that reads under Models first, or set papers read to 0."
+                                    .into(),
+                            );
+                        }
+                        Some(r) if !self.reader_signed_in => {
+                            return Some(format!(
+                                "The survey is set to read papers: sign in to {} under Models first, or set papers read to 0.",
+                                r.provider.label()
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                match self.survey_bar_value() {
+                    Err(e) => return Some(e),
+                    Ok(Some(_)) => {
+                        let scored = self
+                            .reader
+                            .as_ref()
+                            .is_some_and(|r| ws.survey_trust_path(r).is_file());
+                        if !scored {
+                            return Some(
+                                "A survey bar is set and the chosen model has no survey score. Score it with `dr literature score --write-trust`, or clear the bar."
+                                    .into(),
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                }
+            }
+        }
         if let Some(t) = self.threshold_text() {
             match t.parse::<f64>() {
                 Ok(v) if dr_core::transfer::TransferThreshold::new(v).is_ok() => {}
@@ -592,6 +682,22 @@ impl EvidenceStep {
     fn threshold_text(&self) -> Option<&str> {
         let t = self.threshold.trim();
         (self.cells.choice == Choice::Use && !t.is_empty()).then_some(t)
+    }
+
+    /// The survey bar as typed: a percentage above 0 and at most 100, or
+    /// nothing.
+    fn survey_bar_value(&self) -> Result<Option<dr_core::disease_model::SurveyBar>, String> {
+        let t = self.survey_bar.trim().trim_end_matches('%').trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        match t.parse::<f64>() {
+            Ok(v) if v > 0.0 && v <= 100.0 => Ok(Some(dr_core::disease_model::SurveyBar {
+                min_precision: v / 100.0,
+                min_proposed: self.survey_min_proposed,
+            })),
+            _ => Err("A survey bar is a percentage above 0 and at most 100.".into()),
+        }
     }
 
     pub fn spec(&self, ws: &Workspace) -> InputSpec {
@@ -631,6 +737,24 @@ impl EvidenceStep {
             let trust = ws.reader_trust_path(r);
             s.reader_trust = trust.is_file().then(|| relative_to(&trust, &ws.root));
             s.extract_max_statements = Some(self.reading_max);
+        }
+        if self.survey == Choice::Use {
+            let mut survey = dr_run::SurveySpec::search_and_fetch(".dr-console/literature");
+            survey.fetch_top = self.survey_fetch;
+            if self.survey_read > 0 && self.reader_signed_in {
+                survey.read_top = self.survey_read;
+                survey.reader = self.reader.clone();
+                survey.reader_tool = self.reader_tool.clone();
+            }
+            survey.min_papers = (self.survey_min_papers > 0).then_some(self.survey_min_papers);
+            if let (Ok(Some(bar)), Some(r)) = (self.survey_bar_value(), &self.reader) {
+                let score = ws.survey_trust_path(r);
+                if score.is_file() {
+                    survey.bar = Some(bar);
+                    survey.trust_score = Some(relative_to(&score, &ws.root));
+                }
+            }
+            s.survey = Some(survey);
         }
         s
     }
@@ -1810,7 +1934,90 @@ impl Wizard {
             });
         });
         ui.add_space(space::S3);
-        self.reading_card(ui)
+        let open = self.reading_card(ui);
+        ui.add_space(space::S3);
+        self.survey_card(ui);
+        open
+    }
+
+    /// The literature-survey choice and the disease-model route's rules
+    /// (`D-084`).
+    fn survey_card(&mut self, ui: &mut Ui) {
+        let e = &mut self.evidence;
+        card(ui, |ui| {
+            section(ui, "Literature survey");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Survey the literature on the case's gene")
+                        .family(crate::theme::sans_medium()),
+                );
+                match e.survey {
+                    Choice::Unset => badge(ui, "choose", Tone::Warn),
+                    Choice::Use => badge(ui, "use", Tone::Good),
+                    Choice::Skip => badge(ui, "don't use", Tone::Neutral),
+                };
+            });
+            ui.label(muted("The run lists every paper on the gene and disease, fetches the text, tables, figures and supplementary tables of the first ones PMC holds, and reports each drug a read paper says improved a model of the disease. That is a second route beside the paralog route, reported apart from it."));
+            ui.horizontal(|ui| {
+                if ui
+                    .radio(e.survey == Choice::Use, "Use")
+                    .on_hover_text("Whether the run surveys the literature")
+                    .clicked()
+                {
+                    e.survey = Choice::Use;
+                }
+                if ui
+                    .radio(e.survey == Choice::Skip, "Don't use")
+                    .on_hover_text("Whether the run surveys the literature")
+                    .clicked()
+                {
+                    e.survey = Choice::Skip;
+                }
+            });
+            match e.survey {
+                Choice::Use => {
+                    ui.horizontal(|ui| {
+                        ui.label("Papers fetched");
+                        ui.add(egui::DragValue::new(&mut e.survey_fetch).range(1..=200))
+                            .on_hover_text("How many papers' files the run fetches. Asks no model");
+                        ui.label("Papers read by the model");
+                        ui.add(egui::DragValue::new(&mut e.survey_read).range(0..=50))
+                            .on_hover_text(
+                                "How many fetched papers the chosen model reads, one call per piece. 0 reads none",
+                            );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Papers that must report an improvement");
+                        ui.add(egui::DragValue::new(&mut e.survey_min_papers).range(0..=10))
+                            .on_hover_text(
+                                "The replication rule. 0 is not set, and then this route emits nothing",
+                            );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Reader's precision bar, %");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut e.survey_bar)
+                                .hint_text("not set")
+                                .desired_width(70.0),
+                        )
+                        .on_hover_text(
+                            "The precision the model's survey readings must have scored on the hand-read gold set. Empty: readings fill nothing",
+                        );
+                        ui.label("over at least");
+                        ui.add(egui::DragValue::new(&mut e.survey_min_proposed).range(1..=1000))
+                            .on_hover_text("The findings that precision must be measured over");
+                        ui.label("findings");
+                    });
+                    ui.label(muted("Both rules are the team's and neither has a default. Until a model is scored on a hand-read gold set and a replication rule is set, every drug found is listed as a lead and none is emitted."));
+                }
+                Choice::Skip => {
+                    ui.label(muted(
+                        "If not used: the run reports the paralog route only, as before.",
+                    ));
+                }
+                Choice::Unset => {}
+            }
+        });
     }
 
     /// The paper-reading choice (`D-081`). Returns whether Models was asked for.
@@ -2000,6 +2207,25 @@ impl Wizard {
             );
             kv(
                 ui,
+                "Literature survey",
+                match &spec.survey {
+                    Some(s) => mono(format!(
+                        "fetch {} paper(s), read {}; replication rule {}; reader bar {}",
+                        s.fetch_top,
+                        s.read_top,
+                        s.min_papers
+                            .map_or("not set".to_string(), |n| format!("{n} paper(s)")),
+                        s.bar.map_or("not set".to_string(), |b| format!(
+                            "{:.1}% over {}",
+                            b.min_precision * 100.0,
+                            b.min_proposed
+                        )),
+                    )),
+                    None => muted("off"),
+                },
+            );
+            kv(
+                ui,
                 "Weights",
                 match spec.path_of(dr_run::library::Role::Weights) {
                     Some(p) => mono(p.display().to_string()),
@@ -2059,12 +2285,23 @@ impl Wizard {
                     RunStage::Verifying,
                     "Layer 3 · identity, direction, tissue and counter-evidence checks",
                 ),
+                (
+                    RunStage::SurveyingLiterature,
+                    "Literature survey · papers on the gene, and the disease-model route",
+                ),
             ] {
+                // Shown only for a run that surveys.
+                if stage == RunStage::SurveyingLiterature && !run.surveys {
+                    continue;
+                }
+                let order = |s: RunStage| match s {
+                    RunStage::SelectingTargetsAndCompounds => 0,
+                    RunStage::Verifying => 1,
+                    RunStage::SurveyingLiterature => 2,
+                };
                 ui.horizontal(|ui| {
                     let state = match (run.stage, stage) {
-                        (Some(RunStage::Verifying), RunStage::SelectingTargetsAndCompounds) => {
-                            Some(true)
-                        }
+                        (Some(s), t) if order(s) > order(t) => Some(true),
                         (Some(s), t) if s == t => None,
                         _ => Some(false),
                     };

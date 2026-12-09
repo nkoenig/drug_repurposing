@@ -6,7 +6,15 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-09 (latest) — A literature survey that reads tables, figures and supplementary files (`D-083`)
+## 2026-12-09 (latest) — A run surveys the literature, and a disease-model evidence route (`D-084`)
+
+**Done.** `dr_core::disease_model` (the route's candidate, lead, four slots, trust and replication gates), `dr_survey::{gold, route}`, `dr_run::survey` called from `run_case`, the `--survey*` flags, `dr literature score`, the report's literature section, the console's Evidence-step choice, run stage and Literature tab. The survey prompt now asks whether a result is in a model of the disease and in which tissue. `bench/extract/survey_gold.yaml` ships empty.
+
+**Verified, live, 2026-12-09, one run.** `dr --survey --survey-fetch 1 --survey-min-papers 1 --ema … layer3 run cases/cdkl5_n1.yaml`: 822 papers listed, 1 fetched, 1 read; 0 emitted on the route; ivabradine and solifenacin are approved-drug leads blocked only by "no reader has been scored"; AZD1080 and crenigacestat are not approved drugs. Offline: `cargo test --workspace` 1,233 passed, 0 failed, 12 ignored; clippy clean; line coverage 95.17%.
+
+**Not verified.** No gold piece exists, so no reader is scored and **the route has never emitted on real data**; its emitting path is tested only on a made-up paper with a stand-in tool. The paralog section of the surveyed run was not diffed against a run without `--survey`. The console was exercised headless and not launched. `bench run --live` does not survey. Only one paper has been read by a model.
+
+## 2026-12-09 — A literature survey that reads tables, figures and supplementary files (`D-083`)
 
 **Done.** `dr_sources::{pmc_oa, article, sheets, europepmc::search}`, the `dr-survey` crate, `dr literature`, and the console's Literature screen. `reader::cli` can send an image to Claude Code. A survey fills no slot and reaches no run.
 

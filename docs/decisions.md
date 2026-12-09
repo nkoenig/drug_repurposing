@@ -1022,6 +1022,73 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-084 — A run surveys the literature, and "tested directly in a model of the disease" is a second evidence route with its own four slots
+
+**2026-12-09 · Status: built (`dr_core::disease_model`, `dr_run::survey`, `dr --survey layer3 run`, `dr literature score`, the console's Evidence step and Literature tab); the route emits nothing until two rules are set · No published figure moves · Amends `D-083` Decision 1 and invariant 1's scope · Opens `OQ-41`, narrows `OQ-40`**
+
+### What was asked
+
+The human said the survey must be part of the main application and not a separate thing, asked what adding a new evidence route would cost, and then said to incorporate it.
+
+### Why a second route and not a slot fill
+
+The paralog route's Slot 2 asks by how much a compound changed a **target gene**. A paper that puts a drug on a patient-derived model and reports the phenotype improved names no target and no fold change, so it cannot fill that slot without lying about what was measured (`D-043`). On the CDKL5 example paper, ivabradine and solifenacin restore calcium activity in patient-derived spheroids. That is evidence about the drug and the disease. It is not evidence about CDKL2.
+
+### Decision 1 — a separate candidate type, reported apart
+
+`DiseaseModelCandidate` is its own type. It is not a `Candidate`, carries no `MeasuredEffect`, and nothing converts one into the other. `Layer3Report.literature` holds the route's output. `emitted_candidates` and `withheld_candidates` are the paralog route's and are unchanged, so every benchmark metric, the abstention tally and the store's indexes read exactly what they read before. `LiteratureEvidence` is `NotRun`, `Ran` or `Failed`: a survey that could not be made says nothing about the literature (`D-023`), and never fails the run.
+
+### Decision 2 — the route's four slots
+
+Invariant 1 holds on this route with its own four slots, each `Unfilled { why }`, `Filled` or `Failed { why }`:
+
+1. **Disease model.** A checked result reports an improvement in a model of this disease, in a paper that names the gene or disease in its title or abstract.
+2. **Measured improvement.** The reading comes from a reader that cleared the bar (Decision 3), in at least as many independent papers as the replication rule asks (Decision 4). `Failed` when more papers report worsening than improvement (`D-062`'s majority rule).
+3. **Tissue context.** A supporting result was tested in a tissue category the case names (invariant 6). Never credited to a case that names no tissue.
+4. **Safety direction.** The same label check as the paralog route's Slot 4 (`run_direction_check`), with the case's own hazard keywords.
+
+Invariant 7 is a rejection beside the slots, as on the paralog route: a name that does not resolve to an approved drug is never emitted, whatever the papers say. A result read from a figure image alone, checked against nothing, supports no slot. Once any reading is trusted, slots 1 and 3 rest on trusted readings only.
+
+### Decision 3 — readings count only from a reader scored on a hand-read gold set, and the bar has no default
+
+`SurveyTrust` is `Unmeasured` until `dr literature score <survey> --write-trust` scores a reader against `bench/extract/survey_gold.yaml`, and the run is given that score **and** a bar (`--survey-trust`, `--survey-bar`, `--survey-min-proposed`). A score without a bar, or a bar without a score, is refused. A score for another reader admits nothing. The gold file ships **empty**: every piece in it must be one a person read in full, and nothing in this repository may write one. A reader is scored only when it has read every gold piece.
+
+### Decision 4 — the replication rule has no default
+
+`Replication` is `NotSet` or `AtLeast { papers }` (`--survey-min-papers`). With none set, nothing is emitted on this route. One paper is usually one experiment in one laboratory model, so how many are enough is the team's decision (`OQ-41`).
+
+### Decision 5 — where it runs and what a run records
+
+`dr_run::run_case` makes the survey after the three layers when the spec asks for one: search (reusing a saved survey), fetch the first N papers PMC holds, have the chosen model read the first M when M > 0, then assess each compound named. Both entry points share it (`D-080`). The console's Evidence step asks for the survey as an explicit choice like every optional input; a run's **Literature** tab shows the route's candidates, each lead with the slot it is short of and why, names that are not drugs, and opens the papers on the Literature screen. The spec, with the survey and its rules, is recorded with the run and appears in the equivalent command. `--survey` given to a command other than `layer3 run` says on stderr that it does nothing.
+
+### What the report always says
+
+`WHAT_A_RESULT_IS`: a result is a model's reading of one paper, and an improvement in a model is not an improvement in a patient. `WHAT_THE_SAFETY_CHECK_COVERS`, whenever a listed drug's check passed (`D-075`).
+
+### Measured (2026-12-09, live, one run)
+
+`dr --survey --survey-fetch 1 --survey-min-papers 1 --ema … layer3 run cases/cdkl5_n1.yaml`: 822 papers listed, 1 fetched (PMID 33888873), 1 read (two pieces, read earlier with `dr literature read`). **Emitted on this route: 0. Leads that are approved drugs: 2, ivabradine and solifenacin**, each with slots 1, 3 and 4 filled and slot 2 unfilled for one reason: no reader has been scored. AZD1080 and crenigacestat are named and are not approved drugs. The paralog route's section of the report was not compared byte for byte with a run without `--survey`; the code path that produces it does not read the survey.
+
+### Consequences accepted
+
+- The project now has two kinds of emitted output. Any count of "emissions" must say which route.
+- The bar and the replication rule are judgement calls the team owns. Set loosely, this route emits drugs on one laboratory result.
+- Slot 4 here checks the label against the phenotype and nothing else. Ivabradine is a heart-rate drug; proportionality stays with the clinician (`D-075`).
+
+### Not built
+
+- **Any gold piece.** So no reader is scored and the route emits nothing today.
+- `bench run --live` does not survey. No benchmark figure includes this route.
+- The evidence store keeps the section verbatim in the report and does **not** index it: `dr store compound ivabradine` does not find a lead.
+- The gold file's hash is recorded on a score and not pinned, because the file is empty; pin it when it has rows, as `D-081` does.
+- Dose, exposure and whether a drug reaches the tissue. Tissue context is the tissue of the model only.
+- Merging two spellings of one compound before the label lookup. After it, a lead carries the label's accession.
+- Marking the proposed-screen shortlist with drugs a paper already tested. The Candidates tab does say which of its compounds the survey also names.
+
+**Reverses if:** a scored reader's precision on a real gold set is too low to set any bar, or the team decides a model result alone should never be emitted.
+
+---
+
 ## D-083 — A literature survey reads a paper's text, tables, figures and supplementary tables, and fills nothing
 
 **2026-12-09 · Status: built (`crates/survey`, `dr literature`, the console's Literature screen); readings unscored · No published figure moves · Opens `OQ-40`**
@@ -1037,6 +1104,8 @@ The human asked for a more thorough literature search that reads figures and tab
 - Nothing showed a person what the literature on a gene holds, paper by paper.
 
 ### Decision 1 — a survey is for reading and reaches no run
+
+**Amended by `D-084`:** a run may now make a survey, and a scored reader's findings can fill the disease-model route's slots. The paralog route's four slots still read nothing from a survey.
 
 A survey is a list of papers on a gene and what each reports. **Nothing in it fills a slot, enters a score or is read by a run.** A finding carries no `Provenance`, no accession and no `MeasuredEffect`, so there is nothing a scorer could consume (invariant 5). A compound is the name the paper writes, never resolved to a drug (invariant 7). Turning a finding into evidence would need its own decision and a gold set.
 
@@ -3809,7 +3878,8 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 ## Open, not yet decided
 
 - **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables. **Partly closed 2026-11-23:** the mapping proposal is built (`dr_run::review`, `dr data propose`, the Data screen), with a deterministic check in place of a score. Still open: a proposal for a new role, and any measurement of how often a proposal is right.
-- **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence.
+- **The replication rule and the reader's bar for the disease-model route (OQ-41).** Opened 2026-12-09 by `D-084`. Neither has a default and the route emits nothing until both are set: how many independent papers must report an improvement, and what precision over how many findings a reader must score on the survey gold set. The team's decision, after a gold set exists.
+- **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence. **Narrowed by `D-084`:** the scorer and the gold file exist (`dr literature score`, `bench/extract/survey_gold.yaml`); the file is empty, and what is open is a person reading pieces into it.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
 - **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.

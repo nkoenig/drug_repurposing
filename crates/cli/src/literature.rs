@@ -73,6 +73,17 @@ pub enum LiteratureCmd {
     Show { survey: String, paper: String },
     /// Every compound the read papers' findings name, with the papers.
     Compounds { survey: String },
+    /// Score `--reader`'s readings in a survey against the hand-read gold
+    /// set (`D-084`). The score is what lets its readings fill a slot on
+    /// the disease-model route.
+    Score {
+        survey: String,
+        #[arg(long, default_value = "bench/extract/survey_gold.yaml")]
+        gold: PathBuf,
+        /// Write the score here, for `--survey-trust`.
+        #[arg(long)]
+        write_trust: Option<PathBuf>,
+    },
 }
 
 fn load(store: &SurveyStore, slug: &str) -> Result<Survey> {
@@ -529,6 +540,83 @@ pub async fn run(
             let survey = load(&store, &slug)?;
             let row = find(&survey, &paper)?;
             show(&page_of(&store, &slug, row)?, row, format, out)
+        }
+        LiteratureCmd::Score {
+            survey: slug,
+            gold,
+            write_trust,
+        } => {
+            use dr_survey::gold::{GoldSet, Scored, score};
+            let survey = load(&store, &slug)?;
+            let gold = GoldSet::load(&gold)?;
+            let mut pages = Vec::new();
+            for row in &survey.papers {
+                if let Some(page) = store.load_page(&slug, row)? {
+                    pages.push(page);
+                }
+            }
+            let reader = reader.to_string();
+            match score(&gold, &pages, &reader, chrono::Utc::now().date_naive()) {
+                Scored::EmptyGoldSet => {
+                    writeln!(
+                        out,
+                        "The gold set lists no piece, so nothing can be scored and the survey \
+                         trust stays unmeasured. Every piece in it must be one a person read."
+                    )?;
+                    if write_trust.is_some() {
+                        bail!("no score to write: the gold set is empty");
+                    }
+                }
+                Scored::NotAllRead { unread } => {
+                    writeln!(
+                        out,
+                        "{reader} has not read {} of the gold set's {} piece(s), so it is not \
+                         scored:",
+                        unread.len(),
+                        gold.pieces.len()
+                    )?;
+                    for (paper, piece) in &unread {
+                        writeln!(out, "  {paper}, {piece}")?;
+                    }
+                    if write_trust.is_some() {
+                        bail!("no score to write: not every gold piece was read");
+                    }
+                }
+                Scored::Score {
+                    score,
+                    findings,
+                    missed,
+                } => {
+                    writeln!(
+                        out,
+                        "{reader}: {} of {} finding(s) correct on {} gold piece(s){}; {missed} \
+                         result(s) a person found were not read.",
+                        score.correct,
+                        score.proposed,
+                        score.pieces,
+                        match score.precision() {
+                            Some(p) => format!(", precision {:.1}%", p * 100.0),
+                            None => String::new(),
+                        }
+                    )?;
+                    for f in findings.iter().filter(|f| !f.correct) {
+                        writeln!(
+                            out,
+                            "  WRONG  {}, {}: {} {}",
+                            f.paper,
+                            f.piece,
+                            f.intervention,
+                            f.effect.label()
+                        )?;
+                    }
+                    if let Some(path) = write_trust {
+                        std::fs::write(&path, serde_json::to_string_pretty(&score)?)
+                            .with_context(|| format!("writing {}", path.display()))?;
+                        writeln!(out, "score written to {}", path.display())?;
+                    }
+                }
+            }
+            Ok(())
         }
         LiteratureCmd::Compounds { survey: slug } => {
             let survey = load(&store, &slug)?;

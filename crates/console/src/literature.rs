@@ -218,6 +218,11 @@ impl LiteratureScreen {
         self.open = None;
     }
 
+    /// Show the saved survey `slug`, as a run's Literature tab asks.
+    pub fn open_survey(&mut self, ws: &Workspace, slug: &str) {
+        self.load(ws, slug);
+    }
+
     fn load(&mut self, ws: &Workspace, slug: &str) {
         match store(ws).load(slug) {
             Ok(Some(s)) => self.set_survey(s),

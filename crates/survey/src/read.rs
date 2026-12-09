@@ -32,7 +32,7 @@ pub const SHOWN_ROWS: usize = 40;
 /// a quote such as "the" would be found anywhere.
 pub const SHORTEST_QUOTE: usize = 12;
 
-pub const SYSTEM: &str = r#"You read one piece of one biomedical article for a research team surveying the literature on a gene and the disease it causes. The piece is a run of the article's text, one table (its column names and first rows), or one figure (its legend, with the image).
+const SYSTEM: &str = r#"You read one piece of one biomedical article for a research team surveying the literature on a gene and the disease it causes. The piece is a run of the article's text, one table (its column names and first rows), or one figure (its legend, with the image).
 
 List every result in the piece where this article itself tested an intervention on the gene, on a model of its disease, or on patients with it. An intervention is anything given or done to change the outcome: a compound, a gene or protein therapy, a diet, a device. A knockout or mutation that creates the disease model is not an intervention. A result another paper reported, which this one only cites, is not listed.
 
@@ -42,6 +42,8 @@ For each result give:
 - system: the cells, animals or patients it was tested in, as the piece says.
 - readout: what was measured.
 - effect: improved, worsened, no_effect, changed (it moved, and the piece does not say whether that is better) or not_stated.
+- in_a_disease_model: true only when the system tested carries the disease named above: cells from a patient with it, or cells or animals lacking or mutated in the gene. False for healthy cells, for another disease, and when the piece does not say.
+- tissue: the tissue the system tested is, as one of: {TISSUES}; or not_stated when it is none of these or the piece does not say. A neuron, organoid or brain slice is brain.
 - value: the result as printed, with its unit ("64% recovery", "2.1-fold"), or "" when none is printed.
 - quote: words copied exactly from what you were shown that state the result. For a table, the exact text of the cell that names the intervention. For a figure, words from the legend; "" when the result is visible only in the image.
 - where: for a figure, the panel; for a table, the row as numbered; otherwise "".
@@ -51,6 +53,24 @@ For a table also give compound_column, the exact name of the column that names t
 describes: one sentence on what the piece shows.
 
 An empty findings list is a correct and common answer. Do not infer a result the piece does not show."#;
+
+/// The tissue terms the model may answer with.
+pub fn tissue_terms() -> Vec<&'static str> {
+    let mut terms: Vec<&str> = dr_core::tissue::Tissue::ALL
+        .iter()
+        .map(|t| t.label())
+        .collect();
+    terms.push("not_stated");
+    terms
+}
+
+/// The instructions the model is given.
+pub fn system() -> String {
+    SYSTEM.replace(
+        "{TISSUES}",
+        &tissue_terms()[..dr_core::tissue::Tissue::ALL.len()].join(", "),
+    )
+}
 
 pub fn schema() -> serde_json::Value {
     json!({
@@ -67,12 +87,15 @@ pub fn schema() -> serde_json::Value {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["intervention", "intervention_is_a_compound", "system",
-                                 "readout", "effect", "value", "quote", "where"],
+                                 "readout", "effect", "in_a_disease_model", "tissue",
+                                 "value", "quote", "where"],
                     "properties": {
                         "intervention": { "type": "string" },
                         "intervention_is_a_compound": { "type": "boolean" },
                         "system": { "type": "string" },
                         "readout": { "type": "string" },
+                        "in_a_disease_model": { "type": "boolean" },
+                        "tissue": { "type": "string", "enum": tissue_terms() },
                         "effect": { "type": "string",
                             "enum": ["improved", "worsened", "no_effect", "changed", "not_stated"] },
                         "value": { "type": "string" },
@@ -92,6 +115,10 @@ pub struct RawFinding {
     pub system: String,
     pub readout: String,
     pub effect: Effect,
+    #[serde(default)]
+    pub in_a_disease_model: bool,
+    #[serde(default)]
+    pub tissue: String,
     pub value: String,
     pub quote: String,
     #[serde(rename = "where")]
@@ -246,6 +273,12 @@ pub fn check(raw: RawReading, piece: &Piece, reader: &ReaderModel) -> Reading {
                 effect: f.effect,
                 value: table_value.unwrap_or_else(|| squash(&f.value)),
                 located,
+                in_a_disease_model: f.in_a_disease_model,
+                // The model answers with one of the project's own category
+                // names; anything else names no tissue.
+                tissue: dr_core::tissue::Tissue::ALL
+                    .into_iter()
+                    .find(|t| t.label() == f.tissue.trim()),
             }),
             Err(why) => dropped.push(format!("{intervention}: {why}")),
         }
@@ -333,10 +366,11 @@ pub async fn read_piece(
         _ => None,
     };
     let shown = message(topic, page, piece);
+    let instructions = system();
     let answer = cli::ask_with(
         reader,
         &ToolQuestion {
-            system: SYSTEM,
+            system: &instructions,
             schema: schema(),
             user: &shown,
             image: image

@@ -308,3 +308,118 @@ async fn a_reading_is_kept_shown_and_counted_and_a_failed_one_says_so() {
         assert_write_errors_propagate(|w| literature::show(&page, &survey.papers[0], format, w));
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_read_them_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Lit::searched("lit-score").await;
+    l.ok(&["fetch", "gene1", "--paper", "101"]).await;
+    let reader = ReaderModel::new(Provider::ClaudeCode, "example-model");
+    let run = |cmd: LiteratureCmd, tool: Option<PathBuf>| {
+        let (dir, fetcher, reader) = (PathBuf::from(&l.dir), &l.off.fetcher, reader.clone());
+        async move {
+            let mut out = Vec::new();
+            let r =
+                literature::run(cmd, dir, fetcher, &reader, tool, Format::Table, &mut out).await;
+            (
+                String::from_utf8(out).unwrap(),
+                r.map_err(|e| format!("{e:#}")),
+            )
+        }
+    };
+    let score = |gold: &Path, write: Option<PathBuf>| LiteratureCmd::Score {
+        survey: "gene1".into(),
+        gold: gold.to_path_buf(),
+        write_trust: write,
+    };
+
+    // The shipped gold set is empty: nothing is scored, and nothing written.
+    let shipped =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/extract/survey_gold.yaml");
+    let (out, r) = run(score(&shipped, None), None).await;
+    assert!(
+        r.is_ok() && out.contains("The gold set lists no piece"),
+        "{out}"
+    );
+    let trust = l.off.path("trust.json");
+    let (_, r) = run(score(&shipped, Some(trust.clone())), None).await;
+    assert!(r.unwrap_err().contains("the gold set is empty"));
+    assert!(!trust.exists());
+
+    // A test gold set for the made-up paper. Not a real one: a real row is a
+    // piece a person read.
+    let gold = l.off.path("gold.yaml");
+    std::fs::write(
+        &gold,
+        "version: 1\npieces:\n  - paper: \"PMID:101\"\n    piece: \"Results text\"\n    read_by: a test\n    read_on: 2026-12-09\n    findings:\n      - intervention: examplamine\n        effect: improved\n      - intervention: Missedol\n        effect: worsened\n",
+    )
+    .unwrap();
+    let (out, r) = run(score(&gold, Some(trust.clone())), None).await;
+    assert!(
+        out.contains("has not read 1 of the gold set's 1 piece(s)"),
+        "{out}"
+    );
+    assert!(out.contains("PMID:101, Results text"), "{out}");
+    assert!(r.unwrap_err().contains("not every gold piece was read"));
+
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+    "structured_output": {
+        "describes": "An example result.", "compound_column": "", "result_columns": [],
+        "findings": [
+            {"intervention": "Examplamine", "intervention_is_a_compound": true,
+             "system": "GENE1-deficient neurons", "readout": "network activity",
+             "effect": "improved", "in_a_disease_model": true, "tissue": "brain", "value": "64%",
+             "quote": "Examplamine restored network activity to 64% of control", "where": ""},
+            {"intervention": "GENE1", "intervention_is_a_compound": false,
+             "system": "neurons", "readout": "network activity",
+             "effect": "worsened", "in_a_disease_model": true, "tissue": "", "value": "",
+             "quote": "In GENE1-deficient neurons", "where": ""}
+        ]}});
+    let tool = l.off.path("claude");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (out, r) = run(
+        LiteratureCmd::Read {
+            survey: "gene1".into(),
+            paper: "101".into(),
+            piece: Some(1),
+            send: true,
+        },
+        Some(tool),
+    )
+    .await;
+    assert!(
+        r.is_ok() && out.contains("Results text: 2 finding(s)"),
+        "{out}"
+    );
+
+    let (out, r) = run(score(&gold, Some(trust.clone())), None).await;
+    r.unwrap();
+    assert!(
+        out.contains("1 of 2 finding(s) correct on 1 gold piece(s), precision 50.0%; 1 result(s) a person found were not read."),
+        "{out}"
+    );
+    assert!(
+        out.contains("WRONG  PMID:101, Results text: GENE1 worsened"),
+        "{out}"
+    );
+    let written: dr_core::disease_model::SurveyTrustScore =
+        serde_json::from_str(&std::fs::read_to_string(&trust).unwrap()).unwrap();
+    assert_eq!(
+        (written.proposed, written.correct, written.pieces),
+        (2, 1, 1)
+    );
+    assert_eq!(written.reader, "claude-code:example-model");
+
+    // A gold file in another layout, or listing a piece twice, is refused.
+    std::fs::write(&gold, "version: 1\nrows: []\n").unwrap();
+    let (_, r) = run(score(&gold, None), None).await;
+    assert!(r.unwrap_err().contains("not in the expected layout"));
+    let (_, r) = run(score(&l.off.path("absent.yaml"), None), None).await;
+    assert!(r.unwrap_err().contains("reading the gold set"));
+}

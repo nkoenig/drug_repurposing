@@ -159,6 +159,15 @@ impl Workspace {
             .join(format!("{}__{safe}.json", reader.provider.slug()))
     }
 
+    /// Where a reader's score on the survey gold set is kept (`D-084`), as
+    /// written by `dr literature score --write-trust`.
+    pub fn survey_trust_path(&self, reader: &dr_sources::reader::ReaderModel) -> PathBuf {
+        let file = self.reader_trust_path(reader);
+        self.console_dir()
+            .join("survey-trust")
+            .join(file.file_name().unwrap_or_default())
+    }
+
     /// The trust a reader has earned in this workspace: `Unmeasured` without
     /// a score file, and an error for a file that is unreadable or belongs to
     /// another reader or request, which is never treated as no file.

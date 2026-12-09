@@ -68,6 +68,7 @@ fn report(
         proposed_screens: vec![],
         layer1_targets,
         targets_examined,
+        literature: Default::default(),
     }
 }
 

@@ -1,5 +1,5 @@
 //! Every screen of the console, drawn headlessly from recorded runs: the
-//! inspector's six tabs, an abstention with its slot tally, a multi-case run
+//! inspector's tabs, an abstention with its slot tally, a multi-case run
 //! with a failed case, the history's verdicts, the comparison and its
 //! preconditions, and the wizard's review, run and results steps.
 

@@ -156,6 +156,140 @@ pub mod example {
             .to_string()
     }
 
+    /// What a run's survey reports when its readings name four made-up
+    /// compounds: one emitted on the disease-model route, one drug lead whose
+    /// label warns of the phenotype, one drug lead short of replication, and
+    /// one name that is not a drug.
+    pub fn literature_report() -> dr_core::disease_model::LiteratureReport {
+        use dr_core::candidate::{RiskTier, SafetyFlag, SafetyVerdict};
+        use dr_core::compound::{
+            ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus,
+        };
+        use dr_core::disease_model::{
+            CompoundMention, DiseaseModelBuilder, Effect, LiteratureReport, ModelResult,
+            Replication, SurveyBar, SurveyTrust, SurveyTrustScore,
+        };
+        let reader = "claude-code:example-model";
+        let on: chrono::NaiveDate = "2026-12-09".parse().expect("a date");
+        let trust = SurveyTrust::Measured {
+            score: SurveyTrustScore {
+                reader: reader.into(),
+                gold_sha256: "0".repeat(64),
+                pieces: 4,
+                proposed: 12,
+                correct: 11,
+                scored_on: on,
+            },
+            bar: SurveyBar {
+                min_precision: 0.8,
+                min_proposed: 10,
+            },
+        };
+        let replication = Replication::at_least(1).expect("one paper is a rule");
+        let result = |paper: &str, effect: Effect, in_model: bool| ModelResult {
+            paper: paper.into(),
+            pmid: None,
+            pmcid: Some("PMC1".into()),
+            paper_names_the_disease: true,
+            piece: "Results text".into(),
+            system: "GENE1-deficient neurons".into(),
+            readout: "network activity".into(),
+            effect,
+            value: if in_model {
+                "64%".into()
+            } else {
+                String::new()
+            },
+            checked: "quoted from the paper".into(),
+            image_only: false,
+            in_a_disease_model: in_model,
+            tissue: Some(dr_core::tissue::Tissue::Brain),
+            reader: reader.into(),
+            fetched_on: on,
+        };
+        let drug = |name: &str, unii: &str| {
+            CompoundRef::new(
+                name,
+                RegulatoryStatus::Approved {
+                    pathway: ApprovalPathway::NewDrug,
+                    application_number: "NDA000001".into(),
+                    accession: CompoundAccession::unii(unii).expect("a UNII"),
+                },
+            )
+        };
+        let passed = || SafetyVerdict {
+            risk: RiskTier::Low,
+            flags: vec![SafetyFlag::informational("the label was read")],
+            direction_check_passed: true,
+            supporting: vec![],
+        };
+        let failed = SafetyVerdict {
+            risk: RiskTier::High,
+            flags: vec![SafetyFlag::hazard("boxed_warning names seizure")],
+            direction_check_passed: false,
+            supporting: vec![],
+        };
+        let tissues = vec!["Brain_Cortex".to_string()];
+        let build = |compound, results, safety: Option<SafetyVerdict>, rule| {
+            let b = DiseaseModelBuilder::new(compound, results, &tissues, &trust, rule);
+            match safety {
+                Some(v) => b.safety(v).assess(),
+                None => b.assess(),
+            }
+        };
+        let emitted = build(
+            drug("Examplamine", "63CZ7GJN5I"),
+            vec![
+                result("PMID:101", Effect::Improved, true),
+                result("PMID:103", Effect::NoEffect, false),
+            ],
+            Some(passed()),
+            replication,
+        )
+        .expect("every slot is filled");
+        let leads = vec![
+            *build(
+                drug("Hazardine", "786Z46389E"),
+                vec![result("PMID:101", Effect::Improved, true)],
+                Some(failed),
+                replication,
+            )
+            .expect_err("the label warns"),
+            *build(
+                drug("Onepaperol", "9242ECW6R0"),
+                vec![result("PMID:101", Effect::Improved, true)],
+                Some(passed()),
+                Replication::at_least(2).expect("two papers is a rule"),
+            )
+            .expect_err("one paper of two"),
+            *build(
+                CompoundRef::unresolved("Placebol"),
+                vec![result("PMID:101", Effect::Improved, true)],
+                None,
+                replication,
+            )
+            .expect_err("not a drug"),
+        ];
+        LiteratureReport {
+            survey: "gene1".into(),
+            query: topic().query(),
+            searched_on: on,
+            papers_matching: 2,
+            papers_listed: 2,
+            papers_fetched: 1,
+            papers_read: 1,
+            trust,
+            replication,
+            emitted: vec![emitted],
+            leads,
+            not_compounds: 1,
+            also_named: vec![CompoundMention {
+                compound: "Examplamine".into(),
+                papers: vec!["PMID:101".into()],
+            }],
+        }
+    }
+
     /// HGNC's record, the one-page search that lists the paper, and the
     /// paper itself.
     pub fn seed_all(cache: &Cache) -> Result<(), CacheError> {

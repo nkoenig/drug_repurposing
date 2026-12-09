@@ -14,14 +14,16 @@ pub mod library;
 pub mod record;
 pub mod registry;
 pub mod review;
+pub mod survey;
 pub mod table;
 
 pub use gene::{ResolvedGene, resolve_gene};
 pub use inputs::{
     DEFAULT_EXTRACT_MAX_STATEMENTS, DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm,
-    InputSpec, Resolved,
+    InputSpec, Resolved, SurveySpec,
 };
 pub use record::Recording;
+pub use survey::SurveyReader;
 
 use dr_layer1::{CaseInput, Layer1Report};
 use dr_layer2::extract::ExtractionRoute;
@@ -61,7 +63,7 @@ pub async fn run_case(
     on_stage: &mut (dyn FnMut(RunStage) + Send),
 ) -> Result<CaseRun, Layer3Error> {
     let config = layer2_config(spec);
-    let (layer1, layer2, layer3) = dr_layer3::run_live_case_reporting(
+    let (layer1, layer2, mut layer3) = dr_layer3::run_live_case_reporting(
         fetcher,
         resolved.layer2_inputs(),
         case,
@@ -74,6 +76,27 @@ pub async fn run_case(
         on_stage,
     )
     .await?;
+    if let (Some(survey), Some(policy)) = (&spec.survey, &resolved.survey_policy) {
+        on_stage(RunStage::SurveyingLiterature);
+        let reader = match (&survey.reader, survey.read_top) {
+            (Some(model), n) if n > 0 => Some(SurveyReader {
+                model,
+                tool: survey.reader_tool.clone(),
+            }),
+            _ => None,
+        };
+        layer3.literature = survey::survey_case(
+            fetcher,
+            survey,
+            &spec.workspace,
+            policy,
+            case,
+            &layer3,
+            reader.as_ref(),
+            &resolved.ema_lookup(),
+        )
+        .await;
+    }
     Ok(CaseRun {
         layer1,
         layer2,

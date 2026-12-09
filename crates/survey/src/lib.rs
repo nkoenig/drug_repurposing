@@ -19,7 +19,9 @@
 //! nothing.
 
 pub mod fetch;
+pub mod gold;
 pub mod read;
+pub mod route;
 pub mod search;
 pub mod seed;
 pub mod store;
@@ -326,29 +328,7 @@ pub struct Piece {
     pub reading: Option<Reading>,
 }
 
-/// What an intervention did to the readout, in the model's reading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Effect {
-    Improved,
-    Worsened,
-    NoEffect,
-    /// Changed, with no statement of whether that is better.
-    Changed,
-    NotStated,
-}
-
-impl Effect {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Improved => "improved",
-            Self::Worsened => "worsened",
-            Self::NoEffect => "no effect",
-            Self::Changed => "changed",
-            Self::NotStated => "not stated",
-        }
-    }
-}
+pub use dr_core::disease_model::Effect;
 
 /// What the program checked a finding against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,6 +371,14 @@ pub struct Finding {
     /// The result as the paper prints it: `64% recovery`. May be empty.
     pub value: String,
     pub located: Located,
+    /// The model's word that the system carries the disease: a patient's
+    /// cells, or cells or animals lacking the gene.
+    #[serde(default)]
+    pub in_a_disease_model: bool,
+    /// The tissue the system is, in the model's word, when it named one of
+    /// the project's categories.
+    #[serde(default)]
+    pub tissue: Option<dr_core::tissue::Tissue>,
 }
 
 /// A model's reading of one piece, after checking.

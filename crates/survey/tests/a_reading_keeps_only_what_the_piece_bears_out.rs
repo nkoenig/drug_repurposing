@@ -21,6 +21,8 @@ fn finding(intervention: &str, quote: &str) -> RawFinding {
         system: "GENE1  neurons".into(),
         readout: "network activity".into(),
         effect: Effect::Improved,
+        in_a_disease_model: true,
+        tissue: "brain".into(),
         value: "64%".into(),
         quote: quote.into(),
         place: String::new(),
@@ -420,9 +422,20 @@ fn the_question_names_every_field_the_check_reads() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    for field in ["intervention", "quote", "where", "effect", "value"] {
+    for field in [
+        "intervention",
+        "quote",
+        "where",
+        "effect",
+        "value",
+        "in_a_disease_model",
+        "tissue",
+    ] {
         assert!(required.contains(&field), "{field}");
-        assert!(read::SYSTEM.contains(field), "the prompt explains {field}");
+        assert!(
+            read::system().contains(field),
+            "the prompt explains {field}"
+        );
     }
-    assert!(read::SYSTEM.contains("An empty findings list is a correct and common answer"));
+    assert!(read::system().contains("An empty findings list is a correct and common answer"));
 }

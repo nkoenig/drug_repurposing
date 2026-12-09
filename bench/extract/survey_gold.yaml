@@ -1,0 +1,23 @@
+# Gold set for the literature survey's readings (D-084, OQ-40).
+#
+# EMPTY ON PURPOSE. Every piece listed here is one a person read in full, and
+# its `findings` are every result that person found in it. A piece no person
+# read is not gold, and nothing in this repository may write one. Until
+# pieces exist the survey trust stays unmeasured and no reading fills a slot
+# on the disease-model route (`dr literature score <survey>`).
+#
+# A reader is scored on the pieces listed here that it has read: each finding
+# its checked reading holds is correct when a row below names the same
+# intervention (case ignored) with the same effect, and wrong otherwise.
+#
+# Piece schema (the loader refuses any field not listed here):
+#
+#   - paper: PMID:<pmid>       # the survey's key for the paper
+#     piece: Fig. 5            # the piece's label, as `dr literature show` prints it
+#     read_by: <initials>      # who read it
+#     read_on: 2026-12-09      # when
+#     findings:                # every result in the piece; [] when it holds none
+#       - intervention: <name> # as the piece writes it
+#         effect: improved     # improved | worsened | no_effect | changed | not_stated
+version: 1
+pieces: []

@@ -36,6 +36,8 @@ pub struct RunHandle {
     started: Instant,
     pub notes: Vec<String>,
     pub stage: Option<RunStage>,
+    /// Whether the run surveys the literature, and so has that stage.
+    pub surveys: bool,
     pub run_id: Option<i64>,
     /// How the run ended, until the caller takes it.
     pub outcome: Option<Outcome>,
@@ -74,6 +76,7 @@ impl RunHandle {
             crate::bg::block_on(dr_store::EvidenceStore::open(&store))
                 .map_err(|e| format!("creating the evidence store: {e}"))?;
         }
+        let surveys = spec.survey.is_some();
         let (tx, rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
         let worker_fetcher = fetcher.clone();
@@ -100,6 +103,7 @@ impl RunHandle {
             started: Instant::now(),
             notes: Vec::new(),
             stage: None,
+            surveys,
             run_id: None,
             outcome: None,
             ended: false,
@@ -126,6 +130,7 @@ impl RunHandle {
             started: Instant::now(),
             notes: Vec::new(),
             stage: None,
+            surveys: false,
             run_id: None,
             outcome: None,
             ended: false,

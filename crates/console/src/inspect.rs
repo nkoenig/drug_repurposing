@@ -41,6 +41,7 @@ impl CaseView {
 pub enum Tab {
     Summary,
     Candidates,
+    Literature,
     Layer1,
     Experiments,
     Inputs,
@@ -48,9 +49,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [
+    const ALL: [Tab; 7] = [
         Tab::Summary,
         Tab::Candidates,
+        Tab::Literature,
         Tab::Layer1,
         Tab::Experiments,
         Tab::Inputs,
@@ -61,6 +63,9 @@ impl Tab {
         match self {
             Tab::Summary => "The verdict and why",
             Tab::Candidates => "Every drug considered, and which evidence slots each filled",
+            Tab::Literature => {
+                "What papers on the gene report, and the drugs they say improved a model of the disease"
+            }
             Tab::Layer1 => "How the paralogs ranked, and whether the order is decided",
             Tab::Experiments => "The lab screen that would change the answer",
             Tab::Inputs => "What this run was given",
@@ -72,6 +77,7 @@ impl Tab {
         match self {
             Tab::Summary => "Summary",
             Tab::Candidates => "Candidates",
+            Tab::Literature => "Literature",
             Tab::Layer1 => "Layer 1",
             Tab::Experiments => "Proposed experiment",
             Tab::Inputs => "Inputs",
@@ -85,7 +91,11 @@ impl Tab {
 pub enum InspectAction {
     CompareWith(RunId),
     RunAgain,
-    Export { case_report_id: i64 },
+    Export {
+        case_report_id: i64,
+    },
+    /// Open this survey on the Literature screen.
+    OpenSurvey(String),
 }
 
 pub struct Inspector {
@@ -355,6 +365,11 @@ impl Inspector {
                         Tab::Summary => summary(ui, view),
                         Tab::Candidates => {
                             candidates(ui, view, &mut self.filter, &mut self.eligible_only)
+                        }
+                        Tab::Literature => {
+                            if let Some(survey) = literature(ui, &view.report) {
+                                action = Some(InspectAction::OpenSurvey(survey));
+                            }
                         }
                         Tab::Layer1 => layer1(ui, view.layer1.as_ref()),
                         Tab::Experiments => experiments(ui, &view.report),
@@ -670,6 +685,20 @@ fn counter(ui: &mut Ui, ce: &dr_layer3::counter_evidence::CounterEvidenceReport)
 
 fn candidates(ui: &mut Ui, view: &CaseView, filter: &mut String, eligible_only: &mut bool) {
     let r = &view.report;
+    if let dr_core::disease_model::LiteratureEvidence::Ran(lit) = &r.literature
+        && !lit.also_named.is_empty()
+    {
+        let names: Vec<String> = lit
+            .also_named
+            .iter()
+            .map(|m| format!("{} ({})", m.compound, m.papers.join(", ")))
+            .collect();
+        ui.label(muted(format!(
+            "Also named in this run's literature survey: {}. See the Literature tab.",
+            names.join("; ")
+        )));
+        ui.add_space(space::S2);
+    }
     for v in &r.emitted_candidates {
         emitted(ui, v);
         ui.add_space(space::S2);
@@ -835,6 +864,176 @@ fn layer1(ui: &mut Ui, l1: Option<&Layer1Report>) {
 }
 
 /// The proposed screens: when nothing is emitted, these are the result.
+fn model_result(ui: &mut Ui, r: &dr_core::disease_model::ModelResult) {
+    ui.horizontal_wrapped(|ui| {
+        badge(
+            ui,
+            r.effect.label(),
+            match r.effect {
+                dr_core::disease_model::Effect::Improved => Tone::Good,
+                dr_core::disease_model::Effect::Worsened => Tone::Bad,
+                _ => Tone::Neutral,
+            },
+        );
+        ui.label(format!("{} in {}", r.readout, r.system));
+        if !r.value.is_empty() {
+            ui.label(mono(r.value.clone()));
+        }
+        if !r.in_a_disease_model {
+            badge(ui, "not a model of the disease", Tone::Neutral);
+        }
+    });
+    ui.label(muted(format!(
+        "{}, {}; {}; read by {}",
+        r.paper, r.piece, r.checked, r.reader
+    )));
+}
+
+/// The run's literature survey and its disease-model route (`D-084`).
+/// Returns the survey to open when the person asks for its papers.
+pub fn literature(ui: &mut Ui, r: &Layer3Report) -> Option<String> {
+    use dr_core::disease_model::{
+        LiteratureEvidence, ModelSlot, WHAT_A_RESULT_IS, WHAT_THE_SAFETY_CHECK_COVERS,
+    };
+    let lit = match &r.literature {
+        LiteratureEvidence::NotRun => {
+            ui.label(muted(
+                "This run made no literature survey. Choose it at the Evidence step of a new run.",
+            ));
+            return None;
+        }
+        LiteratureEvidence::Failed { why } => {
+            widgets::callout(ui, Tone::Bad, |ui| {
+                ui.label(format!(
+                    "The survey could not be made, which says nothing about the literature: {why}"
+                ));
+            });
+            return None;
+        }
+        LiteratureEvidence::Ran(lit) => lit,
+    };
+    let mut open = None;
+    card(ui, |ui| {
+        section(ui, "Survey");
+        ui.label(format!(
+            "{} papers match; {} listed, {} fetched, {} read by a model. Searched {}.",
+            lit.papers_matching,
+            lit.papers_listed,
+            lit.papers_fetched,
+            lit.papers_read,
+            lit.searched_on
+        ));
+        kv(ui, "Reader trust", lit.trust.describe());
+        kv(ui, "Replication rule", lit.replication.describe());
+        ui.label(muted(WHAT_A_RESULT_IS));
+        if lit.papers_read == 0 {
+            ui.label(muted(
+                "No paper has been read by a model, so no result is listed. That is about what was read, not about the papers.",
+            ));
+        }
+        if widgets::secondary(ui, true, "Open the papers")
+            .on_hover_text("Open this survey on the Literature screen, one page per paper")
+            .clicked()
+        {
+            open = Some(lit.survey.clone());
+        }
+    });
+    ui.add_space(space::S3);
+    card(ui, |ui| {
+        section(ui, "Emitted on the disease-model route");
+        ui.label(muted(
+            "Drugs a paper reports improving a model of this disease, with all four of this route's slots filled. Not counted with the paralog route's candidates.",
+        ));
+        if lit.emitted.is_empty() {
+            ui.label("None.");
+        }
+        for c in &lit.emitted {
+            ui.add_space(space::S2);
+            ui.horizontal_wrapped(|ui| {
+                title(ui, c.compound().name().to_string());
+                badge(ui, c.compound().status().summary(), Tone::Good);
+                badge(ui, format!("{} paper(s)", c.papers().len()), Tone::Neutral);
+                badge(ui, c.tissue().label(), Tone::Neutral);
+            });
+            for res in c.supporting().iter().chain(c.other()) {
+                model_result(ui, res);
+            }
+            flags(ui, &c.safety().flags);
+        }
+    });
+    ui.add_space(space::S3);
+    let drugs: Vec<_> = lit.drug_leads().collect();
+    card(ui, |ui| {
+        section(ui, "Leads that are approved drugs");
+        ui.label(muted(
+            "Not emitted. Each says which of the route's slots is short and why.",
+        ));
+        if drugs.is_empty() {
+            ui.label("None.");
+        }
+        for l in &drugs {
+            ui.add_space(space::S2);
+            ui.horizontal_wrapped(|ui| {
+                title(ui, l.compound.name().to_string());
+                badge(ui, l.compound.status().summary(), Tone::Neutral);
+                badge(ui, format!("{} paper(s)", l.papers().len()), Tone::Neutral);
+            });
+            for (slot, state) in l.blocked() {
+                ui.label(format!("{slot}: {}", state.describe()));
+            }
+            for res in l.supporting.iter().chain(&l.other) {
+                model_result(ui, res);
+            }
+            flags(ui, l.safety.flags());
+        }
+    });
+    let others: Vec<&str> = lit
+        .leads
+        .iter()
+        .filter(|l| l.not_an_approved_drug)
+        .map(|l| l.compound.name())
+        .collect();
+    if !others.is_empty() || lit.not_compounds > 0 || !lit.also_named.is_empty() {
+        ui.add_space(space::S3);
+        card(ui, |ui| {
+            section(ui, "Also named");
+            if !others.is_empty() {
+                ui.label(format!(
+                    "Not an approved drug, so never emitted ({}): {}",
+                    others.len(),
+                    others.join(", ")
+                ));
+            }
+            if lit.not_compounds > 0 {
+                ui.label(format!(
+                    "{} intervention(s) named are not compounds and are not listed.",
+                    lit.not_compounds
+                ));
+            }
+            for m in &lit.also_named {
+                ui.label(format!(
+                    "{} is also considered on the paralog route; named in {}",
+                    m.compound,
+                    m.papers.join(", ")
+                ));
+            }
+        });
+    }
+    let a_check_passed = lit
+        .emitted
+        .iter()
+        .any(|c| c.safety().direction_check_passed)
+        || drugs.iter().any(|l| {
+            l.state(ModelSlot::SafetyDirection)
+                .is_some_and(|s| s.is_filled())
+        });
+    if a_check_passed {
+        ui.add_space(space::S2);
+        ui.label(muted(WHAT_THE_SAFETY_CHECK_COVERS));
+    }
+    open
+}
+
 pub fn experiments(ui: &mut Ui, r: &Layer3Report) {
     if r.proposed_screens.is_empty() {
         ui.label(muted("No screen was proposed for this case."));
