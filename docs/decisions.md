@@ -1022,6 +1022,71 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-083 — A literature survey reads a paper's text, tables, figures and supplementary tables, and fills nothing
+
+**2026-12-09 · Status: built (`crates/survey`, `dr literature`, the console's Literature screen); readings unscored · No published figure moves · Opens `OQ-40`**
+
+### What was asked
+
+The human asked for a more thorough literature search that reads figures and tables as well as text, with results in an overview table where clicking an item opens a page with more information. The example was PMC8531162 (PMID 33888873), a CDKL5 paper whose 1,112-compound screen is in a supplementary spreadsheet.
+
+### What was missing
+
+- Engine L asks PubTator for typed relations to one target. It finds no paper that names no relation, and reads no table.
+- BioC full text carries a paper's body and captions. It carries no supplementary file. In the example paper every compound result is in a supplementary workbook or a figure.
+- Nothing showed a person what the literature on a gene holds, paper by paper.
+
+### Decision 1 — a survey is for reading and reaches no run
+
+A survey is a list of papers on a gene and what each reports. **Nothing in it fills a slot, enters a score or is read by a run.** A finding carries no `Provenance`, no accession and no `MeasuredEffect`, so there is nothing a scorer could consume (invariant 5). A compound is the name the paper writes, never resolved to a drug (invariant 7). Turning a finding into evidence would need its own decision and a gold set.
+
+### Decision 2 — search by every name, at Europe PMC
+
+`Topic` holds the gene's names from one HGNC record (approved symbol, earlier symbols, aliases, approved name; `D-049`) and an optional disease name. The query is `TITLE_ABS:(…)` by default. `--anywhere` searches body text too. Each row records where the paper names the topic, whether PMC holds it, and whether it is open access. Searching again keeps what was fetched before.
+
+### Decision 3 — files come from PMC's open-access store
+
+PMC's web pages and Europe PMC's file links refuse programs. `https://pmc-oa-opendata.s3.amazonaws.com` serves each open-access article as a folder: JATS XML, a metadata record (licence, retraction flag, author-manuscript flag), figure images and supplementary files. `dr_sources::pmc_oa` reads it and `dr_sources::article` parses the XML into passages, tables (spans expanded), figures and supplementary links. Files are cached with their SHA-256 under the query date (invariant 4).
+
+A paper becomes **pieces**: abstract, results text, each table, each figure image with its legend, each supplementary sheet. A sheet's header is the first row that fills at least half the sheet's width; rows above it are kept as a note. 2,000 rows are kept per sheet.
+
+A paper is never dropped silently. `Package` says whether the store held it, the record had no PMC copy, the store lacks it, or the fetch failed. `files_not_read` lists each file not read with its reason.
+
+### Decision 4 — a signed-in model reads each piece, and code checks it
+
+One question per piece, through Claude Code with the person's own sign-in (`D-081`). A figure's image is sent with its legend. The model returns interventions with system, readout, effect and where it read each. `read::check` keeps a finding only where the piece bears it out:
+
+- Text: the quote is verbatim in the text shown and the text names the intervention.
+- Table: the quoted cell is exactly a cell of a row shown. **The value is taken from the table's own result columns, never from the model.** The model names the compound column and result columns; each is kept only if the table has it.
+- Figure: a quote must be verbatim in the legend. A finding with no quote is kept as `ImageOnly` and labelled as read from the image and checked against nothing.
+
+Dropped items are listed with the reason. The model is shown 40 rows of a table. For a longer one it names the columns and lists no row; the first version listed rows and reformatted their values, and all 40 were dropped.
+
+### Decision 5 — the overview and the page
+
+`dr literature search|list|fetch|read|show|compounds`, each with CSV and JSON. `read` prints what would be sent and sends nothing without `--send`. The console's **Literature** screen has the overview table (filter, order, fetch the next 20), a compounds tab, and a page per paper: files, every piece (text, sortable table, figure image), findings with what each was checked against, dropped items, and files not read.
+
+### Measured on the example paper (2026-12-09, live)
+
+- CDKL5 with "CDKL5 deficiency disorder": 822 papers listed.
+- PMID 33888873: store version 2, CC BY, full text, 0 tables in the article, 5 figures, 21 supplementary sheets, 6 files not read (one Word file, five PDFs).
+- Claude Code (`claude-opus-5-5`) on four pieces. Results text: 10 findings, 0 dropped, naming ivabradine, solifenacin, AZD1080 and crenigacestat. Fig. 5: 5 findings, 0 dropped. Table S7: compound column `Product Name`, 1,112 names, eight result columns. Table S8: 15 names, no result.
+
+One run on one date. No finding was checked by a person.
+
+### Not built
+
+- **Any score for the readings (`OQ-40`).** There is no gold set of pieces. A kept finding passed the checks above and nothing else.
+- PDF and Word supplementary files. They are listed as not read.
+- Papers outside PMC's open-access store: abstract only.
+- Codex and the API readers for a survey. Codex refuses an image.
+- Resolving a compound name to a drug, or merging two spellings.
+- Reading more than 40 rows of a table. The page shows and sorts all kept rows.
+
+**Reverses if:** PMC closes the store to anonymous reads, or a gold set shows readings too unreliable to show.
+
+---
+
 ## D-082 — A run's data is a library of files known by their contents, and a user's own table is read through a mapping
 
 **2026-11-22 · Status: built for known formats, user compound screens and the console; a model's draft mapping built and unscored, a proposal for a new role not built (`OQ-39`) · Supersedes `D-080`'s "every path resolves from the workspace" for data files · No published figure moves**
@@ -3744,6 +3809,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 ## Open, not yet decided
 
 - **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables. **Partly closed 2026-11-23:** the mapping proposal is built (`dr_run::review`, `dr data propose`, the Data screen), with a deterministic check in place of a score. Still open: a proposal for a new role, and any measurement of how often a proposal is right.
+- **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).
 - **LGS cohort batch mode (OQ-3).** Not building it yet, but **key the cache by gene, not by case ID** — Layer 1 and Layer 2 are gene-scoped, so batch is nearly free with that one decision and painful to retrofit without it. Ask the Foundation for the gene list before any patient data.

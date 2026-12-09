@@ -32,6 +32,8 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 |---|---|---|
 | **PubTator 3** | relations are *typed and directional* — STIMULATE, INHIBIT, POSITIVE_CORRELATE, NEGATIVE_CORRELATE, CAUSE, TREAT. The only free resource where directional chemical→gene expression claims are pre-extracted. >1B annotations, weekly refresh | REST + bulk FTP, open |
 | Europe PMC annotations | sentence-level evidence | REST, open, no auth |
+| **Europe PMC search** | every paper naming a gene or disease, with PMCID, open-access flag and abstract. `resultType=core`, `cursorMark` paging, 200 a page, about 30 s a page. Used by the literature survey (`D-083`) | REST, open, no auth |
+| **PMC open-access store** | each open-access article as a folder: JATS XML, metadata (licence, retraction), figure images, supplementary files. `https://pmc-oa-opendata.s3.amazonaws.com/?list-type=2&prefix=PMC<id>.` lists it. PMC's own pages and Europe PMC's file links refuse programs; this does not. Holds only open-access papers (`D-083`) | S3 over HTTPS, open, no auth |
 | LitSense | finds the single supporting sentence | REST + `pylitsense` |
 | PaperQA2 | citations bound to passages; Crossref/Semantic Scholar/Unpaywall metadata including **retraction checks** | Python, Apache 2.0 — sidecar only |
 

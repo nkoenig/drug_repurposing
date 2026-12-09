@@ -12,6 +12,7 @@ pub mod help;
 pub mod history;
 pub mod icon;
 pub mod inspect;
+pub mod literature;
 pub mod models;
 pub mod papers;
 pub mod runner;

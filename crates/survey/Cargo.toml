@@ -1,0 +1,20 @@
+[package]
+name = "dr-survey"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "A literature survey for one gene: every paper found, and what its text, tables, figures and supplementary files report"
+
+[dependencies]
+dr-core = { path = "../core" }
+dr-sources = { path = "../sources" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

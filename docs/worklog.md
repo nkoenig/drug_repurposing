@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-25 (latest) — PR #49 reviewed adversarially and its defects fixed (`D-082`)
+## 2026-12-09 (latest) — A literature survey that reads tables, figures and supplementary files (`D-083`)
+
+**Done.** `dr_sources::{pmc_oa, article, sheets, europepmc::search}`, the `dr-survey` crate, `dr literature`, and the console's Literature screen. `reader::cli` can send an image to Claude Code. A survey fills no slot and reaches no run.
+
+**Verified, live, 2026-12-09.** CDKL5 search: 822 papers. PMID 33888873 fetched: 5 figures, 21 supplementary sheets, 6 files listed as not read. Claude Code read four pieces; counts are in `D-083`. Offline, over a seeded cache and a stand-in tool: `cargo test --workspace` 1,214 passed, 0 failed, 12 ignored; clippy clean; line coverage 95.12%.
+
+**Not verified.** No finding was checked by a person, and no reading is scored (`OQ-40`). The Literature screen was exercised headless and never launched on a display. Only one paper was read by a model. Codex and the API readers were not tried for a survey. Windows: built in CI only.
+
+---
+
+## 2026-11-25 — PR #49 reviewed adversarially and its defects fixed (`D-082`)
 
 **Done.** Three independent reviews of `origin/evidence-console...data-library`: the data path and invariants, the model-proposal path and privacy, and claims against code. No blocker. Twelve defects fixed; `D-082` lists each. The ones that changed what a run emits or cites: a user's screen-library YAML was unlabelled and could be cited to Rarebase; opposing rows of one file were dropped while agreeing rows each counted as support; row citations named the wrong row after comment lines; the model's basis check accepted the software's own wording; `dr data propose` sent without a preview.
 

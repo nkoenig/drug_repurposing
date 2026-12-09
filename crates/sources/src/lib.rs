@@ -19,6 +19,7 @@
 
 pub mod alphafold;
 pub mod anthropic;
+pub mod article;
 pub mod bioc;
 pub mod cache;
 pub mod ema;
@@ -36,8 +37,10 @@ pub mod openfda;
 pub mod opentargets;
 pub mod paralog_redundancy;
 pub mod pdftotext;
+pub mod pmc_oa;
 pub mod pubtator;
 pub mod reader;
+pub mod sheets;
 pub mod uniprot;
 pub mod unpaywall;
 

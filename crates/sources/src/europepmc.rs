@@ -17,6 +17,8 @@
 use crate::free_copy::CopyVersion;
 use serde::Deserialize;
 
+pub mod search;
+
 pub const API_ROOT: &str = "https://www.ebi.ac.uk/europepmc/webservices/rest";
 
 pub mod urls {

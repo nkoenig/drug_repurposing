@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod literature;
+
 #[derive(Parser, Debug)]
 #[command(name = "dr", about = "Rare-disease drug repurposing platform", version)]
 struct Cli {
@@ -335,6 +337,16 @@ enum Command {
     Data {
         #[command(subcommand)]
         what: DataCmd,
+    },
+    /// A literature survey for one gene: every paper found, and what its
+    /// text, tables, figures and supplementary tables report (`D-083`). For
+    /// reading; it reaches no run.
+    Literature {
+        /// Where surveys are kept.
+        #[arg(long, default_value = ".dr-console/literature")]
+        dir: PathBuf,
+        #[command(subcommand)]
+        what: literature::LiteratureCmd,
     },
 }
 
@@ -921,6 +933,15 @@ async fn execute_with(
             format,
             ..
         } => return run_data(what, library, format, out),
+        Cli {
+            command: Command::Literature { dir, what },
+            reader,
+            format,
+            ..
+        } => {
+            let tool = dr_sources::reader::cli::find(reader.provider);
+            return literature::run(what, dir, fetcher, &reader, tool, format, out).await;
+        }
         other => other,
     };
     let mut spec = input_spec(&cli)?;
@@ -1293,6 +1314,9 @@ async fn execute_with(
         Command::Rank { what } => render_rank(what, &weights, cli.format, out)?,
 
         Command::Data { .. } => unreachable!("handled before the run's inputs are loaded"),
+        Command::Literature { .. } => {
+            unreachable!("handled before the run's inputs are loaded")
+        }
 
         Command::Bench { what } => match what {
             BenchCmd::Run {

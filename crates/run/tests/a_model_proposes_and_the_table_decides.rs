@@ -224,6 +224,7 @@ async fn a_tool_that_is_missing_fails_or_answers_off_schema_is_an_error_not_a_pr
             system: review::SYSTEM,
             schema: review::schema(),
             user: "",
+            image: None,
         },
     )
     .await

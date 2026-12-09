@@ -1,5 +1,6 @@
 mod execute;
 mod harness;
+mod literature;
 mod rank;
 mod render;
 
