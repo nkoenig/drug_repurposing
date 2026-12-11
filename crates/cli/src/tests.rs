@@ -601,26 +601,18 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     )
     .unwrap();
     let surveys = env.path("literature");
-    let score = env.write(
-        "survey-score.json",
-        r#"{"reader":"claude-code:example-model","gold_sha256":"0","pieces":4,"proposed":12,"correct":11,"scored_on":"2026-12-09"}"#,
-    );
     let mut surveyed = Vec::new();
     env.run_into(
         &[
             "--survey",
+            "--reader",
+            "claude-code:example-model",
             "--survey-dir",
             surveys.to_str().unwrap(),
             "--survey-fetch",
             "3",
             "--survey-min-papers",
             "2",
-            "--survey-trust",
-            score.to_str().unwrap(),
-            "--survey-bar",
-            "0.8",
-            "--survey-min-proposed",
-            "10",
             "layer3",
             "run",
             yaml_path.to_str().unwrap(),
@@ -639,6 +631,20 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     assert!(surveyed.contains("replication rule  at least 2 independent paper(s)"));
     assert!(surveyed.contains("EMITTED ON THIS ROUTE (0)"));
     assert!(surveys.join("cdkl2").exists(), "the survey is kept");
+
+    // A survey reads every paper it fetches through a signed-in tool, so a
+    // reader that is not one is refused before anything is fetched.
+    let refused = env
+        .run_into(
+            &["--survey", "layer3", "run", yaml_path.to_str().unwrap()],
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("read every paper it fetches"),
+        "{refused:#}"
+    );
 
     assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
     assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
@@ -1101,7 +1107,8 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
         text.contains("2 papers match; 2 listed, 1 fetched, 1 read by a model"),
         "{text}"
     );
-    assert!(text.contains("reader trust      "), "{text}");
+    assert!(!text.contains("reader trust"), "{text}");
+    assert!(text.contains("has not been measured"), "{text}");
     assert!(
         text.contains("replication rule  at least 1 independent paper(s)"),
         "{text}"
@@ -1152,5 +1159,30 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
     report.literature = LiteratureEvidence::Ran(Box::new(lit));
     let text = table(&report);
     assert!(text.contains("No paper has been read by a model"), "{text}");
+    assert!(!text.contains("not fully read"), "{text}");
+
+    // A fetched paper the model did not get through is named with its reason.
+    if let LiteratureEvidence::Ran(lit) = &mut report.literature {
+        lit.not_fully_read = vec![
+            dr_core::disease_model::PaperNotRead {
+                paper: "PMID:1".into(),
+                pieces: 3,
+                why: "the tool is not installed".into(),
+            },
+            dr_core::disease_model::PaperNotRead {
+                paper: "PMID:2".into(),
+                pieces: 0,
+                why: "nothing fetched for it can be shown to a model".into(),
+            },
+        ];
+    }
+    let text = table(&report);
+    // Every such paper is listed, not the first.
+    assert!(
+        text.contains("2 of 1 fetched paper(s) not fully read by the model")
+            && text.contains("PMID:1 (3 piece(s)): the tool is not installed")
+            && text.contains("PMID:2: nothing fetched for it can be shown to a model"),
+        "{text}"
+    );
     assert!(!text.contains(dr_core::disease_model::WHAT_THE_SAFETY_CHECK_COVERS));
 }

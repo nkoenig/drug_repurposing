@@ -8,11 +8,12 @@
 //! own four slots, reported apart from the paralog route and never counted
 //! with it.
 //!
-//! Every result is a model's reading of a paper. It may fill a slot only
-//! when [`SurveyTrust`] has been measured on a hand-read gold set and clears
-//! the bar, and only when the team has set a [`Replication`] rule. Neither
-//! has a default (`D-028`). Until both hold, a result is a
-//! [`DiseaseModelLead`] that says which slot is short and why.
+//! Every result is a model's reading of a paper, checked against the
+//! paper's own words or table. The reader's accuracy is not measured and
+//! does not gate (`D-084`, amended 2026-12-10); every report of a result
+//! says so. A result fills a slot only when the team has set a
+//! [`Replication`] rule, which has no default (`D-028`). Until then a result
+//! is a [`DiseaseModelLead`] that says which slot is short and why.
 
 use crate::candidate::{RiskTier, SafetyFlag, SafetyVerdict, WithheldSafety};
 use crate::compound::CompoundRef;
@@ -52,6 +53,10 @@ impl Effect {
 pub struct ModelResult {
     /// The paper, as the survey keys it: `PMID:33888873`.
     pub paper: String,
+    /// The paper's title as the search listed it. Empty on a report
+    /// written before the field existed.
+    #[serde(default)]
+    pub title: String,
     pub pmid: Option<u64>,
     pub pmcid: Option<String>,
     /// Whether the paper's title or abstract names the case's gene or
@@ -79,7 +84,8 @@ pub struct ModelResult {
     pub fetched_on: NaiveDate,
 }
 
-/// A survey reader's measured precision on the hand-read gold set.
+/// A survey reader's measured precision on the hand-read gold set. A
+/// measurement to read; it gates nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurveyTrustScore {
     /// The reader scored, as a reading names it: `claude-code:<model>`.
@@ -98,78 +104,6 @@ pub struct SurveyTrustScore {
 impl SurveyTrustScore {
     pub fn precision(&self) -> Option<f64> {
         (self.proposed > 0).then(|| self.correct as f64 / self.proposed as f64)
-    }
-}
-
-/// The bar a score must clear. The team's to set; there is no default.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct SurveyBar {
-    pub min_precision: f64,
-    pub min_proposed: usize,
-}
-
-/// Whether a survey reader's readings may fill a slot. A state and not an
-/// `Option`, so it cannot be defaulted away (`D-028`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum SurveyTrust {
-    /// No gold set has been scored. Readings are shown and fill nothing.
-    #[default]
-    Unmeasured,
-    Measured {
-        score: SurveyTrustScore,
-        bar: SurveyBar,
-    },
-}
-
-impl SurveyTrust {
-    /// Why `reader`'s readings may not fill a slot, or `None` when they may.
-    pub fn refusal(&self, reader: &str) -> Option<String> {
-        match self {
-            Self::Unmeasured => Some(
-                "no reader has been scored on a hand-read gold set, so readings fill nothing"
-                    .into(),
-            ),
-            Self::Measured { score, .. } if score.reader != reader => Some(format!(
-                "read by {reader}, and the score is for {}",
-                score.reader
-            )),
-            Self::Measured { score, bar } => {
-                if score.proposed < bar.min_proposed {
-                    return Some(format!(
-                        "the reader was scored on {} finding(s), under the {} required",
-                        score.proposed, bar.min_proposed
-                    ));
-                }
-                match score.precision() {
-                    Some(p) if p >= bar.min_precision => None,
-                    Some(p) => Some(format!(
-                        "the reader's precision is {:.1}%, under the {:.1}% bar",
-                        p * 100.0,
-                        bar.min_precision * 100.0
-                    )),
-                    // Unreachable past the count check unless the bar asks
-                    // for zero findings; still not a pass.
-                    None => Some("the reader was scored on no finding".into()),
-                }
-            }
-        }
-    }
-
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Unmeasured => "unmeasured: no gold set has been scored".into(),
-            Self::Measured { score, bar } => format!(
-                "{} scored {} of {} on {} gold piece(s) on {}; bar {:.1}% over at least {}",
-                score.reader,
-                score.correct,
-                score.proposed,
-                score.pieces,
-                score.scored_on,
-                bar.min_precision * 100.0,
-                bar.min_proposed
-            ),
-        }
     }
 }
 
@@ -205,8 +139,7 @@ impl Replication {
 pub enum ModelSlot {
     /// The result is from a model of this case's disease.
     DiseaseModel,
-    /// The improvement is reported, by a trusted reading, as often as the
-    /// replication rule asks, and not outweighed by reports of harm.
+    /// The improvement is reported as often as the replication rule asks, and not outweighed by reports of harm.
     MeasuredImprovement,
     /// The model is of a tissue the case names.
     TissueContext,
@@ -278,7 +211,6 @@ pub struct DiseaseModelCandidate {
     other: Vec<ModelResult>,
     tissue: Tissue,
     safety: SafetyVerdict,
-    trust: SurveyTrust,
     replication: Replication,
 }
 
@@ -297,9 +229,6 @@ impl DiseaseModelCandidate {
     }
     pub fn safety(&self) -> &SafetyVerdict {
         &self.safety
-    }
-    pub fn trust(&self) -> &SurveyTrust {
-        &self.trust
     }
     pub fn replication(&self) -> &Replication {
         &self.replication
@@ -357,18 +286,16 @@ pub struct DiseaseModelBuilder<'a> {
     results: Vec<ModelResult>,
     target_tissues: &'a [String],
     safety: Option<SafetyVerdict>,
-    trust: &'a SurveyTrust,
     replication: Replication,
 }
 
 impl<'a> DiseaseModelBuilder<'a> {
-    /// Every argument is required: a run that has no trust score or no
-    /// replication rule says so with the state, never by omission.
+    /// Every argument is required: a run that has no replication rule says
+    /// so with the state, never by omission.
     pub fn new(
         compound: CompoundRef,
         results: Vec<ModelResult>,
         target_tissues: &'a [String],
-        trust: &'a SurveyTrust,
         replication: Replication,
     ) -> Self {
         Self {
@@ -376,7 +303,6 @@ impl<'a> DiseaseModelBuilder<'a> {
             results,
             target_tissues,
             safety: None,
-            trust,
             replication,
         }
     }
@@ -403,30 +329,11 @@ impl<'a> DiseaseModelBuilder<'a> {
         )
         .len();
 
-        // Only readings the trust admits count toward the rule.
-        let trusted: Vec<&ModelResult> = supporting
-            .iter()
-            .filter(|r| self.trust.refusal(&r.reader).is_none())
-            .collect();
-        let trusted_papers = trusted
-            .iter()
-            .map(|r| r.paper.as_str())
-            .collect::<BTreeSet<_>>()
-            .len();
-        // Once any reading is trusted, every slot rests on trusted readings
-        // alone, so an unscored reader's word cannot fill one slot beside a
-        // scored reader's in another. With none trusted nothing is emitted,
-        // and the slots say what the untrusted readings would show.
-        let basis: Vec<&ModelResult> = if trusted.is_empty() {
-            supporting.iter().collect()
-        } else {
-            trusted.clone()
-        };
         let disease_model = if supporting.is_empty() {
             ModelSlotState::Unfilled {
                 why: "no checked result reports an improvement in a model of the disease".into(),
             }
-        } else if basis.iter().any(|r| r.paper_names_the_disease) {
+        } else if supporting.iter().any(|r| r.paper_names_the_disease) {
             ModelSlotState::Filled
         } else {
             ModelSlotState::Unfilled {
@@ -438,14 +345,6 @@ impl<'a> DiseaseModelBuilder<'a> {
         let improvement = if supporting.is_empty() {
             ModelSlotState::Unfilled {
                 why: "no checked result reports an improvement".into(),
-            }
-        } else if trusted.is_empty() {
-            let reader = &supporting[0].reader;
-            ModelSlotState::Unfilled {
-                why: self
-                    .trust
-                    .refusal(reader)
-                    .unwrap_or_else(|| "no trusted reading".into()),
             }
         } else if against_papers > for_papers {
             ModelSlotState::Failed {
@@ -459,10 +358,10 @@ impl<'a> DiseaseModelBuilder<'a> {
                 Replication::NotSet => ModelSlotState::Unfilled {
                     why: "the team has set no replication rule for this route".into(),
                 },
-                Replication::AtLeast { papers } if trusted_papers < papers => {
+                Replication::AtLeast { papers } if for_papers < papers => {
                     ModelSlotState::Unfilled {
                         why: format!(
-                            "reported by {trusted_papers} paper(s), and the rule asks for {papers}"
+                            "reported by {for_papers} paper(s), and the rule asks for {papers}"
                         ),
                     }
                 }
@@ -471,7 +370,7 @@ impl<'a> DiseaseModelBuilder<'a> {
         };
 
         let wanted = tissue::resolve_all(self.target_tissues);
-        let tested: BTreeSet<Tissue> = basis.iter().filter_map(|r| r.tissue).collect();
+        let tested: BTreeSet<Tissue> = supporting.iter().filter_map(|r| r.tissue).collect();
         let matched = tested.iter().copied().find(|t| wanted.contains(t));
         let tissue_context = if wanted.is_empty() {
             // Never credited to a case that names no tissue (`D-032`).
@@ -521,7 +420,6 @@ impl<'a> DiseaseModelBuilder<'a> {
                     other,
                     tissue,
                     safety,
-                    trust: self.trust.clone(),
                     replication: self.replication,
                 })
             }
@@ -555,8 +453,9 @@ pub const WHAT_THE_SAFETY_CHECK_COVERS: &str = "The safety check asks one thing:
 
 /// What a result on this route is, for any report that shows one.
 pub const WHAT_A_RESULT_IS: &str = "Each result is a model's reading of one paper, checked \
-     against the paper's own words or table. It is usually one experiment in one laboratory \
-     model, and an improvement in a model is not an improvement in a patient.";
+     against the paper's own words or table. How often the model reads a paper correctly has \
+     not been measured, so read the paper before relying on one. It is usually one experiment \
+     in one laboratory model, and an improvement in a model is not an improvement in a patient.";
 
 /// What the run's literature survey contributed to its report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -592,7 +491,10 @@ pub struct LiteratureReport {
     pub papers_listed: usize,
     pub papers_fetched: usize,
     pub papers_read: usize,
-    pub trust: SurveyTrust,
+    /// Fetched papers with a piece the model could not be asked about or
+    /// did not answer. Not findings of nothing.
+    #[serde(default)]
+    pub not_fully_read: Vec<PaperNotRead>,
     pub replication: Replication,
     pub emitted: Vec<DiseaseModelCandidate>,
     pub leads: Vec<DiseaseModelLead>,
@@ -604,7 +506,37 @@ pub struct LiteratureReport {
     pub also_named: Vec<CompoundMention>,
 }
 
+/// A fetched paper the reader did not get through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaperNotRead {
+    pub paper: String,
+    /// Pieces left unread. Zero when the paper had no piece to show.
+    pub pieces: usize,
+    /// Why the first of them was, or why there was none.
+    pub why: String,
+}
+
 impl LiteratureReport {
+    /// What to say about papers left unread, if any were: a count, then a
+    /// line for each paper with its reason.
+    pub fn unread_note(&self) -> Option<String> {
+        if self.not_fully_read.is_empty() {
+            return None;
+        }
+        let mut note = format!(
+            "{} of {} fetched paper(s) not fully read by the model, which says nothing about them:",
+            self.not_fully_read.len(),
+            self.papers_fetched,
+        );
+        for p in &self.not_fully_read {
+            note.push_str(&match p.pieces {
+                0 => format!("\n  {}: {}", p.paper, p.why),
+                n => format!("\n  {} ({n} piece(s)): {}", p.paper, p.why),
+            });
+        }
+        Some(note)
+    }
+
     /// Leads that are approved drugs, the ones a person would look at first.
     pub fn drug_leads(&self) -> impl Iterator<Item = &DiseaseModelLead> {
         self.leads.iter().filter(|l| !l.not_an_approved_drug)
@@ -639,6 +571,7 @@ mod tests {
     fn result(paper: &str, effect: Effect) -> ModelResult {
         ModelResult {
             paper: paper.into(),
+            title: String::new(),
             pmid: None,
             pmcid: None,
             paper_names_the_disease: true,
@@ -653,23 +586,6 @@ mod tests {
             tissue: Some(Tissue::Brain),
             reader: "claude-code:example".into(),
             fetched_on: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
-        }
-    }
-
-    fn trusted() -> SurveyTrust {
-        SurveyTrust::Measured {
-            score: SurveyTrustScore {
-                reader: "claude-code:example".into(),
-                gold_sha256: "0".repeat(64),
-                pieces: 5,
-                proposed: 20,
-                correct: 18,
-                scored_on: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
-            },
-            bar: SurveyBar {
-                min_precision: 0.8,
-                min_proposed: 10,
-            },
         }
     }
 
@@ -688,13 +604,12 @@ mod tests {
 
     fn assess(
         results: Vec<ModelResult>,
-        trust: &SurveyTrust,
         replication: Replication,
         tissues: &[String],
         safety: Option<SafetyVerdict>,
         compound: CompoundRef,
     ) -> Result<DiseaseModelCandidate, Box<DiseaseModelLead>> {
-        let b = DiseaseModelBuilder::new(compound, results, tissues, trust, replication);
+        let b = DiseaseModelBuilder::new(compound, results, tissues, replication);
         match safety {
             Some(v) => b.safety(v).assess(),
             None => b.assess(),
@@ -714,7 +629,6 @@ mod tests {
                 result("PMID:2", Effect::Improved),
                 result("PMID:2", Effect::NoEffect),
             ],
-            &trusted(),
             two,
             &brain(),
             Some(passed()),
@@ -727,30 +641,14 @@ mod tests {
         assert_eq!(c.compound().name(), "Examplamine");
         assert!(c.safety().direction_check_passed);
         assert_eq!(c.replication(), &two);
-        assert!(c.trust().describe().contains("18 of 20"));
     }
 
     #[test]
-    fn with_no_score_or_no_rule_nothing_is_emitted_and_the_lead_says_which() {
+    fn with_no_rule_nothing_is_emitted_and_the_lead_says_so() {
         let one = Replication::at_least(1).unwrap();
         let results = || vec![result("PMID:1", Effect::Improved)];
         let lead = assess(
             results(),
-            &SurveyTrust::Unmeasured,
-            one,
-            &brain(),
-            Some(passed()),
-            approved("Examplamine"),
-        )
-        .unwrap_err();
-        assert!(why(&lead, ModelSlot::MeasuredImprovement).contains("no reader has been scored"));
-        assert_eq!(lead.blocked().len(), 1);
-        assert!(!lead.not_an_approved_drug);
-        assert_eq!(lead.papers(), ["PMID:1"]);
-
-        let lead = assess(
-            results(),
-            &trusted(),
             Replication::NotSet,
             &brain(),
             Some(passed()),
@@ -758,10 +656,12 @@ mod tests {
         )
         .unwrap_err();
         assert!(why(&lead, ModelSlot::MeasuredImprovement).contains("no replication rule"));
+        assert_eq!(lead.blocked().len(), 1);
+        assert!(!lead.not_an_approved_drug);
+        assert_eq!(lead.papers(), ["PMID:1"]);
 
         let lead = assess(
             results(),
-            &trusted(),
             Replication::at_least(2).unwrap(),
             &brain(),
             Some(passed()),
@@ -782,69 +682,19 @@ mod tests {
     }
 
     #[test]
-    fn a_score_admits_only_its_own_reader_above_the_bar() {
-        let t = trusted();
-        assert_eq!(t.refusal("claude-code:example"), None);
-        assert!(
-            t.refusal("codex:other")
-                .unwrap()
-                .contains("the score is for")
-        );
-        let SurveyTrust::Measured { score, bar } = t else {
-            unreachable!()
-        };
-        let low = SurveyTrust::Measured {
-            score: SurveyTrustScore {
-                correct: 10,
-                ..score.clone()
-            },
-            bar,
-        };
-        assert!(
-            low.refusal(&score.reader)
-                .unwrap()
-                .contains("50.0%, under the 80.0% bar")
-        );
-        let few = SurveyTrust::Measured {
-            score: SurveyTrustScore {
-                proposed: 4,
-                correct: 4,
-                ..score.clone()
-            },
-            bar,
-        };
-        assert!(
-            few.refusal(&score.reader)
-                .unwrap()
-                .contains("4 finding(s), under the 10")
-        );
-        let none = SurveyTrust::Measured {
-            score: SurveyTrustScore {
-                proposed: 0,
-                correct: 0,
-                ..score.clone()
-            },
-            bar: SurveyBar {
-                min_precision: 0.8,
-                min_proposed: 0,
-            },
-        };
-        assert!(none.refusal(&score.reader).unwrap().contains("no finding"));
-        assert!(SurveyTrust::Unmeasured.describe().starts_with("unmeasured"));
-
-        // A reading by another reader supports nothing.
+    fn a_reading_counts_whichever_reader_made_it_and_no_score_is_asked_for() {
         let mut other = result("PMID:1", Effect::Improved);
         other.reader = "codex:other".into();
-        let lead = assess(
+        let c = assess(
             vec![other],
-            &trusted(),
             Replication::at_least(1).unwrap(),
             &brain(),
             Some(passed()),
             approved("Examplamine"),
         )
-        .unwrap_err();
-        assert!(why(&lead, ModelSlot::MeasuredImprovement).contains("the score is for"));
+        .expect("a candidate");
+        assert_eq!(c.papers(), ["PMID:1"]);
+        assert!(WHAT_A_RESULT_IS.contains("has not been measured"));
     }
 
     #[test]
@@ -857,7 +707,6 @@ mod tests {
         healthy.in_a_disease_model = false;
         let lead = assess(
             vec![image, healthy, result("PMID:3", Effect::Changed)],
-            &trusted(),
             one,
             &brain(),
             None,
@@ -885,7 +734,6 @@ mod tests {
         };
         let lead = assess(
             vec![elsewhere.clone()],
-            &trusted(),
             one,
             &brain(),
             Some(failed),
@@ -904,7 +752,6 @@ mod tests {
         // A case naming no tissue is never credited one.
         let lead = assess(
             vec![result("PMID:1", Effect::Improved)],
-            &trusted(),
             one,
             &[],
             Some(passed()),
@@ -922,7 +769,6 @@ mod tests {
                 result("PMID:2", Effect::Worsened),
                 result("PMID:3", Effect::Worsened),
             ],
-            &trusted(),
             Replication::at_least(1).unwrap(),
             &brain(),
             Some(passed()),
@@ -939,7 +785,6 @@ mod tests {
     fn a_compound_that_is_not_an_approved_drug_is_a_lead_however_complete() {
         let lead = assess(
             vec![result("PMID:1", Effect::Improved)],
-            &trusted(),
             Replication::at_least(1).unwrap(),
             &brain(),
             Some(passed()),
@@ -954,7 +799,6 @@ mod tests {
     fn the_report_reads_back_and_an_older_report_reads_as_not_run() {
         let lead = assess(
             vec![result("PMID:1", Effect::Improved)],
-            &SurveyTrust::Unmeasured,
             Replication::NotSet,
             &brain(),
             Some(passed()),
@@ -969,13 +813,12 @@ mod tests {
             papers_listed: 2,
             papers_fetched: 1,
             papers_read: 1,
-            trust: SurveyTrust::Unmeasured,
+            not_fully_read: Vec::new(),
             replication: Replication::NotSet,
             emitted: vec![],
             leads: vec![*lead, {
                 let mut l = *assess(
                     vec![],
-                    &SurveyTrust::Unmeasured,
                     Replication::NotSet,
                     &brain(),
                     None,

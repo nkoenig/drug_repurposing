@@ -206,8 +206,10 @@ struct Cli {
     figure_min_proposed: Option<usize>,
 
     /// Survey the literature on the case's gene as part of `layer3 run`
-    /// (`D-084`): search, fetch, and assess every compound the readings name
-    /// on the disease-model route. Reported apart from the paralog route.
+    /// (`D-084`): search, fetch, have `--reader` read every fetched paper,
+    /// and assess every compound the readings name on the disease-model
+    /// route. Reported apart from the paralog route. Needs a `--reader` that
+    /// runs as a signed-in tool, such as `claude-code:<model>`.
     #[arg(long = "survey", global = true)]
     with_survey: bool,
 
@@ -215,38 +217,17 @@ struct Cli {
     #[arg(long, global = true, default_value = ".dr-console/literature")]
     survey_dir: PathBuf,
 
-    /// Papers whose files a survey fetches.
+    /// Papers whose files a survey fetches. `--reader` reads every one of
+    /// them through its signed-in tool, one model call per piece.
     #[arg(long, global = true, default_value_t = dr_run::SurveySpec::DEFAULT_FETCH_TOP)]
     survey_fetch: usize,
 
-    /// Fetched papers the survey has `--reader` read, through its signed-in
-    /// tool. One model call per piece. 0 reads none.
-    #[arg(long, global = true, default_value_t = 0)]
-    survey_read: usize,
-
     /// The disease-model route's replication rule: independent papers that
     /// must report the improvement. The team's to set; with none, the route
-    /// emits nothing.
+    /// emits nothing. The reader's accuracy is not measured and does not
+    /// gate.
     #[arg(long, global = true)]
     survey_min_papers: Option<usize>,
-
-    /// The reader's score on the survey gold set, from `dr literature score
-    /// --write-trust`. With none, readings fill nothing.
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH",
-        requires_all = ["survey_bar", "survey_min_proposed"]
-    )]
-    survey_trust: Option<PathBuf>,
-
-    /// The precision that score must reach, above 0 and at most 1. No default.
-    #[arg(long, global = true, requires = "survey_trust")]
-    survey_bar: Option<f64>,
-
-    /// The findings that precision must be measured over.
-    #[arg(long, global = true, requires = "survey_trust")]
-    survey_min_proposed: Option<usize>,
 
     #[command(subcommand)]
     command: Command,
@@ -4489,7 +4470,6 @@ fn render_literature(
         r.searched_on,
         r.survey
     )?;
-    writeln!(out, "  reader trust      {}", r.trust.describe())?;
     writeln!(out, "  replication rule  {}", r.replication.describe())?;
     writeln!(out, "  {WHAT_A_RESULT_IS}")?;
     if r.papers_read == 0 {
@@ -4498,6 +4478,9 @@ fn render_literature(
             "  No paper has been read by a model, so no result is listed. That is about what \
              was read, not about the papers."
         )?;
+    }
+    if let Some(note) = r.unread_note() {
+        writeln!(out, "  {note}")?;
     }
     writeln!(
         out,
@@ -4717,42 +4700,36 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
     spec.extract_max_statements = Some(cli.extract_max_statements);
-    if cli.with_survey
-        && !matches!(
-            cli.command,
-            Command::Layer3 {
-                what: Layer3Cmd::Run { .. }
-            }
-        )
-    {
+    let surveys = matches!(
+        cli.command,
+        Command::Layer3 {
+            what: Layer3Cmd::Run { .. }
+        }
+    );
+    if cli.with_survey && !surveys {
         // Only `layer3 run` surveys; a flag that silently did nothing would
         // read as a survey that found nothing (`D-028`).
         eprintln!(
             "note: --survey takes effect only with `layer3 run`; this command makes no survey"
         );
-    } else if !cli.with_survey
-        && (cli.survey_min_papers.is_some() || cli.survey_trust.is_some() || cli.survey_read > 0)
-    {
+    } else if !cli.with_survey && cli.survey_min_papers.is_some() {
         eprintln!("note: the --survey-* options take effect only with --survey");
     }
-    if cli.with_survey {
-        let mut survey = dr_run::SurveySpec::search_and_fetch(&cli.survey_dir);
+    if cli.with_survey && surveys {
+        // A survey reads every paper it fetches, and reads through a
+        // signed-in tool.
+        if cli.reader.provider.cli_binary().is_none() {
+            anyhow::bail!(
+                "--survey has a model read every paper it fetches, through a signed-in tool, \
+                 and --reader {} is not one; pass --reader claude-code:<model>",
+                cli.reader
+            );
+        }
+        let mut survey = dr_run::SurveySpec::new(&cli.survey_dir);
         survey.fetch_top = cli.survey_fetch;
-        survey.read_top = cli.survey_read;
-        survey.reader = (cli.survey_read > 0).then(|| cli.reader.clone());
-        survey.reader_tool = survey
-            .reader
-            .as_ref()
-            .and_then(|r| dr_sources::reader::cli::find(r.provider));
+        survey.reader = Some(cli.reader.clone());
+        survey.reader_tool = dr_sources::reader::cli::find(cli.reader.provider);
         survey.min_papers = cli.survey_min_papers;
-        survey.trust_score = cli.survey_trust.clone();
-        survey.bar = match (cli.survey_bar, cli.survey_min_proposed) {
-            (Some(min_precision), Some(min_proposed)) => Some(dr_core::disease_model::SurveyBar {
-                min_precision,
-                min_proposed,
-            }),
-            _ => None,
-        };
         spec.survey = Some(survey);
     }
     Ok(spec)

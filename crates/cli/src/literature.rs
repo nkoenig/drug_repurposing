@@ -74,15 +74,12 @@ pub enum LiteratureCmd {
     /// Every compound the read papers' findings name, with the papers.
     Compounds { survey: String },
     /// Score `--reader`'s readings in a survey against the hand-read gold
-    /// set (`D-084`). The score is what lets its readings fill a slot on
-    /// the disease-model route.
+    /// set (`D-084`). A measurement to read: it does not decide what a run
+    /// reports.
     Score {
         survey: String,
         #[arg(long, default_value = "bench/extract/survey_gold.yaml")]
         gold: PathBuf,
-        /// Write the score here, for `--survey-trust`.
-        #[arg(long)]
-        write_trust: Option<PathBuf>,
     },
 }
 
@@ -541,11 +538,7 @@ pub async fn run(
             let row = find(&survey, &paper)?;
             show(&page_of(&store, &slug, row)?, row, format, out)
         }
-        LiteratureCmd::Score {
-            survey: slug,
-            gold,
-            write_trust,
-        } => {
+        LiteratureCmd::Score { survey: slug, gold } => {
             use dr_survey::gold::{GoldSet, Scored, score};
             let survey = load(&store, &slug)?;
             let gold = GoldSet::load(&gold)?;
@@ -560,12 +553,9 @@ pub async fn run(
                 Scored::EmptyGoldSet => {
                     writeln!(
                         out,
-                        "The gold set lists no piece, so nothing can be scored and the survey \
-                         trust stays unmeasured. Every piece in it must be one a person read."
+                        "The gold set lists no piece, so nothing can be scored and the reader's \
+                         accuracy stays unmeasured. Every piece in it must be one a person read."
                     )?;
-                    if write_trust.is_some() {
-                        bail!("no score to write: the gold set is empty");
-                    }
                 }
                 Scored::NotAllRead { unread } => {
                     writeln!(
@@ -577,9 +567,6 @@ pub async fn run(
                     )?;
                     for (paper, piece) in &unread {
                         writeln!(out, "  {paper}, {piece}")?;
-                    }
-                    if write_trust.is_some() {
-                        bail!("no score to write: not every gold piece was read");
                     }
                 }
                 Scored::Score {
@@ -608,11 +595,6 @@ pub async fn run(
                             f.intervention,
                             f.effect.label()
                         )?;
-                    }
-                    if let Some(path) = write_trust {
-                        std::fs::write(&path, serde_json::to_string_pretty(&score)?)
-                            .with_context(|| format!("writing {}", path.display()))?;
-                        writeln!(out, "score written to {}", path.display())?;
                     }
                 }
             }

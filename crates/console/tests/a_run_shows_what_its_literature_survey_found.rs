@@ -33,8 +33,12 @@ fn open(h: &mut H<'_>, id: i64, t: Tab) {
 fn record(root: &std::path::Path, literature: LiteratureEvidence) -> i64 {
     let ws = dr_console::workspace::Workspace::new(root);
     let mut s = spec(root, EvidenceArm::AllHeld);
-    let mut survey = SurveySpec::search_and_fetch(".dr-console/literature");
+    let mut survey = SurveySpec::new(".dr-console/literature");
     survey.fetch_top = 7;
+    survey.reader = Some(dr_sources::reader::ReaderModel::new(
+        dr_sources::reader::Provider::ClaudeCode,
+        "example-model",
+    ));
     survey.min_papers = Some(2);
     s.survey = Some(survey);
     let mut report = common::curated();
@@ -111,10 +115,10 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     assert!(has(&h, "Hazardine"));
     assert!(has(&h, "boxed_warning names seizure"));
     assert!(has(&h, "reported by 1 paper(s), and the rule asks for 2"));
-    assert!(has(
-        &h,
-        "Not an approved drug, so never emitted (1): Placebol"
-    ));
+    // A compound that is not an approved drug is shown in full, apart.
+    assert!(has(&h, "LEADS THAT ARE NOT APPROVED DRUGS"));
+    assert!(has(&h, "1. Placebol"));
+    assert!(has(&h, "only an approved drug can be a result"));
     assert!(has(&h, "1 intervention(s) named are not compounds"));
     assert!(has(
         &h,
@@ -146,9 +150,9 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     assert_eq!((e.survey_fetch, e.survey_min_papers), (7, 2));
     assert!(has(
         &h,
-        "fetch 7 paper(s), read 0; replication rule 2 paper(s); reader bar not set"
+        "fetch and read 7 paper(s) with claude-code:example-model; replication rule 2 paper(s)"
     ));
-    assert!(has(&h, "--survey-min-papers 2"));
+    assert!(!has(&h, "EQUIVALENT COMMAND"));
 }
 
 #[test]
@@ -175,9 +179,13 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
     h.state_mut().wizard.evidence.survey = Choice::Use;
     settle(&mut h);
     assert!(has(&h, "Papers fetched"));
+    // Every fetched paper is read: there is no second count to set.
+    assert!(!has(&h, "Papers read by the model"));
+    assert!(has(&h, "Model that reads them"));
+    assert!(!has(&h, "precision bar") && !has(&h, "over at least"));
     assert!(has(
         &h,
-        "Both rules are the team's and neither has a default"
+        "how often it reads a paper correctly has not been measured"
     ));
 
     let ws = dr_console::workspace::Workspace::new(dir.path());
@@ -190,10 +198,7 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
         let mut probe = dr_console::wizard::EvidenceStep {
             survey: e.survey,
             survey_fetch: e.survey_fetch,
-            survey_read: e.survey_read,
             survey_min_papers: e.survey_min_papers,
-            survey_bar: e.survey_bar.clone(),
-            survey_min_proposed: e.survey_min_proposed,
             reader: e.reader.clone(),
             reader_signed_in: e.reader_signed_in,
             ..Default::default()
@@ -210,7 +215,6 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
         probe.reading = Choice::Skip;
         probe.blocks(&ws, true)
     };
-    assert_eq!(blocks(&h), None, "search and fetch needs no model");
     h.state_mut().wizard.evidence.survey = Choice::Unset;
     assert!(
         blocks(&h)
@@ -218,15 +222,10 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
             .contains("Choose whether the run surveys the literature")
     );
     h.state_mut().wizard.evidence.survey = Choice::Use;
-    let s = h.state().wizard.evidence.spec(&ws).survey.unwrap();
-    assert_eq!((s.read_top, s.min_papers, s.bar), (0, None, None));
 
-    // Reading needs a chosen, signed-in model.
-    {
-        let e = &mut h.state_mut().wizard.evidence;
-        e.survey_read = 3;
-        e.reader = None;
-    }
+    // Every fetched paper is read, so a survey needs a chosen, signed-in
+    // model whatever else is set.
+    h.state_mut().wizard.evidence.reader = None;
     assert!(blocks(&h).unwrap().contains("choose the model that reads"));
     h.state_mut().wizard.evidence.reader = Some(reader.clone());
     h.state_mut().wizard.evidence.reader_signed_in = false;
@@ -234,35 +233,16 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
     h.state_mut().wizard.evidence.reader_signed_in = true;
     assert_eq!(blocks(&h), None);
 
-    // A bar is a percentage, and needs a score to hold to it.
-    h.state_mut().wizard.evidence.survey_bar = "eighty".into();
-    assert!(blocks(&h).unwrap().contains("a percentage above 0"));
-    h.state_mut().wizard.evidence.survey_bar = "80%".into();
-    assert!(blocks(&h).unwrap().contains("has no survey score"));
-    let score = ws.survey_trust_path(&reader);
-    std::fs::create_dir_all(score.parent().unwrap()).unwrap();
-    std::fs::write(
-        &score,
-        r#"{"reader":"claude-code:example-model","gold_sha256":"0","pieces":4,"proposed":12,"correct":11,"scored_on":"2026-12-09"}"#,
-    )
-    .unwrap();
-    assert_eq!(blocks(&h), None);
     {
         let e = &mut h.state_mut().wizard.evidence;
         e.survey_min_papers = 2;
         e.reader_tool = Some("/somewhere/claude".into());
     }
     let s = h.state().wizard.evidence.spec(&ws).survey.unwrap();
-    assert_eq!((s.read_top, s.min_papers), (3, Some(2)));
+    assert_eq!(s.min_papers, Some(2));
     assert_eq!(s.reader, Some(reader));
     assert_eq!(s.reader_tool, Some("/somewhere/claude".into()));
-    let bar = s.bar.unwrap();
-    assert_eq!((bar.min_precision, bar.min_proposed), (0.8, 10));
-    assert!(s.trust_score.is_some());
-    assert!(
-        s.policy(dir.path()).is_ok(),
-        "the run can load what the wizard wrote"
-    );
+    assert!(s.policy().is_ok(), "the run can load what the wizard wrote");
     settle(&mut h);
 }
 

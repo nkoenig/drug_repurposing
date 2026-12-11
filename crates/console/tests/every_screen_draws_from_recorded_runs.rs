@@ -230,8 +230,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
     h.get_by_label("Run again with these inputs").click();
     settle(&mut h);
     assert_eq!(h.state().wizard.step, Step::Review);
-    assert!(has(&h, "EQUIVALENT COMMAND"));
-    assert!(has(&h, "--ema data/ema/ema_medicines.xlsx"));
+    assert!(!has(&h, "EQUIVALENT COMMAND"));
     assert!(has(&h, "the designed vector"));
     assert!(has(&h, "UTC, which is what the cache keys on"));
 

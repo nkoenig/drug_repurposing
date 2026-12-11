@@ -328,24 +328,19 @@ async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_r
             )
         }
     };
-    let score = |gold: &Path, write: Option<PathBuf>| LiteratureCmd::Score {
+    let score = |gold: &Path| LiteratureCmd::Score {
         survey: "gene1".into(),
         gold: gold.to_path_buf(),
-        write_trust: write,
     };
 
-    // The shipped gold set is empty: nothing is scored, and nothing written.
+    // The shipped gold set is empty: nothing is scored.
     let shipped =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/extract/survey_gold.yaml");
-    let (out, r) = run(score(&shipped, None), None).await;
+    let (out, r) = run(score(&shipped), None).await;
     assert!(
         r.is_ok() && out.contains("The gold set lists no piece"),
         "{out}"
     );
-    let trust = l.off.path("trust.json");
-    let (_, r) = run(score(&shipped, Some(trust.clone())), None).await;
-    assert!(r.unwrap_err().contains("the gold set is empty"));
-    assert!(!trust.exists());
 
     // A test gold set for the made-up paper. Not a real one: a real row is a
     // piece a person read.
@@ -355,13 +350,13 @@ async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_r
         "version: 1\npieces:\n  - paper: \"PMID:101\"\n    piece: \"Results text\"\n    read_by: a test\n    read_on: 2026-12-09\n    findings:\n      - intervention: examplamine\n        effect: improved\n      - intervention: Missedol\n        effect: worsened\n",
     )
     .unwrap();
-    let (out, r) = run(score(&gold, Some(trust.clone())), None).await;
+    let (out, r) = run(score(&gold), None).await;
     assert!(
         out.contains("has not read 1 of the gold set's 1 piece(s)"),
         "{out}"
     );
     assert!(out.contains("PMID:101, Results text"), "{out}");
-    assert!(r.unwrap_err().contains("not every gold piece was read"));
+    r.unwrap();
 
     let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
     "structured_output": {
@@ -398,7 +393,7 @@ async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_r
         "{out}"
     );
 
-    let (out, r) = run(score(&gold, Some(trust.clone())), None).await;
+    let (out, r) = run(score(&gold), None).await;
     r.unwrap();
     assert!(
         out.contains("1 of 2 finding(s) correct on 1 gold piece(s), precision 50.0%; 1 result(s) a person found were not read."),
@@ -408,18 +403,11 @@ async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_r
         out.contains("WRONG  PMID:101, Results text: GENE1 worsened"),
         "{out}"
     );
-    let written: dr_core::disease_model::SurveyTrustScore =
-        serde_json::from_str(&std::fs::read_to_string(&trust).unwrap()).unwrap();
-    assert_eq!(
-        (written.proposed, written.correct, written.pieces),
-        (2, 1, 1)
-    );
-    assert_eq!(written.reader, "claude-code:example-model");
 
     // A gold file in another layout, or listing a piece twice, is refused.
     std::fs::write(&gold, "version: 1\nrows: []\n").unwrap();
-    let (_, r) = run(score(&gold, None), None).await;
+    let (_, r) = run(score(&gold), None).await;
     assert!(r.unwrap_err().contains("not in the expected layout"));
-    let (_, r) = run(score(&l.off.path("absent.yaml"), None), None).await;
+    let (_, r) = run(score(&l.off.path("absent.yaml")), None).await;
     assert!(r.unwrap_err().contains("reading the gold set"));
 }

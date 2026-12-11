@@ -76,26 +76,32 @@ pub async fn run_case(
         on_stage,
     )
     .await?;
-    if let (Some(survey), Some(policy)) = (&spec.survey, &resolved.survey_policy) {
+    if let (Some(survey), Some(replication)) = (&spec.survey, resolved.survey_policy) {
         on_stage(RunStage::SurveyingLiterature);
-        let reader = match (&survey.reader, survey.read_top) {
-            (Some(model), n) if n > 0 => Some(SurveyReader {
-                model,
-                tool: survey.reader_tool.clone(),
-            }),
-            _ => None,
+        layer3.literature = match &survey.reader {
+            Some(model) => {
+                survey::survey_case(
+                    fetcher,
+                    survey,
+                    &spec.workspace,
+                    replication,
+                    case,
+                    &layer3,
+                    &SurveyReader {
+                        model,
+                        tool: survey.reader_tool.clone(),
+                    },
+                    &resolved.ema_lookup(),
+                )
+                .await
+            }
+            // Every fetched paper is read, so a survey with no reader
+            // fetches nothing.
+            None => dr_core::disease_model::LiteratureEvidence::Failed {
+                why: "no model was named to read the papers, and every fetched paper is read"
+                    .into(),
+            },
         };
-        layer3.literature = survey::survey_case(
-            fetcher,
-            survey,
-            &spec.workspace,
-            policy,
-            case,
-            &layer3,
-            reader.as_ref(),
-            &resolved.ema_lookup(),
-        )
-        .await;
     }
     Ok(CaseRun {
         layer1,

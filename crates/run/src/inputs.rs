@@ -3,7 +3,7 @@
 use crate::library::{Loaded, Role, SourceRef, load_source};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use dr_core::disease_model::{Replication, SurveyBar, SurveyTrust, SurveyTrustScore};
+use dr_core::disease_model::Replication;
 use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
@@ -129,13 +129,10 @@ pub struct SurveySpec {
     /// Papers listed by the search.
     pub limit: usize,
     /// Papers whose files are fetched, taken in the search's order from
-    /// those PMC holds.
+    /// those PMC holds. Every one of them is read.
     pub fetch_top: usize,
-    /// Fetched papers a model reads. Zero reads none, and then the route
-    /// rests on what earlier runs read.
-    pub read_top: usize,
-    /// The model that reads them, through its signed-in tool. With none,
-    /// nothing is read.
+    /// The model that reads every fetched paper, through its signed-in
+    /// tool. With none the survey is not made.
     pub reader: Option<ReaderModel>,
     /// Where that reader's signed-in tool is on this machine. Not recorded:
     /// it describes the machine, not the run.
@@ -144,66 +141,31 @@ pub struct SurveySpec {
     /// The replication rule: independent papers that must report the
     /// improvement. `None` is "not set", and then nothing is emitted.
     pub min_papers: Option<usize>,
-    /// The reader's score on the survey gold set, written by
-    /// `dr literature score --write-trust`.
-    pub trust_score: Option<PathBuf>,
-    /// The bar that score must clear. The team's; there is no default.
-    pub bar: Option<SurveyBar>,
 }
 
 impl SurveySpec {
     pub const DEFAULT_LIMIT: usize = 1000;
     pub const DEFAULT_FETCH_TOP: usize = 20;
 
-    /// What the disease-model route may do under this spec. Refuses a score
-    /// with no bar and a bar with no score: either alone would read as a
-    /// measured trust and is not one (`D-028`).
-    pub fn policy(&self, workspace: &Path) -> Result<(SurveyTrust, Replication)> {
-        let replication = match self.min_papers {
-            None => Replication::NotSet,
+    /// The replication rule the disease-model route holds a result to.
+    pub fn policy(&self) -> Result<Replication> {
+        match self.min_papers {
+            None => Ok(Replication::NotSet),
             Some(n) => Replication::at_least(n)
-                .context("the replication rule must ask for at least one paper")?,
-        };
-        let trust = match (&self.trust_score, self.bar) {
-            (None, None) => SurveyTrust::Unmeasured,
-            (Some(_), None) => anyhow::bail!(
-                "a survey trust score was given with no bar to clear; set the minimum \
-                 precision and the minimum number of findings"
-            ),
-            (None, Some(_)) => {
-                anyhow::bail!("a survey bar was given with no trust score to hold to it")
-            }
-            (Some(path), Some(bar)) => {
-                if !(bar.min_precision > 0.0 && bar.min_precision <= 1.0) {
-                    anyhow::bail!("the survey bar's precision must be above 0 and at most 1");
-                }
-                let path = if path.is_absolute() {
-                    path.clone()
-                } else {
-                    workspace.join(path)
-                };
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("reading survey trust score {}", path.display()))?;
-                let score: SurveyTrustScore = serde_json::from_str(&text)
-                    .with_context(|| format!("{} is not a survey trust score", path.display()))?;
-                SurveyTrust::Measured { score, bar }
-            }
-        };
-        Ok((trust, replication))
+                .context("the replication rule must ask for at least one paper"),
+        }
     }
 
-    /// Search and fetch only: no model reads, no rule, no score.
-    pub fn search_and_fetch(dir: impl Into<PathBuf>) -> Self {
+    /// A survey kept in `dir`, with no reader named yet, no rule and no
+    /// score.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             limit: Self::DEFAULT_LIMIT,
             fetch_top: Self::DEFAULT_FETCH_TOP,
-            read_top: 0,
             reader: None,
             reader_tool: None,
             min_papers: None,
-            trust_score: None,
-            bar: None,
         }
     }
 }
@@ -447,22 +409,13 @@ impl InputSpec {
             if survey.fetch_top != SurveySpec::DEFAULT_FETCH_TOP {
                 args.push(format!("--survey-fetch {}", survey.fetch_top));
             }
-            if let (Some(reader), true) = (&survey.reader, survey.read_top > 0) {
-                args.push(format!("--survey-read {}", survey.read_top));
-                // One `--reader` serves both; a run that also extracts has
-                // already named it.
-                if self.reader().is_none() {
-                    args.push(format!("--reader {reader}"));
-                }
+            // One `--reader` serves both; a run that also extracts has
+            // already named it.
+            if let (Some(reader), None) = (&survey.reader, self.reader()) {
+                args.push(format!("--reader {reader}"));
             }
             if let Some(n) = survey.min_papers {
                 args.push(format!("--survey-min-papers {n}"));
-            }
-            if let (Some(score), Some(bar)) = (&survey.trust_score, survey.bar) {
-                args.push("--survey-trust".into());
-                args.push(quote(&score.display().to_string()));
-                args.push(format!("--survey-bar {}", bar.min_precision));
-                args.push(format!("--survey-min-proposed {}", bar.min_proposed));
             }
         }
         args.push("layer3 run".into());
@@ -527,7 +480,7 @@ pub struct Resolved {
     pub notes: Vec<String>,
     /// What the survey's disease-model route may do; `None` when the run
     /// makes no survey.
-    pub survey_policy: Option<(SurveyTrust, Replication)>,
+    pub survey_policy: Option<Replication>,
 }
 
 /// Appended to the citation of every measurement read from a source that is
@@ -668,14 +621,13 @@ impl Resolved {
         let survey_policy = match &spec.survey {
             None => None,
             Some(s) => {
-                let (trust, replication) = s.policy(&spec.workspace)?;
+                let replication = s.policy()?;
                 notes.push(format!(
-                    "literature survey: on. Disease-model route: reader trust {}; replication \
-                     rule {}.",
-                    trust.describe(),
+                    "literature survey: on. Disease-model route: replication rule {}. The \
+                     reader's accuracy is not measured.",
                     replication.describe()
                 ));
-                Some((trust, replication))
+                Some(replication)
             }
         };
         Ok(Self {

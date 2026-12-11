@@ -12,8 +12,8 @@
 use crate::inputs::SurveySpec;
 use dr_core::compound::CompoundRef;
 use dr_core::disease_model::{
-    CompoundMention, DiseaseModelBuilder, LiteratureEvidence, LiteratureReport, Replication,
-    SurveyTrust,
+    CompoundMention, DiseaseModelBuilder, LiteratureEvidence, LiteratureReport, PaperNotRead,
+    Replication,
 };
 use dr_layer1::CaseInput;
 use dr_layer3::Layer3Report;
@@ -42,13 +42,24 @@ pub async fn survey_case(
     fetcher: &Fetcher,
     spec: &SurveySpec,
     workspace: &Path,
-    policy: &(SurveyTrust, Replication),
+    replication: Replication,
     case: &CaseInput,
     layer3: &Layer3Report,
-    reader: Option<&SurveyReader<'_>>,
+    reader: &SurveyReader<'_>,
     ema: &EmaLookup<'_>,
 ) -> LiteratureEvidence {
-    match survey(fetcher, spec, workspace, policy, case, layer3, reader, ema).await {
+    match survey(
+        fetcher,
+        spec,
+        workspace,
+        replication,
+        case,
+        layer3,
+        reader,
+        ema,
+    )
+    .await
+    {
         Ok(report) => LiteratureEvidence::Ran(Box::new(report)),
         Err(why) => LiteratureEvidence::Failed { why },
     }
@@ -59,10 +70,10 @@ async fn survey(
     fetcher: &Fetcher,
     spec: &SurveySpec,
     workspace: &Path,
-    (trust, replication): &(SurveyTrust, Replication),
+    replication: Replication,
     case: &CaseInput,
     layer3: &Layer3Report,
-    reader: Option<&SurveyReader<'_>>,
+    reader: &SurveyReader<'_>,
     ema: &EmaLookup<'_>,
 ) -> Result<LiteratureReport, String> {
     let dir = if spec.dir.is_absolute() {
@@ -110,26 +121,47 @@ async fn survey(
         papers.push((row, page));
     }
 
-    if let Some(reader) = reader {
-        for (row, page) in papers.iter_mut().take(spec.read_top) {
-            let unread: Vec<usize> = read::readable(page)
-                .into_iter()
-                .filter(|i| page.pieces[*i].reading.is_none())
-                .collect();
-            for i in unread {
-                // A piece that could not be read stays unread and is tried
-                // again by the next run; it is not a finding of nothing.
-                if read::read_piece(fetcher, reader.model, reader.tool.clone(), &topic, page, i)
-                    .await
-                    .is_ok()
-                {
-                    store
-                        .save_page(&slug, row, page)
-                        .map_err(|e| e.to_string())?;
+    // Every fetched paper is read. A piece that could not be read stays
+    // unread, is tried again by the next run, and is reported: it is not a
+    // finding of nothing.
+    let mut not_fully_read = Vec::new();
+    for (row, page) in papers.iter_mut() {
+        let readable = read::readable(page);
+        if readable.is_empty() {
+            not_fully_read.push(PaperNotRead {
+                paper: row.key.clone(),
+                pieces: 0,
+                why: "nothing fetched for it can be shown to a model".into(),
+            });
+            continue;
+        }
+        let unread: Vec<usize> = readable
+            .into_iter()
+            .filter(|i| page.pieces[*i].reading.is_none())
+            .collect();
+        let mut failed = 0;
+        let mut why = None;
+        for i in unread {
+            match read::read_piece(fetcher, reader.model, reader.tool.clone(), &topic, page, i)
+                .await
+            {
+                Ok(()) => store
+                    .save_page(&slug, row, page)
+                    .map_err(|e| e.to_string())?,
+                Err(e) => {
+                    failed += 1;
+                    why.get_or_insert_with(|| e.to_string());
                 }
             }
-            survey.absorb(page);
         }
+        if let Some(why) = why {
+            not_fully_read.push(PaperNotRead {
+                paper: row.key.clone(),
+                pieces: failed,
+                why,
+            });
+        }
+        survey.absorb(page);
     }
     store.save(&survey).map_err(|e| e.to_string())?;
 
@@ -153,8 +185,7 @@ async fn survey(
                 compound,
                 results.clone(),
                 &case.target_tissues,
-                trust,
-                *replication,
+                replication,
             )
             .safety(verdict)
             .assess(),
@@ -164,8 +195,7 @@ async fn survey(
                 CompoundRef::unresolved(name),
                 results.clone(),
                 &case.target_tissues,
-                trust,
-                *replication,
+                replication,
             )
             .assess(),
         };
@@ -222,8 +252,8 @@ async fn survey(
         papers_listed: survey.papers.len(),
         papers_fetched: papers.len(),
         papers_read: gathered.papers_read,
-        trust: trust.clone(),
-        replication: *replication,
+        not_fully_read,
+        replication,
         emitted,
         leads,
         not_compounds: gathered.not_compounds,

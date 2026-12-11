@@ -39,6 +39,7 @@ pub fn gather(papers: &[(PaperRow, PaperPage)]) -> Gathered {
                 }
                 let result = ModelResult {
                     paper: row.key.clone(),
+                    title: row.title.clone(),
                     pmid: row.pmid.map(u64::from),
                     pmcid: row.pmcid.clone(),
                     paper_names_the_disease: row.mention != Mention::Elsewhere,

@@ -167,27 +167,14 @@ pub mod example {
         };
         use dr_core::disease_model::{
             CompoundMention, DiseaseModelBuilder, Effect, LiteratureReport, ModelResult,
-            Replication, SurveyBar, SurveyTrust, SurveyTrustScore,
+            Replication,
         };
         let reader = "claude-code:example-model";
         let on: chrono::NaiveDate = "2026-12-09".parse().expect("a date");
-        let trust = SurveyTrust::Measured {
-            score: SurveyTrustScore {
-                reader: reader.into(),
-                gold_sha256: "0".repeat(64),
-                pieces: 4,
-                proposed: 12,
-                correct: 11,
-                scored_on: on,
-            },
-            bar: SurveyBar {
-                min_precision: 0.8,
-                min_proposed: 10,
-            },
-        };
         let replication = Replication::at_least(1).expect("one paper is a rule");
         let result = |paper: &str, effect: Effect, in_model: bool| ModelResult {
             paper: paper.into(),
+            title: "An example paper".into(),
             pmid: None,
             pmcid: Some("PMC1".into()),
             paper_names_the_disease: true,
@@ -231,7 +218,7 @@ pub mod example {
         };
         let tissues = vec!["Brain_Cortex".to_string()];
         let build = |compound, results, safety: Option<SafetyVerdict>, rule| {
-            let b = DiseaseModelBuilder::new(compound, results, &tissues, &trust, rule);
+            let b = DiseaseModelBuilder::new(compound, results, &tissues, rule);
             match safety {
                 Some(v) => b.safety(v).assess(),
                 None => b.assess(),
@@ -278,7 +265,7 @@ pub mod example {
             papers_listed: 2,
             papers_fetched: 1,
             papers_read: 1,
-            trust,
+            not_fully_read: Vec::new(),
             replication,
             emitted: vec![emitted],
             leads,

@@ -1075,9 +1075,36 @@ Invariant 7 is a rejection beside the slots, as on the paralog route: a name tha
 - The bar and the replication rule are judgement calls the team owns. Set loosely, this route emits drugs on one laboratory result.
 - Slot 4 here checks the label against the phenotype and nothing else. Ivabradine is a heart-rate drug; proportionality stays with the clinician (`D-075`).
 
+### Amended 2026-12-10: every fetched paper is read
+
+The human's decision. A survey had two counts, papers fetched and papers a model reads, and the second defaulted to 0, so a run could fetch papers and name no drug. The second count is removed: the model reads every paper the survey fetches.
+
+- `SurveySpec.read_top`, `--survey-read` and the console's "Papers read by the model" are gone. `--survey-fetch` is the one count, and it is now also the number of papers put to a model, one call per piece.
+- A survey needs a reader that runs as a signed-in tool. The console blocks the Evidence step until one is chosen and signed in. `dr --survey` refuses a `--reader` that is not one, and a run whose spec names none reports the survey as not made.
+- A fetched paper the model did not get through is listed on the report with the number of pieces left and the first reason (`LiteratureReport.not_fully_read`). It was dropped without a word before.
+- A spec recorded with `read_top` still loads; the field is ignored.
+- `dr literature fetch` and `dr literature read` stay two commands. That is outside a run and was not part of the decision.
+
+Not verified: no live run has been made since the change, so the cost of reading 20 papers by default is unmeasured.
+
+### Amended 2026-12-10: the reader's accuracy no longer gates
+
+The human's decision, taken over the alternatives of a fixed built-in bar (60% over at least 10 findings, as `D-081` uses) and of keeping the route to leads only. This reverses the "reader trust" half of this record.
+
+- `SurveyTrust`, `SurveyBar`, `SurveySpec.trust_score`/`bar`, `--survey-trust`, `--survey-bar`, `--survey-min-proposed`, `dr literature score --write-trust` and the console's "Reader's precision bar" are removed.
+- A drug is emitted on the disease-model route when the replication rule is set and met and the other three slots are filled. Any reader's checked reading counts. The replication rule still has no default, so a run that sets none emits nothing on this route.
+- What still stands between a reading and a result: the quote or table cell must be in the paper; a finding read from an image alone supports nothing; more papers reporting harm than help fails the slot; the paper must name the gene or disease; the tissue must match; the label check must pass; the compound must be an approved drug.
+- What no longer does: any measurement of how often the model reads a paper correctly. **No such measurement exists**: the gold set is empty. `WHAT_A_RESULT_IS`, printed with every result, now says so.
+- `dr literature score` remains as a measurement to read. `OQ-40` stays open. `OQ-41` narrows to the replication rule.
+- The console's Review step no longer shows the equivalent command; a recorded run still carries it.
+
+**Consequence to read results by:** an emitted candidate on this route can rest on a model's misreading of one paper when the rule is set to 1. Nothing on the paralog route changes.
+
+Not verified: no live run under the new rule; no emitted candidate on this route has been produced from real papers.
+
 ### Not built
 
-- **Any gold piece.** So no reader is scored and the route emits nothing today.
+- **Any gold piece.** So no reader is scored. Since the 2026-12-10 amendment below that no longer stops the route emitting.
 - `bench run --live` does not survey. No benchmark figure includes this route.
 - The evidence store keeps the section verbatim in the report and does **not** index it: `dr store compound ivabradine` does not find a lead.
 - The gold file's hash is recorded on a score and not pinned, because the file is empty; pin it when it has rows, as `D-081` does.
@@ -3878,7 +3905,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 ## Open, not yet decided
 
 - **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables. **Partly closed 2026-11-23:** the mapping proposal is built (`dr_run::review`, `dr data propose`, the Data screen), with a deterministic check in place of a score. Still open: a proposal for a new role, and any measurement of how often a proposal is right.
-- **The replication rule and the reader's bar for the disease-model route (OQ-41).** Opened 2026-12-09 by `D-084`. Neither has a default and the route emits nothing until both are set: how many independent papers must report an improvement, and what precision over how many findings a reader must score on the survey gold set. The team's decision, after a gold set exists.
+- **The replication rule for the disease-model route (OQ-41).** Opened 2026-12-09 by `D-084`. It has no default and the route emits nothing until it is set: how many independent papers must report an improvement. The team's decision. Opened with a second half, the precision a reader must score on the survey gold set; that half was removed by the human's decision on 2026-12-10 (`D-084`, amended).
 - **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence. **Narrowed by `D-084`:** the scorer and the gold file exist (`dr literature score`, `bench/extract/survey_gold.yaml`); the file is empty, and what is open is a person reading pieces into it.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.
 - **Transcriptional adaptation as a stratifier (OQ-2).** Whether baseline paralog expression predicts response. Note the X-linked wrinkle: for a heterozygous female with an X-linked gene, "does a functional allele remain" is mosaic and cell-by-cell, so Layer 1 needs an explicit X-linked branch rather than a binary flag (`dr_layer1::case::VariantAssessment` now implements this branch).

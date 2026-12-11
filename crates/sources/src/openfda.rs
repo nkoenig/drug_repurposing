@@ -393,10 +393,36 @@ fn excerpt_around(text: &str, byte_pos: usize, match_len: usize, radius: usize) 
         .map(|(i, _)| i)
         .find(|&i| i >= target_end)
         .unwrap_or(text.len());
-    text[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    // The `*_table` sections are HTML; a report quotes the words. A cut that
+    // lands inside a tag is moved out of it first.
+    let start = tag_around(text, start).map_or(start, |(_, close)| close);
+    let end = tag_around(text, end)
+        .map_or(end, |(open, _)| open)
+        .max(start);
+    let raw = &text[start..end];
+    let plain = dr_core::markup::without_tags(raw);
+    let matched = &text[byte_pos..(byte_pos + match_len).min(text.len())];
+    if plain.contains(matched) {
+        plain
+    } else {
+        // The match was inside a tag. Quote what was matched as it is.
+        raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The tag `at` falls strictly inside, as the byte range from its `<` to
+/// just past its `>`.
+fn tag_around(text: &str, at: usize) -> Option<(usize, usize)> {
+    let open = text[..at].rfind('<')?;
+    if text[open..at].contains('>') {
+        return None;
+    }
+    let opens_a_tag = text[open + 1..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '/');
+    let close = at + text[at..].find(['<', '>'])?;
+    (opens_a_tag && text[close..].starts_with('>')).then_some((open, close + 1))
 }
 
 /// Normalize a compound name for OpenFDA lookup (strip salts/punctuation and uppercase).
@@ -856,5 +882,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, OpenFdaError::Json(_)), "{err}");
+    }
+
+    #[test]
+    fn an_excerpt_from_a_table_section_quotes_words_and_keeps_the_match() {
+        let table = r#"<table><thead><tr><th styleCode="Lrule">Event</th></tr></thead><tbody><tr><td styleCode="Rrule">Seizure</td><td>3.4</td></tr></tbody></table>"#;
+        let at = table.find("Seizure").unwrap();
+        // A radius that lands both cuts inside a tag.
+        assert_eq!(excerpt_around(table, at, 7, 3), "Seizure");
+        assert_eq!(excerpt_around(table, at, 7, 400), "Event Seizure 3.4");
+        // Prose with a bare `<` is quoted whole.
+        let prose = "Neutrophil counts <LLN were seen; seizure occurred";
+        let at = prose.find("seizure").unwrap();
+        assert_eq!(excerpt_around(prose, at, 7, 400), prose);
+        // A match inside a tag is quoted as it is.
+        let inside = r#"<td title="seizure">x</td>"#;
+        let at = inside.find("seizure").unwrap();
+        assert!(excerpt_around(inside, at, 7, 400).contains("seizure"));
     }
 }

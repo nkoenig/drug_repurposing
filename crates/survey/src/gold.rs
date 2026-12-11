@@ -2,10 +2,8 @@
 //!
 //! The gold file lists pieces and, for each, every result a person found in
 //! it. A reader's checked reading of a listed piece is scored finding by
-//! finding. The score is what [`SurveyTrust`] is measured from; with no gold
-//! piece read there is no score.
-//!
-//! [`SurveyTrust`]: dr_core::disease_model::SurveyTrust
+//! finding. The score is a measurement to read and gates nothing (`D-084`,
+//! amended 2026-12-10); with no gold piece read there is no score.
 
 use crate::{Effect, PaperPage};
 use chrono::NaiveDate;
