@@ -6,7 +6,43 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-11-25 (latest) — PR #49 reviewed adversarially and its defects fixed (`D-082`)
+## 2026-12-11 (latest) — The run's Literature tab is laid out per drug and per paper
+
+**Done.** On a run's Literature tab each drug is a numbered heading with its content indented, and its findings sit under a bullet per paper: the title, then the PMID as a link to PubMed (PMC when there is no PMID). `ModelResult.title` carries the title; a report written before it shows the PMID alone. Compounds that are not approved drugs get their own card with the same detail and are still never emitted (invariant 7). openFDA's `*_table` label sections are HTML, so `dr_core::markup` strips the tags from a quoted excerpt, at the source and when a recorded flag is drawn. The console is built with eframe's `links` feature, without which a clicked hyperlink opened nothing. The "?" buttons beside Compare, Run again and Export are removed with their three help topics. A fetched paper with no piece a model can be shown is listed as not read, and every unread paper is listed, not the first. `dr --survey` on a command that makes no survey no longer stops on the reader check.
+
+**Changes what a comparison sees.** A label excerpt from a `*_table` section now reads differently from one recorded earlier, so a same-cache A/B across this change is not byte-identical in Slot 4 flag text (`D-032`). The gate reads the raw text and is unchanged.
+
+**Verified.** 1,237 tests pass, clippy `-D warnings` and fmt clean. **Not verified.** A survey still tries every piece of every paper when the reader tool is signed out; The console was not launched on a display, so no layout was seen and no link was clicked; no run has recorded a title yet.
+
+## 2026-12-10 — A survey reads every paper it fetches, and the reader gate is removed (`D-084`, amended)
+
+**Done.** Removed the separate count of papers a model reads: `SurveySpec.read_top`, `--survey-read`, the console's "Papers read by the model". A survey needs a signed-in reader; the wizard blocks without one and `dr --survey` refuses an API-only `--reader`. Papers the model did not get through are listed on the report (`not_fully_read`).
+
+**Also done, same day.** The reader-accuracy gate is removed by the human's decision: a drug is emitted on the disease-model route once the replication rule is met and the other slots are filled, with the reader unscored. `--survey-trust`, `--survey-bar`, `--survey-min-proposed` and `--write-trust` on `literature score` are gone. The Review step's "Equivalent command" box is gone.
+
+**Verified.** 1,233 tests pass, clippy `-D warnings` and fmt clean. **Not verified.** No live run since these changes; coverage not re-measured; the console was not launched on a display; no candidate has been emitted on this route from real papers.
+
+---
+
+## 2026-12-09 — A run surveys the literature, and a disease-model evidence route (`D-084`)
+
+**Done.** `dr_core::disease_model` (the route's candidate, lead, four slots, trust and replication gates), `dr_survey::{gold, route}`, `dr_run::survey` called from `run_case`, the `--survey*` flags, `dr literature score`, the report's literature section, the console's Evidence-step choice, run stage and Literature tab. The survey prompt now asks whether a result is in a model of the disease and in which tissue. `bench/extract/survey_gold.yaml` ships empty.
+
+**Verified, live, 2026-12-09, one run.** `dr --survey --survey-fetch 1 --survey-min-papers 1 --ema … layer3 run cases/cdkl5_n1.yaml`: 822 papers listed, 1 fetched, 1 read; 0 emitted on the route; ivabradine and solifenacin are approved-drug leads blocked only by "no reader has been scored"; AZD1080 and crenigacestat are not approved drugs. Offline: `cargo test --workspace` 1,233 passed, 0 failed, 12 ignored; clippy clean; line coverage 95.17%.
+
+**Not verified.** No gold piece exists, so no reader is scored and **the route has never emitted on real data**; its emitting path is tested only on a made-up paper with a stand-in tool. The paralog section of the surveyed run was not diffed against a run without `--survey`. The console was exercised headless and not launched. `bench run --live` does not survey. Only one paper has been read by a model.
+
+## 2026-12-09 — A literature survey that reads tables, figures and supplementary files (`D-083`)
+
+**Done.** `dr_sources::{pmc_oa, article, sheets, europepmc::search}`, the `dr-survey` crate, `dr literature`, and the console's Literature screen. `reader::cli` can send an image to Claude Code. A survey fills no slot and reaches no run.
+
+**Verified, live, 2026-12-09.** CDKL5 search: 822 papers. PMID 33888873 fetched: 5 figures, 21 supplementary sheets, 6 files listed as not read. Claude Code read four pieces; counts are in `D-083`. Offline, over a seeded cache and a stand-in tool: `cargo test --workspace` 1,214 passed, 0 failed, 12 ignored; clippy clean; line coverage 95.12%.
+
+**Not verified.** No finding was checked by a person, and no reading is scored (`OQ-40`). The Literature screen was exercised headless and never launched on a display. Only one paper was read by a model. Codex and the API readers were not tried for a survey. Windows: built in CI only.
+
+---
+
+## 2026-11-25 — PR #49 reviewed adversarially and its defects fixed (`D-082`)
 
 **Done.** Three independent reviews of `origin/evidence-console...data-library`: the data path and invariants, the model-proposal path and privacy, and claims against code. No blocker. Twelve defects fixed; `D-082` lists each. The ones that changed what a run emits or cites: a user's screen-library YAML was unlabelled and could be cited to Rarebase; opposing rows of one file were dropped while agreeing rows each counted as support; row citations named the wrong row after comment lines; the model's basis check accepted the software's own wording; `dr data propose` sent without a preview.
 

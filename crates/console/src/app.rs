@@ -23,6 +23,8 @@ pub enum View {
     Papers,
     /// The data library: add, check and remove the files runs choose from.
     Data,
+    /// A literature survey: papers found for a gene, and each paper's page.
+    Literature,
 }
 
 struct ExportDialog {
@@ -60,6 +62,8 @@ pub struct ConsoleApp {
     pub data: crate::data::DataScreen,
     /// The Papers screen, kept between visits.
     pub papers: crate::papers::PaperReview,
+    /// The Literature screen, kept between visits.
+    pub literature: crate::literature::LiteratureScreen,
     models: crate::models::ModelsState,
     /// The screen Models or Papers was opened from, for their Back button.
     back: Option<View>,
@@ -116,6 +120,7 @@ impl ConsoleApp {
             accounts,
             scoring: None,
             papers: crate::papers::PaperReview::default(),
+            literature: crate::literature::LiteratureScreen::default(),
             models: crate::models::ModelsState::default(),
             back: None,
             config,
@@ -240,6 +245,13 @@ impl ConsoleApp {
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
+        self.wizard.evidence.reader_tool = self
+            .wizard
+            .evidence
+            .reader
+            .as_ref()
+            .and_then(|r| self.accounts.get(r.provider))
+            .and_then(|a| a.bin.clone());
         // The wizard learns whether its reader's tool is signed in.
         self.wizard.evidence.reader_signed_in = self
             .wizard
@@ -352,6 +364,12 @@ impl ConsoleApp {
                     .clicked()
                 {
                     self.show_screen(View::Data);
+                }
+                if widgets::ghost(ui, true, "Literature")
+                    .on_hover_text("Survey what has been published on a gene, paper by paper")
+                    .clicked()
+                {
+                    self.show_screen(View::Literature);
                 }
                 if widgets::ghost(ui, true, "Papers")
                     .on_hover_text("Read and review one paper with the chosen model")
@@ -501,7 +519,10 @@ impl ConsoleApp {
 
     fn central(&mut self, ui: &mut Ui) {
         let store = self.workspace().map(|w| w.store_path());
-        if matches!(self.view, View::Models | View::Papers | View::Data) {
+        if matches!(
+            self.view,
+            View::Models | View::Papers | View::Data | View::Literature
+        ) {
             if widgets::ghost(ui, true, &self.back_label())
                 .on_hover_text("Return to the screen you came from")
                 .clicked()
@@ -563,6 +584,23 @@ impl ConsoleApp {
                     self.library_changed(self.library_error.is_none());
                 }
             }
+            View::Literature => {
+                let ws = self.workspace();
+                let reader = self.config.reader.clone();
+                let signed_in = reader
+                    .as_ref()
+                    .is_some_and(|r| self.accounts.is_signed_in(r.provider));
+                self.literature.tool = reader
+                    .as_ref()
+                    .and_then(|r| self.accounts.get(r.provider))
+                    .and_then(|a| a.bin.clone());
+                if self
+                    .literature
+                    .show(ui, ws.as_ref(), reader.as_ref(), signed_in)
+                {
+                    self.show_screen(View::Models);
+                }
+            }
             View::Papers => {
                 let ws = self.workspace();
                 let reader = self.config.reader.clone();
@@ -584,11 +622,17 @@ impl ConsoleApp {
     pub fn show_screen(&mut self, to: View) {
         let same = matches!(
             (&self.view, &to),
-            (View::Models, View::Models) | (View::Papers, View::Papers) | (View::Data, View::Data)
+            (View::Models, View::Models)
+                | (View::Papers, View::Papers)
+                | (View::Data, View::Data)
+                | (View::Literature, View::Literature)
         );
         if same {
             self.go_back();
-        } else if matches!(self.view, View::Models | View::Papers | View::Data) {
+        } else if matches!(
+            self.view,
+            View::Models | View::Papers | View::Data | View::Literature
+        ) {
             self.view = to;
         } else {
             self.back = Some(std::mem::replace(&mut self.view, to));
@@ -711,6 +755,12 @@ impl ConsoleApp {
             InspectAction::CompareWith(other) => {
                 let this = insp.run.row.run_id;
                 self.compare_runs(other.0.min(this), other.0.max(this));
+            }
+            InspectAction::OpenSurvey(slug) => {
+                if let Some(ws) = self.workspace() {
+                    self.literature.open_survey(&ws, &slug);
+                }
+                self.show_screen(View::Literature);
             }
             InspectAction::RunAgain => {
                 let (Some(ws), Some(view)) = (self.workspace(), insp.view()) else {

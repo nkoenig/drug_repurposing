@@ -1,5 +1,6 @@
 mod execute;
 mod harness;
+mod literature;
 mod rank;
 mod render;
 
@@ -582,6 +583,69 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
         .unwrap();
     }
 
+    // The same run with a literature survey (`D-084`). The search is seeded
+    // with no paper, so the survey runs and reports an empty list.
+    let topic = dr_survey::search::topic_from_hgnc(
+        &env.fetcher,
+        "CDKL2",
+        Some("d".into()),
+        dr_survey::Scope::TitleOrAbstract,
+    )
+    .await
+    .unwrap();
+    dr_survey::seed::search_page(
+        env.cache(),
+        &topic.query(),
+        "*",
+        &dr_survey::seed::example::page_body(0, "*", vec![]),
+    )
+    .unwrap();
+    let surveys = env.path("literature");
+    let mut surveyed = Vec::new();
+    env.run_into(
+        &[
+            "--survey",
+            "--reader",
+            "claude-code:example-model",
+            "--survey-dir",
+            surveys.to_str().unwrap(),
+            "--survey-fetch",
+            "3",
+            "--survey-min-papers",
+            "2",
+            "layer3",
+            "run",
+            yaml_path.to_str().unwrap(),
+            "--sigcom-limit",
+            "0",
+        ],
+        &mut surveyed,
+    )
+    .await
+    .unwrap();
+    let surveyed = String::from_utf8(surveyed).unwrap();
+    assert!(
+        surveyed.contains("0 papers match; 0 listed, 0 fetched, 0 read by a model"),
+        "{surveyed}"
+    );
+    assert!(surveyed.contains("replication rule  at least 2 independent paper(s)"));
+    assert!(surveyed.contains("EMITTED ON THIS ROUTE (0)"));
+    assert!(surveys.join("cdkl2").exists(), "the survey is kept");
+
+    // A survey reads every paper it fetches through a signed-in tool, so a
+    // reader that is not one is refused before anything is fetched.
+    let refused = env
+        .run_into(
+            &["--survey", "layer3", "run", yaml_path.to_str().unwrap()],
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("read every paper it fetches"),
+        "{refused:#}"
+    );
+
     assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
     assert_eq!(Direction::from(CliDirection::Down), Direction::Down);
 }
@@ -914,6 +978,7 @@ fn adss1_layer3_report() -> Layer3Report {
         hazard_keywords: vec!["myopathy".into()],
         layer1_targets: 1,
         targets_examined: 1,
+        literature: Default::default(),
         emitted_candidates: vec![VerifiedCandidate {
             candidate: cand,
             source_engine: "EngineL".into(),
@@ -1011,4 +1076,113 @@ fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
         assert!(text.contains("Metformin"));
         assert!(text.contains("OXYPURINOL"));
     }
+}
+
+#[test]
+fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_route() {
+    use dr_core::disease_model::LiteratureEvidence;
+    let mut report = adss1_layer3_report();
+    let table = |r: &Layer3Report| {
+        let mut buf = Vec::new();
+        render_layer3(r, Format::Table, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+    // A run that made no survey prints nothing about one.
+    assert!(!table(&report).contains("LITERATURE SURVEY"));
+
+    report.literature = LiteratureEvidence::Failed {
+        why: "the search could not be reached".into(),
+    };
+    let text = table(&report);
+    assert!(
+        text.contains("NOT MADE, which says nothing about the literature: the search could"),
+        "{text}"
+    );
+
+    let mut lit = dr_survey::seed::example::literature_report();
+    report.literature = LiteratureEvidence::Ran(Box::new(lit.clone()));
+    harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Table, w));
+    let text = table(&report);
+    assert!(
+        text.contains("2 papers match; 2 listed, 1 fetched, 1 read by a model"),
+        "{text}"
+    );
+    assert!(!text.contains("reader trust"), "{text}");
+    assert!(text.contains("has not been measured"), "{text}");
+    assert!(
+        text.contains("replication rule  at least 1 independent paper(s)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "EMITTED ON THIS ROUTE (1). Not counted with the paralog route's candidates."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("* Examplamine ["), "{text}");
+    assert!(text.contains("- improved on network activity in GENE1-deficient neurons (64%)"));
+    assert!(text.contains("[not a model of the disease]"), "{text}");
+    assert!(text.contains("LEADS THAT ARE APPROVED DRUGS (2)"), "{text}");
+    assert!(text.contains("boxed_warning names seizure"), "{text}");
+    assert!(
+        text.contains("reported by 1 paper(s), and the rule asks for 2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("NAMED AND NOT AN APPROVED DRUG (1), so never emitted: Placebol"),
+        "{text}"
+    );
+    assert!(text.contains("1 intervention(s) named are not compounds"));
+    assert!(
+        text.contains("Examplamine is also considered on the paralog route; named in PMID:101")
+    );
+    assert!(text.contains(dr_core::disease_model::WHAT_A_RESULT_IS));
+    assert!(text.contains(dr_core::disease_model::WHAT_THE_SAFETY_CHECK_COVERS));
+    // The paralog route's own section is unchanged beside it.
+    assert!(text.contains("Metformin"));
+
+    // The JSON carries the whole section.
+    let mut buf = Vec::new();
+    render_layer3(&report, Format::Json, &mut buf).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+    assert_eq!(json["literature"]["state"], "ran");
+    assert_eq!(json["literature"]["emitted"].as_array().unwrap().len(), 1);
+    let back: Layer3Report = serde_json::from_slice(&buf).unwrap();
+    assert_eq!(back.literature, report.literature);
+
+    // With nothing read, the report says the zero is about what was read.
+    lit.papers_read = 0;
+    lit.emitted.clear();
+    lit.leads.clear();
+    lit.not_compounds = 0;
+    lit.also_named.clear();
+    report.literature = LiteratureEvidence::Ran(Box::new(lit));
+    let text = table(&report);
+    assert!(text.contains("No paper has been read by a model"), "{text}");
+    assert!(!text.contains("not fully read"), "{text}");
+
+    // A fetched paper the model did not get through is named with its reason.
+    if let LiteratureEvidence::Ran(lit) = &mut report.literature {
+        lit.not_fully_read = vec![
+            dr_core::disease_model::PaperNotRead {
+                paper: "PMID:1".into(),
+                pieces: 3,
+                why: "the tool is not installed".into(),
+            },
+            dr_core::disease_model::PaperNotRead {
+                paper: "PMID:2".into(),
+                pieces: 0,
+                why: "nothing fetched for it can be shown to a model".into(),
+            },
+        ];
+    }
+    let text = table(&report);
+    // Every such paper is listed, not the first.
+    assert!(
+        text.contains("2 of 1 fetched paper(s) not fully read by the model")
+            && text.contains("PMID:1 (3 piece(s)): the tool is not installed")
+            && text.contains("PMID:2: nothing fetched for it can be shown to a model"),
+        "{text}"
+    );
+    assert!(!text.contains(dr_core::disease_model::WHAT_THE_SAFETY_CHECK_COVERS));
 }

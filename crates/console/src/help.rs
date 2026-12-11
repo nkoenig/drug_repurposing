@@ -26,9 +26,6 @@ pub enum Help {
     GoldSetScore,
     SignOut,
     ReviewVerdict,
-    Compare,
-    RunAgain,
-    Export,
     L1000GeneIndex,
     OwnMeasurements,
     DataLibrary,
@@ -43,7 +40,7 @@ pub struct Topic {
 }
 
 impl Help {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 19] = [
         Self::Workspace,
         Self::CaseSource,
         Self::Variant,
@@ -59,9 +56,6 @@ impl Help {
         Self::GoldSetScore,
         Self::SignOut,
         Self::ReviewVerdict,
-        Self::Compare,
-        Self::RunAgain,
-        Self::Export,
         Self::L1000GeneIndex,
         Self::OwnMeasurements,
         Self::DataLibrary,
@@ -234,30 +228,6 @@ impl Help {
                 choose: &[
                     "Agree when every field is right for this sentence.",
                     "Disagree when any field is wrong, or when the model found no effect and there is one. Say which field in the note.",
-                ],
-            },
-            Self::Compare => Topic {
-                title: "Compare two runs",
-                about: "Shows what differs between two recorded runs. The comparison is called clean only when both runs used the same cache date and the same inputs, both finished, and no request failed.",
-                choose: &[
-                    "Compare a run with its blind test, or the same case before and after a change.",
-                    "If the comparison is not clean, a difference may come from data fetched on a different day rather than from the change you made.",
-                ],
-            },
-            Self::RunAgain => Topic {
-                title: "Run again with these inputs",
-                about: "Fills the wizard with this run's case and inputs, ready to run. The new run records under today's cache date, so anything not already cached for today is fetched again.",
-                choose: &[
-                    "Use it to repeat a run after a change, or to check that a result reproduces.",
-                    "A repeat on another day is not a clean comparison unless the cache date matches.",
-                ],
-            },
-            Self::Export => Topic {
-                title: "Export candidates",
-                about: "Writes the case's candidate drugs to a CSV file. The file holds no case fields, but its name carries the case id, and its targets point to the diagnosis.",
-                choose: &[
-                    "Read what the dialog says the file reveals before saving it.",
-                    "Share the file only where the case itself may be shared.",
                 ],
             },
         }

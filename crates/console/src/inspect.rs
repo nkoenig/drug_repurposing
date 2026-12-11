@@ -8,6 +8,7 @@ use crate::history::{Inputs, RunSummary, arm_label};
 use crate::theme::{Palette, space};
 use crate::widgets::{self, Tone, badge, card, kv, mono, muted, section, slot_row, title};
 use dr_bench::metrics::{AbstentionStage, DrugCounts, SlotTally};
+use dr_core::markup::without_tags;
 use dr_core::screen::Shortlist;
 use dr_layer1::{Layer1Report, Layer1Verdict, TopRank};
 use dr_layer3::{Layer3Report, VerifiedCandidate, WithheldCandidate};
@@ -41,6 +42,7 @@ impl CaseView {
 pub enum Tab {
     Summary,
     Candidates,
+    Literature,
     Layer1,
     Experiments,
     Inputs,
@@ -48,9 +50,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [
+    const ALL: [Tab; 7] = [
         Tab::Summary,
         Tab::Candidates,
+        Tab::Literature,
         Tab::Layer1,
         Tab::Experiments,
         Tab::Inputs,
@@ -61,6 +64,9 @@ impl Tab {
         match self {
             Tab::Summary => "The verdict and why",
             Tab::Candidates => "Every drug considered, and which evidence slots each filled",
+            Tab::Literature => {
+                "What papers on the gene report, and the drugs they say improved a model of the disease"
+            }
             Tab::Layer1 => "How the paralogs ranked, and whether the order is decided",
             Tab::Experiments => "The lab screen that would change the answer",
             Tab::Inputs => "What this run was given",
@@ -72,6 +78,7 @@ impl Tab {
         match self {
             Tab::Summary => "Summary",
             Tab::Candidates => "Candidates",
+            Tab::Literature => "Literature",
             Tab::Layer1 => "Layer 1",
             Tab::Experiments => "Proposed experiment",
             Tab::Inputs => "Inputs",
@@ -85,7 +92,11 @@ impl Tab {
 pub enum InspectAction {
     CompareWith(RunId),
     RunAgain,
-    Export { case_report_id: i64 },
+    Export {
+        case_report_id: i64,
+    },
+    /// Open this survey on the Literature screen.
+    OpenSurvey(String),
 }
 
 pub struct Inspector {
@@ -241,7 +252,6 @@ impl Inspector {
                 })
                 .response
                 .on_hover_text("Choose another run to compare this one with");
-            crate::help::button(ui, crate::help::Help::Compare);
             // A run that read papers can be repeated here only if it read
             // through a signed-in tool; an API reader is the command line's.
             let api_reader = |s: &dr_run::InputSpec| {
@@ -272,10 +282,6 @@ impl Inspector {
             }
             if !can_repeat && !why.is_empty() {
                 r.on_disabled_hover_text(why);
-            }
-            crate::help::button(ui, crate::help::Help::RunAgain);
-            if self.run.cases.get(self.case_index).is_some_and(|c| c.ran) {
-                crate::help::button(ui, crate::help::Help::Export);
             }
             if let Some(case) = self.run.cases.get(self.case_index).filter(|c| c.ran)
                 && widgets::secondary(ui, true, "Export…")
@@ -355,6 +361,11 @@ impl Inspector {
                         Tab::Summary => summary(ui, view),
                         Tab::Candidates => {
                             candidates(ui, view, &mut self.filter, &mut self.eligible_only)
+                        }
+                        Tab::Literature => {
+                            if let Some(survey) = literature(ui, &view.report) {
+                                action = Some(InspectAction::OpenSurvey(survey));
+                            }
                         }
                         Tab::Layer1 => layer1(ui, view.layer1.as_ref()),
                         Tab::Experiments => experiments(ui, &view.report),
@@ -644,13 +655,13 @@ fn flags(ui: &mut Ui, flags: &[dr_core::candidate::SafetyFlag]) {
     for f in flags.iter().filter(|f| f.blocks()) {
         ui.horizontal_wrapped(|ui| {
             badge(ui, f.kind.label(), Tone::Bad);
-            ui.label(f.message.as_str());
+            ui.label(without_tags(&f.message));
         });
     }
     for f in flags.iter().filter(|f| !f.blocks()) {
         ui.horizontal_wrapped(|ui| {
             badge(ui, f.kind.label(), Tone::Neutral);
-            ui.label(muted(f.message.clone()));
+            ui.label(muted(without_tags(&f.message)));
         });
     }
 }
@@ -670,6 +681,20 @@ fn counter(ui: &mut Ui, ce: &dr_layer3::counter_evidence::CounterEvidenceReport)
 
 fn candidates(ui: &mut Ui, view: &CaseView, filter: &mut String, eligible_only: &mut bool) {
     let r = &view.report;
+    if let dr_core::disease_model::LiteratureEvidence::Ran(lit) = &r.literature
+        && !lit.also_named.is_empty()
+    {
+        let names: Vec<String> = lit
+            .also_named
+            .iter()
+            .map(|m| format!("{} ({})", m.compound, m.papers.join(", ")))
+            .collect();
+        ui.label(muted(format!(
+            "Also named in this run's literature survey: {}. See the Literature tab.",
+            names.join("; ")
+        )));
+        ui.add_space(space::S2);
+    }
     for v in &r.emitted_candidates {
         emitted(ui, v);
         ui.add_space(space::S2);
@@ -835,6 +860,250 @@ fn layer1(ui: &mut Ui, l1: Option<&Layer1Report>) {
 }
 
 /// The proposed screens: when nothing is emitted, these are the result.
+fn model_result(ui: &mut Ui, r: &dr_core::disease_model::ModelResult) {
+    ui.horizontal_wrapped(|ui| {
+        badge(
+            ui,
+            r.effect.label(),
+            match r.effect {
+                dr_core::disease_model::Effect::Improved => Tone::Good,
+                dr_core::disease_model::Effect::Worsened => Tone::Bad,
+                _ => Tone::Neutral,
+            },
+        );
+        ui.label(format!("{} in {}", r.readout, r.system));
+        if !r.value.is_empty() {
+            ui.label(mono(r.value.clone()));
+        }
+        if !r.in_a_disease_model {
+            badge(ui, "not a model of the disease", Tone::Neutral);
+        }
+    });
+    ui.label(muted(format!(
+        "{}; {}; read by {}",
+        r.piece, r.checked, r.reader
+    )));
+}
+
+/// The paper's identifier, as a link to its page at PubMed or PMC when it
+/// has one. Clicking opens the default browser.
+fn paper_link(ui: &mut Ui, r: &dr_core::disease_model::ModelResult) {
+    let url = match (r.pmid, &r.pmcid) {
+        (Some(pmid), _) => format!("https://pubmed.ncbi.nlm.nih.gov/{pmid}/"),
+        (None, Some(pmcid)) => format!("https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/"),
+        (None, None) => {
+            ui.label(r.paper.as_str());
+            return;
+        }
+    };
+    ui.hyperlink_to(r.paper.as_str(), url)
+        .on_hover_text("Open this paper in your browser");
+}
+
+/// Results under a bullet per paper, in the order the papers first appear.
+fn results_by_paper<'a>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    results: impl Iterator<Item = &'a dr_core::disease_model::ModelResult>,
+) {
+    let mut papers: Vec<(&str, Vec<&dr_core::disease_model::ModelResult>)> = Vec::new();
+    for r in results {
+        match papers.iter_mut().find(|(p, _)| *p == r.paper) {
+            Some((_, of_paper)) => of_paper.push(r),
+            None => papers.push((&r.paper, vec![r])),
+        }
+    }
+    for (n, (_, of_paper)) in papers.iter().enumerate() {
+        ui.add_space(space::S1);
+        let first = of_paper[0];
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("\u{2022}").strong());
+            if first.title.is_empty() {
+                paper_link(ui, first);
+            } else {
+                ui.add(egui::Label::new(RichText::new(first.title.as_str()).strong()).truncate())
+                    .on_hover_text(first.title.as_str());
+            }
+        });
+        ui.indent((&id, n), |ui| {
+            if !first.title.is_empty() {
+                paper_link(ui, first);
+            }
+            for r in of_paper {
+                model_result(ui, r);
+            }
+        });
+    }
+}
+
+/// One card of leads: each numbered, with its short slots, its papers and
+/// its safety flags indented beneath.
+fn leads_card(
+    ui: &mut Ui,
+    heading: &str,
+    about: &str,
+    leads: &[&dr_core::disease_model::DiseaseModelLead],
+) {
+    card(ui, |ui| {
+        section(ui, heading);
+        ui.label(muted(about));
+        if leads.is_empty() {
+            ui.label("None.");
+        }
+        for (i, l) in leads.iter().enumerate() {
+            ui.add_space(space::S3);
+            ui.horizontal_wrapped(|ui| {
+                widgets::heading(ui, format!("{}. {}", i + 1, l.compound.name()));
+                badge(ui, l.compound.status().summary(), Tone::Neutral);
+                badge(ui, format!("{} paper(s)", l.papers().len()), Tone::Neutral);
+            });
+            ui.indent((heading, "lead", i), |ui| {
+                for (slot, state) in l.blocked() {
+                    ui.label(without_tags(&format!("{slot}: {}", state.describe())));
+                }
+                results_by_paper(
+                    ui,
+                    (heading, "papers", i),
+                    l.supporting.iter().chain(&l.other),
+                );
+                flags(ui, l.safety.flags());
+            });
+        }
+    });
+}
+
+/// The run's literature survey and its disease-model route (`D-084`).
+/// Returns the survey to open when the person asks for its papers.
+pub fn literature(ui: &mut Ui, r: &Layer3Report) -> Option<String> {
+    use dr_core::disease_model::{
+        LiteratureEvidence, ModelSlot, WHAT_A_RESULT_IS, WHAT_THE_SAFETY_CHECK_COVERS,
+    };
+    let lit = match &r.literature {
+        LiteratureEvidence::NotRun => {
+            ui.label(muted(
+                "This run made no literature survey. Choose it at the Evidence step of a new run.",
+            ));
+            return None;
+        }
+        LiteratureEvidence::Failed { why } => {
+            widgets::callout(ui, Tone::Bad, |ui| {
+                ui.label(format!(
+                    "The survey could not be made, which says nothing about the literature: {why}"
+                ));
+            });
+            return None;
+        }
+        LiteratureEvidence::Ran(lit) => lit,
+    };
+    let mut open = None;
+    card(ui, |ui| {
+        section(ui, "Survey");
+        ui.label(format!(
+            "{} papers match; {} listed, {} fetched, {} read by a model. Searched {}.",
+            lit.papers_matching,
+            lit.papers_listed,
+            lit.papers_fetched,
+            lit.papers_read,
+            lit.searched_on
+        ));
+        kv(ui, "Replication rule", lit.replication.describe());
+        ui.label(muted(WHAT_A_RESULT_IS));
+        if lit.papers_read == 0 {
+            ui.label(muted(
+                "No paper has been read by a model, so no result is listed. That is about what was read, not about the papers.",
+            ));
+        }
+        if let Some(note) = lit.unread_note() {
+            ui.label(note);
+        }
+        if widgets::secondary(ui, true, "Open the papers")
+            .on_hover_text("Open this survey on the Literature screen, one page per paper")
+            .clicked()
+        {
+            open = Some(lit.survey.clone());
+        }
+    });
+    ui.add_space(space::S3);
+    card(ui, |ui| {
+        section(ui, "Emitted on the disease-model route");
+        ui.label(muted(
+            "Drugs a paper reports improving a model of this disease, with all four of this route's slots filled. Not counted with the paralog route's candidates.",
+        ));
+        if lit.emitted.is_empty() {
+            ui.label("None.");
+        }
+        for (i, c) in lit.emitted.iter().enumerate() {
+            ui.add_space(space::S3);
+            ui.horizontal_wrapped(|ui| {
+                widgets::heading(ui, format!("{}. {}", i + 1, c.compound().name()));
+                badge(ui, c.compound().status().summary(), Tone::Good);
+                badge(ui, format!("{} paper(s)", c.papers().len()), Tone::Neutral);
+                badge(ui, c.tissue().label(), Tone::Neutral);
+            });
+            ui.indent(("emitted-on-the-model-route", i), |ui| {
+                results_by_paper(
+                    ui,
+                    ("emitted-papers", i),
+                    c.supporting().iter().chain(c.other()),
+                );
+                flags(ui, &c.safety().flags);
+            });
+        }
+    });
+    ui.add_space(space::S3);
+    let drugs: Vec<_> = lit.drug_leads().collect();
+    let not_drugs: Vec<_> = lit
+        .leads
+        .iter()
+        .filter(|l| l.not_an_approved_drug)
+        .collect();
+    leads_card(
+        ui,
+        "Leads that are approved drugs",
+        "Not emitted. Each says which of the route's slots is short and why.",
+        &drugs,
+    );
+    ui.add_space(space::S3);
+    leads_card(
+        ui,
+        "Leads that are not approved drugs",
+        "Never emitted, whatever the papers report: only an approved drug can be a result.",
+        &not_drugs,
+    );
+    if lit.not_compounds > 0 || !lit.also_named.is_empty() {
+        ui.add_space(space::S3);
+        card(ui, |ui| {
+            section(ui, "Also named");
+            if lit.not_compounds > 0 {
+                ui.label(format!(
+                    "{} intervention(s) named are not compounds and are not listed.",
+                    lit.not_compounds
+                ));
+            }
+            for m in &lit.also_named {
+                ui.label(format!(
+                    "{} is also considered on the paralog route; named in {}",
+                    m.compound,
+                    m.papers.join(", ")
+                ));
+            }
+        });
+    }
+    let a_check_passed = lit
+        .emitted
+        .iter()
+        .any(|c| c.safety().direction_check_passed)
+        || drugs.iter().any(|l| {
+            l.state(ModelSlot::SafetyDirection)
+                .is_some_and(|s| s.is_filled())
+        });
+    if a_check_passed {
+        ui.add_space(space::S2);
+        ui.label(muted(WHAT_THE_SAFETY_CHECK_COVERS));
+    }
+    open
+}
+
 pub fn experiments(ui: &mut Ui, r: &Layer3Report) {
     if r.proposed_screens.is_empty() {
         ui.label(muted("No screen was proposed for this case."));

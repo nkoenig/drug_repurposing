@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod literature;
+
 #[derive(Parser, Debug)]
 #[command(name = "dr", about = "Rare-disease drug repurposing platform", version)]
 struct Cli {
@@ -203,6 +205,30 @@ struct Cli {
     #[arg(long, global = true, requires = "figure_trust")]
     figure_min_proposed: Option<usize>,
 
+    /// Survey the literature on the case's gene as part of `layer3 run`
+    /// (`D-084`): search, fetch, have `--reader` read every fetched paper,
+    /// and assess every compound the readings name on the disease-model
+    /// route. Reported apart from the paralog route. Needs a `--reader` that
+    /// runs as a signed-in tool, such as `claude-code:<model>`.
+    #[arg(long = "survey", global = true)]
+    with_survey: bool,
+
+    /// Where surveys are kept between runs.
+    #[arg(long, global = true, default_value = ".dr-console/literature")]
+    survey_dir: PathBuf,
+
+    /// Papers whose files a survey fetches. `--reader` reads every one of
+    /// them through its signed-in tool, one model call per piece.
+    #[arg(long, global = true, default_value_t = dr_run::SurveySpec::DEFAULT_FETCH_TOP)]
+    survey_fetch: usize,
+
+    /// The disease-model route's replication rule: independent papers that
+    /// must report the improvement. The team's to set; with none, the route
+    /// emits nothing. The reader's accuracy is not measured and does not
+    /// gate.
+    #[arg(long, global = true)]
+    survey_min_papers: Option<usize>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -335,6 +361,16 @@ enum Command {
     Data {
         #[command(subcommand)]
         what: DataCmd,
+    },
+    /// A literature survey for one gene: every paper found, and what its
+    /// text, tables, figures and supplementary tables report (`D-083`). For
+    /// reading; it reaches no run.
+    Literature {
+        /// Where surveys are kept.
+        #[arg(long, default_value = ".dr-console/literature")]
+        dir: PathBuf,
+        #[command(subcommand)]
+        what: literature::LiteratureCmd,
     },
 }
 
@@ -921,6 +957,15 @@ async fn execute_with(
             format,
             ..
         } => return run_data(what, library, format, out),
+        Cli {
+            command: Command::Literature { dir, what },
+            reader,
+            format,
+            ..
+        } => {
+            let tool = dr_sources::reader::cli::find(reader.provider);
+            return literature::run(what, dir, fetcher, &reader, tool, format, out).await;
+        }
         other => other,
     };
     let mut spec = input_spec(&cli)?;
@@ -1293,6 +1338,9 @@ async fn execute_with(
         Command::Rank { what } => render_rank(what, &weights, cli.format, out)?,
 
         Command::Data { .. } => unreachable!("handled before the run's inputs are loaded"),
+        Command::Literature { .. } => {
+            unreachable!("handled before the run's inputs are loaded")
+        }
 
         Command::Bench { what } => match what {
             BenchCmd::Run {
@@ -4353,7 +4401,164 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                     render_proposed_screen(ps, out)?;
                 }
             }
+            render_literature(&report.literature, out)?;
         }
+    }
+    Ok(())
+}
+
+/// One result on the disease-model route, as a line a reader can trace.
+fn render_model_result(
+    r: &dr_core::disease_model::ModelResult,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "      - {} on {} in {}{}{}",
+        r.effect.label(),
+        r.readout,
+        r.system,
+        if r.value.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", r.value)
+        },
+        if r.in_a_disease_model {
+            ""
+        } else {
+            " [not a model of the disease]"
+        },
+    )?;
+    writeln!(
+        out,
+        "        {}, {}; {}; read by {}",
+        r.paper, r.piece, r.checked, r.reader
+    )
+}
+
+/// What the run's literature survey found: the disease-model route's
+/// candidates and leads, apart from the paralog route's (`D-084`).
+fn render_literature(
+    literature: &dr_core::disease_model::LiteratureEvidence,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    use dr_core::disease_model::{
+        LiteratureEvidence, WHAT_A_RESULT_IS, WHAT_THE_SAFETY_CHECK_COVERS,
+    };
+    let r = match literature {
+        // A run that made no survey says nothing here, as before surveys.
+        LiteratureEvidence::NotRun => return Ok(()),
+        LiteratureEvidence::Failed { why } => {
+            return writeln!(
+                out,
+                "\n--- LITERATURE SURVEY ---\n  NOT MADE, which says nothing about the literature: {why}"
+            );
+        }
+        LiteratureEvidence::Ran(r) => r,
+    };
+    writeln!(
+        out,
+        "\n--- LITERATURE SURVEY (disease-model route, D-084) ---"
+    )?;
+    writeln!(
+        out,
+        "  {} papers match; {} listed, {} fetched, {} read by a model. Searched {}. Survey {:?}.",
+        r.papers_matching,
+        r.papers_listed,
+        r.papers_fetched,
+        r.papers_read,
+        r.searched_on,
+        r.survey
+    )?;
+    writeln!(out, "  replication rule  {}", r.replication.describe())?;
+    writeln!(out, "  {WHAT_A_RESULT_IS}")?;
+    if r.papers_read == 0 {
+        writeln!(
+            out,
+            "  No paper has been read by a model, so no result is listed. That is about what \
+             was read, not about the papers."
+        )?;
+    }
+    if let Some(note) = r.unread_note() {
+        writeln!(out, "  {note}")?;
+    }
+    writeln!(
+        out,
+        "\n  EMITTED ON THIS ROUTE ({}). Not counted with the paralog route's candidates.",
+        r.emitted.len()
+    )?;
+    for c in &r.emitted {
+        writeln!(
+            out,
+            "  * {} [{}]: improvement reported by {} paper(s), in {}",
+            c.compound().name(),
+            c.compound().status().summary(),
+            c.papers().len(),
+            c.tissue().label()
+        )?;
+        for res in c.supporting().iter().chain(c.other()) {
+            render_model_result(res, out)?;
+        }
+        render_safety_flags(&c.safety().flags, "      ", out)?;
+    }
+    let drugs: Vec<_> = r.drug_leads().collect();
+    writeln!(
+        out,
+        "\n  LEADS THAT ARE APPROVED DRUGS ({}). Not emitted; each says what is short.",
+        drugs.len()
+    )?;
+    for l in &drugs {
+        writeln!(
+            out,
+            "  - {} [{}]: improvement reported by {} paper(s)",
+            l.compound.name(),
+            l.compound.status().summary(),
+            l.papers().len()
+        )?;
+        for (slot, state) in l.blocked() {
+            writeln!(out, "      {slot}: {}", state.describe())?;
+        }
+        for res in l.supporting.iter().chain(&l.other) {
+            render_model_result(res, out)?;
+        }
+        render_safety_flags(l.safety.flags(), "      ", out)?;
+    }
+    let others = r.leads.len() - drugs.len();
+    if others > 0 {
+        let names: Vec<&str> = r
+            .leads
+            .iter()
+            .filter(|l| l.not_an_approved_drug)
+            .map(|l| l.compound.name())
+            .collect();
+        writeln!(
+            out,
+            "\n  NAMED AND NOT AN APPROVED DRUG ({others}), so never emitted: {}",
+            names.join(", ")
+        )?;
+    }
+    if r.not_compounds > 0 {
+        writeln!(
+            out,
+            "  {} intervention(s) named are not compounds and are not listed.",
+            r.not_compounds
+        )?;
+    }
+    for m in &r.also_named {
+        writeln!(
+            out,
+            "  {} is also considered on the paralog route; named in {}",
+            m.compound,
+            m.papers.join(", ")
+        )?;
+    }
+    if r.emitted.iter().any(|c| c.safety().direction_check_passed)
+        || drugs.iter().any(|l| {
+            l.state(dr_core::disease_model::ModelSlot::SafetyDirection)
+                .is_some_and(|s| s.is_filled())
+        })
+    {
+        writeln!(out, "  {WHAT_THE_SAFETY_CHECK_COVERS}")?;
     }
     Ok(())
 }
@@ -4495,6 +4700,38 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
     spec.extract_max_statements = Some(cli.extract_max_statements);
+    let surveys = matches!(
+        cli.command,
+        Command::Layer3 {
+            what: Layer3Cmd::Run { .. }
+        }
+    );
+    if cli.with_survey && !surveys {
+        // Only `layer3 run` surveys; a flag that silently did nothing would
+        // read as a survey that found nothing (`D-028`).
+        eprintln!(
+            "note: --survey takes effect only with `layer3 run`; this command makes no survey"
+        );
+    } else if !cli.with_survey && cli.survey_min_papers.is_some() {
+        eprintln!("note: the --survey-* options take effect only with --survey");
+    }
+    if cli.with_survey && surveys {
+        // A survey reads every paper it fetches, and reads through a
+        // signed-in tool.
+        if cli.reader.provider.cli_binary().is_none() {
+            anyhow::bail!(
+                "--survey has a model read every paper it fetches, through a signed-in tool, \
+                 and --reader {} is not one; pass --reader claude-code:<model>",
+                cli.reader
+            );
+        }
+        let mut survey = dr_run::SurveySpec::new(&cli.survey_dir);
+        survey.fetch_top = cli.survey_fetch;
+        survey.reader = Some(cli.reader.clone());
+        survey.reader_tool = dr_sources::reader::cli::find(cli.reader.provider);
+        survey.min_papers = cli.survey_min_papers;
+        spec.survey = Some(survey);
+    }
     Ok(spec)
 }
 

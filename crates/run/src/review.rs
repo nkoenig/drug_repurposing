@@ -473,6 +473,7 @@ pub async fn propose_with(
             system: SYSTEM,
             schema: schema(),
             user: &shown,
+            image: None,
         },
         bin,
     )

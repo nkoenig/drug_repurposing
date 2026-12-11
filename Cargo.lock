@@ -1132,6 +1132,7 @@ dependencies = [
  "dr-run",
  "dr-sources",
  "dr-store",
+ "dr-survey",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1153,10 +1154,12 @@ dependencies = [
  "dr-run",
  "dr-sources",
  "dr-store",
+ "dr-survey",
  "eframe",
  "egui",
  "egui_extras",
  "egui_kittest",
+ "image",
  "rfd",
  "serde",
  "serde_json",
@@ -1254,11 +1257,12 @@ dependencies = [
  "dr-rank",
  "dr-sources",
  "dr-store",
+ "dr-survey",
  "flate2",
  "serde",
  "serde_json",
  "serde_yml",
- "sha2 0.11.1",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1275,6 +1279,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "reqwest",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
@@ -1295,6 +1300,21 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "dr-survey"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dr-core",
+ "dr-sources",
+ "serde",
+ "serde_json",
+ "serde_yml",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1407,6 +1427,7 @@ dependencies = [
  "raw-window-handle",
  "smithay-clipboard",
  "web-time",
+ "webbrowser",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -1420,6 +1441,7 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
+ "image",
  "itertools",
  "log",
  "mime_guess2",
@@ -2355,6 +2377,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3876,6 +3900,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5137,6 +5170,22 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webbrowser"
+version = "1.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
+dependencies = [
+ "jni",
+ "log",
+ "ndk-context",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "url",
+ "web-sys",
 ]
 
 [[package]]

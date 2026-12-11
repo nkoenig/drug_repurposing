@@ -191,6 +191,12 @@ pub struct Layer3Report {
     /// How many of those targets Layer 2 actually ran its engines for, capped
     /// by `Layer2Config::max_targets`.
     pub targets_examined: usize,
+    /// What the run's literature survey found, and the disease-model route's
+    /// candidates and leads (`D-084`). `NotRun` on a run that made no survey
+    /// and on a report written before this field, which is true of both.
+    /// Filled by `dr_run::run_case`; the three layers never read it.
+    #[serde(default)]
+    pub literature: dr_core::disease_model::LiteratureEvidence,
 }
 
 /// Construct a DrugMechDB-shaped mechanism path for an emitted four-slot [`Candidate`].
@@ -891,6 +897,7 @@ pub fn verify_case(
         emitted_candidates,
         withheld_candidates,
         proposed_screens,
+        literature: Default::default(),
         layer1_targets: match &l1.verdict {
             Layer1Verdict::Targets { candidates, .. } => candidates.len(),
             _ => 0,
@@ -946,6 +953,9 @@ pub enum RunStage {
     SelectingTargetsAndCompounds,
     /// Layer 3: identity, direction, tissue and counter-evidence checks.
     Verifying,
+    /// Surveying the literature on the case's gene (`D-084`). Announced by
+    /// `dr_run::run_case`, after the three layers.
+    SurveyingLiterature,
 }
 
 /// [`run_live_case`], announcing each stage as it begins.

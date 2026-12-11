@@ -83,6 +83,15 @@ pub fn title(ui: &mut Ui, text: impl Into<String>) {
     );
 }
 
+/// A heading for one item of a list inside a card.
+pub fn heading(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text.into())
+            .font(FontId::new(20.0, theme::sans_semibold()))
+            .color(Palette::current(ui.ctx()).fg),
+    );
+}
+
 /// A small uppercase section label.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.label(

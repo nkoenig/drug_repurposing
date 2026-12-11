@@ -550,7 +550,8 @@ fn a_missing_paper_and_an_abstract_only_paper_are_said_so() {
     ));
 }
 
-/// A repeated run shows its reader on the review step and in its command.
+/// A repeated run shows its reader on the review step, and its recorded
+/// command carries it.
 #[test]
 fn the_review_step_names_the_reader_and_the_command_carries_it() {
     let (dir, runs) = seeded();
@@ -572,7 +573,20 @@ fn the_review_step_names_the_reader_and_the_command_carries_it() {
         &h,
         "claude-code:claude-haiku-5-5, up to 3 sentence(s) per paper"
     ));
-    assert!(has(&h, "--extract --reader claude-code:claude-haiku-5-5"));
+    // The review step shows no command; the one recorded with the run
+    // carries the reader.
+    assert!(!has(&h, "EQUIVALENT COMMAND"));
+    let ws = dr_console::workspace::Workspace::new(dir.path());
+    let command = h
+        .state()
+        .wizard
+        .evidence
+        .spec(&ws)
+        .equivalent_command(std::path::Path::new("cases/x.yaml"), None);
+    assert!(
+        command.contains("--extract --reader claude-code:claude-haiku-5-5"),
+        "{command}"
+    );
 }
 
 /// The Models screen says what is missing before a reader can be scored.

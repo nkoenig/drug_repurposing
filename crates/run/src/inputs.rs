@@ -3,6 +3,7 @@
 use crate::library::{Loaded, Role, SourceRef, load_source};
 use anyhow::{Context, Result};
 use chrono::Utc;
+use dr_core::disease_model::Replication;
 use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
@@ -112,6 +113,61 @@ pub struct InputSpec {
     /// before `D-081`, which did not record it (`D-023`).
     #[serde(default)]
     pub extract_max_statements: Option<usize>,
+    /// The literature survey the run makes (`D-084`). `None` when the run
+    /// makes none, and on a run recorded before surveys.
+    #[serde(default)]
+    pub survey: Option<SurveySpec>,
+}
+
+/// The literature survey of the case's gene a run makes, and what its
+/// disease-model route is allowed to do (`D-084`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SurveySpec {
+    /// Where surveys are kept, so a later run reuses what was fetched and
+    /// read.
+    pub dir: PathBuf,
+    /// Papers listed by the search.
+    pub limit: usize,
+    /// Papers whose files are fetched, taken in the search's order from
+    /// those PMC holds. Every one of them is read.
+    pub fetch_top: usize,
+    /// The model that reads every fetched paper, through its signed-in
+    /// tool. With none the survey is not made.
+    pub reader: Option<ReaderModel>,
+    /// Where that reader's signed-in tool is on this machine. Not recorded:
+    /// it describes the machine, not the run.
+    #[serde(skip)]
+    pub reader_tool: Option<PathBuf>,
+    /// The replication rule: independent papers that must report the
+    /// improvement. `None` is "not set", and then nothing is emitted.
+    pub min_papers: Option<usize>,
+}
+
+impl SurveySpec {
+    pub const DEFAULT_LIMIT: usize = 1000;
+    pub const DEFAULT_FETCH_TOP: usize = 20;
+
+    /// The replication rule the disease-model route holds a result to.
+    pub fn policy(&self) -> Result<Replication> {
+        match self.min_papers {
+            None => Ok(Replication::NotSet),
+            Some(n) => Replication::at_least(n)
+                .context("the replication rule must ask for at least one paper"),
+        }
+    }
+
+    /// A survey kept in `dir`, with no reader named yet, no rule and no
+    /// score.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            limit: Self::DEFAULT_LIMIT,
+            fetch_top: Self::DEFAULT_FETCH_TOP,
+            reader: None,
+            reader_tool: None,
+            min_papers: None,
+        }
+    }
 }
 
 /// [`InputSpec`] as stored, including the four path fields a run recorded
@@ -145,6 +201,8 @@ struct InputSpecWire {
     reader_trust_score: Option<ReadingTrustScore>,
     #[serde(default)]
     extract_max_statements: Option<usize>,
+    #[serde(default)]
+    survey: Option<SurveySpec>,
 }
 
 impl From<InputSpecWire> for InputSpec {
@@ -174,6 +232,7 @@ impl From<InputSpecWire> for InputSpec {
             reader_trust: w.reader_trust,
             reader_trust_score: w.reader_trust_score,
             extract_max_statements: w.extract_max_statements,
+            survey: w.survey,
         }
     }
 }
@@ -199,6 +258,7 @@ impl InputSpec {
             reader_trust: None,
             reader_trust_score: None,
             extract_max_statements: Some(DEFAULT_EXTRACT_MAX_STATEMENTS),
+            survey: None,
         }
     }
 
@@ -342,6 +402,22 @@ impl InputSpec {
                 args.push(format!("--extract-max-statements {n}"));
             }
         }
+        if let Some(survey) = &self.survey {
+            args.push("--survey".into());
+            args.push("--survey-dir".into());
+            args.push(quote(&survey.dir.display().to_string()));
+            if survey.fetch_top != SurveySpec::DEFAULT_FETCH_TOP {
+                args.push(format!("--survey-fetch {}", survey.fetch_top));
+            }
+            // One `--reader` serves both; a run that also extracts has
+            // already named it.
+            if let (Some(reader), None) = (&survey.reader, self.reader()) {
+                args.push(format!("--reader {reader}"));
+            }
+            if let Some(n) = survey.min_papers {
+                args.push(format!("--survey-min-papers {n}"));
+            }
+        }
         args.push("layer3 run".into());
         args.push(quote(&case_file.display().to_string()));
         if self.max_targets != DEFAULT_MAX_TARGETS {
@@ -402,6 +478,9 @@ pub struct Resolved {
     /// What loading said, in order, for the caller to show: the command line
     /// prints these to stderr and the console puts them on the review screen.
     pub notes: Vec<String>,
+    /// What the survey's disease-model route may do; `None` when the run
+    /// makes no survey.
+    pub survey_policy: Option<Replication>,
 }
 
 /// Appended to the citation of every measurement read from a source that is
@@ -539,7 +618,20 @@ impl Resolved {
             }
             (_, None) => ReadingTrust::Unmeasured,
         };
+        let survey_policy = match &spec.survey {
+            None => None,
+            Some(s) => {
+                let replication = s.policy()?;
+                notes.push(format!(
+                    "literature survey: on. Disease-model route: replication rule {}. The \
+                     reader's accuracy is not measured.",
+                    replication.describe()
+                ));
+                Some(replication)
+            }
+        };
         Ok(Self {
+            survey_policy,
             reading_trust,
             redundancy,
             structures,

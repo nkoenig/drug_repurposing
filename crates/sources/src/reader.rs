@@ -635,6 +635,7 @@ pub mod cli {
             &anthropic::response_schema(),
             &nullable_by_type(),
             &request.user_message(),
+            None,
         )
         .await
         .and_then(|output| Ok((parse(&output)?, output)))
@@ -665,9 +666,16 @@ pub mod cli {
         claude_schema: &serde_json::Value,
         codex_schema: &serde_json::Value,
         user: &str,
+        image: Option<&QuestionImage<'_>>,
     ) -> Result<String, ModelError> {
         use tokio::io::AsyncWriteExt;
         let provider = reader.provider;
+        if image.is_some() && provider != Provider::ClaudeCode {
+            return Err(unavailable(
+                provider,
+                "showing it an image is built for Claude Code only".into(),
+            ));
+        }
         // An empty folder, so the tool reads no project file and no
         // instructions from wherever the app was started.
         let dir = tempfile::tempdir().map_err(|e| ModelError::Unparseable {
@@ -688,13 +696,20 @@ pub mod cli {
                 std::fs::write(&prompt, system).map_err(|e| ModelError::Unparseable {
                     reason: format!("writing the prompt: {e}"),
                 })?;
-                cmd.args(CLAUDE_CODE_ARGS)
-                    .arg("--model")
-                    .arg(&reader.model)
-                    .arg("--system-prompt-file")
-                    .arg(&prompt)
-                    .arg("--json-schema")
-                    .arg(claude_schema.to_string());
+                // An image goes in as a message, which Claude Code takes
+                // only as a stream of JSON lines, answered the same way.
+                let streamed = ["--input-format", "stream-json", "--verbose"];
+                cmd.args(CLAUDE_CODE_ARGS.iter().map(|a| match (*a, image) {
+                    ("json", Some(_)) => "stream-json",
+                    (a, _) => a,
+                }))
+                .args(image.map(|_| streamed.as_slice()).unwrap_or_default())
+                .arg("--model")
+                .arg(&reader.model)
+                .arg("--system-prompt-file")
+                .arg(&prompt)
+                .arg("--json-schema")
+                .arg(claude_schema.to_string());
             }
             Provider::Codex => {
                 let schema = dir.path().join("schema.json");
@@ -728,8 +743,12 @@ pub mod cli {
                 format!("`{}` could not start: {e}", bin.display()),
             )
         })?;
+        let sent = match image {
+            Some(image) => image.message(user),
+            None => user.to_string(),
+        };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(user.as_bytes()).await;
+            let _ = stdin.write_all(sent.as_bytes()).await;
         }
         let out = tokio::time::timeout(anthropic::TIMEOUT, child.wait_with_output())
             .await
@@ -746,12 +765,16 @@ pub mod cli {
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         match provider {
             Provider::ClaudeCode => {
-                if !out.status.success()
+                if image.is_none()
+                    && !out.status.success()
                     && serde_json::from_str::<serde_json::Value>(&stdout).is_err()
                 {
                     return Err(failed(provider, &out.stderr));
                 }
-                Ok(stdout)
+                match image {
+                    None => Ok(stdout),
+                    Some(_) => result_line(&stdout).ok_or_else(|| failed(provider, &out.stderr)),
+                }
             }
             _ => {
                 if !out.status.success() {
@@ -772,6 +795,49 @@ pub mod cli {
         pub system: &'a str,
         pub schema: serde_json::Value,
         pub user: &'a str,
+        /// A picture shown with the question. Claude Code only.
+        pub image: Option<QuestionImage<'a>>,
+    }
+
+    /// One image shown with a question.
+    #[derive(Debug, Clone, Copy)]
+    pub struct QuestionImage<'a> {
+        /// `image/jpeg`, `image/png`.
+        pub mime: &'a str,
+        pub bytes: &'a [u8],
+    }
+
+    impl QuestionImage<'_> {
+        /// The one input line Claude Code reads: a user message holding the
+        /// image and then the text.
+        pub fn message(&self, text: &str) -> String {
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(self.bytes);
+            let mut line = serde_json::json!({
+                "type": "user",
+                "message": { "role": "user", "content": [
+                    { "type": "image",
+                      "source": { "type": "base64", "media_type": self.mime, "data": data } },
+                    { "type": "text", "text": text }
+                ]}
+            })
+            .to_string();
+            line.push('\n');
+            line
+        }
+    }
+
+    /// The `result` line of Claude Code's streamed output, which has the
+    /// shape of its whole output when it is not streaming.
+    pub(super) fn result_line(stdout: &str) -> Option<String> {
+        stdout
+            .lines()
+            .rev()
+            .find(|l| {
+                serde_json::from_str::<serde_json::Value>(l)
+                    .is_ok_and(|v| v["type"].as_str() == Some("result"))
+            })
+            .map(str::to_string)
     }
 
     /// Ask `reader`'s signed-in tool one question and return its structured
@@ -809,6 +875,7 @@ pub mod cli {
             &question.schema,
             &question.schema,
             question.user,
+            question.image.as_ref(),
         )
         .await?;
         let text = match reader.provider {
@@ -1359,6 +1426,67 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_question_with_an_image_is_streamed_to_claude_code_and_refused_by_codex() {
+        let (tmp, _) = scratch("reader-cli-image");
+        let log = tmp.path().join("claude.log");
+        let result = json!({"type":"result","subtype":"success","is_error":false,
+            "structured_output": {"seen": true}})
+        .to_string();
+        let claude = stand_in(
+            tmp.path(),
+            "claude",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\ncat >> '{}'\nprintf '%s\\n' '{{\"type\":\"system\"}}' 'not json' '{result}'",
+                log.display(),
+                log.display()
+            ),
+        );
+        let image = cli::QuestionImage {
+            mime: "image/png",
+            bytes: b"\x89PNG",
+        };
+        let question = cli::ToolQuestion {
+            system: "s",
+            schema: json!({"type": "object"}),
+            user: "what is in panel m?",
+            image: Some(image),
+        };
+        let reader = ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5");
+        let answer = cli::ask_with(&reader, &question, Some(claude))
+            .await
+            .unwrap();
+        assert_eq!(answer, json!({"seen": true}));
+        let seen = std::fs::read_to_string(&log).unwrap();
+        for arg in ["--input-format", "stream-json", "--verbose"] {
+            assert!(seen.lines().any(|l| l == arg), "{arg} missing from {seen}");
+        }
+        assert!(!seen.lines().any(|l| l == "json"), "{seen}");
+        let sent: serde_json::Value = serde_json::from_str(seen.lines().last().unwrap()).unwrap();
+        let content = &sent["message"]["content"];
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(content[0]["source"]["data"], "iVBORw==");
+        assert_eq!(content[1]["text"], "what is in panel m?");
+
+        // A run that printed no result line failed, whatever its exit code.
+        let silent = stand_in(
+            tmp.path(),
+            "claude-silent",
+            "cat > /dev/null; echo oops >&2",
+        );
+        let err = cli::ask_with(&reader, &question, Some(silent))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("oops"), "{err}");
+
+        let codex = ReaderModel::new(Provider::Codex, "gpt-5");
+        let err = cli::ask_with(&codex, &question, Some(tmp.path().join("codex")))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Claude Code only"), "{err}");
     }
 
     #[cfg(unix)]

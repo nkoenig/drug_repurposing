@@ -21,15 +21,17 @@ dr-layer3 = { path = "../layer3" }
 dr-bench = { path = "../bench" }
 dr-store = { path = "../store" }
 dr-run = { path = "../run" }
+dr-survey = { path = "../survey" }
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "accesskit", "clipboard"] }
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wgpu", "wayland", "x11", "accesskit", "clipboard", "links"] }
 egui = "0.37.0"
-egui_extras = "0.37.0"
+egui_extras = { version = "0.37.0", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 directories = "6.0.0"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "pollster"] }
 

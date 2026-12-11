@@ -13,6 +13,7 @@ dr-rank = { path = "../rank" }
 dr-layer1 = { path = "../layer1" }
 dr-layer2 = { path = "../layer2" }
 dr-layer3 = { path = "../layer3" }
+dr-survey = { path = "../survey" }
 dr-store = { path = "../store" }
 anyhow.workspace = true
 chrono.workspace = true
