@@ -1,87 +1,106 @@
 # drug_repurposing
 
-Finding already-approved drugs that may improve quality of life for people with rare monogenic disease. Internal research tool.
+Finding already-approved drugs that may improve quality of life for people with a rare disease caused by one gene. An internal research tool for the team; nothing it produces goes to a patient or family except through their clinician.
 
-Anchor cases: **CDKL5 deficiency → CDKL2 → allopurinol** and **ADSS1 myopathy → ADSS2 → metformin**. Both were found by a measured screen or a specific paper; neither is findable by knowledge-graph methods, which is the result the current design is built around.
+Given a confirmed case (the gene, the variant and the clinical picture), it returns a list of approved drugs, each backed by evidence, or says plainly why it found none. The two cases it was built around are **CDKL5 deficiency → CDKL2 → allopurinol** and **ADSS1 myopathy → ADSS2 → metformin**. In both, the drug acts on a **paralog**: a related gene that may be able to do part of the broken gene's job. Knowledge-graph methods cannot find either one, and that result is what the design is built around.
 
-## Start here
+The design in one sentence: decide **which gene to act on** (Layer 1, where paralogs are scored), then **which approved drug measurably moves it** (Layer 2, from the literature and from gene-expression data), check every candidate adversarially (Layer 3), and refuse to report a drug unless all four pieces of evidence are in hand: why this gene, by how much the drug moves it, whether that happens in the right tissue, and whether the drug is safe for this condition.
 
-| File | What it holds |
-|---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | the design. Section "explained like you're five" is a fair summary if you only read one thing |
-| [`CLAUDE.md`](CLAUDE.md) | operating rules for anyone — human or agent — writing code here |
-| [`docs/decisions.md`](docs/decisions.md) | what was decided, when, why, and what would reverse it |
-| [`docs/data-sources.md`](docs/data-sources.md) | every external source, its access status, and its traps |
+It ships as two programs:
+
+- **Evidence Console** (`dr-console`): a desktop app for Linux and Windows. It sets up and runs a case, keeps a history of every run, shows the results and the evidence behind them, and surveys the literature on a gene.
+- **`dr`**: the command-line tool. It does everything the console does and more, including the benchmark.
 
 ## Install
 
-Everything runs from one Rust binary, `dr`. It is developed and tested on Linux.
+### From a release (recommended)
 
-**1. Prerequisites.**
+Each [release](https://github.com/nkoenig/drug_repurposing/releases) offers an archive for Linux (`.tar.gz`) and Windows (`.zip`). Each holds both programs, an install script and a short readme.
 
-- **Rust 1.99**, through [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, so rustup installs it the first time you run `cargo` in the repository; you only need rustup itself.
-- **A C compiler**: `build-essential` on Debian or Ubuntu, the Xcode command-line tools on macOS. One dependency (`ring`, for TLS) compiles C. OpenSSL is not needed.
-- **git**, and **network access** for any query not already in the cache (below).
+**Linux** (x86-64, glibc 2.39 or newer, e.g. Ubuntu 24.04):
 
-**2. Get the code and install `dr`.**
+```
+tar -xzf drug-repurposing-X.Y.Z-linux-x86_64.tar.gz
+cd drug-repurposing-X.Y.Z-linux-x86_64
+./install-dr-console.sh
+```
+
+This copies `dr` and `dr-console` to `~/.local/bin` and adds "Evidence Console" to the applications menu.
+
+**Windows** (x86-64): unzip the archive, then in that folder run:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install-dr-console.ps1
+```
+
+This copies both programs to `%LOCALAPPDATA%\Programs\Evidence Console` and adds desktop and Start-menu shortcuts. The programs are not code-signed, so Windows shows "Windows protected your PC" the first time: choose **More info**, then **Run anyway**.
+
+Neither script needs administrator rights, and both programs also run straight from the unpacked folder. To check a download, compare it with the release's `SHA256SUMS` (`sha256sum -c --ignore-missing SHA256SUMS` on Linux).
+
+### From source
+
+You need:
+
+- **Rust**, through [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, and rustup installs it the first time you run `cargo` here.
+- **A C compiler**: `build-essential` on Debian or Ubuntu.
+- **git**.
 
 ```
 git clone git@github.com:nkoenig/drug_repurposing.git
 cd drug_repurposing
-cargo install --locked --path crates/cli
-dr --help
+cargo install --locked --path crates/cli       # dr
+cargo install --locked --path crates/console   # dr-console
 ```
 
-`cargo install` builds a release binary and puts `dr` in `~/.cargo/bin`, which rustup adds to `PATH`. To build without installing, run `cargo build --release -p dr-cli` and use `target/release/dr`, or put `cargo run --release -p dr-cli --` wherever this file says `dr`.
+Both land in `~/.cargo/bin`. To build without installing, use `cargo run --release -p dr-console` and `cargo run --release -p dr-cli -- <args>`.
 
-**3. Check the build.**
+### Optional tools, credentials and data
 
-```
-cargo test --workspace     # 887 pass, 7 ignored
-```
-
-The tests run offline. The 7 ignored tests read the EMA register (see the data files below) and run with `cargo test --workspace -- --ignored` once it is in place.
-
-**4. Optional tools and credentials.** A run works without any of these. Each one switches on something that otherwise reports as unscored, unread or unresolved, and the report says which.
+A run works without any of these. Each one switches on something that otherwise reports as unscored, unread or unresolved, and the report says which.
 
 | What | Switches on | Notes |
 |---|---|---|
-| `foldseek` on `PATH` | structural similarity, one of the seven paralog-scoring dimensions, under `--structures` | install from <https://github.com/steineggerlab/foldseek> |
-| `pdftotext` at `/usr/bin/pdftotext` | reading PDF copies under `--free-copies` | Poppler's converter, `poppler-utils` on Debian and Ubuntu |
-| `ANTHROPIC_API_KEY` in the environment | `--extract`, and `dr extract score` without `--dry-run` | the only credential, read from the environment and nowhere else. Without it these paths serve cached readings only. Every call costs money |
-| `DR_UNPAYWALL_EMAIL` in the environment | the Unpaywall half of `--free-copies` | the contact address Unpaywall requires. Sent to Unpaywall only, and kept out of the cache, logs and errors |
-| Python 3 with `duckdb` or `openpyxl` | regenerating files under `data/benchmark/` | data preparation only; no Python runs inside the pipeline |
+| Claude Code, signed in | reading papers with a model: the literature survey, and the console's **Papers** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
+| `foldseek` on `PATH` | structural similarity, one of the seven paralog-scoring dimensions, under `--structures` | <https://github.com/steineggerlab/foldseek> |
+| `pdftotext` and `pdftoppm` at `/usr/bin` | reading PDF copies of papers and their figures | `poppler-utils` on Debian and Ubuntu |
+| `ANTHROPIC_API_KEY` in the environment | `--extract` over the API, and `dr extract score` without `--dry-run` | read from the environment and nowhere else. Every call costs money |
+| `DR_UNPAYWALL_EMAIL` in the environment | the Unpaywall half of `--free-copies` | the contact address Unpaywall requires, sent to Unpaywall only |
 
-**5. Optional data files.** Everything under `data/` is gitignored, so these are not in a fresh clone.
+Data files live under `data/`, which is never committed. In the console, add them on the **Data** screen from wherever they are. On the command line, pass them by flag:
 
 | File | Flag | What it adds | How to get it |
 |---|---|---|---|
-| `data/benchmark/flister2024/h1299_paralog_gi.tsv` | `--redundancy` | paralog-scoring dimension 7, functional redundancy, from a paralog double-knockout screen | download the supplement named in the docstring of `bench/extract/paralog_redundancy_flister2024.py`, then run that script |
-| any writable directory, e.g. `data/structures` | `--structures` | dimension 2, structural similarity: AlphaFold models are downloaded here and compared with Foldseek | created on first use; about 70 MB for the benchmark |
-| `data/ema/ema_medicines.xlsx` | `--ema` | non-US approval. Without it a drug with no US label stays unresolved, which is not evidence that it is unapproved everywhere | EMA's centralised medicines report, `medicines-output-medicines-report_en.xlsx`, saved under this name |
+| `data/benchmark/flister2024/h1299_paralog_gi.tsv` | `--redundancy` | paralog dimension 7, functional redundancy, from a double-knockout screen | the supplement named in `bench/extract/paralog_redundancy_flister2024.py`, then run that script |
+| any writable folder, e.g. `data/structures` | `--structures` | paralog dimension 2, structural similarity: AlphaFold models are downloaded here and compared with Foldseek | created on first use, about 70 MB for the benchmark |
+| `data/ema/ema_medicines.xlsx` | `--ema` | approval outside the US. Without it a drug with no US label stays unresolved, which is not evidence it is unapproved everywhere | EMA's centralised medicines report, `medicines-output-medicines-report_en.xlsx` |
 | `data/benchmark/matrix_baseline.csv` | `bench run --matrix-baseline` | the MATRIX baseline arm of the benchmark | `bench/README.md`, "Refreshing the data" |
-
-Committed and read automatically: the case files in `cases/`, the labeled sets in `bench/`, the TxGNN baseline results in `txgnn/results/` and `txgnn/results-initial/`, and the L1000 gene-tier table in `tahoe_check/`. (L1000 is a large public assay of how drugs change gene expression in cell lines; the table says which genes it measures directly and which it only infers.)
-
-**For contributors: hooks and CI.** Install the git hooks once per clone with `pre-commit install --install-hooks -t pre-commit -t pre-push`. A commit runs formatting and file checks, `cargo fmt --check` and `cargo clippy -D warnings`, and refuses anything under `data/` or `.dr-cache/` and anything that looks like an Anthropic API key; a push also runs `cargo test --workspace`. CI (`.github/workflows/ci.yml`) runs the same checks plus a coverage gate, `cargo llvm-cov --workspace --fail-under-lines 95`, on every pull request and on `main`. Dependabot proposes Cargo and GitHub Actions updates weekly; `txgnn/requirements.txt` is excluded because that environment is pinned.
 
 ## Run
 
-Run `dr` from the repository root: the case files and the default cache, `./.dr-cache`, are relative paths.
+### The Evidence Console
 
-**First run.** One case end to end, with no data files and no credentials:
+Start **Evidence Console** from the applications or Start menu, or run `dr-console`. The first time, it asks for a **workspace**: any local folder. Its response cache goes in `.dr-cache/` there, and its run history and saved cases in `.dr-console/`. Choosing this repository's folder gives it the two anchor cases in `cases/`.
+
+Then:
+
+1. **+ New run** opens a six-step wizard: workspace, case, evidence, review, run, results. Pick `cases/cdkl5_n1.yaml` to start. Every optional input is an explicit choice, and the **Review** step shows what the run will use.
+2. The first run of a case queries the live sources and takes several minutes. A repeat on the same day replays the cache and takes seconds.
+3. **Results** shows the verdict and why, every drug considered with the evidence it has and lacks, the literature survey if the run made one, the paralog ranking, and the lab experiment that would change the answer.
+4. Every run is kept in the run history. Open one to inspect it, compare it with another, run it again, or export its candidates to CSV.
+
+**Literature** surveys the papers on a gene, one page per paper. **Data** keeps your data files. **Models** signs in a model for reading papers.
+
+### The command line
+
+Run `dr` from the repository root: the case files and the default cache, `./.dr-cache`, are relative paths. One case end to end, with no data files and no credentials:
 
 ```
 dr layer3 run cases/cdkl5_n1.yaml
 ```
 
-It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which took about 7 minutes for this case on an empty cache. It prints two lists. **Emitted four-slot candidates** are drugs with all four pieces of evidence; on this case that is allopurinol → CDKL2. **Withheld candidates** each show the evidence that blocked them.
+It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which takes about 7 minutes on an empty cache. It prints two lists. **Emitted candidates** have all four pieces of evidence. **Withheld candidates** each show the evidence that is missing. A candidate missing any piece is withheld, not ranked lower.
 
-Two terms used in the report. A **paralog** is a related gene in the same genome that may be able to do part of the broken gene's job. A **slot** is one of the four pieces of evidence a candidate needs before it is emitted: why this target (Slot 1), by how much the drug moves it (Slot 2), whether that happens in the right tissue (Slot 3), and whether the drug is safe for this phenotype (Slot 4). A candidate missing any slot is withheld, not down-ranked.
-
-**The cache.** Every external response is saved under `./.dr-cache/<source>/<date>/<hash>.json`, keyed by source, query and date (`--cache` moves it). A re-run on the same day replays the cache and takes seconds; a run on a later day fetches again, because the source may have changed. So two runs are comparable only on the same date.
-
-**A run whose result you intend to quote** needs the data files, because without `--structures` and `--redundancy` paralog dimensions 2 and 7 are unscored and every composite score is a wider interval than it needs to be (`D-028`):
+A result you intend to quote needs the data files, because without `--structures` and `--redundancy` two paralog dimensions go unscored and every composite score is a wider interval than it needs to be:
 
 ```
 dr --structures data/structures \
@@ -90,51 +109,52 @@ dr --structures data/structures \
    layer3 run cases/cdkl5_n1.yaml
 ```
 
-`--structures`, `--redundancy`, `--ema`, `--no-curated`, `--extract`, `--free-copies`, `--cache` and `--format` are global flags and work with every subcommand. Add `--format json` or `--format csv` for machine-readable output. Stop after an earlier layer with `layer1 run` or `layer2 run`. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
-
-**Other things to run.**
-
-Check one drug's label against one disease phenotype:
+Other things to run:
 
 ```
-dr layer3 direction Clozapine --disease "CDKL5 epilepsy" --target CDKL5
+dr layer3 direction Clozapine --disease "CDKL5 epilepsy" --target CDKL5   # one drug's label against one phenotype
+dr bench run --matrix-baseline data/benchmark/matrix_baseline.csv --live  # the benchmark on the two anchors
+dr literature search CDKL5 --disease "CDKL5 deficiency disorder"          # list the papers on a gene
+dr --store ./evidence.sqlite store runs                                    # runs recorded with --store
 ```
 
-The benchmark. Without `--live` it scores offline and reports every entry as not attempted; with `--live` each runnable entry goes through all three layers first. `bench/labeled_set.yaml` (the default) holds the two hand-verified anchors, and `bench/labeled_set_matrix.yaml` the generated set, which took between 1 h 20 m and 2 h 35 m on an empty cache in recent runs:
+Flags placed before the subcommand (`--structures`, `--redundancy`, `--ema`, `--no-curated`, `--cache`, `--format` and others) work with every subcommand. `--format json` or `--format csv` gives machine-readable output. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
+
+**The cache.** Every external response is saved under `<source>/<date>/<hash>.json` in the cache folder, keyed by source, query and date. A re-run on the same day replays it; a run on a later day fetches again, because the source may have changed. Two runs are comparable only on the same cache date.
+
+**Two arms.** The anchors' key measurements are compiled into the program, so a default anchor run is handed one of its own answers. `--no-curated` (on the command line) or the **blind test** (in the console) withholds them. Expect it to find less, and say which arm a number came from.
+
+`bench/README.md` explains the benchmark report. `CLAUDE.md` lists every reproduce command.
+
+## Contribute
+
+**Read first.**
+
+| File | What it holds |
+|---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | the design. The section "explained like you're five" is the short version |
+| [`CLAUDE.md`](CLAUDE.md) | the operating rules for anyone, human or agent, writing code here, including seven invariants that are correctness rules, not style |
+| [`docs/decisions.md`](docs/decisions.md) | what was decided, when, why, and what would reverse it |
+| [`docs/data-sources.md`](docs/data-sources.md) | every external source, its access status and its traps |
+| [`docs/worklog.md`](docs/worklog.md) | what was done when, and what was **not** verified |
+
+**Rules that matter most.** Never fabricate a citation, accession or effect size. Never commit anything under `data/` or `.dr-cache/`; `data/` holds unpublished patient material. Write a design decision into `docs/decisions.md` with its reason, and log substantive work in `docs/worklog.md` with what was and was not verified. Platform code is Rust; Python is allowed only in `txgnn/` (pinned, do not modify) and in one-off probes under `bench/` and `tahoe_check/`.
+
+**Check your change.**
 
 ```
-dr bench run --matrix-baseline data/benchmark/matrix_baseline.csv --live
-dr bench run --labeled-set bench/labeled_set_matrix.yaml \
-   --matrix-baseline data/benchmark/matrix_baseline.csv --live
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace     # offline; 12 tests are ignored and say why
 ```
 
-The blinded arm. Both anchors' key measurements are compiled into the binary, so the default anchor run is handed one of its own answers. `--no-curated` withholds them (`D-044`). Expect it to find less, and say which arm a number came from:
+Install the git hooks once per clone with `pre-commit install --install-hooks -t pre-commit -t pre-push`. A commit runs formatting, lint and file checks and refuses anything under `data/` or `.dr-cache/` and anything that looks like an API key; a push also runs the tests.
 
-```
-dr --no-curated \
-   --structures data/structures \
-   --redundancy data/benchmark/flister2024/h1299_paralog_gi.tsv \
-   bench run --matrix-baseline data/benchmark/matrix_baseline.csv --live
-```
+**Pull requests.**
 
-Effect-size extraction without a credential or cost (`--dry-run` stops before the model is called). `--free-copies` also reads a paper PubTator has no full text for from an open copy that Europe PMC or Unpaywall lists (`D-064`); it is off by default:
+- Branch from `main` and open the pull request against `main`. Never stack a pull request on another branch.
+- If the change is something a user would notice, add a plain-language line under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md). If it is not (a refactor, a test, a CI change), label the pull request `skip-changelog`.
+- CI (`.github/workflows/ci.yml`) runs format, lint, tests, a 95% line-coverage gate, a Windows build with the console's tests, and the pre-commit hooks. All must pass.
+- Dependabot proposes dependency updates weekly. eframe, egui, egui_extras and egui_kittest must move together.
 
-```
-dr extract score --dry-run
-dr extract probe --chemical nabumetone --gene UTRN --dry-run
-DR_UNPAYWALL_EMAIL=you@example.org dr --free-copies extract probe --chemical metformin --gene ADSS2 --dry-run
-```
-
-`bench/README.md` explains how to read the benchmark report. `CLAUDE.md` holds the full list of reproduce commands. The pipeline's steps and data sources are drawn in `ARCHITECTURE.md`, "How data flows through the system".
-
-## What exists
-
-- `txgnn/` — completed evaluation of Harvard's TxGNN against both anchor cases. **Do not modify**; pinned to Python 3.10 / torch 1.13 / DGL 0.9.1 against a removed DGL API. Results in `txgnn/results/` and `txgnn/results-initial/`.
-- `tahoe_check/` — one-off probes for the open tissue-relevance question. Run on a workstation, not in a sandbox; they need bulk network access.
-- `data/` — source documents.
-
-- `crates/` — the platform: seven Rust crates (`core`, `sources`, `layer1`, `layer2`, `layer3`, `bench`, `cli`) building the `dr` binary. Phase 1 (all three layers and the benchmark harness) ships. `CLAUDE.md` describes each crate's current state, and `docs/worklog.md` records what was verified and when.
-
-## The one-sentence version of the design
-
-Separate **which gene to perturb and in which direction** (Layer 1, where paralog scoring lives) from **which approved compound measurably moves it** (Layer 2, where literature and signature engines live), verify adversarially (Layer 3), and refuse to emit a candidate whose four evidence slots are not all filled with a source.
+**Releases.** A release is a version tag on `main`; pushing it runs CI on the tag, builds the Linux and Windows archives and publishes the release. Versions follow semantic versioning, one number for the whole workspace. [`docs/releasing.md`](docs/releasing.md) is the runbook.
