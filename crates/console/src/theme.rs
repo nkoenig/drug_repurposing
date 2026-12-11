@@ -248,7 +248,7 @@ pub fn visuals(theme: Theme) -> Visuals {
     v.faint_bg_color = p.surface2;
     v.extreme_bg_color = p.bg;
     v.text_edit_bg_color = Some(p.bg);
-    v.code_bg_color = p.surface3;
+    v.code.bg_color = p.surface3;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
     v.selection.bg_fill = p.accent_soft;

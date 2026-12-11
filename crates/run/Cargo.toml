@@ -24,7 +24,7 @@ flate2.workspace = true
 thiserror.workspace = true
 serde_yml.workspace = true
 directories = "6.0.0"
-calamine = { version = "0.38.0", default-features = false }
+calamine = { version = "0.39.0", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
