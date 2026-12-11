@@ -33,7 +33,7 @@ impl Recording {
             .begin_run(&RunMeta {
                 started_at: now,
                 command,
-                dr_version: env!("CARGO_PKG_VERSION").to_string(),
+                dr_version: crate::VERSION.to_string(),
                 cache_dir: spec.cache.display().to_string(),
                 cache_date: now.date_naive(),
                 arm: spec.evidence.arm(),

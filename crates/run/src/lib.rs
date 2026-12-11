@@ -8,6 +8,17 @@
 //! resolve it through [`Resolved::load`], run it through [`run_case`] and
 //! record it through [`Recording`], and neither has a default the other lacks.
 
+/// The version this build reports: the release it was built as, or the
+/// workspace version in a build that is no release.
+///
+/// The release workflow sets `DR_RELEASE_VERSION` to the tag's version, so a
+/// release candidate says `0.2.0-rc.1` here and in every run it records,
+/// and is told apart from the release it is a candidate for.
+pub const VERSION: &str = match option_env!("DR_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod gene;
 pub mod inputs;
 pub mod library;

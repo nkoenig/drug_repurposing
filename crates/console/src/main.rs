@@ -31,7 +31,7 @@ fn main() {
     let options = eframe::NativeOptions {
         renderer: r,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Evidence Console")
+            .with_title(format!("Evidence Console {}", dr_run::VERSION))
             .with_app_id("dr-console")
             .with_inner_size([1320.0, 860.0])
             .with_min_inner_size([980.0, 620.0])

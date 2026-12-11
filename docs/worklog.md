@@ -6,7 +6,13 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-11 (latest) — The run's Literature tab is laid out per drug and per paper
+## 2026-12-11 (latest) — A release process (`D-085`)
+
+**Done.** One workspace version, set to 0.2.0. `CHANGELOG.md` with a 0.2.0 section. `.github/workflows/release.yml`: a pushed `v*` tag is checked against the version and changelog, runs all of `ci.yml`, builds `dr` and `dr-console` for Linux and Windows, and publishes a GitHub release with checksums. A Linux install script, and the Windows one now copies `dr.exe` too. A `Changelog` workflow fails a pull request with no changelog line unless labelled `skip-changelog`. `dr_run::VERSION` is what a build reports, and a release candidate reports its own tag's version. The console's window title carries it. `docs/releasing.md` is the runbook.
+
+**Verified.** `actionlint` passes on both workflows. `packaging/release-notes.sh` prints the 0.2.0 section and refuses a wrong version and a malformed tag. The Linux install script ran against stand-in binaries in a scratch home. Tests, clippy and fmt as counted in `CLAUDE.md`. **Not verified.** No tag has been pushed, so the release workflow has never run: the draft, upload and publish steps, the Windows packaging step and the reusable call into `ci.yml` are unexercised. The Windows install script has never been run.
+
+## 2026-12-11 — The run's Literature tab is laid out per drug and per paper
 
 **Done.** On a run's Literature tab each drug is a numbered heading with its content indented, and its findings sit under a bullet per paper: the title, then the PMID as a link to PubMed (PMC when there is no PMID). `ModelResult.title` carries the title; a report written before it shows the PMID alone. Compounds that are not approved drugs get their own card with the same detail and are still never emitted (invariant 7). openFDA's `*_table` label sections are HTML, so `dr_core::markup` strips the tags from a quoted excerpt, at the source and when a recorded flag is drawn. The console is built with eframe's `links` feature, without which a clicked hyperlink opened nothing. The "?" buttons beside Compare, Run again and Export are removed with their three help topics. A fetched paper with no piece a model can be shown is listed as not read, and every unread paper is listed, not the first. `dr --survey` on a command that makes no survey no longer stops on the reader check.
 
