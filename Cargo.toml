@@ -6,6 +6,7 @@ members = ["crates/core", "crates/sources", "crates/rank", "crates/layer1", "cra
 edition = "2024"
 rust-version = "1.99"
 license = "UNLICENSED"
+version = "0.2.0"
 
 [workspace.dependencies]
 chrono = { version = "0.4.38", features = ["serde"] }

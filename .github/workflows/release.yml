@@ -1,0 +1,183 @@
+name: Release
+
+# A release is a tag: `v0.2.0`, or `v0.2.0-rc.1` for a release candidate.
+# Pushing one runs all of CI against the tagged commit, builds the Linux and
+# Windows archives from it, and publishes a GitHub release whose notes are
+# that version's section of CHANGELOG.md. Nothing is published unless every
+# step before it passed. docs/releasing.md is the runbook.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  check:
+    name: tag, version and changelog agree
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+      prerelease: ${{ steps.notes.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # A release is cut from main, never from a branch.
+      - run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA^{commit}" origin/main; then
+            echo "::error::$TAG is not a commit on main."
+            exit 1
+          fi
+      - id: notes
+        run: |
+          packaging/release-notes.sh "$TAG" > notes.md
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          cat notes.md
+
+  ci:
+    name: CI on the tag
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    name: draft the release
+    needs: [check, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          packaging/release-notes.sh "$TAG" > notes.md
+          # Drafts included. A failed lookup fails the step: it is never read
+          # as "no release yet", which would draft a second one.
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .draft")"
+          case "$existing" in
+            "")
+              flags=(--draft --verify-tag --title "$TAG" --notes-file notes.md)
+              if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+              gh release create "$TAG" "${flags[@]}"
+              ;;
+            true)
+              gh release edit "$TAG" --notes-file notes.md
+              ;;
+            *)
+              echo "::error::$TAG is already published. A published release is not rebuilt; cut a new version."
+              exit 1
+              ;;
+          esac
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: [check, draft]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # A named Ubuntu, not `latest`: the build machine's C library is
+          # the oldest one the Linux programs run on, and must not move.
+          - name: linux-x86_64
+            os: ubuntu-24.04
+          - name: windows-x86_64
+            os: windows-latest
+    env:
+      NAME: drug-repurposing-${{ needs.check.outputs.version }}-${{ matrix.name }}
+      VERSION: ${{ needs.check.outputs.version }}
+      # What the programs report as their version (`dr_run::VERSION`).
+      DR_RELEASE_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # The token that can write the release reaches only the two upload
+      # steps below: not the checkout, and not the build, which runs every
+      # dependency's build script.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      # --locked: the archive is built from the dependency versions the tag
+      # names, or not at all.
+      - run: cargo build --release --locked -p dr-cli -p dr-console
+
+      - name: package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$NAME"
+          cp target/release/dr target/release/dr-console "$NAME/"
+          cp packaging/linux/install-dr-console.sh packaging/README.txt CHANGELOG.md "$NAME/"
+          # The archive's own copy must run and say the version it is named for.
+          "$NAME/dr" --version | grep -Fx "dr $VERSION"
+          tar -czf "$NAME.tar.gz" "$NAME"
+      - name: upload (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$NAME.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory $env:NAME | Out-Null
+          Copy-Item target/release/dr.exe, target/release/dr-console.exe $env:NAME
+          Copy-Item packaging/windows/install-dr-console.ps1, packaging/README.txt, CHANGELOG.md $env:NAME
+          $said = (& "$env:NAME/dr.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $said -ne "dr $env:VERSION") {
+            throw "dr.exe --version said '$said', expected 'dr $env:VERSION'"
+          }
+          Compress-Archive -Path $env:NAME -DestinationPath "$env:NAME.zip"
+      - name: upload (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload $env:TAG "$env:NAME.zip" --clobber --repo $env:GITHUB_REPOSITORY
+
+  publish:
+    name: checksums, then publish
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - run: |
+          mkdir assets && cd assets
+          gh release download "$TAG" --pattern 'drug-repurposing-*'
+          for want in "drug-repurposing-$VERSION-linux-x86_64.tar.gz" "drug-repurposing-$VERSION-windows-x86_64.zip"; do
+            if [ ! -s "$want" ]; then
+              echo "::error::$want is missing from the draft release."
+              exit 1
+            fi
+          done
+          sha256sum drug-repurposing-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false

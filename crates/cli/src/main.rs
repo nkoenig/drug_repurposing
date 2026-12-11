@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 mod literature;
 
 #[derive(Parser, Debug)]
-#[command(name = "dr", about = "Rare-disease drug repurposing platform", version)]
+#[command(name = "dr", about = "Rare-disease drug repurposing platform", version = dr_run::VERSION)]
 struct Cli {
     /// Where cached query responses live. Every entry is keyed by source,
     /// date and query, so a case stays reproducible.

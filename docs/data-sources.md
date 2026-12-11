@@ -44,7 +44,7 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 **AlphaFold, verified 2026-10-23.** Structures fetch cleanly for all four anchor proteins — CDKL5 `O76039`, CDKL2 `Q92772`, ADSS1 `Q8N142`, ADSS2 `P30520` (accessions checked against `rest.uniprot.org`; note `P51608` is **MECP2**, not CDKL5, and is easy to reach for by mistake). Two gotchas, both of which produce an HTML body where mmCIF is expected:
 
 - **Do not build the file URL from a pinned model version.** `AF-{acc}-F1-model_v4.cif` now returns **HTTP 403** — AlphaFold DB is on **v6** and retired the old paths. Resolve through `/api/prediction/{accession}`, which returns the current `cifUrl` and `latestVersion`; both go into the provenance.
-- **The file host rejects clients whose User-Agent looks like curl.** A request with no UA, or `curl/8.0 ...`, gets 403; the project's own `dr-sources/0.1.0` gets 200. Nothing needs changing in the Rust client — but a `curl` reproduction from the shell will fail misleadingly unless `-A` is passed.
+- **The file host rejects clients whose User-Agent looks like curl.** A request with no UA, or `curl/8.0 ...`, gets 403; the project's own `dr-sources/<version>` gets 200. Nothing needs changing in the Rust client — but a `curl` reproduction from the shell will fail misleadingly unless `-A` is passed.
 
 `alphafold::looks_like_mmcif` exists for exactly these: without it a 403 page reaches Foldseek and fails several steps later as an opaque parse error.
 

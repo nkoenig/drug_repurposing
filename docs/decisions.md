@@ -1022,6 +1022,29 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-085 — A release is a tag on main, and nothing is published that CI has not passed on that tag
+
+**2026-12-11 · Status: built, never run (`.github/workflows/release.yml`, `packaging/`, `CHANGELOG.md`, `docs/releasing.md`). No release has been cut.**
+
+The human's decisions, 2026-12-11: releases go through GitHub Releases; versions are semantic; each release offers Linux and Windows archives holding both `dr` and `dr-console`; the changelog is kept by hand; the first version is 0.2.0; and a pushed tag publishes with no review step.
+
+- **One version.** `[workspace.package] version`; all twelve crates inherit it. Below 1.0.0 a breaking change to a command, a case or input file or the run store raises the middle number.
+- **The tag is the release.** `vX.Y.Z`, or `vX.Y.Z-rc.N` for a pre-release. `packaging/release-notes.sh` refuses a tag whose version is not the workspace's or has no changelog section, and the workflow refuses a tag that is not a commit on `main`.
+- **CI is the final check.** `ci.yml` is callable and the release workflow runs every job of it on the tagged commit before it drafts, builds or publishes.
+- **Built with `--locked`,** so an archive is the dependency versions the tag names.
+- **Published automatically** once the archives and `SHA256SUMS` are attached. A published release is never rebuilt; the workflow refuses.
+- **A pull request says what it changes.** The `Changelog` workflow fails one that does not touch `CHANGELOG.md` unless it is labelled `skip-changelog`; Dependabot is exempt.
+- **A build says which release it is.** `dr_run::VERSION` is the tag's version in a release build, so a candidate reports `0.2.0-rc.1` in `dr --version`, the console's title and every run it records.
+- **The write token stays out of the build.** The build job hands it only to its upload steps, so no dependency's build script runs with it.
+
+**Why automatic publishing is acceptable:** the repository is private and the audience is the team (`D-001`), and every gate runs before the publish step. **What it costs:** a release that passes CI and is wrong is public to the team at once, and is corrected only by a new version.
+
+**Not decided:** code signing for Windows (the programs are unsigned and Windows warns); whether a recorded run should carry the commit as well as the version; and who may push a release tag, which today is anyone who can push (a tag ruleset on `v*` would restrict it).
+
+**Reverses if:** a release reaches anyone outside the team, which needs a review step and signing first.
+
+---
+
 ## D-084 — A run surveys the literature, and "tested directly in a model of the disease" is a second evidence route with its own four slots
 
 **2026-12-09 · Status: built (`dr_core::disease_model`, `dr_run::survey`, `dr --survey layer3 run`, `dr literature score`, the console's Evidence step and Literature tab); the route emits nothing until two rules are set · No published figure moves · Amends `D-083` Decision 1 and invariant 1's scope · Opens `OQ-41`, narrows `OQ-40`**

@@ -4,9 +4,10 @@ Installs Evidence Console for the current user and adds a desktop shortcut
 and a Start-menu entry.
 
 .DESCRIPTION
-Copies dr-console.exe to %LOCALAPPDATA%\Programs\Evidence Console. Needs no
-administrator rights and changes no system setting. Run from the folder that
-holds dr-console.exe:
+Copies dr-console.exe, and dr.exe when it is beside it, to
+%LOCALAPPDATA%\Programs\Evidence Console. Needs no administrator rights and
+changes no system setting, PATH included: the script prints where dr.exe is.
+Run from the folder that holds dr-console.exe:
 
     powershell -ExecutionPolicy Bypass -File .\install-dr-console.ps1
 
@@ -27,6 +28,13 @@ $dest = Join-Path $env:LOCALAPPDATA 'Programs\Evidence Console'
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 $target = Join-Path $dest 'dr-console.exe'
 Copy-Item -LiteralPath $Exe -Destination $target -Force
+# The command-line tool goes beside it when the archive holds one.
+$cli = Join-Path (Split-Path -Parent $Exe) 'dr.exe'
+$cliTarget = Join-Path $dest 'dr.exe'
+$hasCli = Test-Path -LiteralPath $cli
+if ($hasCli) {
+    Copy-Item -LiteralPath $cli -Destination $cliTarget -Force
+}
 
 $shell = New-Object -ComObject WScript.Shell
 $places = @(
@@ -46,3 +54,7 @@ foreach ($dir in $places) {
 
 Write-Host "Installed to $dest."
 Write-Host 'Shortcuts added to the desktop and the Start menu.'
+if ($hasCli) {
+    Write-Host "The command-line tool is at $cliTarget."
+    Write-Host 'That folder is not on your PATH; run it by its full path, or add the folder to PATH.'
+}
