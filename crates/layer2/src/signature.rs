@@ -353,6 +353,10 @@ pub struct TargetSignatureReport {
     pub l1000_matched_symbol: Option<String>,
     pub l1000_queried: bool,
     pub hits: Vec<SignatureCompoundHit>,
+    /// Direct screen rows that measured the target moving against
+    /// [`Self::direction`]. Never a hit: Layer 3 sorts each as rejected.
+    #[serde(default)]
+    pub opposing_measurements: Vec<SignatureCompoundHit>,
     pub proposed_screen: Option<ProposedScreen>,
 }
 
@@ -513,6 +517,7 @@ pub fn evaluate_signatures(
     let l1000_matched_symbol = l1000_rec.map(|r| r.pr_gene_symbol.clone());
 
     let mut hits = Vec::new();
+    let mut opposing_measurements = Vec::new();
 
     // 1. Check direct measured screens (independent of L1000 landmark tier).
     for entry in &screens.entries {
@@ -531,10 +536,6 @@ pub fn evaluate_signatures(
         let Some(dir) = Direction::of_log2_fold_change(entry.log2_fold_change) else {
             continue;
         };
-        if dir != desired_direction {
-            continue;
-        }
-
         let prov = match entry.pmid.and_then(|n| Pmid::new(n).ok()) {
             Some(pmid) => Provenance::primary(pmid, Some(entry.dataset_accession.clone())),
             None => match &entry.source {
@@ -574,7 +575,15 @@ pub fn evaluate_signatures(
         let tissue_matched =
             !case_tissues.is_empty() && entry.tissues.iter().any(|t| case_tissues.contains(t));
 
-        hits.push(SignatureCompoundHit {
+        // A row that moved the gene against the route is a measurement too.
+        // It is kept apart from `hits`, whose readers all assume the route's
+        // direction, and Layer 3 sorts it as rejected (`D-086`).
+        let list = if dir == desired_direction {
+            &mut hits
+        } else {
+            &mut opposing_measurements
+        };
+        list.push(SignatureCompoundHit {
             compound: entry.compound.clone(),
             source_kind: entry.source_kind,
             cell_line_or_model: entry.cell_model.clone(),
@@ -795,6 +804,7 @@ pub fn evaluate_signatures(
         l1000_matched_symbol,
         l1000_queried,
         hits,
+        opposing_measurements,
         proposed_screen,
     }
 }
@@ -1749,6 +1759,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &std::collections::BTreeMap::new(),
         );
         assert_eq!(report.hits.len(), 1);
+        // The row that lowered the gene is kept, apart from the hits.
+        assert_eq!(report.opposing_measurements.len(), 1);
+        let lowers = &report.opposing_measurements[0];
+        assert_eq!(lowers.compound, "Lowers");
+        assert_eq!(lowers.effect.direction(), Direction::Down);
+        assert!((lowers.effect.quantified().unwrap().fold_change() - 0.5).abs() < 1e-9);
         let hit = &report.hits[0];
         assert_eq!(hit.compound, "Cited");
         let eff = hit.effect.quantified().unwrap();

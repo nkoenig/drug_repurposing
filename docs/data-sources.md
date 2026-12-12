@@ -130,6 +130,7 @@ Two mandatory corrections before any Engine K output is used: a **promiscuity fi
 
 | Source | Use | Note |
 |---|---|---|
+| **openFDA drug label** (`pharmacokinetics`, else `clinical_pharmacology`; `description`) | the peak blood level a label states, and the molecular weight to convert it (`D-087`) | Prose, not fields. Under `--exposure` the pharmacokinetics text of a label already fetched for the safety check is shown to a signed-in model, whose proposal is checked against that text; the weight is read by a fixed phrase with no model. Only for a compound whose label is its own (`D-078`) |
 | **OnSIDES** | does this drug *cause* the phenotype? | >3.6M label-derived pairs from 47,211 labels. **Prefer over FAERS** — label text is causal by regulation, FAERS is co-occurrence |
 | Open Targets pharmacovigilance | secondary direction signal | their own warning: a drug's indications routinely appear among its significant FAERS ADRs, so a naive veto discards correct candidates |
 | DrugCentral | contraindications, age/sex-stratified AEs | cleaner direction check than raw FAERS |

@@ -6,7 +6,17 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-11 (latest) — The four outcome lists, first step (`D-086`)
+## 2026-12-12 (latest) — A label's peak blood level makes a record reachable; wrong-direction screen rows are rejected (`D-087`, `D-086`, closing `OQ-43`)
+
+**Done.** The human ruled that a blood level at or above the tested concentration is enough. `dr_core::exposure` compares two concentrations; `dr_sources::label_peak` has a signed-in model propose the label's peak and checks it against the label's text; `dr_layer3::exposure` looks one up per compound with a screen measurement at one stated concentration; `sort` is the only code that produces `DoseBasis::ApprovedHuman`. `--exposure` turns it on. Separately, Engine S keeps a screen row that measured the target moving against the route, and Layer 3 sorts it as `rejected`.
+
+**Reviewed adversarially and corrected the same day.** Two independent reviews found: `check` accepted the metabolite's level, the dose's own number, a percentage, the top of a range and a unit found only inside a word; a protein's weight with a thousands separator or in kilodaltons read as a small molecule's; a peak read off another product's label; two mass figures reported as needing a weight; the CSV without the exposure; an opposing row rejected on a measurand that could not have counted for it, and invisible from the same compound's other records; coverage figures from an unrecorded pass that did not match what the code does; and stale text. All are fixed, each with a test, and the figures now come from `bench/extract/label_peak_coverage.py`.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live, CDKL5 anchor, default arm, same binary and cache date with and without `--exposure`: allopurinol → CDKL2 reachable (label 3 mcg/mL after 300 mg = 22.0 uM against 10 uM tested); 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without; emitted and withheld sections byte-identical.
+
+**Not done, not verified.** One label has been read and the reader's accuracy is unmeasured. Whether the label's dose is a recommended adult oral dose is not checked. ADSS1 not rerun: its metformin amount states no concentration. No shipped measurement opposes its route, so no live run has a rejected row. An opposing screen row is not counted in `D-062`'s majority rule, and an opposing amount read from a paper is still not sorted as rejected. `gather` has no offline test. The console does not offer the lookup. The 16-entry set was not run.
+
+## 2026-12-11 — The four outcome lists, first step (`D-086`)
 
 **Done.** `dr_core::outcome` sorts every record a run builds into reachable, delivery gap, unresolved or rejected, names what would move it, and carries its labels; `OutcomeLabels::all` is the one writer both renderers print whole. `CandidateBuilder::outcome` is the one producer and takes an `OutcomeContext` for what only the caller knows. `Layer3Report.outcomes` carries the result with a link from each record to its four-slot detail. `dr layer3 run` prints the lists first and `--format csv` writes one row per record; the console's Summary and Candidates tabs draw them, and the earlier view for a run recorded before. Reach is a score on the record (the human's decision, closing `OQ-42` the day it opened), so `delivery_gap` has no producer. `OQ-43` is open.
 

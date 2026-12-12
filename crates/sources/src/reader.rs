@@ -887,6 +887,82 @@ pub mod cli {
         })
     }
 
+    /// [`ask`], kept: the answer is cached under `(tool and purpose, the
+    /// whole question, today)`, so a run that rests on it can be replayed
+    /// within the day (invariant 4). A failed or unparseable run is never
+    /// cached.
+    pub async fn ask_cached(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        purpose: &str,
+    ) -> Result<(serde_json::Value, CachedResponse), ModelError> {
+        ask_cached_with(fetcher, reader, question, purpose, find(reader.provider)).await
+    }
+
+    /// [`ask_cached`] with the tool at `bin`, or none installed.
+    pub async fn ask_cached_with(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        purpose: &str,
+        bin: Option<std::path::PathBuf>,
+    ) -> Result<(serde_json::Value, CachedResponse), ModelError> {
+        let key = CacheKey::today(
+            dr_core::provenance::DbSource::Other(format!("{}-{purpose}", reader.provider.slug())),
+            format!(
+                "{}\n{}\n{}\n{}\n{}",
+                reader.fingerprint(),
+                question.system,
+                question.schema,
+                question.user,
+                // A picture is part of the question.
+                question.image.as_ref().map_or(String::new(), |i| {
+                    use sha2::Digest;
+                    format!("{}:{:x?}", i.mime, sha2::Sha256::digest(i.bytes).as_slice())
+                })
+            ),
+        );
+        let parse = |output: &str| -> Result<serde_json::Value, ModelError> {
+            let text = match reader.provider {
+                Provider::ClaudeCode => claude_code_text(output)?,
+                _ => output.to_string(),
+            };
+            serde_json::from_str(text.trim()).map_err(|e| ModelError::Unparseable {
+                reason: format!("{}'s answer is not JSON: {e}", reader.provider.label()),
+            })
+        };
+        if let Ok(Some(hit)) = fetcher.cached(&key) {
+            return Ok((parse(&hit.body)?, hit));
+        }
+        let (Some(_), Some(bin)) = (reader.provider.cli_binary(), bin) else {
+            fetcher.record_tool_failure(&key, reader.provider.label());
+            return Err(unavailable(
+                reader.provider,
+                "this question goes through a signed-in tool (Claude Code or the Codex CLI), and it is not installed".into(),
+            ));
+        };
+        fetcher.count_tool_run();
+        let answered = run(
+            &bin,
+            reader,
+            question.system,
+            &question.schema,
+            &question.schema,
+            question.user,
+            question.image.as_ref(),
+        )
+        .await
+        .and_then(|output| Ok((parse(&output)?, output)));
+        match answered {
+            Ok((value, output)) => Ok((value, fetcher.store(&key, &output)?)),
+            Err(e) => {
+                fetcher.record_tool_failure(&key, reader.provider.label());
+                Err(e)
+            }
+        }
+    }
+
     fn failed(provider: Provider, stderr: &[u8]) -> ModelError {
         let text: String = String::from_utf8_lossy(stderr).chars().take(400).collect();
         ModelError::Unparseable {

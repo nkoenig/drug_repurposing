@@ -38,6 +38,7 @@
 
 pub mod counter_evidence;
 pub mod direction;
+pub mod exposure;
 pub mod isoform;
 pub mod tissue;
 
@@ -456,11 +457,16 @@ pub fn verify_case(
     // Required: whether a tumour-line transfer may fill Slot 3 is the team's
     // threshold (`D-058` step 5), and a default would choose it for them.
     transfer: &TransferPolicy,
+    // Required: "the run did not look up blood levels" is a state, and a
+    // default would choose it silently (`D-028`, `D-087`).
+    peaks: &exposure::LabelPeaks,
 ) -> Layer3Report {
     let hazard_keywords = derive_phenotype_hazard_keywords(&l1.case);
     let mut emitted_candidates = Vec::new();
     let mut withheld_candidates = Vec::new();
     let mut outcome_records: Vec<OutcomeRecord> = Vec::new();
+    // Pairs a direct measurement moved against the route (`D-086`).
+    let mut against: Vec<(String, GeneRef)> = Vec::new();
     let mut proposed_screens = Vec::new();
     let mut seen_emitted: BTreeSet<(String, String)> = BTreeSet::new();
 
@@ -534,12 +540,16 @@ pub fn verify_case(
             let slots = builder.slot_report();
             let safety_reading = builder.withheld_safety();
             let sorted = builder.outcome(OutcomeContext {
-                // A stated dose is an experiment's dose. Nothing links it to
-                // what a patient receives (`OQ-43`).
+                // A stated dose is an experiment's dose. `exposure` below is
+                // what links it to a dose on the drug's label (`D-087`).
                 dose_basis: if sh.dose.is_some() {
                     DoseBasis::Screening
                 } else {
                     DoseBasis::Unspecified
+                },
+                exposure: match sh.effect.quantified() {
+                    Some(_) => peaks.exposure_for(&sh.compound, sh.dose.as_deref()),
+                    None => peaks.exposure_without_a_dose(false),
                 },
                 tissue_source: TissueSource::EffectsOwnSystem,
                 proposal: Proposal::OnTarget,
@@ -615,6 +625,70 @@ pub fn verify_case(
                     });
                 }
             }
+        }
+
+        // 1b. Screen rows that measured the target moving against the route.
+        // Each is sorted, as rejected, and carries no four-slot record: it
+        // was never a candidate (`D-086`).
+        for sh in &tr.signature_report.opposing_measurements {
+            let Some(eff) = sh.effect.quantified() else {
+                continue;
+            };
+            let tissue_eval = evaluate_tissue_context(
+                &sh.compound,
+                &tr.target,
+                sh.effect.context(),
+                sh.effect.provenance(),
+                Some(sh.source_kind),
+                sh.tissue_matched,
+                &sh.tissue_replication,
+                &sh.transfer,
+                &l1.case.target_tissues,
+            );
+            let compound_ref = resolve_compound(compound_map, &sh.compound);
+            let mut builder = CandidateBuilder::new(compound_ref.clone(), tr.target.clone());
+            // The same isoform rule a supporting row passes before its
+            // amount counts.
+            if verify_signature_isoform(sh, &tr.target).is_resolved() {
+                builder = builder.compound_to_target(eff.clone());
+            }
+            if let Some(s1) = &tr.slot1_justification {
+                builder = builder.target_justification(s1.clone());
+            }
+            if let (Some(s3), None) = (tissue_eval.slot3_evidence, &tissue_eval.transferred) {
+                builder = builder.tissue_context(s3);
+            }
+            if let Some(s4) = safety_map.get(&(
+                sh.compound.to_ascii_uppercase(),
+                tr.target.symbol().to_string(),
+            )) {
+                builder = builder.safety(s4.clone());
+            }
+            let sorted = builder.outcome(OutcomeContext {
+                dose_basis: if sh.dose.is_some() {
+                    DoseBasis::Screening
+                } else {
+                    DoseBasis::Unspecified
+                },
+                exposure: peaks.exposure_for(&sh.compound, sh.dose.as_deref()),
+                tissue_source: TissueSource::EffectsOwnSystem,
+                proposal: Proposal::MeasuredAgainstRoute {
+                    route: tr.direction,
+                },
+            });
+            if sorted
+                .as_ref()
+                .is_some_and(|o| o.list == dr_core::outcome::OutcomeList::Rejected)
+            {
+                against.push((compound_ref.identity_key(), tr.target.clone()));
+            }
+            outcome_records.extend(sorted.map(|outcome| OutcomeRecord {
+                compound: compound_ref,
+                target: tr.target.clone(),
+                source_engine: format!("Engine S ({:?})", sh.source_kind),
+                outcome,
+                detail: RecordDetail::NotCarried,
+            }));
         }
 
         // 2. Evaluate Engine L literature hits.
@@ -734,6 +808,7 @@ pub fn verify_case(
             // An article's condition is free text, so its dose is not read.
             let sorted = builder.outcome(OutcomeContext {
                 dose_basis: DoseBasis::Unspecified,
+                exposure: peaks.exposure_without_a_dose(!slots.compound_to_target.is_unfilled()),
                 tissue_source,
                 proposal: Proposal::OnTarget,
             });
@@ -904,6 +979,7 @@ pub fn verify_case(
             let safety_reading = builder.withheld_safety();
             let sorted = builder.outcome(OutcomeContext {
                 dose_basis: DoseBasis::Unspecified,
+                exposure: peaks.exposure_without_a_dose(false),
                 tissue_source: TissueSource::EffectsOwnSystem,
                 proposal: Proposal::PathwayNode {
                     node: d.pathway_node_symbol.clone(),
@@ -969,6 +1045,7 @@ pub fn verify_case(
             let safety_reading = builder.withheld_safety();
             let sorted = builder.outcome(OutcomeContext {
                 dose_basis: DoseBasis::Unspecified,
+                exposure: peaks.exposure_without_a_dose(false),
                 tissue_source: TissueSource::EffectsOwnSystem,
                 proposal: Proposal::DiseasePrediction,
             });
@@ -1016,6 +1093,19 @@ pub fn verify_case(
         }
     }
 
+    // A record for a pair that a direct measurement also moved the wrong way
+    // says so, so that it cannot be read without its rejections.
+    for r in &mut outcome_records {
+        if r.outcome.list != dr_core::outcome::OutcomeList::Rejected {
+            r.outcome.labels.opposing_measurements = against
+                .iter()
+                .filter(|(compound, target)| {
+                    *compound == r.compound.identity_key() && *target == r.target
+                })
+                .count();
+        }
+    }
+
     Layer3Report {
         case: l1.case.clone(),
         disease_gene: l1.disease_gene.clone(),
@@ -1054,6 +1144,7 @@ pub async fn run_live_case(
     ema: &EmaLookup<'_>,
     cell_lines: CellLines<'_>,
     transfer: &TransferPolicy,
+    exposure: &exposure::ExposureRoute<'_>,
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     run_live_case_reporting(
         fetcher,
@@ -1065,6 +1156,7 @@ pub async fn run_live_case(
         ema,
         cell_lines,
         transfer,
+        exposure,
         &mut |_| {},
     )
     .await
@@ -1103,6 +1195,7 @@ pub async fn run_live_case_reporting(
     ema: &EmaLookup<'_>,
     cell_lines: CellLines<'_>,
     transfer: &TransferPolicy,
+    exposure: &exposure::ExposureRoute<'_>,
     on_stage: &mut (dyn FnMut(RunStage) + Send),
 ) -> Result<(Layer1Report, Layer2Report, Layer3Report), Layer3Error> {
     on_stage(RunStage::SelectingTargetsAndCompounds);
@@ -1111,7 +1204,7 @@ pub async fn run_live_case_reporting(
     )
     .await?;
     on_stage(RunStage::Verifying);
-    let l3 = verify_live(fetcher, case, &l1, &l2, ema, transfer).await?;
+    let l3 = verify_live(fetcher, case, &l1, &l2, ema, transfer, exposure).await?;
     Ok((l1, l2, l3))
 }
 
@@ -1128,6 +1221,7 @@ pub async fn verify_live(
     l2: &Layer2Report,
     ema: &EmaLookup<'_>,
     transfer: &TransferPolicy,
+    exposure: &exposure::ExposureRoute<'_>,
 ) -> Result<Layer3Report, Layer3Error> {
     let hazard_keywords = derive_phenotype_hazard_keywords(case);
     let onsides = OnSidesLibrary::builtin();
@@ -1144,7 +1238,12 @@ pub async fn verify_live(
     let mut pairs_to_check: Vec<(String, String)> = Vec::new();
     for tr in &l2.target_reports {
         let t_sym = tr.target.symbol().to_string();
-        for sh in &tr.signature_report.hits {
+        for sh in tr
+            .signature_report
+            .hits
+            .iter()
+            .chain(&tr.signature_report.opposing_measurements)
+        {
             pairs_to_check.push((sh.compound.clone(), t_sym.clone()));
         }
         for lh in &tr.literature_hits {
@@ -1190,7 +1289,17 @@ pub async fn verify_live(
         safety_map.insert(key, verdict);
     }
 
-    Ok(verify_case(l1, l2, &safety_map, &compound_map, transfer))
+    let peaks = exposure::gather(fetcher, exposure, l2, &compound_map)
+        .await
+        .map_err(DirectionError::from)?;
+    Ok(verify_case(
+        l1,
+        l2,
+        &safety_map,
+        &compound_map,
+        transfer,
+        &peaks,
+    ))
 }
 
 #[cfg(test)]
@@ -1521,6 +1630,54 @@ mod tests {
                             transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
                         },
                     ],
+                    opposing_measurements: vec![
+                        SignatureCompoundHit {
+                            compound: "Lowerol".into(),
+                            source_kind: SignatureSourceKind::DirectCellScreen,
+                            cell_line_or_model: "NGN2 neurons".into(),
+                            dose: Some("10 uM".into()),
+                            timepoint: Some("24 h".into()),
+                            tissue_matched: true,
+                            effect: EffectEvidence::Quantified(Box::new(
+                                MeasuredEffect::new(
+                                    "Lowerol",
+                                    cdkl2.clone(),
+                                    -1.0,
+                                    Measurand::Transcript,
+                                    "Human iPSC-derived NGN2 glutamatergic neurons",
+                                    ExperimentalCondition::Unstated,
+                                    Levels::NotAvailable,
+                                    p_silvestre.clone(),
+                                )
+                                .unwrap(),
+                            )),
+                            tissue_replication: TissueReplication::NotApplicable,
+                            transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
+                        },
+                        SignatureCompoundHit {
+                            compound: "Allopurinol".into(),
+                            source_kind: SignatureSourceKind::DirectCellScreen,
+                            cell_line_or_model: "NGN2 neurons".into(),
+                            dose: Some("10 uM".into()),
+                            timepoint: Some("24 h".into()),
+                            tissue_matched: true,
+                            effect: EffectEvidence::Quantified(Box::new(
+                                MeasuredEffect::new(
+                                    "Allopurinol",
+                                    cdkl2.clone(),
+                                    -0.5,
+                                    Measurand::Transcript,
+                                    "Human iPSC-derived NGN2 glutamatergic neurons",
+                                    ExperimentalCondition::Unstated,
+                                    Levels::NotAvailable,
+                                    p_silvestre.clone(),
+                                )
+                                .unwrap(),
+                            )),
+                            tissue_replication: TissueReplication::NotApplicable,
+                            transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
+                        },
+                    ],
                     proposed_screen: None,
                 },
                 slot2_effects: vec![allo_eff, pinitol_eff],
@@ -1632,6 +1789,7 @@ mod tests {
             &safety_map,
             &compound_identities(),
             &TransferPolicy::NotSet,
+            &exposure::LabelPeaks::NotAsked,
         );
 
         // Exactly 1 candidate passes all 4 slots: Allopurinol -> CDKL2
@@ -1739,6 +1897,22 @@ mod tests {
             }
         }
         assert!(emitted_seen.iter().chain(&withheld_seen).all(|n| *n == 1));
+
+        // A screen row that lowered the target is rejected, with its amount,
+        // and is in neither four-slot list.
+        let rejected = l3.outcomes.in_list(dr_core::outcome::OutcomeList::Rejected);
+        let lowerol = rejected
+            .iter()
+            .find(|r| r.compound.name() == "Lowerol")
+            .expect("the opposing row is sorted");
+        assert_eq!(lowerol.detail, RecordDetail::NotCarried);
+        assert!((lowerol.outcome.amounts.as_ref().unwrap().fold_change - 0.5).abs() < 1e-9);
+        assert!(!lowerol.outcome.labels.approved_drug);
+        assert!(
+            l3.withheld_candidates
+                .iter()
+                .all(|w| w.compound != "Lowerol")
+        );
         // A knowledge-graph record says what it is, not that the disease
         // gene is unjustified.
         for r in records
@@ -1756,7 +1930,66 @@ mod tests {
         assert_eq!(allo.outcome.list, OutcomeList::Unresolved);
         assert_eq!(allo.outcome.gap, Some(GapType::Exposure));
         assert_eq!(allo.outcome.labels.dose_basis, DoseBasis::Screening);
-        assert!(allo.outcome.labels.cautions().is_empty());
+        // Another row of the same screen lowered CDKL2 with this compound,
+        // and the supporting record says so.
+        assert_eq!(allo.outcome.labels.opposing_measurements, 1);
+        assert_eq!(allo.outcome.labels.cautions().len(), 1);
+        assert!(allo.outcome.labels.cautions()[0].contains("OPPOSITE WAY"));
+        assert_eq!(
+            l3.outcomes
+                .in_list(dr_core::outcome::OutcomeList::Rejected)
+                .iter()
+                .filter(|r| r
+                    .outcome
+                    .reason
+                    .contains("direct measurement in the disease's tissue"))
+                .count(),
+            2
+        );
+
+        // `D-087`: with a label peak at or above the 10 uM tested, the same
+        // record's dose basis is an approved dose in blood. Its levels are
+        // not known in this fixture, so it is unresolved on that instead.
+        let peaks = exposure::LabelPeaks::Asked(BTreeMap::from([(
+            "ALLOPURINOL".to_string(),
+            exposure::LabelPeak {
+                peak: Ok(dr_core::exposure::PlasmaPeak {
+                    level: dr_core::exposure::Concentration::parse("3 mcg/mL").unwrap(),
+                    dose: "300 mg".into(),
+                    quote: "maximum plasma levels of about 3 mcg/mL".into(),
+                    label: "ALLOPURINOL".into(),
+                    read_by: "test".into(),
+                }),
+                molecular_weight: Some((136.11, "test".into())),
+            },
+        )]));
+        let with_peaks = verify_case(
+            &l1,
+            &l2,
+            &safety_map,
+            &compound_identities(),
+            &TransferPolicy::NotSet,
+            &peaks,
+        );
+        let allo = with_peaks
+            .outcomes
+            .records()
+            .unwrap()
+            .iter()
+            .find(|r| r.compound.name() == "Allopurinol" && r.target.symbol() == "CDKL2")
+            .unwrap();
+        assert_eq!(allo.outcome.labels.dose_basis, DoseBasis::ApprovedHuman);
+        assert_eq!(allo.outcome.gap, Some(GapType::NoData));
+        assert!(
+            allo.outcome
+                .labels
+                .cautions()
+                .iter()
+                .any(|c| c.contains("BLOOD LEVEL ONLY"))
+        );
+        // Looking up blood levels changes no four-slot list.
+        assert_eq!(with_peaks.emitted_candidates, l3.emitted_candidates);
+        assert_eq!(with_peaks.withheld_candidates, l3.withheld_candidates);
         // Clozapine keeps its place in a list and carries its safety flag.
         let cloz_sorted = records
             .iter()
@@ -1880,6 +2113,7 @@ mod tests {
                     l1000_matched_symbol: Some("ADSS".into()),
                     l1000_queried: false,
                     hits: vec![],
+                    opposing_measurements: Vec::new(),
                     proposed_screen: Some(ProposedScreen::new(
                         adss2.clone(),
                         Direction::Up,
@@ -1949,6 +2183,7 @@ mod tests {
             &sm_adss,
             &compound_identities(),
             &TransferPolicy::NotSet,
+            &exposure::LabelPeaks::NotAsked,
         );
         assert_eq!(l3_adss.emitted_candidates.len(), 1);
         assert_eq!(

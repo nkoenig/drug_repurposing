@@ -157,6 +157,7 @@ fn layer2(literature_system: &str) -> Layer2Report {
                 l1000_matched_symbol: None,
                 l1000_queried: true,
                 hits: vec![tumour_hit],
+                opposing_measurements: Vec::new(),
                 proposed_screen: None,
             },
             slot2_effects: vec![],
@@ -191,6 +192,7 @@ fn run(literature_system: &str, policy: TransferPolicy) -> Layer3Report {
         &safety,
         &identities,
         &policy,
+        &dr_layer3::exposure::LabelPeaks::NotAsked,
     )
 }
 

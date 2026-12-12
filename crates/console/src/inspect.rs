@@ -593,7 +593,7 @@ fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
     if counts[0] == 0 {
         ui.add_space(space::S2);
         widgets::callout(ui, Tone::Neutral, |ui| {
-            ui.label("A record is reachable only when its effect is shown at a dose a patient receives. No source this tool reads links an approved dose to the amount reaching the tissue, so today every measured effect stops at unresolved.");
+            ui.label("A record is reachable only when the drug's label states a peak blood level at or above the concentration the experiment tested. The console does not look that up yet; `dr --exposure` does, and a run recorded with it shows what it found.");
         });
     }
     true

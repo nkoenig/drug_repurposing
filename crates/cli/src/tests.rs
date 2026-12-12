@@ -748,6 +748,7 @@ fn adss1_layer2_report() -> Layer2Report {
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
                 transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
+            opposing_measurements: Vec::new(),
             proposed_screen: Some(ProposedScreen::new(
                 g_adss2.clone(),
                 Direction::Up,
@@ -1093,6 +1094,7 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let unknown = dr_core::compound::CompoundRef::unresolved("BRD-EXAMPLE");
     let context = |proposal| OutcomeContext {
         dose_basis: DoseBasis::Unspecified,
+        exposure: dr_core::exposure::Exposure::NotAssessed,
         tissue_source: TissueSource::EffectsOwnSystem,
         proposal,
     };
@@ -1129,6 +1131,36 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
                 context: context(Proposal::DiseasePrediction),
             }),
         },
+        // The same measurement with a label peak above the tested figure.
+        OutcomeRecord {
+            compound: vc.candidate.compound().clone(),
+            target: vc.candidate.target().clone(),
+            source_engine: "Engine S (test)".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: sort(&OutcomeFacts {
+                compound: vc.candidate.compound(),
+                target_justified: true,
+                effect_state: SlotState::Filled,
+                effect: Some(vc.candidate.compound_to_target()),
+                tissue_state: SlotState::Filled,
+                tissue_basis: None,
+                safety_state: SlotState::Filled,
+                context: OutcomeContext {
+                    exposure: dr_core::exposure::Exposure::compare(
+                        dr_core::exposure::Concentration::parse("10 uM").unwrap(),
+                        dr_core::exposure::PlasmaPeak {
+                            level: dr_core::exposure::Concentration::parse("20 uM").unwrap(),
+                            dose: "500 mg".into(),
+                            quote: "peak plasma levels of 20 uM after 500 mg".into(),
+                            label: "TEST LABEL".into(),
+                            read_by: "test reader, unscored".into(),
+                        },
+                        None,
+                    ),
+                    ..context(Proposal::OnTarget)
+                },
+            }),
+        },
     ];
     report.outcomes = OutcomeLists::Sorted { records };
 
@@ -1140,7 +1172,11 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let table = render(Format::Table);
     for want in [
         "reachable        0",
-        "unresolved       2",
+        "unresolved       3",
+        "!! BLOOD LEVEL ONLY",
+        "a dose on the drug's own label reaches the tested concentration in blood",
+        "label peak blood level 20 uM after 500 mg = 20.000 uM, at or above the 10 uM tested",
+        "read by test reader, unscored",
         "Not sorted here",
         "A passed safety check means only",
         "[gap: exposure]",
@@ -1164,9 +1200,12 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let header = lines.next().unwrap();
     assert!(header.starts_with("outcome_list,gap,compound,"));
     let columns = header.split(',').count();
-    assert_eq!(columns, 28);
+    assert_eq!(columns, 29);
+    assert!(header.contains(",dose_basis,exposure,safety,"));
     let rows: Vec<&str> = lines.collect();
-    assert_eq!(rows.len(), 2, "one row per record");
+    assert_eq!(rows.len(), 3, "one row per record");
+    assert!(rows[2].contains("label peak blood level 20 uM after 500 mg"));
+    assert!(rows[2].contains("BLOOD LEVEL ONLY"));
     assert!(rows[0].starts_with("unresolved,exposure,Metformin,"));
     assert!(rows[1].contains("NOT AN APPROVED DRUG"));
     harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Csv, w));

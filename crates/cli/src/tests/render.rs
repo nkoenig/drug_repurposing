@@ -607,6 +607,7 @@ fn cdkl2_target_report() -> TargetCompoundReport {
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
                 transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
+            opposing_measurements: Vec::new(),
             proposed_screen: None,
         },
         slot2_effects: vec![screen],

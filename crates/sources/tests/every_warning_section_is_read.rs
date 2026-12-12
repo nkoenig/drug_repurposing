@@ -45,7 +45,18 @@ const OBSERVED_SECTIONS: &[(&str, &str)] = &[
 
 /// The one section that must never be scanned for a causal hazard: an
 /// anti-epileptic's indication text names seizures.
-const NEVER_SCANNED: &[&str] = &["indications_and_usage"];
+const NEVER_SCANNED: &[&str] = &[
+    "indications_and_usage",
+    // Not warning sections: how the drug moves through the body and what it
+    // is made of. Read for a peak blood level and a molecular weight
+    // (`D-087`). All three are keys openFDA sends: on 2026-12-12, of 1,371
+    // distinct cached labels, `pharmacokinetics` is on 658, and
+    // `clinical_pharmacology` and `description` are on most of the rest
+    // (`bench/extract/label_peak_coverage.py` reads all three).
+    "pharmacokinetics",
+    "clinical_pharmacology",
+    "description",
+];
 
 fn source() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/openfda.rs"))

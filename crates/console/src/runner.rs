@@ -271,7 +271,17 @@ async fn work(
         },
         None => ExtractionRoute::Off,
     };
-    let result = dr_run::run_case(fetcher, spec, &resolved, case, &route, &mut on_stage).await;
+    // The console does not look up label blood levels yet (`D-087`).
+    let result = dr_run::run_case(
+        fetcher,
+        spec,
+        &resolved,
+        case,
+        &route,
+        &dr_layer3::exposure::ExposureRoute::Off,
+        &mut on_stage,
+    )
+    .await;
     match result {
         Ok(run) => {
             let recorded = async {

@@ -213,6 +213,14 @@ struct Cli {
     #[arg(long = "survey", global = true)]
     with_survey: bool,
 
+    /// Look up each tested drug's peak blood level on its FDA label and
+    /// compare it with the concentration the experiment used (`D-087`). Off
+    /// by default: it asks `--reader`'s signed-in tool once per such drug,
+    /// and its readings are not scored. A level at or above the tested
+    /// concentration makes a record reachable, labelled as a blood level.
+    #[arg(long = "exposure", global = true)]
+    with_exposure: bool,
+
     /// Where surveys are kept between runs.
     #[arg(long, global = true, default_value = ".dr-console/literature")]
     survey_dir: PathBuf,
@@ -1062,6 +1070,22 @@ async fn execute_with(
     if cli.figures && !cli.extract {
         eprintln!("note: --figures takes effect only with --extract");
     }
+    if cli.with_exposure && cli.reader.provider.cli_binary().is_none() {
+        anyhow::bail!(
+            "--exposure reads drug labels through a signed-in tool; give --reader one, such as claude-code:<model>"
+        );
+    }
+    let exposure = if cli.with_exposure {
+        eprintln!(
+            "exposure: label peak blood levels read by {} -- unscored",
+            cli.reader
+        );
+        dr_layer3::exposure::ExposureRoute::On {
+            reader: &cli.reader,
+        }
+    } else {
+        dr_layer3::exposure::ExposureRoute::Off
+    };
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
@@ -1199,8 +1223,16 @@ async fn execute_with(
                 spec.sigcom_limit = sigcom_limit;
                 let before = fetcher.traffic();
                 let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
-                let run =
-                    dr_run::run_case(fetcher, &spec, &resolved, &case, &route, &mut |_| {}).await?;
+                let run = dr_run::run_case(
+                    fetcher,
+                    &spec,
+                    &resolved,
+                    &case,
+                    &route,
+                    &exposure,
+                    &mut |_| {},
+                )
+                .await?;
                 recording.case(None, &run.layer3, Some(&run.layer1)).await?;
                 recording.finish(fetcher.traffic().since(before)).await?;
                 let l3 = run.layer3;
@@ -1408,6 +1440,7 @@ async fn execute_with(
                                 &ema,
                                 cell_lines,
                                 &transfer,
+                                &exposure,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -4284,7 +4317,7 @@ fn render_outcome_csv(
 ) -> Result<()> {
     writeln!(
         out,
-        "outcome_list,gap,compound,compound_accession,approved_drug,regulatory_status,target_symbol,target_accession,source_engine,fold_change,baseline_level,resulting_level,reference_level,units,levels_source,levels_context,reach,evidence_class,source_tier,source,measurand,condition,tissue,dose_basis,safety,cautions,reason,missing"
+        "outcome_list,gap,compound,compound_accession,approved_drug,regulatory_status,target_symbol,target_accession,source_engine,fold_change,baseline_level,resulting_level,reference_level,units,levels_source,levels_context,reach,evidence_class,source_tier,source,measurand,condition,tissue,dose_basis,exposure,safety,cautions,reason,missing"
     )?;
     let num = |v: Option<f64>| v.map(|x| format!("{x:.4}")).unwrap_or_default();
     for r in records {
@@ -4326,6 +4359,7 @@ fn render_outcome_csv(
             l.condition.clone().unwrap_or_default(),
             l.tissue.label().to_string(),
             l.dose_basis.label().to_string(),
+            l.exposure.describe(),
             l.safety.label(),
             l.cautions().join(" | "),
             o.reason.clone(),

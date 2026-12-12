@@ -11,8 +11,24 @@ Every pull request that changes what a user sees adds a line under
 
 ## [Unreleased]
 
+### Added
+
+- **`--exposure`: a drug can now be *reachable*.** With it, `dr` reads the
+  peak blood level off the FDA label of each drug a screen tested at
+  one stated concentration, and compares the two. If the label's level is at
+  or above the tested one and nothing else is missing, the record moves to
+  *reachable* and says "blood level only": nothing shows the drug reaches
+  that level in the affected tissue, and the label was read by a model whose
+  readings are not scored. Off by default, needs a signed-in `--reader`, and
+  is not yet in the Evidence Console.
+
 ### Changed
 
+- **A screen measurement that moved the gene the wrong way is now shown, in
+  the *rejected* list.** Before, such a row in a supplied screen table was
+  dropped without a trace. It appears with its amount and labels, and any
+  other row for the same drug and gene carries a caution pointing to it.
+  `--format csv` gains an `exposure` column.
 - **Every drug record is sorted into one of four lists, and none is withheld.**
   `dr layer3 run` and the Evidence Console's Summary and Candidates tabs
   now show *reachable*, *delivery gap*, *unresolved* and *rejected*. How far

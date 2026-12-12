@@ -210,6 +210,7 @@ fn layer2() -> Layer2Report {
                         },
                     },
                 ],
+                opposing_measurements: Vec::new(),
                 proposed_screen: None,
             },
             slot2_effects: vec![allopurinol_effect()],
@@ -328,6 +329,7 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
         &layer2(),
         &EmaLookup::Register(&register),
         &dr_core::transfer::TransferPolicy::NotSet,
+        &dr_layer3::exposure::ExposureRoute::Off,
     )
     .await
     .expect("every URL is seeded");
@@ -521,6 +523,7 @@ async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
         &l2,
         &EmaLookup::NotConfigured,
         &dr_core::transfer::TransferPolicy::NotSet,
+        &dr_layer3::exposure::ExposureRoute::Off,
     )
     .await
     .unwrap();
