@@ -53,6 +53,7 @@ fn layer3(case: &CaseInput) -> Layer3Report {
         layer1_targets: 0,
         targets_examined: 0,
         literature: Default::default(),
+        outcomes: Default::default(),
     }
 }
 

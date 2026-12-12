@@ -1022,6 +1022,53 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-086 — Every record is sorted into one of four outcome lists, and nothing is withheld
+
+**2026-12-11 · Status: first step built (`dr_core::outcome`, `CandidateBuilder::outcome`, `Layer3Report.outcomes`, the lists in `dr layer3 run` and in the console's Summary and Candidates tabs). The console's history, comparison and export, the benchmark and the store still read the emitted and withheld lists. Supersedes in part invariants 1 and 7.**
+
+The human's decisions, 2026-12-11, after comparing this pipeline with the paralog-repurposing-pipeline specification (github.com/phxpranav/paralog-repurposing-pipeline), which sorts every compound and blocks none:
+
+1. **Label, never block.** No record is withheld. Each record the run builds lands in one of `reachable`, `delivery_gap`, `unresolved` or `rejected`, and each list has its own next step.
+2. **A compound that is not an approved drug is in the lists, labelled.** It is not kept apart.
+3. **A drug whose safety check failed stays in its list, flagged.** The check chooses no list.
+4. **A predicted effect may place a record in `reachable`, labelled predicted.** Not built: no compound-response model is chosen or tested, and `EvidenceClass::Predicted` has no producer.
+5. This pipeline stays the base; that specification is borrowed from, not implemented.
+
+**The rule** is `dr_core::outcome::sort`, and its order is the order of what must be known first:
+
+| Fact, in the order checked | List | Gap |
+|---|---|---|
+| More publications report the opposite direction (`D-062`) | rejected | none |
+| A knowledge-graph prediction for the disease, or a pathway comparator with no measured amount | unresolved, saying which | no data |
+| Nothing justifies acting on the target | unresolved | no data |
+| No measured or predicted amount, or an amount that does not measure the gene's product | unresolved | no data |
+| An amount, and tissue evidence that is absent, a refused tumour-line transfer, or **from a different experiment than the amount** | unresolved | context |
+| An amount in the tissue, and the dose is not shown to be an approved human dose | unresolved | exposure |
+| All of the above, and no levels, levels from a system known not to correspond, or a reference level of zero | unresolved | no data |
+| All of the above, with levels | reachable, with a **reach score**: the resulting level as a fraction of the disease gene's reference level | none |
+
+Every unresolved record names what would move it. Approval and the safety check are `OutcomeLabels`, and `OutcomeLabels::all` is the one writer both renderers print in full on every row: identity, safety, evidence class, the source's tier and citation, the measurand, the experimental condition, tissue, dose basis and the levels' context match. `cautions()` are printed apart from that line. The four-slot report is still computed and still carried; it no longer decides what a reader sees.
+
+**What "nothing is withheld" covers, and what it does not.** Every record `verify_case` builds is sorted, a second record for a pair already listed included. Four things never become a record and so are not sorted, and both renderers say so (`NOT_SORTED_HERE`): a pathway comparator for a compound already listed on a measured amount; a screen row that moves the target the wrong way, which Layer 2 discards and which would be the strongest `rejected` evidence there is; knowledge-graph predictions past the audited top few; and the disease-model route (`D-084`), which keeps its own lists. Closing those is work, not a decision.
+
+**What a label does not say.** A record is `measured` whenever an amount is in hand, whatever its tier; the tier and the citation are separate labels, and an inferred amount is a caution. `EvidenceCeiling` (`D-044`) is not on the record, because the gene's class is not known where a record is sorted. An article's dose is free text and is not read, so every Engine L record is `dose basis unspecified`; `experimental dose` means only that the source stated one. A reach score is never printed without whether its levels were read in the effect's own system (`D-044`: the CDKL5 anchor's are not). A green "safety check passed" is printed with what a pass covers (`SAFETY_PASS_SCOPE`, `D-075`'s rule carried to the lists). An identity read off another product's label is a caution (`D-078`).
+
+**Earlier decisions this touches.** `D-036` and `D-037` still govern the emitted list and the slot states the sort reads. `D-044`'s context match now qualifies the reach score. `D-067`'s refused transfer is a context gap. `D-075`'s reverse-if was keyed to emission; a drug whose own risk is disproportionate now appears in a list with a passed check, so the scope sentence is the only guard and a human still has to notice. `D-084`'s route is untouched and unsorted.
+
+**What this overturns.** Invariant 1's "an empty slot blocks emission" and invariant 7's "only an approval may be emitted" described the gate this replaces. What they protected is now carried by labels, so **a renderer that drops a label is the defect `D-034` was**: `BRD-A32241587` in the output is acceptable only with "NOT AN APPROVED DRUG" beside it.
+
+**What does not change.** Nothing is invented (the citation rule), a tier is never promoted (invariant 2), identities are accessions (3, 6, 7's identity half), every query is cached (4), and deterministic code sorts (5): a model that predicts an amount supplies evidence labelled as predicted and never a list or a rank.
+
+**Two states nothing produces yet, and what that means.** `DoseBasis::ApprovedHuman` needs a source linking an approved dose to a concentration in the tissue, and this repository holds none (`OQ-43`). So **no record can be reachable today**, the anchors included: the CDKL5 anchor's effect is a screening concentration in a neuron model. `EvidenceClass::Predicted` waits on decision 4.
+
+**Reach is a score, not a bar** (the human's decision, 2026-12-11, closing `OQ-42`). The first version put a record in `reachable` at parity with the reference level and in `delivery_gap` below it. That check is gone: reach is a number on the record, `reachable` is read highest reach first, and nothing compares it to a threshold. `delivery_gap` therefore has no producer until the ceiling of achievable effects is measured, since "needs more than any approved drug delivers" is the only gap left that is not a score.
+
+**Not decided:** whether the reference should be scaled by residual function; the ceiling annotation; source roles; the cell-type and developmental-window resolution; and how the benchmark scores four lists.
+
+**Reverses if:** a record's labels are found missing from an output a person acts on, or a prediction is reported without its label.
+
+---
+
 ## D-085 — A release is a tag on main, and nothing is published that CI has not passed on that tag
 
 **2026-12-11 · Status: built, never run (`.github/workflows/release.yml`, `packaging/`, `CHANGELOG.md`, `docs/releasing.md`). No release has been cut.**
@@ -3928,6 +3975,8 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 ## Open, not yet decided
 
 - **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables. **Partly closed 2026-11-23:** the mapping proposal is built (`dr_run::review`, `dr data propose`, the Data screen), with a deterministic check in place of a score. Still open: a proposal for a new role, and any measurement of how often a proposal is right.
+- **~~The bar between reachable and a delivery gap (OQ-42).~~ Closed 2026-12-11 by the human, the day `D-086` opened it:** there is no bar. Reach is a numeric score, the resulting level as a fraction of the reference level, and `delivery_gap` waits on the measured ceiling.
+- **A source for approved-dose exposure (OQ-43).** Opened 2026-12-11 by `D-086`. `DoseBasis::ApprovedHuman` has no producer: nothing this repository holds links an approved dose to a concentration in the target tissue, so every measured effect is `screening` or `unspecified` and no record can be reachable. Candidates are label pharmacokinetics (Cmax, and for brain a measured brain-to-plasma ratio), which openFDA carries as prose and not as fields.
 - **The replication rule for the disease-model route (OQ-41).** Opened 2026-12-09 by `D-084`. It has no default and the route emits nothing until it is set: how many independent papers must report an improvement. The team's decision. Opened with a second half, the precision a reader must score on the survey gold set; that half was removed by the human's decision on 2026-12-10 (`D-084`, amended).
 - **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence. **Narrowed by `D-084`:** the scorer and the gold file exist (`dr literature score`, `bench/extract/survey_gold.yaml`); the file is empty, and what is open is a person reading pieces into it.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.

@@ -98,7 +98,7 @@ Run `dr` from the repository root: the case files and the default cache, `./.dr-
 dr layer3 run cases/cdkl5_n1.yaml
 ```
 
-It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which takes about 7 minutes on an empty cache. It prints two lists. **Emitted candidates** have all four pieces of evidence. **Withheld candidates** each show the evidence that is missing. A candidate missing any piece is withheld, not ranked lower.
+It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which takes about 7 minutes on an empty cache. It first prints every drug record sorted into four lists: **reachable**, **delivery gap**, **unresolved** and **rejected**. Each row says what is missing and carries its labels, including whether the compound is an approved drug and what the safety check said; nothing is dropped for either. No record can be reachable yet, because nothing links an approved dose to the amount reaching the tissue. Below that it prints the four-slot detail: **emitted candidates** have all four pieces of evidence and **withheld candidates** show which are missing.
 
 A result you intend to quote needs the data files, because without `--structures` and `--redundancy` two paralog dimensions go unscored and every composite score is a wider interval than it needs to be:
 

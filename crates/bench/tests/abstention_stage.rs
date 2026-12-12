@@ -69,6 +69,7 @@ fn report(
         layer1_targets,
         targets_examined,
         literature: Default::default(),
+        outcomes: Default::default(),
     }
 }
 

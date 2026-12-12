@@ -9,6 +9,9 @@ use crate::theme::{Palette, space};
 use crate::widgets::{self, Tone, badge, card, kv, mono, muted, section, slot_row, title};
 use dr_bench::metrics::{AbstentionStage, DrugCounts, SlotTally};
 use dr_core::markup::without_tags;
+use dr_core::outcome::{
+    DoseBasis, EvidenceClass, OutcomeList, OutcomeRecord, RecordDetail, SafetyLabel, TissueLabel,
+};
 use dr_core::screen::Shortlist;
 use dr_layer1::{Layer1Report, Layer1Verdict, TopRank};
 use dr_layer3::{Layer3Report, VerifiedCandidate, WithheldCandidate};
@@ -427,7 +430,9 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
     let r = &view.report;
     card(ui, |ui| {
         section(ui, "Verdict");
+        let sorted = outcome_verdict(ui, view);
         match &view.abstention {
+            None if sorted => {}
             None => {
                 title(
                     ui,
@@ -441,7 +446,13 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
                     "An emitted candidate has all four slots filled, each with a source, and is an approved drug.",
                 ));
             }
-            Some(stage) => abstention(ui, stage),
+            Some(stage) => {
+                if sorted {
+                    ui.add_space(space::S3);
+                    section(ui, "The four-slot check on the same records");
+                }
+                abstention(ui, stage);
+            }
         }
     });
     ui.add_space(space::S3);
@@ -484,21 +495,304 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
             kv(ui, "Hazard keywords", r.hazard_keywords.join(", "));
         }
     });
-    if !r.emitted_candidates.is_empty() {
+    let sorted = r.outcomes.records().is_some();
+    if sorted {
+        for list in [OutcomeList::Reachable, OutcomeList::DeliveryGap] {
+            for rec in r.outcomes.in_list(list) {
+                ui.add_space(space::S2);
+                card(ui, |ui| outcome_row(ui, r, rec));
+            }
+        }
+    } else if !r.emitted_candidates.is_empty() {
         ui.add_space(space::S3);
         for v in &r.emitted_candidates {
             emitted(ui, v);
             ui.add_space(space::S2);
         }
     }
-    if !r.proposed_screens.is_empty() && view.abstention.is_some() {
+    let nothing_reachable = if sorted {
+        r.outcomes.in_list(OutcomeList::Reachable).is_empty()
+    } else {
+        view.abstention.is_some()
+    };
+    if !r.proposed_screens.is_empty() && nothing_reachable {
         ui.add_space(space::S3);
         widgets::callout(ui, Tone::Accent, |ui| {
             ui.label(format!(
-                "Nothing was emitted, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
+                "Nothing is reachable yet, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
                 r.proposed_screens.len()
             ));
         });
+    }
+}
+
+/// The verdict as the four outcome lists (`D-086`). Returns false for a
+/// report written before records were sorted, and for a run that reached no
+/// compound, which the abstention stage explains.
+fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
+    let r = &view.report;
+    let Some(counts) = r.outcomes.counts() else {
+        return false;
+    };
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return false;
+    }
+    title(
+        ui,
+        format!(
+            "{} reachable · {} delivery gap · {} unresolved · {} rejected",
+            counts[0], counts[1], counts[2], counts[3]
+        ),
+    );
+    ui.label(muted(format!(
+        "{total} record(s), each in exactly one list; one drug can have several. Whether a compound is an approved drug and what its safety check said are labels on its row, never a reason to drop it. {}",
+        dr_core::outcome::NOT_SORTED_HERE
+    )));
+    ui.add_space(space::S2);
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(3)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for (list, n) in OutcomeList::ALL.iter().zip(counts) {
+                badge(ui, list.label(), list_tone(*list));
+                ui.label(mono(n.to_string()));
+                ui.label(muted(format!("Next: {}", list.next_step())));
+                ui.end_row();
+            }
+        });
+    let unresolved = r.outcomes.in_list(OutcomeList::Unresolved);
+    if !unresolved.is_empty() {
+        ui.add_space(space::S2);
+        section(ui, "What the unresolved records are missing");
+        let mut missing: Vec<(String, usize, usize)> = Vec::new();
+        for rec in &unresolved {
+            let what = rec
+                .outcome
+                .missing
+                .clone()
+                .unwrap_or_else(|| "not stated".into());
+            let approved = usize::from(rec.outcome.labels.approved_drug);
+            match missing.iter_mut().find(|(m, _, _)| *m == what) {
+                Some(row) => {
+                    row.1 += 1;
+                    row.2 += approved;
+                }
+                None => missing.push((what, 1, approved)),
+            }
+        }
+        missing.sort_by_key(|row| std::cmp::Reverse(row.1));
+        for (what, n, approved) in missing {
+            kv(
+                ui,
+                &format!("{n} record(s), {approved} naming an approved drug"),
+                capitalised(&what),
+            );
+        }
+    }
+    if counts[0] == 0 {
+        ui.add_space(space::S2);
+        widgets::callout(ui, Tone::Neutral, |ui| {
+            ui.label("A record is reachable only when its effect is shown at a dose a patient receives. No source this tool reads links an approved dose to the amount reaching the tissue, so today every measured effect stops at unresolved.");
+        });
+    }
+    true
+}
+
+fn list_tone(list: OutcomeList) -> Tone {
+    match list {
+        OutcomeList::Reachable => Tone::Good,
+        OutcomeList::DeliveryGap => Tone::Accent,
+        OutcomeList::Unresolved => Tone::Warn,
+        OutcomeList::Rejected => Tone::Bad,
+    }
+}
+
+/// One sorted record: what it is, its amounts, what is missing, and every
+/// label. The labels are on the row and not behind "details", because they
+/// say how far the record can be trusted.
+fn outcome_row(ui: &mut Ui, r: &Layer3Report, rec: &OutcomeRecord) {
+    let o = &rec.outcome;
+    let l = &o.labels;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} on {}",
+                rec.compound.name(),
+                rec.target.symbol()
+            ))
+            .family(crate::theme::sans_medium()),
+        );
+        badge(ui, o.list.label(), list_tone(o.list));
+        if l.approved_drug {
+            badge(ui, "approved drug", Tone::Good);
+        } else {
+            badge(ui, "not an approved drug", Tone::Bad);
+        }
+        match l.safety {
+            SafetyLabel::Passed => badge(ui, "safety check passed", Tone::Good),
+            SafetyLabel::Flagged { .. } => badge(ui, "safety flag", Tone::Bad),
+            SafetyLabel::NotChecked => badge(ui, "safety not checked", Tone::Warn),
+        };
+        match l.evidence_class {
+            EvidenceClass::Measured => badge(ui, "measured", Tone::Good),
+            EvidenceClass::Predicted => badge(ui, "predicted, not measured", Tone::Warn),
+            EvidenceClass::None => badge(ui, "no amount", Tone::Neutral),
+        };
+        badge(
+            ui,
+            l.tissue.label(),
+            match l.tissue {
+                TissueLabel::Matched => Tone::Good,
+                TissueLabel::None => Tone::Neutral,
+                _ => Tone::Warn,
+            },
+        );
+        badge(
+            ui,
+            l.dose_basis.label(),
+            if l.dose_basis == DoseBasis::ApprovedHuman {
+                Tone::Good
+            } else {
+                Tone::Warn
+            },
+        );
+    });
+    for caution in l.cautions() {
+        ui.horizontal_wrapped(|ui| {
+            badge(ui, "caution", Tone::Bad);
+            ui.label(caution);
+        });
+    }
+    if let Some(a) = &o.amounts {
+        let mut line = format!("{:.2}x", a.fold_change);
+        match (
+            a.baseline_level,
+            a.resulting_level,
+            a.reference_level,
+            a.units,
+        ) {
+            (Some(b), Some(res), Some(reference), Some(u)) => {
+                line.push_str(&format!(
+                    " · {b:.2} to {res:.2} {u}, against {reference:.2} for the disease gene · levels from {}",
+                    a.levels_source.as_deref().unwrap_or("a source not recorded")
+                ));
+            }
+            _ => line.push_str(" · levels not known"),
+        }
+        ui.label(mono(line));
+        if let Some(sentence) = a.reach_sentence(l.levels_context) {
+            ui.label(capitalised(&format!("{sentence}.")));
+        }
+    }
+    ui.label(muted(format!(
+        "{}{}",
+        capitalised(&o.reason),
+        o.gap
+            .map(|g| format!(" (gap: {})", g.label()))
+            .unwrap_or_default()
+    )));
+    if let Some(missing) = &o.missing {
+        ui.label(format!("Missing: {missing}."));
+    }
+    ui.label(muted(format!(
+        "{} · found by {}",
+        l.all().join(" · "),
+        rec.source_engine
+    )));
+    let index = r
+        .outcomes
+        .records()
+        .unwrap_or_default()
+        .iter()
+        .position(|x| std::ptr::eq(x, rec));
+    CollapsingHeader::new(muted("details"))
+        .id_salt(("outcome", index, rec.compound.name(), rec.target.symbol()))
+        .show(ui, |ui| match rec.detail {
+            RecordDetail::Emitted { index } => match r.emitted_candidates.get(index) {
+                Some(v) => emitted(ui, v),
+                None => {
+                    ui.label(muted("The four-slot record is not in this report."));
+                }
+            },
+            RecordDetail::Withheld { index } => match r.withheld_candidates.get(index) {
+                Some(w) => {
+                    ui.horizontal_wrapped(|ui| {
+                        slot_row(ui, &w.slots);
+                        ui.label(muted("1 target · 2 effect · 3 tissue · 4 safety"));
+                    });
+                    withheld_details(ui, w);
+                }
+                None => {
+                    ui.label(muted("The four-slot record is not in this report."));
+                }
+            },
+            RecordDetail::NotCarried => {
+                ui.label(muted(
+                    "No separate four-slot record: this pair already has one from other evidence.",
+                ));
+            }
+        });
+}
+
+/// The Candidates tab over the four lists.
+fn outcome_candidates(
+    ui: &mut Ui,
+    r: &Layer3Report,
+    filter: &mut String,
+    approved_only: &mut bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(filter)
+                .hint_text("filter by compound or target")
+                .desired_width(240.0),
+        )
+        .on_hover_text("Show only records naming this compound or target");
+        ui.checkbox(approved_only, "Approved drugs only")
+            .on_hover_text("Hide compounds that are not approved drugs");
+    });
+    ui.label(muted(
+        "Every record is in one list. Reachable is read highest reach score first; the others, largest change first. Neither order is a ranking of merit: read the labels.",
+    ));
+    if r.outcomes
+        .records()
+        .unwrap_or_default()
+        .iter()
+        .any(|rec| rec.outcome.labels.safety.is_passed())
+    {
+        ui.label(muted(dr_core::outcome::SAFETY_PASS_SCOPE));
+    }
+    let f = filter.to_lowercase();
+    for list in OutcomeList::ALL {
+        let all = r.outcomes.in_list(list);
+        let shown: Vec<&OutcomeRecord> = all
+            .iter()
+            .copied()
+            .filter(|rec| {
+                (!*approved_only || rec.outcome.labels.approved_drug)
+                    && (f.is_empty()
+                        || rec.compound.name().to_lowercase().contains(&f)
+                        || rec.target.symbol().to_lowercase().contains(&f))
+            })
+            .collect();
+        ui.add_space(space::S3);
+        section(
+            ui,
+            &format!(
+                "{} · {} record(s), {} naming an approved drug",
+                capitalised(list.label()),
+                all.len(),
+                all.iter()
+                    .filter(|x| x.outcome.labels.approved_drug)
+                    .count()
+            ),
+        );
+        ui.label(muted(format!("Next: {}.", list.next_step())));
+        for rec in shown {
+            ui.add_space(space::S2);
+            outcome_row(ui, r, rec);
+        }
     }
 }
 
@@ -695,6 +989,13 @@ fn candidates(ui: &mut Ui, view: &CaseView, filter: &mut String, eligible_only: 
         )));
         ui.add_space(space::S2);
     }
+    if r.outcomes.records().is_some() {
+        outcome_candidates(ui, r, filter, eligible_only);
+        return;
+    }
+    widgets::callout(ui, Tone::Neutral, |ui| {
+        ui.label("This run was recorded before records were sorted into the four lists, so it is shown as reported and withheld.");
+    });
     for v in &r.emitted_candidates {
         emitted(ui, v);
         ui.add_space(space::S2);
@@ -750,18 +1051,22 @@ fn withheld(ui: &mut Ui, w: &WithheldCandidate) {
     CollapsingHeader::new(muted("details"))
         .id_salt((&w.compound, w.target.symbol(), &w.source_engine))
         .show(ui, |ui| {
-            kv(ui, "Why withheld", w.rationale.clone());
             kv(ui, "Identity", w.compound_ref.status().summary());
-            if let Some(reason) = w.compound_ref.status().rejection_reason() {
-                kv(ui, "Not emittable", reason);
-            }
-            kv(ui, "Safety", w.safety_summary());
-            flags(ui, w.safety.flags());
-            counter(ui, &w.counter_evidence);
-            if !w.build_error.is_empty() {
-                kv(ui, "Blocked by", w.build_error.clone());
-            }
+            withheld_details(ui, w);
         });
+}
+
+fn withheld_details(ui: &mut Ui, w: &WithheldCandidate) {
+    kv(ui, "Evidence note", w.rationale.clone());
+    if let Some(reason) = w.compound_ref.status().rejection_reason() {
+        kv(ui, "Not an approved drug", reason);
+    }
+    kv(ui, "Safety", w.safety_summary());
+    flags(ui, w.safety.flags());
+    counter(ui, &w.counter_evidence);
+    if !w.build_error.is_empty() {
+        kv(ui, "Four-slot check", w.build_error.clone());
+    }
 }
 
 fn layer1(ui: &mut Ui, l1: Option<&Layer1Report>) {

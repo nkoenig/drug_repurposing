@@ -4178,9 +4178,171 @@ fn render_bench(report: &BenchmarkReport, format: Format, out: &mut dyn Write) -
     Ok(())
 }
 
+/// The four outcome lists (`D-086`), each record with its amounts, what is
+/// missing and every label. The labels are printed on every row because
+/// nothing is left out of the lists, so they are all that separates a
+/// well-supported record from a barely supported one.
+fn render_outcome_lists(lists: &dr_core::outcome::OutcomeLists, out: &mut dyn Write) -> Result<()> {
+    use dr_core::outcome::OutcomeList;
+    let Some(counts) = lists.counts() else {
+        writeln!(
+            out,
+            "--- OUTCOME LISTS ---\n  (This report was written before records were sorted into lists.)\n"
+        )?;
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "--- OUTCOME LISTS ({} records, each in exactly one list; records, not distinct drugs) ---",
+        counts.iter().sum::<usize>()
+    )?;
+    for (list, n) in OutcomeList::ALL.iter().zip(counts) {
+        writeln!(
+            out,
+            "  {:<13}{:>5}   next: {}",
+            list.label(),
+            n,
+            list.next_step()
+        )?;
+    }
+    writeln!(
+        out,
+        "  Approval and safety are labels on a row, not a reason to drop it.\n  {}",
+        dr_core::outcome::NOT_SORTED_HERE
+    )?;
+    let any_passed = lists
+        .records()
+        .unwrap_or_default()
+        .iter()
+        .any(|r| r.outcome.labels.safety.is_passed());
+    if any_passed {
+        writeln!(out, "  {}", dr_core::outcome::SAFETY_PASS_SCOPE)?;
+    }
+    for list in OutcomeList::ALL {
+        let records = lists.in_list(list);
+        writeln!(
+            out,
+            "\n  {} ({})",
+            list.label().to_uppercase(),
+            records.len()
+        )?;
+        for r in records {
+            let o = &r.outcome;
+            let l = &o.labels;
+            let amount = match &o.amounts {
+                Some(a) => match (
+                    a.baseline_level,
+                    a.resulting_level,
+                    a.reference_level,
+                    a.units,
+                ) {
+                    (Some(b), Some(res), Some(reference), Some(u)) => format!(
+                        "{:.2}x, {b:.2} -> {res:.2} {u} against {reference:.2} for the disease gene (levels: {}){}",
+                        a.fold_change,
+                        a.levels_source.as_deref().unwrap_or("source not recorded"),
+                        a.reach_sentence(l.levels_context)
+                            .map(|s| format!("; {s}"))
+                            .unwrap_or_default()
+                    ),
+                    _ => format!("{:.2}x, levels not known", a.fold_change),
+                },
+                None => "no amount".to_string(),
+            };
+            writeln!(
+                out,
+                "    {} -> {} | {} | {}{}",
+                r.compound.name(),
+                r.target.symbol(),
+                amount,
+                o.reason,
+                o.gap
+                    .map(|g| format!(" [gap: {}]", g.label()))
+                    .unwrap_or_default()
+            )?;
+            if let Some(missing) = &o.missing {
+                writeln!(out, "        missing: {missing}")?;
+            }
+            for caution in l.cautions() {
+                writeln!(out, "        !! {caution}")?;
+            }
+            writeln!(
+                out,
+                "        labels: {} | via {}",
+                l.all().join("; "),
+                r.source_engine
+            )?;
+        }
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+/// The sorted records as CSV: one row per record, every label in a column.
+fn render_outcome_csv(
+    records: &[dr_core::outcome::OutcomeRecord],
+    out: &mut dyn Write,
+) -> Result<()> {
+    writeln!(
+        out,
+        "outcome_list,gap,compound,compound_accession,approved_drug,regulatory_status,target_symbol,target_accession,source_engine,fold_change,baseline_level,resulting_level,reference_level,units,levels_source,levels_context,reach,evidence_class,source_tier,source,measurand,condition,tissue,dose_basis,safety,cautions,reason,missing"
+    )?;
+    let num = |v: Option<f64>| v.map(|x| format!("{x:.4}")).unwrap_or_default();
+    for r in records {
+        let o = &r.outcome;
+        let l = &o.labels;
+        let a = o.amounts.as_ref();
+        let fields = [
+            o.list.label().to_string(),
+            o.gap.map(|g| g.label().to_string()).unwrap_or_default(),
+            r.compound.name().to_string(),
+            r.compound
+                .accession()
+                .map(|x| x.to_string())
+                .unwrap_or_default(),
+            l.approved_drug.to_string(),
+            l.regulatory_status.clone(),
+            r.target.symbol().to_string(),
+            r.target.accession().to_string(),
+            r.source_engine.clone(),
+            num(a.map(|a| a.fold_change)),
+            num(a.and_then(|a| a.baseline_level)),
+            num(a.and_then(|a| a.resulting_level)),
+            num(a.and_then(|a| a.reference_level)),
+            a.and_then(|a| a.units)
+                .map(|u| u.to_string())
+                .unwrap_or_default(),
+            a.and_then(|a| a.levels_source.clone()).unwrap_or_default(),
+            l.levels_context.map(|c| c.to_string()).unwrap_or_default(),
+            num(a.and_then(|a| a.reach)),
+            l.evidence_class.label().to_string(),
+            l.evidence_tier
+                .map(|t| dr_core::outcome::tier_label(t).to_string())
+                .unwrap_or_default(),
+            l.effect_source.clone().unwrap_or_default(),
+            l.measurand
+                .as_ref()
+                .map(|m| m.to_string())
+                .unwrap_or_default(),
+            l.condition.clone().unwrap_or_default(),
+            l.tissue.label().to_string(),
+            l.dose_basis.label().to_string(),
+            l.safety.label(),
+            l.cautions().join(" | "),
+            o.reason.clone(),
+            o.missing.clone().unwrap_or_default(),
+        ];
+        let row: Vec<String> = fields.iter().map(|f| csv_escape(f)).collect();
+        writeln!(out, "{}", row.join(","))?;
+    }
+    Ok(())
+}
+
 fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> Result<()> {
     match format {
         Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(report)?)?,
+        Format::Csv if report.outcomes.records().is_some() => {
+            render_outcome_csv(report.outcomes.records().unwrap_or_default(), out)?;
+        }
         Format::Csv => {
             writeln!(
                 out,
@@ -4254,6 +4416,8 @@ fn render_layer3(report: &Layer3Report, format: Format, out: &mut dyn Write) -> 
                 "Disease gene: {} | Phenotype hazard keywords: {:?}\n",
                 report.disease_gene, report.hazard_keywords
             )?;
+
+            render_outcome_lists(&report.outcomes, out)?;
 
             writeln!(
                 out,

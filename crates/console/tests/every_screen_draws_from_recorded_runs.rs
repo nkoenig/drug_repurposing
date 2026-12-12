@@ -47,7 +47,7 @@ fn an_emitting_run_draws_every_tab() {
         .unwrap()
         .click();
     settle(&mut h);
-    assert!(has(&h, "Why withheld"));
+    assert!(has(&h, "Evidence note"));
 
     tab(&mut h, Tab::Layer1);
     assert!(has(&h, "TOP RANK"));
@@ -618,4 +618,128 @@ fn the_raw_report_masks_patient_fields_until_asked() {
         panic!()
     };
     assert!(i.reveal);
+}
+
+/// `D-086`: a sorted run shows the four lists, and a record's labels are on
+/// its row where they cannot be missed.
+#[test]
+fn a_sorted_run_draws_the_four_lists_with_every_label_on_the_row() {
+    use dr_core::compound::CompoundRef;
+    use dr_core::outcome::{
+        DoseBasis, EvidenceClass, GapType, Outcome, OutcomeAmounts, OutcomeLabels, OutcomeList,
+        OutcomeLists, OutcomeRecord, SafetyLabel, TissueLabel,
+    };
+    use dr_core::{LevelUnits, SlotFailure};
+
+    let mut report = common::curated();
+    let anchor = &report.emitted_candidates[0];
+    let labels = |approved: bool, safety, class, tissue, dose| OutcomeLabels {
+        regulatory_status: if approved { "approved" } else { "unresolved" }.into(),
+        approved_drug: approved,
+        safety,
+        evidence_class: class,
+        tissue,
+        dose_basis: dose,
+        measurand: Some(dr_core::Measurand::Transcript),
+        levels_context: Some(dr_core::ContextMatch::Transferred),
+        evidence_tier: Some(dr_core::provenance::EvidenceTier::Primary),
+        effect_source: Some("PMID:1".into()),
+        condition: None,
+        identity_from_label_of: None,
+    };
+    let records = vec![
+        OutcomeRecord {
+            compound: anchor.candidate.compound().clone(),
+            target: anchor.candidate.target().clone(),
+            source_engine: anchor.source_engine.clone(),
+            detail: dr_core::outcome::RecordDetail::Emitted { index: 0 },
+            outcome: Outcome {
+                list: OutcomeList::Reachable,
+                gap: None,
+                reason: "moves the target in the right tissue at an approved dose".into(),
+                missing: None,
+                amounts: Some(OutcomeAmounts {
+                    fold_change: 2.0,
+                    baseline_level: Some(2.0),
+                    resulting_level: Some(4.0),
+                    reference_level: Some(10.0),
+                    units: Some(LevelUnits::Tpm),
+                    levels_source: Some("a test atlas".into()),
+                    reach: Some(0.4),
+                }),
+                labels: labels(
+                    true,
+                    SafetyLabel::Passed,
+                    EvidenceClass::Measured,
+                    TissueLabel::Matched,
+                    DoseBasis::ApprovedHuman,
+                ),
+            },
+        },
+        OutcomeRecord {
+            compound: CompoundRef::unresolved("BRD-EXAMPLE"),
+            target: anchor.candidate.target().clone(),
+            source_engine: "Engine S (test)".into(),
+            detail: dr_core::outcome::RecordDetail::NotCarried,
+            outcome: Outcome {
+                list: OutcomeList::Unresolved,
+                gap: Some(GapType::NoData),
+                reason: "proposed, with no measured or predicted amount".into(),
+                missing: Some("how much the compound changes the target".into()),
+                amounts: None,
+                labels: labels(
+                    false,
+                    SafetyLabel::Flagged {
+                        failure: SlotFailure::DirectionCheckNotPassed,
+                    },
+                    EvidenceClass::None,
+                    TissueLabel::None,
+                    DoseBasis::Unspecified,
+                ),
+            },
+        },
+    ];
+    report.outcomes = OutcomeLists::Sorted { records };
+
+    let (dir, runs) = seeded();
+    let mut h = harness(app(Some(dir.path())));
+    settle(&mut h);
+    open(&mut h, runs.curated);
+    if let View::Inspect(i) = &mut h.state_mut().view {
+        **i = dr_console::inspect::Inspector::with_view(i.run.clone(), CaseView::new(report, None));
+    }
+    settle(&mut h);
+    assert!(has(
+        &h,
+        "1 reachable · 0 delivery gap · 1 unresolved · 0 rejected"
+    ));
+    assert!(has(&h, "Reach 0.40"));
+    assert!(has(&h, "NOT a context-matched figure"));
+    assert!(has(&h, "How much the compound changes the target"));
+
+    tab(&mut h, Tab::Candidates);
+    assert!(has(
+        &h,
+        "REACHABLE · 1 RECORD(S), 1 NAMING AN APPROVED DRUG"
+    ));
+    // Every label is on the row, for a record with an amount and one without.
+    assert!(has(&h, "source tier: primary source"));
+    assert!(has(&h, "measures mRNA"));
+    assert!(has(&h, "levels context transferred"));
+    assert!(has(&h, "condition not stated"));
+    assert!(has(&h, "NO TISSUE EVIDENCE"));
+    assert!(has(&h, "DOSE BASIS UNSPECIFIED"));
+    assert!(has(&h, "direction check did not pass"));
+    assert!(has(&h, "A passed safety check means only"));
+    assert!(has(&h, "BRD-EXAMPLE on CDKL2"));
+    assert!(has(&h, "NOT AN APPROVED DRUG"));
+    assert!(has(&h, "SAFETY FLAG"));
+    assert!(has(&h, "APPROVED HUMAN DOSE"));
+    h.get_by_label("Approved drugs only").click();
+    settle(&mut h);
+    assert!(!has(&h, "BRD-EXAMPLE on CDKL2"));
+    assert!(has(
+        &h,
+        "UNRESOLVED · 1 RECORD(S), 0 NAMING AN APPROVED DRUG"
+    ));
 }

@@ -183,6 +183,7 @@ fn report(emitted: Vec<VerifiedCandidate>, withheld: Vec<WithheldCandidate>) -> 
         layer1_targets: 1,
         targets_examined: 1,
         literature: Default::default(),
+        outcomes: Default::default(),
     }
 }
 
