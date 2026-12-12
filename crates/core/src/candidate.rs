@@ -21,6 +21,7 @@
 use crate::compound::CompoundRef;
 use crate::evidence::{Evidence, MeasuredEffect};
 use crate::gene::GeneRef;
+use crate::outcome::{Outcome, OutcomeContext, OutcomeFacts};
 use crate::transfer::{TissueBasis, TransferDecision, TransferPolicy, TransferredTissue};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -736,6 +737,25 @@ impl CandidateBuilder {
                 flags: v.flags.clone(),
             },
         }
+    }
+
+    /// Where this record sorts among the four outcome lists (`D-086`), from
+    /// the same fields [`CandidateBuilder::slot_report`] projects, so the two
+    /// cannot disagree. `context` is an argument because nothing here can
+    /// know it and a default would decide it (`D-028`). `None` only when the
+    /// builder names no compound.
+    pub fn outcome(&self, context: OutcomeContext) -> Option<Outcome> {
+        let slots = self.slot_report();
+        Some(crate::outcome::sort(&OutcomeFacts {
+            compound: self.compound.as_ref()?,
+            target_justified: slots.target_justification.is_filled(),
+            effect_state: slots.compound_to_target,
+            effect: self.compound_to_target.as_ref(),
+            tissue_state: slots.tissue_context,
+            tissue_basis: self.tissue_basis.as_ref(),
+            safety_state: slots.safety_direction,
+            context,
+        }))
     }
 
     /// Which slots are still empty — the narrow question, under a name that

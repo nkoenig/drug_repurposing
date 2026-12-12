@@ -11,6 +11,21 @@ Every pull request that changes what a user sees adds a line under
 
 ## [Unreleased]
 
+### Changed
+
+- **Every drug record is sorted into one of four lists, and none is withheld.**
+  `dr layer3 run` and the Evidence Console's Summary and Candidates tabs
+  now show *reachable*, *delivery gap*, *unresolved* and *rejected*. How far
+  a drug gets the gene is a reach score, the resulting amount as a fraction
+  of normal, and not a pass or fail. Each row gives the amounts, the measurement that is
+  missing, and its labels: whether it is an approved drug, what the safety
+  check said, where the amount comes from, tissue, and dose basis. A compound that
+  is not an approved drug, or whose safety check failed, appears in the lists
+  with that label. A run recorded earlier is shown as before. `dr layer3 run
+  --format csv` now writes one row per sorted record. The run history,
+  comparison, the console's export, the benchmark and the evidence store
+  still count reported and withheld.
+
 ## [0.2.0] - 2026-12-11
 
 The first tagged release, and the first with binaries to download.

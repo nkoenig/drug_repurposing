@@ -27,6 +27,7 @@ pub mod gene;
 pub mod gene_class;
 pub mod ids;
 pub mod markup;
+pub mod outcome;
 pub mod phenotype;
 pub mod provenance;
 pub mod screen;

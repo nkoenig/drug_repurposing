@@ -54,6 +54,11 @@ use dr_core::candidate::{
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::Direction;
 use dr_core::gene::GeneRef;
+use dr_core::outcome::{
+    DoseBasis, OutcomeContext, OutcomeLists, OutcomeRecord, Proposal, RecordDetail, TissueSource,
+};
+#[cfg(test)]
+use dr_core::outcome::{GapType, OutcomeList};
 use dr_core::provenance::Provenance;
 use dr_core::transfer::{TransferDecision, TransferPolicy};
 use dr_layer1::{
@@ -197,6 +202,12 @@ pub struct Layer3Report {
     /// Filled by `dr_run::run_case`; the three layers never read it.
     #[serde(default)]
     pub literature: dr_core::disease_model::LiteratureEvidence,
+    /// Every record sorted into the four outcome lists (`D-086`): reachable,
+    /// delivery gap, unresolved, rejected. Nothing is left out of them, and
+    /// approval and safety are labels on a record, not a reason to drop it.
+    /// `NotSorted` on a report written before the lists existed.
+    #[serde(default)]
+    pub outcomes: OutcomeLists,
 }
 
 /// Construct a DrugMechDB-shaped mechanism path for an emitted four-slot [`Candidate`].
@@ -449,6 +460,7 @@ pub fn verify_case(
     let hazard_keywords = derive_phenotype_hazard_keywords(&l1.case);
     let mut emitted_candidates = Vec::new();
     let mut withheld_candidates = Vec::new();
+    let mut outcome_records: Vec<OutcomeRecord> = Vec::new();
     let mut proposed_screens = Vec::new();
     let mut seen_emitted: BTreeSet<(String, String)> = BTreeSet::new();
 
@@ -521,6 +533,17 @@ pub fn verify_case(
 
             let slots = builder.slot_report();
             let safety_reading = builder.withheld_safety();
+            let sorted = builder.outcome(OutcomeContext {
+                // A stated dose is an experiment's dose. Nothing links it to
+                // what a patient receives (`OQ-43`).
+                dose_basis: if sh.dose.is_some() {
+                    DoseBasis::Screening
+                } else {
+                    DoseBasis::Unspecified
+                },
+                tissue_source: TissueSource::EffectsOwnSystem,
+                proposal: Proposal::OnTarget,
+            });
 
             match builder.build() {
                 Ok(cand) => {
@@ -537,6 +560,15 @@ pub fn verify_case(
                             &cand.safety().supporting,
                         );
                         let rests = cand.rests_on_inference();
+                        outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                            compound: cand.compound().clone(),
+                            target: cand.target().clone(),
+                            source_engine: format!("Engine S ({:?})", sh.source_kind),
+                            outcome,
+                            detail: RecordDetail::Emitted {
+                                index: emitted_candidates.len(),
+                            },
+                        }));
                         emitted_candidates.push(VerifiedCandidate {
                             candidate: cand,
                             source_engine: format!("Engine S ({:?})", sh.source_kind),
@@ -546,9 +578,29 @@ pub fn verify_case(
                             source_tags: tags,
                             rests_on_inference: rests,
                         });
+                    } else {
+                        // The pair already has a record from other evidence.
+                        // This one is still sorted: nothing is left out
+                        // (`D-086`).
+                        outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                            compound: cand.compound().clone(),
+                            target: cand.target().clone(),
+                            source_engine: format!("Engine S ({:?})", sh.source_kind),
+                            outcome,
+                            detail: RecordDetail::NotCarried,
+                        }));
                     }
                 }
                 Err(err) => {
+                    outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                        compound: compound_ref.clone(),
+                        target: tr.target.clone(),
+                        source_engine: format!("Engine S ({:?})", sh.source_kind),
+                        outcome,
+                        detail: RecordDetail::Withheld {
+                            index: withheld_candidates.len(),
+                        },
+                    }));
                     withheld_candidates.push(WithheldCandidate {
                         compound: sh.compound.clone(),
                         compound_ref: compound_ref.clone(),
@@ -587,6 +639,7 @@ pub fn verify_case(
             }
 
             let mut rationale;
+            let mut tissue_source = TissueSource::EffectsOwnSystem;
             if !iso.is_resolved() {
                 rationale = format!(
                     "Withheld on Slot 2 (CompoundToTarget): unresolved isoform identity ({})",
@@ -613,8 +666,16 @@ pub fn verify_case(
                 // candidate of that drug.
                 let tissue_eval = match own {
                     Some(e) if e.slot3_evidence.is_some() => Some(e),
-                    own => pair_slot3_from_signatures(tr, &lh.compound, &l1.case.target_tissues)
-                        .or(own),
+                    own => {
+                        match pair_slot3_from_signatures(tr, &lh.compound, &l1.case.target_tissues)
+                        {
+                            Some(pair) => {
+                                tissue_source = TissueSource::AnotherExperiment;
+                                Some(pair)
+                            }
+                            None => own,
+                        }
+                    }
                 };
                 if let Some(eff) = &lh.measured_effect {
                     builder = builder.compound_to_target(eff.clone());
@@ -670,6 +731,12 @@ pub fn verify_case(
 
             let slots = builder.slot_report();
             let safety_reading = builder.withheld_safety();
+            // An article's condition is free text, so its dose is not read.
+            let sorted = builder.outcome(OutcomeContext {
+                dose_basis: DoseBasis::Unspecified,
+                tissue_source,
+                proposal: Proposal::OnTarget,
+            });
 
             match builder.build() {
                 Ok(cand) => {
@@ -686,6 +753,15 @@ pub fn verify_case(
                             &cand.safety().supporting,
                         );
                         let rests = cand.rests_on_inference();
+                        outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                            compound: cand.compound().clone(),
+                            target: cand.target().clone(),
+                            source_engine: "Engine L (PubTator 3 + Primary Literature)".into(),
+                            outcome,
+                            detail: RecordDetail::Emitted {
+                                index: emitted_candidates.len(),
+                            },
+                        }));
                         emitted_candidates.push(VerifiedCandidate {
                             candidate: cand,
                             source_engine: "Engine L (PubTator 3 + Primary Literature)".into(),
@@ -695,9 +771,29 @@ pub fn verify_case(
                             source_tags: tags,
                             rests_on_inference: rests,
                         });
+                    } else {
+                        // The pair already has a record from other evidence.
+                        // This one is still sorted: nothing is left out
+                        // (`D-086`).
+                        outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                            compound: cand.compound().clone(),
+                            target: cand.target().clone(),
+                            source_engine: "Engine L (PubTator 3 + Primary Literature)".into(),
+                            outcome,
+                            detail: RecordDetail::NotCarried,
+                        }));
                     }
                 }
                 Err(err) => {
+                    outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                        compound: compound_ref.clone(),
+                        target: tr.target.clone(),
+                        source_engine: "Engine L (Literature)".into(),
+                        outcome,
+                        detail: RecordDetail::Withheld {
+                            index: withheld_candidates.len(),
+                        },
+                    }));
                     withheld_candidates.push(WithheldCandidate {
                         compound: lh.compound.clone(),
                         compound_ref: compound_ref.clone(),
@@ -806,6 +902,13 @@ pub fn verify_case(
             }
             let slots = builder.slot_report();
             let safety_reading = builder.withheld_safety();
+            let sorted = builder.outcome(OutcomeContext {
+                dose_basis: DoseBasis::Unspecified,
+                tissue_source: TissueSource::EffectsOwnSystem,
+                proposal: Proposal::PathwayNode {
+                    node: d.pathway_node_symbol.clone(),
+                },
+            });
             if let Err(err) = builder.build() {
                 let why = if let Some(first_ce) = counter.items.first() {
                     format!(
@@ -820,6 +923,15 @@ pub fn verify_case(
                         l1.disease_gene.symbol()
                     )
                 };
+                outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                    compound: compound_ref.clone(),
+                    target: l1.disease_gene.clone(),
+                    source_engine: format!("Engine P (Pathway -> {})", d.pathway_node_symbol),
+                    outcome,
+                    detail: RecordDetail::Withheld {
+                        index: withheld_candidates.len(),
+                    },
+                }));
                 withheld_candidates.push(WithheldCandidate {
                     compound: d.compound.clone(),
                     compound_ref: compound_ref.clone(),
@@ -855,6 +967,11 @@ pub fn verify_case(
             }
             let slots = builder.slot_report();
             let safety_reading = builder.withheld_safety();
+            let sorted = builder.outcome(OutcomeContext {
+                dose_basis: DoseBasis::Unspecified,
+                tissue_source: TissueSource::EffectsOwnSystem,
+                proposal: Proposal::DiseasePrediction,
+            });
             if let Err(err) = builder.build() {
                 let dir_failed = slots.safety_direction.failure().is_some();
                 let reason = if dir_failed
@@ -871,6 +988,15 @@ pub fn verify_case(
                         row.rank, row.percentile
                     )
                 };
+                outcome_records.extend(sorted.clone().map(|outcome| OutcomeRecord {
+                    compound: compound_ref.clone(),
+                    target: l1.disease_gene.clone(),
+                    source_engine: format!("Engine K (TxGNN rank #{})", row.rank),
+                    outcome,
+                    detail: RecordDetail::Withheld {
+                        index: withheld_candidates.len(),
+                    },
+                }));
                 withheld_candidates.push(WithheldCandidate {
                     compound: row.drug.clone(),
                     compound_ref: compound_ref.clone(),
@@ -897,6 +1023,9 @@ pub fn verify_case(
         emitted_candidates,
         withheld_candidates,
         proposed_screens,
+        outcomes: OutcomeLists::Sorted {
+            records: outcome_records,
+        },
         literature: Default::default(),
         layer1_targets: match &l1.verdict {
             Layer1Verdict::Targets { candidates, .. } => candidates.len(),
@@ -1584,6 +1713,66 @@ mod tests {
             .find(|w| w.compound == "OXYPURINOL")
             .unwrap();
         assert!(oxy.counter_evidence.has_mechanistic_weakness());
+
+        // `D-086`: every record above is in exactly one outcome list.
+        let records = l3.outcomes.records().expect("a run sorts its records");
+        // Each four-slot record has exactly one sorted record pointing at
+        // it, and that record names the same compound and target.
+        let mut emitted_seen = vec![0; l3.emitted_candidates.len()];
+        let mut withheld_seen = vec![0; l3.withheld_candidates.len()];
+        for r in records {
+            match r.detail {
+                RecordDetail::Emitted { index } => {
+                    let v = &l3.emitted_candidates[index];
+                    assert_eq!(v.candidate.compound(), &r.compound);
+                    assert_eq!(v.candidate.target(), &r.target);
+                    emitted_seen[index] += 1;
+                }
+                RecordDetail::Withheld { index } => {
+                    let w = &l3.withheld_candidates[index];
+                    assert_eq!(w.compound_ref, r.compound);
+                    assert_eq!(w.target, r.target);
+                    assert_eq!(w.source_engine, r.source_engine);
+                    withheld_seen[index] += 1;
+                }
+                RecordDetail::NotCarried => {}
+            }
+        }
+        assert!(emitted_seen.iter().chain(&withheld_seen).all(|n| *n == 1));
+        // A knowledge-graph record says what it is, not that the disease
+        // gene is unjustified.
+        for r in records
+            .iter()
+            .filter(|r| r.source_engine.starts_with("Engine K"))
+        {
+            assert!(r.outcome.reason.contains("knowledge-graph prediction"));
+        }
+        // The anchor's effect is a screening concentration, so it is
+        // unresolved on exposure however complete its four slots are.
+        let allo = records
+            .iter()
+            .find(|r| r.compound.name() == "Allopurinol" && r.target.symbol() == "CDKL2")
+            .unwrap();
+        assert_eq!(allo.outcome.list, OutcomeList::Unresolved);
+        assert_eq!(allo.outcome.gap, Some(GapType::Exposure));
+        assert_eq!(allo.outcome.labels.dose_basis, DoseBasis::Screening);
+        assert!(allo.outcome.labels.cautions().is_empty());
+        // Clozapine keeps its place in a list and carries its safety flag.
+        let cloz_sorted = records
+            .iter()
+            .find(|r| r.compound.name().eq_ignore_ascii_case("clozapine"))
+            .unwrap();
+        assert_eq!(cloz_sorted.outcome.list, OutcomeList::Unresolved);
+        assert!(
+            cloz_sorted
+                .outcome
+                .labels
+                .cautions()
+                .iter()
+                .any(|c| c.starts_with("SAFETY FLAG")),
+            "{:?}",
+            cloz_sorted.outcome.labels
+        );
 
         // Also test Engine L emission (Metformin -> ADSS2) and unresolved isoform withholding
         let adss1 = known::adss1().unwrap();

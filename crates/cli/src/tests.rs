@@ -979,6 +979,7 @@ fn adss1_layer3_report() -> Layer3Report {
         layer1_targets: 1,
         targets_examined: 1,
         literature: Default::default(),
+        outcomes: Default::default(),
         emitted_candidates: vec![VerifiedCandidate {
             candidate: cand,
             source_engine: "EngineL".into(),
@@ -1076,6 +1077,99 @@ fn render_layer3_formats_emitted_withheld_and_screens_across_all_formats() {
         assert!(text.contains("Metformin"));
         assert!(text.contains("OXYPURINOL"));
     }
+}
+
+/// `D-086`: a sorted report prints every record with every label, in the
+/// table and in the CSV, and a caution is never folded into a label list.
+#[test]
+fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
+    use dr_core::SlotState;
+    use dr_core::outcome::{
+        DoseBasis, OutcomeContext, OutcomeFacts, OutcomeLists, OutcomeRecord, Proposal,
+        RecordDetail, TissueSource, sort,
+    };
+    let mut report = adss1_layer3_report();
+    let vc = &report.emitted_candidates[0];
+    let unknown = dr_core::compound::CompoundRef::unresolved("BRD-EXAMPLE");
+    let context = |proposal| OutcomeContext {
+        dose_basis: DoseBasis::Unspecified,
+        tissue_source: TissueSource::EffectsOwnSystem,
+        proposal,
+    };
+    let records = vec![
+        OutcomeRecord {
+            compound: vc.candidate.compound().clone(),
+            target: vc.candidate.target().clone(),
+            source_engine: vc.source_engine.clone(),
+            detail: RecordDetail::Emitted { index: 0 },
+            outcome: sort(&OutcomeFacts {
+                compound: vc.candidate.compound(),
+                target_justified: true,
+                effect_state: SlotState::Filled,
+                effect: Some(vc.candidate.compound_to_target()),
+                tissue_state: SlotState::Filled,
+                tissue_basis: None,
+                safety_state: SlotState::Filled,
+                context: context(Proposal::OnTarget),
+            }),
+        },
+        OutcomeRecord {
+            compound: unknown.clone(),
+            target: report.disease_gene.clone(),
+            source_engine: "Engine K (test)".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: sort(&OutcomeFacts {
+                compound: &unknown,
+                target_justified: false,
+                effect_state: SlotState::Unfilled,
+                effect: None,
+                tissue_state: SlotState::Unfilled,
+                tissue_basis: None,
+                safety_state: SlotState::Unfilled,
+                context: context(Proposal::DiseasePrediction),
+            }),
+        },
+    ];
+    report.outcomes = OutcomeLists::Sorted { records };
+
+    let render = |fmt| {
+        let mut buf = Vec::new();
+        render_layer3(&report, fmt, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+    let table = render(Format::Table);
+    for want in [
+        "reachable        0",
+        "unresolved       2",
+        "Not sorted here",
+        "A passed safety check means only",
+        "[gap: exposure]",
+        "!! NOT AN APPROVED DRUG",
+        "!! SAFETY NOT CHECKED",
+        "identity: ",
+        "source tier: ",
+        "source: ",
+        "measures ",
+        "tissue matched",
+        "dose basis unspecified",
+        "no tissue evidence",
+        "knowledge-graph prediction",
+    ] {
+        assert!(table.contains(want), "{want:?} missing from:\n{table}");
+    }
+    harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Table, w));
+
+    let csv = render(Format::Csv);
+    let mut lines = csv.lines();
+    let header = lines.next().unwrap();
+    assert!(header.starts_with("outcome_list,gap,compound,"));
+    let columns = header.split(',').count();
+    assert_eq!(columns, 28);
+    let rows: Vec<&str> = lines.collect();
+    assert_eq!(rows.len(), 2, "one row per record");
+    assert!(rows[0].starts_with("unresolved,exposure,Metformin,"));
+    assert!(rows[1].contains("NOT AN APPROVED DRUG"));
+    harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Csv, w));
 }
 
 #[test]
