@@ -19,7 +19,9 @@ Every pull request that changes what a user sees adds a line under
   or above the tested one and nothing else is missing, the record moves to
   *reachable* and says "blood level only": nothing shows the drug reaches
   that level in the affected tissue, and the label was read by a model whose
-  readings are not scored. Off by default, needs a signed-in `--reader`, and
+  readings are not scored. Nothing checks that the label's dose is an
+  ordinary adult oral one. `--format csv` gains an `exposure` column. Off by
+  default, needs `--reader claude-code:<model>` with Claude Code signed in, and
   is not yet in the Evidence Console.
 
 ### Changed
@@ -28,7 +30,6 @@ Every pull request that changes what a user sees adds a line under
   the *rejected* list.** Before, such a row in a supplied screen table was
   dropped without a trace. It appears with its amount and labels, and any
   other row for the same drug and gene carries a caution pointing to it.
-  `--format csv` gains an `exposure` column.
 - **Every drug record is sorted into one of four lists, and none is withheld.**
   `dr layer3 run` and the Evidence Console's Summary and Candidates tabs
   now show *reachable*, *delivery gap*, *unresolved* and *rejected*. How far

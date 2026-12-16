@@ -424,7 +424,7 @@ pub struct OutcomeContext {
     /// What the experiment says of its own dose. [`sort`] never takes
     /// [`DoseBasis::ApprovedHuman`] from here: only `exposure` earns it.
     pub dose_basis: DoseBasis,
-    /// The approved dose's blood level against the tested concentration.
+    /// The label's peak blood level against the tested concentration.
     pub exposure: Exposure,
     pub tissue_source: TissueSource,
     pub proposal: Proposal,
@@ -477,7 +477,11 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
     // A peak from another product's label says nothing of this compound
     // (`D-078`). Approval is not asked here: it is a label on the row and
     // chooses no list (`D-086`).
-    let label_is_this_drugs = !f.compound.name_differs_from_label();
+    // A compound no label matched has no label of its own either.
+    let label_is_this_drugs = f
+        .compound
+        .label_name()
+        .is_some_and(|l| l.eq_ignore_ascii_case(f.compound.name()));
     let dose_basis = match (
         f.context.exposure.reaches() && label_is_this_drugs,
         f.context.dose_basis,
@@ -672,10 +676,16 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
         return unresolved(
             GapType::Exposure,
             &format!(
-                "the amount is measured in the right tissue at {tested}; the label's peak blood level after {} is {}, which is below it",
-                peak.dose, peak.level
+                "the amount is measured in the right tissue at {tested}; the label's peak blood level after {} is {}, which {}",
+                peak.dose,
+                peak.level,
+                if f.context.exposure.reaches() {
+                    "was not read off a label of this compound's own name"
+                } else {
+                    "is below it"
+                }
             ),
-            "the effect measured at a concentration an approved dose reaches, or a dose that reaches the tested one",
+            "the effect measured at a concentration a dose on the drug's own label reaches, or a dose that reaches the tested one",
         );
     }
     if dose_basis != DoseBasis::ApprovedHuman {
@@ -818,6 +828,7 @@ mod tests {
                 accession: CompoundAccession::unii("63CZ7GJN5I").unwrap(),
             },
         )
+        .resolved_as("ALLOPURINOL")
     }
 
     fn gene() -> GeneRef {
@@ -1010,7 +1021,7 @@ mod tests {
 
         // Approval chooses no list: an unapproved compound with a reaching
         // blood level is sorted as an approved one is, and says what it is.
-        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE");
+        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE").resolved_as("BRD-EXAMPLE");
         let e = effect(1.0, levels(5.0, 10.0));
         let mut f = facts(
             &not_a_drug,
@@ -1257,7 +1268,7 @@ mod tests {
     #[test]
     fn approval_and_safety_label_a_record_and_never_move_it() {
         let approved = drug();
-        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE");
+        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE").resolved_as("BRD-EXAMPLE");
         let e = effect(1.0, levels(5.0, 10.0));
         let base = sort(&facts(
             &approved,

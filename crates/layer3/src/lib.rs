@@ -1396,6 +1396,8 @@ mod tests {
                     accession: CompoundAccession::unii(unii).unwrap(),
                 },
             )
+            // As the direction check records it: the matched label's name.
+            .resolved_as(name.to_ascii_uppercase())
         };
         let mut m = BTreeMap::new();
         for c in [
@@ -1948,7 +1950,7 @@ mod tests {
         );
 
         // `D-087`: with a label peak at or above the 10 uM tested, the same
-        // record's dose basis is an approved dose in blood. Its levels are
+        // record's dose basis is a label dose in blood. Its levels are
         // not known in this fixture, so it is unresolved on that instead.
         let peaks = exposure::LabelPeaks::Asked(BTreeMap::from([(
             "ALLOPURINOL".to_string(),

@@ -3,9 +3,9 @@
 level for `--exposure` (`D-087`).
 
 Read-only. It reads `.dr-cache/openfda/` and writes nothing. It counts with
-regular expressions, so its figures are an upper bound on what the pipeline's
-reader and `dr_sources::label_peak::check` would keep, not a measurement of
-them.
+regular expressions, so its figures are a rough estimate of what the
+pipeline's reader and `dr_sources::label_peak::check` would keep, not a
+measurement of them, and can err either way.
 
     python3 -I bench/extract/label_peak_coverage.py [path to .dr-cache]
 """
@@ -38,16 +38,26 @@ UNIT = r"(?:ng|mcg|ug|µg|μg|mg)\s*/\s*(?:mL|L)|(?:n|u|µ|μ|m)M\b|(?:n|u|µ|μ
 FIGURE = re.compile(rf"\d[\d,]*(?:\.\d+)?\s?(?:{UNIT})")
 PEAK = re.compile(r"\bC\s?max\b|\b(?:peak|maximum|maximal)\b[^.]{0,40}\b(?:plasma|serum|blood)\b|\b(?:plasma|serum|blood)\b[^.]{0,40}\b(?:peak|maximum)\b", re.I)
 TISSUE = re.compile(r"cerebrospinal|\bCSF\b|blood-brain|brain (?:tissue|concentration|level)|muscle (?:tissue|concentration|level)", re.I)
-WEIGHT = re.compile(r"molecular weight\s*(?:is|of|:|=)?\s*(?:approximately|about)?\s*(\d+(?:\.\d+)?)(\s*,\d|\s*k|\s*(?:to|-|–)\s*\d)?", re.I)
+CLAUSE_END = re.compile(r";|\.(?!\d)")
+WEIGHT = re.compile(
+    r"(?:^\s*|\b(?:is|of|approximately|about|weight)\s+|[:=(]\s*)"
+    r"(\d+(?:\.\d+)?)(?!\d|\.\d|[a-jl-z]|-[a-z])"
+)
+NOT_ONE_SMALL_MOLECULE = re.compile(r",\d|\s*k|\s*(?:to|[-\u2010-\u2014\u2212])\s*\(?\d|\s*\(\s*\d")
 
 
 def one_weight(record):
-    """Mirrors `stated_molecular_weight`: exactly one, and not a protein's."""
+    """Approximates `stated_molecular_weight`: exactly one, not a protein's."""
+    text = " ".join(" ".join(record.get("description", [])).split()).lower()
     found = []
-    for number, bad in WEIGHT.findall(" ".join(record.get("description", []))):
-        if bad:
+    for phrase in re.finditer("molecular weight", text):
+        clause = CLAUSE_END.split(text[phrase.end():], maxsplit=1)[0]
+        match = WEIGHT.search(clause)
+        if not match:
+            continue
+        if NOT_ONE_SMALL_MOLECULE.match(clause[match.end():]):
             return False
-        value = float(number)
+        value = float(match.group(1))
         if value >= 10 and not any(abs(value - f) < 0.05 for f in found):
             found.append(value)
     return len(found) == 1
@@ -87,7 +97,7 @@ def is_mass(text):
 
 
 pool = [r for r in labels.values() if single(r) and approved(r)]
-substances = {tuple(r.get("openfda", {}).get("substance_name", [])) for r in pool}
+substances = {tuple(n) for r in pool if (n := r.get("openfda", {}).get("substance_name"))}
 with_pk = [r for r in pool if pk_text(r)]
 with_peak = [r for r in with_pk if peak_sentence(pk_text(r))]
 usable = [r for r in with_peak if one_weight(r) or not is_mass(pk_text(r))]
@@ -98,4 +108,4 @@ print(f"single-ingredient and approved (NDA, ANDA or BLA)        {len(pool)}  ({
 print(f"  with a pharmacokinetics or clinical-pharmacology text  {len(with_pk)}")
 print(f"  a sentence naming a peak beside a concentration figure {len(with_peak)}")
 print(f"  ... and exactly one stated weight when it is by mass   {len(usable)}")
-print(f"  text mentioning a CSF, brain or muscle level           {len(tissue)}")
+print(f"  text mentioning CSF, brain or muscle at all            {len(tissue)}")

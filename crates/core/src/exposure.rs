@@ -1,7 +1,7 @@
-//! Whether an approved dose reaches the concentration an experiment tested
+//! Whether a dose on a drug's label reaches the concentration an experiment tested
 //! (`D-087`, closing `OQ-43`).
 //!
-//! The human's ruling, 2026-12-12: a peak **blood** level at an approved
+//! The human's ruling, 2026-12-12: a peak **blood** level at a label's
 //! dose, at or above the tested concentration, is enough for a record to be
 //! reachable, and the record says the level is blood and not tissue. So the
 //! comparison is between two concentrations, each with the words it was read
@@ -148,7 +148,7 @@ pub struct PlasmaPeak {
     pub read_by: String,
 }
 
-/// What is known about whether an approved dose reaches the tested
+/// What is known about whether a dose on the label reaches the tested
 /// concentration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "exposure", rename_all = "snake_case")]
@@ -224,14 +224,16 @@ impl Exposure {
         matches!(
             self,
             Self::Compared { tested_in_common, peak_in_common, .. }
-                if peak_in_common >= tested_in_common
+                // Two spellings of one level (1.1 mcg/mL, 1100 ng/mL) differ in
+                // the last binary digit; equal counts as reaching.
+                if *peak_in_common >= *tested_in_common * (1.0 - 1e-9)
         )
     }
 
     /// One line for a report.
     pub fn describe(&self) -> String {
         match self {
-            Self::NotAssessed => "approved-dose blood level not looked up in this run".into(),
+            Self::NotAssessed => "label blood level not looked up in this run".into(),
             Self::NoTestedConcentration => {
                 "the experiment states no single concentration to compare a blood level with".into()
             }
@@ -271,8 +273,8 @@ impl Exposure {
 
 /// Printed on every record whose dose basis rests on a blood level.
 pub const BLOOD_LEVEL_ONLY: &str = "blood level only: nothing here shows the drug reaches this concentration in the tissue \
-     the disease affects, and the peak was read from the label by a model whose readings are \
-     not scored";
+     the disease affects, the peak was read from the label by a model whose readings are \
+     not scored, and nothing checks that the label's dose is an ordinary adult oral one";
 
 #[cfg(test)]
 mod tests {
@@ -372,6 +374,34 @@ mod tests {
         let below = Exposure::compare(tested, peak(900.0, ConcentrationUnit::NanogramPerMl), None);
         assert!(matches!(below, Exposure::Compared { .. }));
         assert!(!below.reaches());
+    }
+
+    #[test]
+    fn one_level_written_in_two_units_reaches() {
+        // At or above counts, so an equal level must not read as below for
+        // a difference in the last binary digit.
+        use ConcentrationUnit::*;
+        let mass = [
+            (NanogramPerMl, 1e6),
+            (MicrogramPerMl, 1e3),
+            (MilligramPerMl, 1.0),
+        ];
+        let molar = [(Nanomolar, 1e6), (Micromolar, 1e3), (Millimolar, 1.0)];
+        for family in [mass, molar] {
+            for k in 1..=2000 {
+                let base = f64::from(k) / 1000.0;
+                for (tested_unit, tested_scale) in family {
+                    for (peak_unit, peak_scale) in family {
+                        let tested = Concentration::new(base * tested_scale, tested_unit).unwrap();
+                        let e = Exposure::compare(tested, peak(base * peak_scale, peak_unit), None);
+                        assert!(e.reaches(), "{base} {tested_unit:?} vs {peak_unit:?}");
+                    }
+                }
+            }
+        }
+        // A level that is really lower still does not reach.
+        let tested = Concentration::parse("1.1 mcg/mL").unwrap();
+        assert!(!Exposure::compare(tested, peak(1099.0, NanogramPerMl), None).reaches());
     }
 
     #[test]

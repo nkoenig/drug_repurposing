@@ -89,9 +89,51 @@ struct Figure {
     end: usize,
 }
 
+/// Whether `number` is written as one number: digits, an optional decimal
+/// part, and commas only as thousands separators. `3,5` is not.
+fn is_one_number(number: &str) -> bool {
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or("");
+    let digits = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    digits(fraction)
+        && digits(first)
+        && (!whole.contains(',') || first.len() <= 3)
+        && groups.all(|g| g.len() == 3 && digits(g))
+}
+
+/// Whether the text after a unit makes it a different quantity: a
+/// concentration times a time (an AUC) or per unit of dose.
+fn unit_continues(after: &str) -> bool {
+    let a = after.trim_start();
+    let time = |s: &str| {
+        let s = s.trim_start().to_lowercase();
+        ["h", "hr", "hour", "min", "day"].iter().any(|t| {
+            s.strip_prefix(t).is_some_and(|rest| {
+                !rest.chars().next().is_some_and(|c| c.is_alphabetic())
+                    || rest.starts_with('s')
+                    || rest.starts_with('r')
+            })
+        })
+    };
+    if a.to_lowercase().starts_with("per ") {
+        return true;
+    }
+    let mut chars = a.chars();
+    match chars.next() {
+        Some('\u{b7}' | '*' | '\u{2022}' | '\u{22c5}' | '\u{2219}' | '\u{d7}' | '/') => true,
+        // `x` as a multiplication sign, and a full stop or hyphen used as one.
+        Some('x' | 'X') => time(chars.as_str()),
+        Some('.' | '-') => !after.starts_with(' ') && time(chars.as_str()),
+        _ => false,
+    }
+}
+
 /// Every concentration figure in `sentence`: a whole number token, at most
 /// one space, and a unit [`ConcentrationUnit::parse`] reads, compared whole.
-/// `300 mg` is not one, and neither is the `200` inside `3,200 ng/mL`.
+/// `300 mg` is not one, and neither is the `200` inside `3,200 ng/mL`, a
+/// number written `.5` or `12 500`, a length (`200 nm`), or a unit carried
+/// on into another quantity (`45 ng/mL·h`).
 fn figures(sentence: &str) -> Vec<Figure> {
     let chars: Vec<(usize, char)> = sentence.char_indices().collect();
     let at = |k: usize| chars.get(k).map(|(_, c)| *c);
@@ -118,9 +160,24 @@ fn figures(sentence: &str) -> Vec<Figure> {
         while at(u).is_some_and(|c| c.is_alphabetic() || c == '/') {
             u += 1;
         }
-        if let Some(unit) = ConcentrationUnit::parse(&sentence[byte(unit_start)..byte(u)]) {
+        let number = &sentence[byte(start)..byte(number_end)];
+        let written = &sentence[byte(unit_start)..byte(u)];
+        // Part of a longer number: `.5`, `1,5` cut short, or `12 500`.
+        let before = &sentence[..byte(start)];
+        let continues_a_number = before.ends_with(['.', ','])
+            || before
+                .strip_suffix(' ')
+                .is_some_and(|b| b.ends_with(|c: char| c.is_ascii_digit()));
+        // A molar unit is written with a capital M; `nm` and `mm` are lengths.
+        let a_length = !written.contains('/') && written.ends_with('m');
+        if let Some(unit) = ConcentrationUnit::parse(written)
+            && is_one_number(number)
+            && !continues_a_number
+            && !a_length
+            && !unit_continues(&sentence[byte(u)..])
+        {
             out.push(Figure {
-                number: sentence[byte(start)..byte(number_end)].to_string(),
+                number: number.to_string(),
                 unit,
                 start: byte(start),
                 end: byte(u),
@@ -131,44 +188,169 @@ fn figures(sentence: &str) -> Vec<Figure> {
     out
 }
 
-/// Whether `before` ends, or `after` begins, in a way that makes the figure
-/// between them one end of a range.
-fn is_one_end_of_a_range(before: &str, after: &str) -> bool {
-    const JOINERS: [&str; 4] = ["to", "-", "\u{2013}", "\u{2014}"];
+/// Hyphens and dashes a range is written with.
+const DASHES: [&str; 7] = [
+    "-", "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "\u{2212}",
+];
+
+/// Whether `text` ends in a number, or a number and its unit.
+fn ends_in_a_number(text: &str) -> bool {
+    let mut words = text.split_whitespace().rev();
+    let starts_with_digit = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    match words.next() {
+        Some(last) if starts_with_digit(last) => true,
+        Some(last) if ConcentrationUnit::parse(last).is_some() => {
+            words.next().is_some_and(starts_with_digit)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the figure between `before` and `after` is one end of a range, a
+/// bound, or a spread, and so not a level.
+fn is_not_a_single_level(before: &str, after: &str) -> bool {
     let b = before.trim_end();
-    let ends_a_range = JOINERS.iter().any(|j| {
-        b.strip_suffix(j).is_some_and(|rest| {
-            // `to` must be the word, and a number or a unit must precede it.
-            let rest_trimmed = rest.trim_end();
-            (*j != "to" || rest.len() != rest_trimmed.len())
-                && rest_trimmed
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric())
-                && rest_trimmed.chars().any(|c| c.is_ascii_digit())
-        })
-    });
+    let lower = b.to_lowercase();
+    let after_a_word = |word: &str| {
+        lower
+            .strip_suffix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with(|c: char| !c.is_alphanumeric()))
+    };
+    let ends_a_range = DASHES
+        .iter()
+        .any(|j| b.strip_suffix(j).is_some_and(ends_in_a_number))
+        || (after_a_word("to") && ends_in_a_number(&b[..b.len() - 2]))
+        || (after_a_word("and")
+            && ends_in_a_number(&b[..b.len() - 3])
+            && lower.contains("between"));
     let a = after.trim_start();
-    let starts_a_range = JOINERS.iter().any(|j| {
-        a.strip_prefix(j).is_some_and(|rest| {
-            rest.trim_start()
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit())
-        })
+    let then_a_digit = |rest: &str| {
+        rest.trim_start()
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+    };
+    let starts_a_range = DASHES
+        .iter()
+        .chain(&["to ", "and "])
+        .any(|j| a.strip_prefix(j).is_some_and(then_a_digit))
+        && (!a.starts_with("and ") || lower.contains("between"));
+    const BOUNDS: [&str; 14] = [
+        "<",
+        ">",
+        "\u{2264}",
+        "\u{2265}",
+        "\u{b1}",
+        "+/-",
+        "less than",
+        "more than",
+        "greater than",
+        "up to",
+        "at least",
+        "at most",
+        "below",
+        "above",
+    ];
+    let a_bound = BOUNDS.iter().any(|w| {
+        if w.chars().all(char::is_alphabetic) || w.contains(' ') {
+            after_a_word(w)
+        } else {
+            lower.ends_with(w)
+        }
     });
-    ends_a_range || starts_a_range
+    ends_a_range || starts_a_range || a_bound
+}
+
+/// Every place `quote` stands in `hay` as whole sentences: it starts at the
+/// text's start or after a sentence's end, and ends at the text's end or at
+/// a full stop that ends a sentence.
+fn stands_as_whole_sentences(hay: &str, quote: &str) -> bool {
+    hay.match_indices(quote).any(|(at, _)| {
+        let before = &hay[..at];
+        let after = &hay[at + quote.len()..];
+        let starts = before.is_empty()
+            || before
+                .strip_suffix(' ')
+                .is_some_and(|b| b.ends_with(['.', '?', '!', ':']));
+        let ends = after.is_empty()
+            || (quote.ends_with('.') && after.starts_with(' '))
+            || after == "."
+            || after.starts_with(". ");
+        starts && ends
+    })
+}
+
+/// Whether `quote` runs over a sentence's end: a full stop, a space and a
+/// capital letter inside it.
+fn spans_sentences(quote: &str) -> bool {
+    quote.match_indices(". ").any(|(at, _)| {
+        quote[at + 2..]
+            .chars()
+            .next()
+            .is_some_and(char::is_uppercase)
+    })
+}
+
+/// Whether `dose` is written as an amount (`300 mg`, `5 mg/kg`) and stands
+/// in `quote` whole, not inside a longer number or unit.
+fn dose_stands_whole(quote: &str, dose: &str) -> bool {
+    const UNITS: [&str; 7] = ["mg", "g", "mcg", "ug", "\u{b5}g", "\u{3bc}g", "ng"];
+    let split = dose
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+        .unwrap_or(dose.len());
+    let (number, unit) = dose.split_at(split);
+    let unit = unit.trim_start().to_lowercase();
+    let base = ["/kg", "/m2", "/m\u{b2}"]
+        .iter()
+        .find_map(|per| unit.strip_suffix(per))
+        .unwrap_or(&unit);
+    if !is_one_number(number) || !UNITS.contains(&base) {
+        return false;
+    }
+    quote.match_indices(dose).any(|(at, _)| {
+        let before = &quote[..at];
+        let after = &quote[at + dose.len()..];
+        !before.ends_with(|c: char| c.is_alphanumeric() || c == '.' || c == ',')
+            && !after.starts_with(|c: char| c.is_alphanumeric() || c == '/')
+    })
+}
+
+/// Words that may follow the drug's name when a level is said to be "of" it.
+/// Anything else (`glucuronide`, `sulfoxide`) may name another compound.
+const AFTER_THE_DRUG: [&str; 15] = [
+    "and", "or", "are", "is", "was", "were", "occur", "occurs", "occurred", "tablet", "tablets",
+    "capsule", "capsules", "in", "after",
+];
+
+/// Whether `text` begins with `drug` as a whole name, not the first part of
+/// another compound's.
+fn begins_with_the_drug(text: &str, drug: &str) -> bool {
+    text.strip_prefix(drug).is_some_and(|rest| {
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '-') {
+            return false;
+        }
+        let next: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '-')
+            .collect();
+        next.is_empty() || AFTER_THE_DRUG.contains(&next.as_str())
+    })
 }
 
 /// Keep a proposal only where the label bears it out. `Err` says which
 /// check it failed.
 ///
-/// The quote must be verbatim in `text`; the value and unit must stand
-/// together in it as one figure, exactly once; that figure must not be one
-/// end of a range; when the sentence states more than one level, the figure
-/// must be followed by `of <drug_name>`, so a metabolite's level is refused;
-/// and the dose must be in the same sentence. None of this shows the
-/// sentence is about adults at a recommended dose: that rests on the reader.
+/// - The quote is whole sentences of `text`, verbatim, and one sentence.
+/// - It says peak or maximum, names the drug, and does not say metabolite.
+/// - The value and unit stand together in it as one figure, exactly once,
+///   and that figure is not a range's end, a bound or a spread.
+/// - When it states more than one level, the figure is followed by
+///   `of <drug_name>`.
+/// - The dose is an amount standing whole in the same sentence.
+///
+/// None of this shows the sentence is about adults at a recommended dose by
+/// the route a patient would take: that rests on the reader.
 pub fn check(
     proposal: &PeakProposal,
     text: &str,
@@ -184,6 +366,30 @@ pub fn check(
     if quote.is_empty() || !hay.contains(&quote) {
         return Err("the reader's quote is not in the label verbatim".into());
     }
+    if !stands_as_whole_sentences(&hay, &quote) || spans_sentences(&quote) {
+        return Err("the reader's quote is not one whole sentence of the label".into());
+    }
+    let lower = quote.to_lowercase();
+    if !["peak", "maximum", "maximal", "cmax", "c max"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
+        return Err("the quoted sentence does not say the level is a peak or maximum".into());
+    }
+    let drug = drug_name.trim().to_lowercase();
+    let names_the_drug = !drug.is_empty()
+        && lower.match_indices(&drug).any(|(at, _)| {
+            !lower[..at].ends_with(|c: char| c.is_alphanumeric())
+                && !lower[at + drug.len()..].starts_with(|c: char| c.is_alphanumeric())
+        });
+    if !names_the_drug {
+        return Err(format!("the quoted sentence does not name {drug_name}"));
+    }
+    if lower.contains("metabolite") {
+        return Err(
+            "the quoted sentence speaks of a metabolite, so the level may not be the drug's".into(),
+        );
+    }
     let value = proposal.value.trim();
     let unit = ConcentrationUnit::parse(&proposal.unit)
         .ok_or_else(|| format!("`{}` is not a concentration unit this reads", proposal.unit))?;
@@ -195,20 +401,18 @@ pub fn check(
             proposal.unit
         ));
     };
-    if is_one_end_of_a_range(&quote[..figure.start], &quote[figure.end..]) {
+    if is_not_a_single_level(&quote[..figure.start], &quote[figure.end..]) {
         return Err(format!(
-            "`{value} {}` is one end of a range, and a range is not a peak",
+            "`{value} {}` is one end of a range, a bound or a spread, not a level",
             proposal.unit
         ));
     }
     if all.len() > 1 {
-        let after = quote[figure.end..].trim_start().to_lowercase();
-        let drug = drug_name.trim().to_lowercase();
+        let after = lower[figure.end..].trim_start();
         let named = after
             .strip_prefix("of ")
-            .and_then(|rest| rest.strip_prefix(drug.as_str()))
-            .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphanumeric));
-        if drug.is_empty() || !named {
+            .is_some_and(|rest| begins_with_the_drug(rest, &drug));
+        if !named {
             return Err(format!(
                 "the sentence states more than one level and does not say this one is of {drug_name}"
             ));
@@ -219,8 +423,8 @@ pub fn check(
         .parse()
         .map_err(|_| format!("the reader's value `{value}` is not a number"))?;
     let dose = squeeze(&proposal.dose);
-    if dose.is_empty() || !quote.contains(&dose) {
-        return Err("the dose the reader gave is not in the quoted sentence".into());
+    if !dose_stands_whole(&quote, &dose) {
+        return Err("the dose the reader gave is not an amount in the quoted sentence".into());
     }
     let level = Concentration::new(number, unit)
         .ok_or_else(|| format!("`{value}` is not a positive concentration"))?;
@@ -239,48 +443,83 @@ pub fn check(
 /// figure with a thousands separator, in kilodaltons, or given as a range:
 /// those are proteins and polymers, and reading `149,000` as 149 would
 /// inflate a molar level a thousandfold.
+///
+/// The weight is the first number in the clause after the phrase that
+/// follows `is`, `of`, `:` or `=`, so `The molecular weight of allopurinol
+/// is 136.11` is read, and a number inside a chemical name (`of 4H-...`) is
+/// not.
 pub fn stated_molecular_weight(label: &OpenFdaLabel) -> Option<f64> {
     const PHRASE: &str = "molecular weight";
     let text = squeeze(&label.description.join(" ")).to_lowercase();
     let mut found: Vec<f64> = Vec::new();
     for (at, _) in text.match_indices(PHRASE) {
-        let rest = text[at + PHRASE.len()..].trim_start();
-        let rest = ["is", "of", ":", "="]
-            .iter()
-            .find_map(|w| rest.strip_prefix(w))
-            .unwrap_or(rest)
-            .trim_start();
-        let rest = ["approximately", "about"]
-            .iter()
-            .find_map(|w| rest.strip_prefix(w))
-            .unwrap_or(rest)
-            .trim_start();
-        let digits: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        let digits = digits.trim_end_matches('.');
-        let Ok(mw) = digits.parse::<f64>() else {
+        let rest = &text[at + PHRASE.len()..];
+        // The clause: up to a semicolon, or a full stop that ends a sentence.
+        let end = rest
+            .char_indices()
+            .find(|(k, c)| {
+                *c == ';' || (*c == '.' && !rest[k + 1..].starts_with(|n: char| n.is_ascii_digit()))
+            })
+            .map_or(rest.len(), |(k, _)| k);
+        let clause = &rest[..end];
+        let mut weight: Option<(f64, &str)> = None;
+        let mut prev = "";
+        let mut offset = 0;
+        for word in clause.split(' ') {
+            let here = offset;
+            offset += word.len() + 1;
+            let bare = word.trim_start_matches('(');
+            let introduced = here == 0
+                || bare.len() < word.len()
+                || ["is", "of", ":", "=", "approximately", "about", "weight"]
+                    .contains(&prev.trim_end_matches(':'))
+                || prev.ends_with(':');
+            prev = word;
+            let digits: String = bare
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let digits = digits.trim_end_matches('.');
+            let Ok(mw) = digits.parse::<f64>() else {
+                continue;
+            };
+            if !introduced {
+                continue;
+            }
+            let after_in_word = &bare[digits.len()..];
+            // `4h-pyrazolo`, `17-alpha`: a number inside a chemical name.
+            if after_in_word.starts_with(|c: char| c.is_alphabetic() && c != 'k')
+                || (after_in_word.starts_with('-')
+                    && after_in_word[1..].starts_with(|c: char| c.is_alphabetic()))
+            {
+                continue;
+            }
+            let tail =
+                &clause[(here + (word.len() - bare.len()) + digits.len()).min(clause.len())..];
+            weight = Some((mw, tail));
+            break;
+        }
+        let Some((mw, after)) = weight else {
             continue;
         };
-        let after = &rest[digits.len()..];
         let next_is_digit = |s: &str| {
             s.trim_start()
+                .trim_start_matches('(')
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_digit())
         };
-        let not_a_small_molecule = after
+        let not_one_small_molecule = after
             .strip_prefix(',')
             .is_some_and(|s| s.chars().next().is_some_and(|c| c.is_ascii_digit()))
             || after.trim_start().starts_with('k')
-            || ["to", "-", "\u{2013}", "\u{2014}"].iter().any(|j| {
-                after
-                    .trim_start()
-                    .strip_prefix(j)
-                    .is_some_and(next_is_digit)
-            });
-        if not_a_small_molecule {
+            || DASHES
+                .iter()
+                .chain(&["to"])
+                .any(|j| after.trim_start().strip_prefix(j).is_some_and(next_is_digit))
+            // A second figure in brackets: `400.0 (363.5 as the free base)`.
+            || (after.trim_start().starts_with('(') && next_is_digit(after));
+        if not_one_small_molecule {
             return None;
         }
         if mw >= 10.0 && !found.iter().any(|f| (f - mw).abs() < 0.05) {
@@ -473,7 +712,10 @@ mod tests {
         refuse(|p| p.value = "about 3".into(), "exactly once");
         refuse(|p| p.unit = "units/mL".into(), "not a concentration unit");
         refuse(|p| p.unit = "ng/mL".into(), "exactly once");
-        refuse(|p| p.dose = "600 mg".into(), "not in the quoted sentence");
+        refuse(
+            |p| p.dose = "600 mg".into(),
+            "not an amount in the quoted sentence",
+        );
         // The metabolite's level, which the sentence says is of oxipurinol.
         refuse(|p| p.value = "6.5".into(), "does not say this one is of");
         // The dose's number is not a concentration figure, and neither is
@@ -487,9 +729,19 @@ mod tests {
     }
 
     fn one_sentence(text: &str, value: &str, unit: &str, dose: &str) -> Result<PlasmaPeak, String> {
+        quoted(text, text, value, unit, dose)
+    }
+
+    fn quoted(
+        text: &str,
+        quote: &str,
+        value: &str,
+        unit: &str,
+        dose: &str,
+    ) -> Result<PlasmaPeak, String> {
         let p = PeakProposal {
             found: true,
-            quote: text.into(),
+            quote: quote.into(),
             value: value.into(),
             unit: unit.into(),
             dose: dose.into(),
@@ -499,23 +751,30 @@ mod tests {
 
     #[test]
     fn a_range_a_percentage_and_a_figure_from_another_dose_are_refused() {
-        let range = "After 10 mg, Cmax ranged from 3 to 30 \u{3bc}g/mL.";
+        let range = "After 10 mg of drugol, Cmax ranged from 3 to 30 \u{3bc}g/mL.";
         assert!(
             one_sentence(range, "30", "\u{3bc}g/mL", "10 mg")
                 .unwrap_err()
                 .contains("range")
         );
         assert!(one_sentence(range, "3", "\u{3bc}g/mL", "10 mg").is_err());
-        let dashed = "After 10 mg, peak levels were 3-30 ng/mL.";
-        assert!(
-            one_sentence(dashed, "30", "ng/mL", "10 mg")
-                .unwrap_err()
-                .contains("range")
-        );
+        for dashed in [
+            "After 10 mg of drugol, peak levels were 3-30 ng/mL.",
+            "After 10 mg of drugol, peak levels were 3\u{2010}30 ng/mL.",
+            "After 10 mg of drugol, peak levels were 3\u{2212}30 ng/mL.",
+            "After 10 mg of drugol, peak levels were between 3 and 30 ng/mL.",
+        ] {
+            assert!(
+                one_sentence(dashed, "30", "ng/mL", "10 mg")
+                    .unwrap_err()
+                    .contains("range"),
+                "{dashed}"
+            );
+        }
         let percent = "Drugol is 90% absorbed and after 10 mg peaks at 5 mg/L.";
         assert!(one_sentence(percent, "90", "mg/L", "10 mg").is_err());
         // Two figures and neither tied to the drug by name.
-        let overdose = "Peak levels are 5 mg/L after a 10 mg dose; in overdose (500 mg) levels of 3,200 ng/mL occur.";
+        let overdose = "Peak levels of drugol are 5 mg/L after a 10 mg dose; in overdose (500 mg) levels of 3,200 ng/mL occur.";
         assert!(
             one_sentence(overdose, "5", "mg/L", "10 mg")
                 .unwrap_err()
@@ -523,11 +782,20 @@ mod tests {
         );
         assert!(one_sentence(overdose, "200", "ng/mL", "500 mg").is_err());
         // One figure, with its dose in the same sentence, is kept.
-        let plain = "After 10 mg, the peak plasma level is 5 mg/L at 2 hours.";
+        let plain = "After 10 mg of drugol, the peak plasma level is 5 mg/L at 2 hours.";
         let peak = one_sentence(plain, "5", "mg/L", "10 mg").unwrap();
         assert_eq!(peak.level.unit, ConcentrationUnit::MicrogramPerMl);
+        // "to" after a verb is not a range.
+        let rose = "After 10 mg of drugol, peak plasma levels rose to 3 mcg/mL.";
+        assert_eq!(
+            one_sentence(rose, "3", "mcg/mL", "10 mg")
+                .unwrap()
+                .level
+                .value,
+            3.0
+        );
         // A thousands separator is read whole.
-        let big = "After 10 mg, the peak plasma level is 3,200 ng/mL.";
+        let big = "After 10 mg of drugol, the peak plasma level is 3,200 ng/mL.";
         assert_eq!(
             one_sentence(big, "3,200", "ng/mL", "10 mg")
                 .unwrap()
@@ -535,6 +803,160 @@ mod tests {
                 .value,
             3200.0
         );
+    }
+
+    #[test]
+    fn a_fragment_of_a_sentence_or_more_than_one_sentence_is_refused() {
+        let text = "Drugol is well absorbed. After 300 mg of drugol, maximum plasma levels of \
+                    13 mcg/mL of drugol and 6.5 mcg/mL of oxidrugol are produced. The recommended \
+                    dose of drugol is 10 mg daily. In children given 50 mg/kg, peak levels were 90 mcg/mL.";
+        let whole = "After 300 mg of drugol, maximum plasma levels of 13 mcg/mL of drugol and 6.5 mcg/mL of oxidrugol are produced.";
+        assert_eq!(
+            quoted(text, whole, "13", "mcg/mL", "300 mg")
+                .unwrap()
+                .level
+                .value,
+            13.0
+        );
+        // The same sentence without its full stop is still that sentence.
+        assert!(quoted(text, whole.trim_end_matches('.'), "13", "mcg/mL", "300 mg").is_ok());
+        for (fragment, value, dose) in [
+            // Cut to drop the first figure, so the metabolite stands alone.
+            ("6.5 mcg/mL of oxidrugol are produced.", "6.5", "oxidrugol"),
+            // Cut inside a number.
+            (
+                "3 mcg/mL of drugol and 6.5 mcg/mL of oxidrugol are produced.",
+                "3",
+                "300 mg",
+            ),
+            // Cut before the sentence's end.
+            (
+                "After 300 mg of drugol, maximum plasma levels of 13 mcg/mL of drugol",
+                "13",
+                "300 mg",
+            ),
+        ] {
+            let err = quoted(text, fragment, value, "mcg/mL", dose).unwrap_err();
+            assert!(err.contains("not one whole sentence"), "{fragment}: {err}");
+        }
+        // Two sentences: another dose's level under this dose.
+        let two = "The recommended dose of drugol is 10 mg daily. In children given 50 mg/kg, peak levels were 90 mcg/mL.";
+        let err = quoted(text, two, "90", "mcg/mL", "10 mg").unwrap_err();
+        assert!(err.contains("not one whole sentence"), "{err}");
+    }
+
+    #[test]
+    fn a_dose_must_be_an_amount_standing_whole() {
+        let text = "After 150 mg of drugol, the peak plasma level is 5 mg/L.";
+        assert!(one_sentence(text, "5", "mg/L", "150 mg").is_ok());
+        for dose in ["50 mg", "0 mg", "peak", "mg", "drugol", ""] {
+            let err = one_sentence(text, "5", "mg/L", dose).unwrap_err();
+            assert!(err.contains("not an amount"), "{dose}: {err}");
+        }
+        let per_kg = "After 5 mg/kg of drugol, the peak plasma level is 5 mg/L.";
+        assert!(one_sentence(per_kg, "5", "mg/L", "5 mg/kg").is_ok());
+        assert!(one_sentence(per_kg, "5", "mg/L", "5 mg").is_err());
+    }
+
+    #[test]
+    fn a_figure_that_is_not_a_peak_level_is_refused() {
+        // An AUC, however its unit is written, is not a concentration.
+        for auc in [
+            "45 ng/mL\u{b7}h",
+            "45 mcg/mL*hr",
+            "45 mcg/mL\u{2022}hr",
+            "45 ng/mL.h",
+            "45 ng/mL-hr",
+            "45 mcg/mL x hr",
+            "45 ng/mL per mg",
+            "45 ng/mL/mg",
+        ] {
+            let text = format!("After 10 mg of drugol, the maximum exposure was {auc} in adults.");
+            let unit = if auc.contains("ng/") {
+                "ng/mL"
+            } else {
+                "mcg/mL"
+            };
+            let err = one_sentence(&text, "45", unit, "10 mg").unwrap_err();
+            assert!(err.contains("exactly once"), "{auc}: {err}");
+        }
+        // No word says the level is a peak: a trough, an in-vitro figure.
+        for text in [
+            "After 10 mg of drugol, trough levels were 45 ng/mL.",
+            "Drugol at 100 \u{3bc}M did not inhibit CYP3A4 after 10 mg.",
+        ] {
+            let (value, unit) = if text.contains("ng/mL") {
+                ("45", "ng/mL")
+            } else {
+                ("100", "\u{3bc}M")
+            };
+            let err = one_sentence(text, value, unit, "10 mg").unwrap_err();
+            assert!(err.contains("peak or maximum"), "{err}");
+        }
+        // A length is not a molar level.
+        let nm = "After 10 mg of drugol, peak absorbance is at 200 nm.";
+        assert!(
+            one_sentence(nm, "200", "nM", "10 mg")
+                .unwrap_err()
+                .contains("exactly once")
+        );
+        // Bounds and spreads.
+        for (text, value) in [
+            (
+                "After 10 mg of drugol, peak levels were less than 3 mcg/mL.",
+                "3",
+            ),
+            ("After 10 mg of drugol, peak levels were <3 mcg/mL.", "3"),
+            (
+                "After 10 mg of drugol, peak levels were \u{2264}3 mcg/mL.",
+                "3",
+            ),
+            (
+                "After 10 mg of drugol, peak levels were 3 \u{b1} 1.2 mcg/mL.",
+                "1.2",
+            ),
+        ] {
+            let err = one_sentence(text, value, "mcg/mL", "10 mg").unwrap_err();
+            assert!(err.contains("bound or a spread"), "{text}: {err}");
+        }
+        // Numbers that are part of another number.
+        for (text, value) in [
+            ("After 10 mg of drugol, peak levels were .5 mcg/mL.", "5"),
+            (
+                "After 10 mg of drugol, peak levels were 12 500 mcg/mL.",
+                "500",
+            ),
+            ("After 10 mg of drugol, peak levels were 3,5 mcg/mL.", "3,5"),
+        ] {
+            let err = one_sentence(text, value, "mcg/mL", "10 mg").unwrap_err();
+            assert!(err.contains("exactly once"), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_level_of_another_compound_is_refused() {
+        // One figure, and the sentence says it is a metabolite's.
+        let alone = "After a 300 mg dose of drugol, peak plasma levels of its metabolite oxidrugol are 6.5 mcg/mL.";
+        assert!(
+            one_sentence(alone, "6.5", "mcg/mL", "300 mg")
+                .unwrap_err()
+                .contains("metabolite")
+        );
+        // The drug is not named at all.
+        let unnamed = "After a 300 mg dose, peak plasma levels are 6.5 mcg/mL.";
+        assert!(
+            one_sentence(unnamed, "6.5", "mcg/mL", "300 mg")
+                .unwrap_err()
+                .contains("does not name")
+        );
+        // The drug's name is the first part of another compound's.
+        for other in ["drugol glucuronide", "drugol-N-oxide", "drugolate"] {
+            let text = format!(
+                "After 300 mg of drugol, maximum levels of 9 mcg/mL of {other} and 2 mcg/mL of oxidrugol occur."
+            );
+            let err = one_sentence(&text, "9", "mcg/mL", "300 mg").unwrap_err();
+            assert!(err.contains("more than one level"), "{other}: {err}");
+        }
     }
 
     #[test]
@@ -586,6 +1008,34 @@ mod tests {
             None
         );
         assert_eq!(stated_molecular_weight(&label("A white powder.")), None);
+        // The commonest phrasing, with a chemical name between.
+        assert_eq!(
+            stated_molecular_weight(&label(
+                "The molecular weight of allopurinol is 136.11. It is 1,5-dihydro-4H-pyrazolo[3,4-d]pyrimidin-4-one."
+            )),
+            Some(136.11)
+        );
+        assert_eq!(
+            stated_molecular_weight(&label(
+                "Its molecular formula is C5H4N4O and its molecular weight of 4H-pyrazolo is 136.11."
+            )),
+            Some(136.11)
+        );
+        // Two weights, however the second is introduced.
+        for two in [
+            "The molecular weight of drugol hydrochloride is 400.0. The free base has a molecular weight of 363.5.",
+            "molecular weight (anhydrous) 300.2; molecular weight 318.2",
+            "a molecular weight of 400.0 (363.5 as the free base)",
+        ] {
+            assert_eq!(stated_molecular_weight(&label(two)), None, "{two}");
+        }
+        // A sentence that speaks of the weight and states none says nothing.
+        assert_eq!(
+            stated_molecular_weight(&label(
+                "The molecular weight and formula are shown below. Its molecular weight is 136.11."
+            )),
+            Some(136.11)
+        );
     }
 
     #[test]

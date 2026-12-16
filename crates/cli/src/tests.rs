@@ -936,7 +936,8 @@ fn adss1_layer3_report() -> Layer3Report {
             application_number: "NDA208026".into(),
             accession: dr_core::compound::CompoundAccession::unii("786Z46389E").unwrap(),
         },
-    );
+    )
+    .resolved_as("METFORMIN");
     let cand = CandidateBuilder::new(metformin, adss2.clone())
         .target_justification(s1)
         .compound_to_target(eff)
