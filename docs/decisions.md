@@ -1050,7 +1050,7 @@ The headline metrics do not move because `D-034` had already taken the emissions
 - **Which molecule the weight is of.** A salt's label states the salt's weight while its peak is usually reported as the base. Metformin hydrochloride's label states 165.63 against 129.16 for the base, which understates a molar peak by about 22%; when the tested concentration is the one stated by mass, the same error overstates. The row prints the weight and its source.
 - **Coverage.** Only a direct screen row carries both a measured amount and one stated concentration. A literature reading's condition is free text and is not parsed, so the ADSS1 anchor's metformin record cannot be compared and stays unresolved on exposure. An L1000 signature states a concentration and no amount.
 - **A cached answer is keyed to today**, so a run on a later date asks again and could read a different sentence (`D-048`).
-- `read_peak` is tested against a stand-in tool and `check` against each wrong reading above; `gather` is exercised only by the live run.
+- `read_peak` is tested against a stand-in tool and `check` against each wrong reading above; `gather` is tested offline for a label with no pharmacokinetics section and for an unresolved compound; its path to a kept peak is exercised only by the live run.
 
 ## D-086 — Every record is sorted into one of four outcome lists, and nothing is withheld
 

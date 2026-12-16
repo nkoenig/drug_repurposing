@@ -305,6 +305,12 @@ fn ema_fixture() -> EmaRegister {
 }
 
 async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
+    run_with(&dr_layer3::exposure::ExposureRoute::Off).await
+}
+
+async fn run_with(
+    exposure: &dr_layer3::exposure::ExposureRoute<'_>,
+) -> (Layer3Report, dr_sources::http::TrafficCounts) {
     let (_tmp, dir) = scratch_dir("verify-live");
     let cache = Cache::new(&dir);
     seed(&cache, "Allopurinol", ALLOPURINOL_LABEL);
@@ -329,7 +335,7 @@ async fn run() -> (Layer3Report, dr_sources::http::TrafficCounts) {
         &layer2(),
         &EmaLookup::Register(&register),
         &dr_core::transfer::TransferPolicy::NotSet,
-        &dr_layer3::exposure::ExposureRoute::Off,
+        exposure,
     )
     .await
     .expect("every URL is seeded");
@@ -530,4 +536,82 @@ async fn an_abstained_case_with_nothing_to_check_makes_no_request() {
     assert_eq!(fetcher.traffic().total(), 0);
     assert_eq!(l3.layer1_targets, 0);
     assert!(l3.emitted_candidates.is_empty() && l3.withheld_candidates.is_empty());
+}
+
+/// `D-087`: with the lookup on, a label is asked about only for a compound
+/// with a screen measurement at one stated concentration, the label comes
+/// from the cache, and a label with no pharmacokinetics section is its own
+/// stated reason. No model is run, because there is nothing to show one.
+#[tokio::test]
+async fn a_label_with_no_pharmacokinetics_section_is_a_stated_reason_and_asks_no_model() {
+    use dr_core::exposure::Exposure;
+    let reader = dr_sources::reader::ReaderModel::new(
+        dr_sources::reader::Provider::ClaudeCode,
+        "claude-test",
+    );
+    let (l3, traffic) = run_with(&dr_layer3::exposure::ExposureRoute::On { reader: &reader }).await;
+    assert_eq!(traffic.live_fetches, 0, "{traffic:?}");
+    // The allopurinol label is read once more, for its peak.
+    assert_eq!(traffic.cache_hits, 13, "{traffic:?}");
+
+    let records = l3.outcomes.records().expect("the run sorted its records");
+    let screen = records
+        .iter()
+        .find(|r| {
+            r.compound.name() == "Allopurinol"
+                && matches!(&r.outcome.labels.exposure, Exposure::NoPeakRead { .. })
+        })
+        .expect("allopurinol's screen record says why no peak was read");
+    let Exposure::NoPeakRead { reason } = &screen.outcome.labels.exposure else {
+        unreachable!()
+    };
+    assert!(reason.contains("no pharmacokinetics"), "{reason}");
+    assert_ne!(
+        screen.outcome.list,
+        dr_core::outcome::OutcomeList::Reachable
+    );
+    // Fixtamol's signature states a concentration and no amount, so no label
+    // is asked about and its record says nothing was compared.
+    assert!(records.iter().any(|r| r.compound.name() == "Fixtamol"
+        && !matches!(r.outcome.labels.exposure, Exposure::NoPeakRead { .. })));
+    // The emitted and withheld lists do not depend on the lookup.
+    let (off, _) = run().await;
+    assert_eq!(l3.emitted_candidates, off.emitted_candidates);
+    assert_eq!(l3.withheld_candidates.len(), off.withheld_candidates.len());
+}
+
+/// A compound the run did not resolve is not asked about: its label could be
+/// another product's (`D-078`). And a run with the lookup off asks nothing.
+#[tokio::test]
+async fn an_unresolved_compound_is_refused_before_any_label_is_fetched() {
+    use dr_layer3::exposure::{ExposureRoute, LabelPeaks, gather};
+    let (_tmp, dir) = scratch_dir("gather");
+    let fetcher = Fetcher::new(Cache::new(&dir)).unwrap();
+    let none = std::collections::BTreeMap::new();
+    let off = gather(&fetcher, &ExposureRoute::Off, &layer2(), &none)
+        .await
+        .unwrap();
+    assert_eq!(off, LabelPeaks::NotAsked);
+
+    let reader = dr_sources::reader::ReaderModel::new(
+        dr_sources::reader::Provider::ClaudeCode,
+        "claude-test",
+    );
+    let on = gather(
+        &fetcher,
+        &ExposureRoute::On { reader: &reader },
+        &layer2(),
+        &none,
+    )
+    .await
+    .unwrap();
+    let LabelPeaks::Asked(peaks) = on else {
+        panic!("the lookup was on")
+    };
+    // Only the screen row is comparable; the signature has no amount.
+    assert_eq!(peaks.len(), 1);
+    let reason = peaks["ALLOPURINOL"].peak.as_ref().unwrap_err();
+    assert!(reason.contains("not resolved"), "{reason}");
+    let traffic = fetcher.traffic();
+    assert_eq!(traffic.live_fetches + traffic.cache_hits, 0, "{traffic:?}");
 }

@@ -14,7 +14,7 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 **Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live, CDKL5 anchor, default arm, same binary and cache date with and without `--exposure`: allopurinol → CDKL2 reachable (label 3 mcg/mL after 300 mg = 22.0 uM against 10 uM tested); 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without; emitted and withheld sections byte-identical.
 
-**Not done, not verified.** One label has been read and the reader's accuracy is unmeasured. Whether the label's dose is a recommended adult oral dose is not checked. ADSS1 not rerun: its metformin amount states no concentration. No shipped measurement opposes its route, so no live run has a rejected row. An opposing screen row is not counted in `D-062`'s majority rule, and an opposing amount read from a paper is still not sorted as rejected. `gather` has no offline test. The console does not offer the lookup. The 16-entry set was not run.
+**Not done, not verified.** One label has been read and the reader's accuracy is unmeasured. Whether the label's dose is a recommended adult oral dose is not checked. ADSS1 not rerun: its metformin amount states no concentration. No shipped measurement opposes its route, so no live run has a rejected row. An opposing screen row is not counted in `D-062`'s majority rule, and an opposing amount read from a paper is still not sorted as rejected. `gather`'s path to a kept peak has no offline test. The console does not offer the lookup. The 16-entry set was not run.
 
 ## 2026-12-11 — The four outcome lists, first step (`D-086`)
 
