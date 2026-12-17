@@ -83,7 +83,9 @@ pub struct InputSpec {
     pub workspace: PathBuf,
     pub cache: PathBuf,
     pub evidence: EvidenceArm,
-    /// Working directory for AlphaFold models and Foldseek (dimension 2).
+    /// A folder a run recorded before `D-091` staged AlphaFold models in.
+    /// Nothing sets it now; a recorded one is still used when that run is
+    /// repeated.
     pub structures: Option<PathBuf>,
     /// The data files the run reads, each named by role and, once the run
     /// has loaded it, by the hash of its contents.
@@ -117,6 +119,25 @@ pub struct InputSpec {
     /// makes none, and on a run recorded before surveys.
     #[serde(default)]
     pub survey: Option<SurveySpec>,
+    /// Whether a run given no L1000 cell-line register or gene index reads
+    /// the program's own copies. `false` on a run recorded before they were
+    /// carried, which then had none.
+    #[serde(default)]
+    pub built_in_l1000: bool,
+    /// Whether a run given no non-US approvals file downloads EMA's report.
+    /// `false` on a run recorded before it could.
+    #[serde(default)]
+    pub fetch_ema: bool,
+    /// Whether a run given no paralog screen reads the program's own copy
+    /// of the AbbVie 36K screen. `false` on a run recorded before it was
+    /// carried.
+    #[serde(default)]
+    pub built_in_paralog_screen: bool,
+    /// Whether the run compares protein structures (dimension 2). Always
+    /// `true` on a new run (`D-091`); `false` on a run recorded before, which
+    /// compared them only when it named a `structures` folder.
+    #[serde(default)]
+    pub structure_comparison: bool,
 }
 
 /// The literature survey of the case's gene a run makes, and what its
@@ -203,6 +224,14 @@ struct InputSpecWire {
     extract_max_statements: Option<usize>,
     #[serde(default)]
     survey: Option<SurveySpec>,
+    #[serde(default)]
+    built_in_l1000: bool,
+    #[serde(default)]
+    fetch_ema: bool,
+    #[serde(default)]
+    built_in_paralog_screen: bool,
+    #[serde(default)]
+    structure_comparison: bool,
 }
 
 impl From<InputSpecWire> for InputSpec {
@@ -233,11 +262,20 @@ impl From<InputSpecWire> for InputSpec {
             reader_trust_score: w.reader_trust_score,
             extract_max_statements: w.extract_max_statements,
             survey: w.survey,
+            built_in_l1000: w.built_in_l1000,
+            fetch_ema: w.fetch_ema,
+            built_in_paralog_screen: w.built_in_paralog_screen,
+            structure_comparison: w.structure_comparison,
         }
     }
 }
 
 impl InputSpec {
+    /// Whether this run compares protein structures.
+    pub fn compares_structures(&self) -> bool {
+        self.structure_comparison || self.structures.is_some()
+    }
+
     /// A spec with every optional input unset, for `workspace`.
     pub fn new(
         workspace: impl Into<PathBuf>,
@@ -250,7 +288,7 @@ impl InputSpec {
             evidence,
             structures: None,
             sources: Vec::new(),
-            transfer_threshold: None,
+            transfer_threshold: Some(dr_core::transfer::DEFAULT_TRANSFER_THRESHOLD),
             max_targets: DEFAULT_MAX_TARGETS,
             sigcom_limit: DEFAULT_SIGCOM_LIMIT,
             extract: false,
@@ -259,6 +297,10 @@ impl InputSpec {
             reader_trust_score: None,
             extract_max_statements: Some(DEFAULT_EXTRACT_MAX_STATEMENTS),
             survey: None,
+            built_in_l1000: true,
+            fetch_ema: false,
+            built_in_paralog_screen: true,
+            structure_comparison: true,
         }
     }
 
@@ -362,9 +404,6 @@ impl InputSpec {
             args.push(quote(&value.display().to_string()));
         };
         flag("cache", &self.cache);
-        if let Some(p) = &self.structures {
-            flag("structures", p);
-        }
         // A table read through a mapping is named by its library entry: a
         // path alone would lose the mapping.
         let mut entries = Vec::new();
@@ -456,7 +495,11 @@ impl Resolved {
 /// An [`InputSpec`] with its files loaded, ready to hand to a run.
 pub struct Resolved {
     pub redundancy: Option<ParalogRedundancyLibrary>,
+    /// Where AlphaFold models are staged for dimension 2. `None` only for a
+    /// run recorded before `D-091` that compared no structures.
     pub structures: Option<PathBuf>,
+    /// The scratch folder behind `structures`, removed when the run ends.
+    _structure_scratch: Option<tempfile::TempDir>,
     pub weights: WeightVector,
     pub ema: Option<EmaRegister>,
     pub cells: Option<CellLineRegister>,
@@ -581,16 +624,44 @@ impl Resolved {
             }
             sources.push(recorded);
         }
+        if spec.built_in_paralog_screen && redundancy.is_none() {
+            redundancy = Some(ParalogRedundancyLibrary::built_in());
+            notes.push(
+                "paralog screen: the program's own copy (AbbVie 36K, Flister 2024, NCI-H1299)"
+                    .into(),
+            );
+        }
+        if spec.built_in_l1000 {
+            if cells.is_none() {
+                cells = Some(CellLineRegister::built_in());
+                notes
+                    .push("L1000 cell-line register: the program's own copy (GEO GSE92742)".into());
+            }
+            if l1000.is_none() {
+                l1000 = Some(L1000Index::built_in());
+                notes.push("L1000 gene index: the program's own copy (GEO GSE92742)".into());
+            }
+        }
         if l1000.is_none() {
             notes.push(format!(
                 "note: no L1000 gene index was given. {}",
                 Role::L1000GeneIndex.when_empty()
             ));
         }
+        let mut structure_scratch = None;
         let structures = match &spec.structures {
             Some(p) => {
                 let (dir, note) = prepare_structure_dir(&spec.resolve_path(p))?;
                 notes.extend(note);
+                Some(dir)
+            }
+            None if spec.structure_comparison => {
+                let scratch = tempfile::Builder::new()
+                    .prefix("dr-structures-")
+                    .tempdir()
+                    .context("creating a scratch folder for protein structures")?;
+                let dir = scratch.path().to_path_buf();
+                structure_scratch = Some(scratch);
                 Some(dir)
             }
             None => None,
@@ -635,6 +706,7 @@ impl Resolved {
             reading_trust,
             redundancy,
             structures,
+            _structure_scratch: structure_scratch,
             weights: weights.unwrap_or_else(WeightVector::designed),
             ema,
             cells,
@@ -648,6 +720,33 @@ impl Resolved {
             arm: spec.evidence.arm(),
             notes,
         })
+    }
+
+    /// [`Resolved::load`], then EMA's report downloaded when the spec asks
+    /// for it and names no non-US approvals file. A download that fails is
+    /// said in `notes` and leaves the register not loaded; it never fails
+    /// the run.
+    pub async fn load_fetching(
+        spec: &InputSpec,
+        fetcher: &dr_sources::http::Fetcher,
+    ) -> Result<Self> {
+        let mut resolved = Self::load(spec)?;
+        if resolved.ema.is_none() && spec.fetch_ema {
+            match dr_sources::ema::download(fetcher).await {
+                Ok(d) => {
+                    resolved.notes.push(format!(
+                        "ema: downloaded from EMA on {} (sha256 {})",
+                        d.fetched_on,
+                        &d.sha256[..12]
+                    ));
+                    resolved.ema = Some(d.register);
+                }
+                Err(e) => resolved.notes.push(format!(
+                    "ema: EMA's report could not be downloaded ({e}); non-US approvals are not loaded"
+                )),
+            }
+        }
+        Ok(resolved)
     }
 
     pub fn layer1_inputs(&self) -> Layer1Inputs<'_> {
@@ -681,16 +780,10 @@ impl Resolved {
     }
 }
 
-/// Create the structure working directory, and say when Foldseek is missing:
-/// dimension 2 then reports Unscored rather than being estimated.
+/// Create the structure working directory. The comparison is built in, so
+/// there is nothing to warn about and the note is always `None`.
 pub fn prepare_structure_dir(dir: &Path) -> Result<(PathBuf, Option<String>)> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating structure working directory {}", dir.display()))?;
-    let note = (!dr_sources::foldseek::is_available()).then(|| {
-        "warning: --structures was given but the `foldseek` binary is not on PATH. \
-         Dimension 2 (structural similarity) will report Unscored rather than being \
-         estimated. Install from https://github.com/steineggerlab/foldseek."
-            .to_string()
-    });
-    Ok((dir.to_path_buf(), note))
+    Ok((dir.to_path_buf(), None))
 }

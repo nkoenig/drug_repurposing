@@ -11,7 +11,7 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 | PANTHER | gene families | REST, open | not yet exercised |
 | UniProt | canonical accessions, domains | REST, open | not yet exercised |
 | InterPro / Pfam | domain composition | REST, open | not yet exercised |
-| AlphaFold DB + Foldseek | structural similarity | bulk + local binary | binary, not vendored |
+| AlphaFold DB + built-in TM-align | structural similarity | bulk + compiled in | `D-090`; Foldseek is the cross-check only |
 | GTEx | expression (real TPM, not categorical labels) | REST/bulk, open | **v0.1 substituted HPA categorical labels here — do not repeat** |
 | Human Protein Atlas | expression | REST, open | categorical only; not a substitute for GTEx |
 | Allen Brain Atlas | CNS expression windows | API, open | not yet exercised |
@@ -46,9 +46,9 @@ Access status as verified on 2026-10-09 unless noted. "Verified" means a call ac
 - **Do not build the file URL from a pinned model version.** `AF-{acc}-F1-model_v4.cif` now returns **HTTP 403** — AlphaFold DB is on **v6** and retired the old paths. Resolve through `/api/prediction/{accession}`, which returns the current `cifUrl` and `latestVersion`; both go into the provenance.
 - **The file host rejects clients whose User-Agent looks like curl.** A request with no UA, or `curl/8.0 ...`, gets 403; the project's own `dr-sources/<version>` gets 200. Nothing needs changing in the Rust client — but a `curl` reproduction from the shell will fail misleadingly unless `-A` is passed.
 
-`alphafold::looks_like_mmcif` exists for exactly these: without it a 403 page reaches Foldseek and fails several steps later as an opaque parse error.
+`alphafold::looks_like_mmcif` exists for exactly these: without it a 403 page reaches the structure comparison and fails several steps later as an opaque parse error.
 
-**Foldseek is not installed in this environment.** Dimension 2 therefore reports `Unscored` with the reason, and `dr --structures` warns. It is an external binary by design (`CLAUDE.md`); install from `https://github.com/steineggerlab/foldseek`.
+**Structure comparison is built in (`D-090`).** Dimension 2 needs no installed program. The Foldseek binary is used only by the ignored cross-check test.
 
 **L1000 measurement tiers.** Three, not two. `pr_is_lm=1` marks the 978 directly measured landmarks; `pr_is_bing=1` marks the larger "best inferred" set the Broad considers well supported; neither flag set means the value is weakly imputed. Both columns live in `GSE92742_Broad_LINCS_gene_info.txt.gz` on GEO. `tahoe_check/landmark_check.sh` reads them. **Resolved 2026-10-17:** CDKL2 `lm=0,bing=1`; ADSS2 `lm=0,bing=1` (filed under pre-2021 symbol `ADSS`, gene 159); XDH `lm=0,bing=1`; CDKL5 `lm=0,bing=0`. 978/12,328 landmarks, parse verified. `ADSSL1`/`ADSS1` absent from the L1000 gene space.
 
@@ -130,7 +130,7 @@ Two mandatory corrections before any Engine K output is used: a **promiscuity fi
 
 | Source | Use | Note |
 |---|---|---|
-| **openFDA drug label** (`pharmacokinetics`, else `clinical_pharmacology`; `description`) | the peak blood level a label states, and the molecular weight to convert it (`D-087`) | Prose, not fields. Under `--exposure` the pharmacokinetics text of a label already fetched for the safety check is shown to a signed-in model, whose proposal is checked against that text; the weight is read by a fixed phrase with no model. Only for a compound whose label is its own (`D-078`) |
+| **openFDA drug label** (`pharmacokinetics`, else `clinical_pharmacology`; `description`) | the peak blood level a label states, and the molecular weight to convert it (`D-087`) | Prose, not fields. When the lookup runs, the pharmacokinetics text of a label already fetched for the safety check is shown to a signed-in model, whose proposal is checked against that text; the weight is read by a fixed phrase with no model. Only for a compound whose label is its own (`D-078`) |
 | **OnSIDES** | does this drug *cause* the phenotype? | >3.6M label-derived pairs from 47,211 labels. **Prefer over FAERS** — label text is causal by regulation, FAERS is co-occurrence |
 | Open Targets pharmacovigilance | secondary direction signal | their own warning: a drug's indications routinely appear among its significant FAERS ADRs, so a naive veto discards correct candidates |
 | DrugCentral | contraindications, age/sex-stratified AEs | cleaner direction check than raw FAERS |

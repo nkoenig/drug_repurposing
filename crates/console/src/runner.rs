@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 /// What a run reports while it goes.
 pub enum RunEvent {
-    /// What loading the inputs said (a missing Foldseek, a screen's size).
+    /// What loading the inputs said (a screen's size, where a file came from).
     Notes(Vec<String>),
     /// The store row this run is being recorded under.
     Recording(i64),
@@ -213,7 +213,7 @@ async fn work(
     store: &std::path::Path,
     send: &(dyn Fn(RunEvent) + Sync),
 ) {
-    let resolved = match Resolved::load(spec) {
+    let resolved = match Resolved::load_fetching(spec, fetcher).await {
         Ok(r) => r,
         Err(e) => return send(RunEvent::Failed(format!("loading the run's inputs: {e:#}"))),
     };

@@ -834,14 +834,27 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
 }
 
 #[test]
-fn the_structure_directory_is_created_when_asked_for_and_absent_otherwise() {
+fn a_new_run_stages_structures_in_scratch_and_an_old_record_keeps_its_own_choice() {
     let env = Offline::new("structures");
     let mut spec = dr_run::InputSpec::new(
         std::path::PathBuf::new(),
         env.path("cache"),
         dr_run::EvidenceArm::AllHeld,
     );
+    let scratch = {
+        let r = dr_run::Resolved::load(&spec).unwrap();
+        let dir = r.structures.clone().expect("a new run compares structures");
+        assert!(dir.is_dir());
+        dir
+    };
+    assert!(
+        !scratch.exists(),
+        "the scratch folder goes when the run ends"
+    );
+    // A run recorded before `D-091` that compared none still compares none.
+    spec.structure_comparison = false;
     assert_eq!(dr_run::Resolved::load(&spec).unwrap().structures, None);
+    // One that named a folder still uses it.
     let dir = env.path("structures/nested");
     spec.structures = Some(dir.clone());
     assert_eq!(

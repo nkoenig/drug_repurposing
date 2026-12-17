@@ -204,7 +204,6 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
             ..Default::default()
         };
         for row in [
-            &mut probe.structures,
             &mut probe.redundancy,
             &mut probe.ema,
             &mut probe.cells,
@@ -213,7 +212,7 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
             row.choice = Choice::Skip;
         }
         probe.reading = Choice::Skip;
-        probe.blocks(&ws, true)
+        probe.blocks(&ws)
     };
     h.state_mut().wizard.evidence.survey = Choice::Unset;
     assert!(

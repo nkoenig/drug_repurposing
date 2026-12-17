@@ -182,10 +182,6 @@ impl Workspace {
         self.console_dir().join("reviews").join("readings.jsonl")
     }
 
-    pub fn structures_dir(&self) -> PathBuf {
-        self.console_dir().join("structures")
-    }
-
     /// The gold set a reader is scored on: the copy shipped in the program.
     /// A project folder that is a checkout holds its own copy, and that one
     /// is read instead, so an edited copy is refused by the score's hash
@@ -226,21 +222,12 @@ impl Workspace {
         } else {
             (0, 0)
         };
-        let foldseek = dr_sources::foldseek::is_available();
         let pdftotext = dr_sources::pdftotext::PdfToText::default();
         let capabilities = vec![
             Capability {
-                name: "Foldseek (protein structures)",
-                available: foldseek,
-                detail: if foldseek {
-                    "on PATH; dimension 2 can be computed".into()
-                } else if cfg!(windows) {
-                    "Foldseek publishes no Windows build, so dimension 2 cannot be computed \
-                     here. Run on Linux or under WSL2 to compute it."
-                        .into()
-                } else {
-                    "not on PATH, so dimension 2 cannot be computed".into()
-                },
+                name: "Protein structure comparison",
+                available: true,
+                detail: "built in; dimension 2 can be computed".into(),
             },
             Capability {
                 name: "pdftotext",

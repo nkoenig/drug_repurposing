@@ -353,10 +353,8 @@ fn the_wizard_marks_a_moved_file_and_keeps_a_repeated_runs_own_sources() {
     h.get_by_label("Leave out").click();
     settle(&mut h);
     assert!(h.state().wizard.evidence.measurements.is_empty());
-    // With nothing in the library for a role, the step says where to add it.
-    h.state_mut().wizard.evidence.ema.choice = Choice::Use;
-    settle(&mut h);
-    assert!(has(&h, "Nothing in your data library for this yet"));
+    // The paralog screen is built in and asks for nothing.
+    assert!(has(&h, "AbbVie 36K, Flister 2024"));
 }
 
 #[test]

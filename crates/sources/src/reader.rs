@@ -166,6 +166,18 @@ impl ReaderModel {
         }
     }
 
+    /// This reader as a signed-in tool: itself when it is one, and the same
+    /// model through its company's tool when it is reached by API key.
+    /// Gemini has no such tool here.
+    pub fn as_signed_in_tool(&self) -> Option<Self> {
+        let provider = match self.provider {
+            Provider::ClaudeCode | Provider::Anthropic => Provider::ClaudeCode,
+            Provider::Codex | Provider::OpenAi => Provider::Codex,
+            Provider::Google => return None,
+        };
+        Some(Self::new(provider, self.model.clone()))
+    }
+
     /// The model the extraction route has been scored with (`D-045`,
     /// `D-053`), and the command line's default.
     pub fn scored_default() -> Self {

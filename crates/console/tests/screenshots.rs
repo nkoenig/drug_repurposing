@@ -90,7 +90,6 @@ fn render_every_screen() {
         shoot(&mut h, &out, &format!("{tag}-3-evidence-unchosen"));
         {
             let e = &mut h.state_mut().wizard.evidence;
-            e.structures.choice = Choice::Skip;
             e.redundancy.choice = Choice::Use;
             e.redundancy.path = "data/benchmark/flister2024/h1299_paralog_gi.tsv".into();
             e.ema.choice = Choice::Use;

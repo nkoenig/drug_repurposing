@@ -71,7 +71,20 @@ impl Offline {
     }
 
     pub async fn run_into(&self, args: &[&str], out: &mut dyn Write) -> Result<()> {
-        let mut argv = vec!["dr", "--cache", self.root.to_str().unwrap()];
+        // The routes that are on by default would read papers and run this
+        // machine's real signed-in tool; a test turns one back on by name.
+        let mut argv = vec![
+            "dr",
+            "--cache",
+            self.root.to_str().unwrap(),
+            "--no-exposure",
+            "--no-extract",
+            "--no-free-copies",
+            "--no-survey",
+            "--no-ema",
+            "--no-redundancy",
+            "--no-transfer-threshold",
+        ];
         argv.extend_from_slice(args);
         let cli = Cli::try_parse_from(argv).unwrap();
         let result = execute_with(cli, &self.fetcher, None, out).await;

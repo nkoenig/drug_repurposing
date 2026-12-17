@@ -1022,6 +1022,87 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-089 — EMA's report is downloaded, and the two L1000 reference files are carried in the program
+
+**Date:** 2026-12-17. **Decided by:** the human, to reduce the choices a run asks for.
+
+**Decision.**
+
+- A run given no non-US approvals file downloads EMA's medicines report (`dr_sources::ema::download`), keeps it in the cache with its SHA-256 under `(source, url, date)`, and says on stderr and in the run's notes that it did. A failed download is said and leaves the register not loaded; it never fails the run. `--no-ema` turns it off; `--ema <file>` still names a copy. `layer3` and `bench` commands download; no other command does.
+- GEO's `GSE92742_Broad_LINCS_cell_info.txt.gz` (fetched 2026-11-06) and `GSE92742_Broad_LINCS_gene_info.txt.gz` are in `crates/sources/builtin/` and compiled into the program. A run given neither file reads them (`InputSpec::built_in_l1000`). A recorded run from before this reads back with both flags off, as it ran.
+- The console's Evidence step no longer asks about the three. It lists them under "Built in", and a file of the same role in the data library can be chosen in its place. The transfer threshold is always shown.
+
+- The AbbVie 36K paralog screen (Flister 2024, Table S2, NCI-H1299, 35,108 pairs, as extracted 2026-10-22) is in `crates/sources/builtin/` and compiled in; the human said on 2026-12-17 that it may ship with releases. `--no-redundancy` turns it off and `--redundancy <file>` names another (`InputSpec::built_in_paralog_screen`).
+- **The transfer threshold defaults to 0.05** (`dr_core::transfer::DEFAULT_TRANSFER_THRESHOLD`; the human's choice on my recommendation, 2026-12-17, superseding `D-058`'s "no default"). Of `D-063`'s weights it admits brain 0.053 and skeletal muscle 0.089, where a second tumour line agrees, and not the single-line 0.020 and 0.035. `--no-transfer-threshold` sets none. A recorded run with no threshold reads back with none.
+
+**What changes in a run.** Dimension 7 is scored by default for every pair the screen covers, so composites differ from every figure measured without `--redundancy`. A tumour-line hit two lines agree on can now fill Slot 3, labelled as transferred with its weight. The cell-line register is now always loaded, so tumour-line L1000 hits are weighed and, with no threshold set, listed as screen leads where they were not evaluated before. The command line no longer looks for the gene index under `tahoe_check/`; the built-in copy is the same file. A drug approved only through EMA is labelled so without `--ema`.
+
+**Not checked.** GEO's terms for redistributing the two files. No anchor or benchmark run was re-measured.
+
+**Reverses if:** GEO's terms forbid carrying the files, or EMA moves the report.
+
+---
+
+## D-090 — Structure comparison is compiled into the program; Foldseek is the cross-check
+
+**Date:** 2026-12-17. **Decided by:** the human ("Let's build foldseek into our application"), reversing this project's rule that Foldseek is an external binary that is never reimplemented. BLASTP is unchanged.
+
+**Decision.** Dimension 2 is computed by `dr_sources::tm_align`, a Rust implementation of TM-align (Zhang & Skolnick, NAR 2005, fast mode), and no longer needs `foldseek` on `PATH`. It was written from the published method and the reference program's constants, **not from Foldseek's source**, which is GPL-3. `foldseek::tm_score` still runs the binary and is kept only as the cross-check. (`D-091` then made it always on.)
+
+**Two things were fitted to Foldseek's output**, by comparing numbers on real structures: its scores are reported on a distance scale 0.8 wider than the reference program's, and `alntmscore` is divided by the shorter chain's aligned span counted as last position minus first. The second is one short of the true span, so a perfect match reads slightly above 1; dimension 2 already clamps to 1.
+
+**Measured, 2026-12-17, Foldseek 463739e, AlphaFold models in `data/benchmark/`.**
+
+| Pairs | Agreement with Foldseek's `alntmscore` |
+|---|---|
+| 156 kinase-domain pairs (6 queries x 26 targets; what dimension 2 uses when both proteins have an annotated domain) | 153 within 0.001, all within 0.002, largest 0.0012 |
+| 26 whole-protein pairs, CDKL5 against its family | 16 within 0.001, 23 within 0.005, two outliers of 0.041 and 0.229 |
+| 40 whole-protein pairs of unrelated proteins | 18 of 37 within 0.005, median 0.006, largest 0.160; Foldseek reported no alignment for the other 3, where this gives 0.17, 0.24 and 0.33 |
+
+`dr layer1 run cases/cdkl5_n1.yaml --structures` with the built-in comparison gives CDKL1 0.980, CDKL3 0.960, CDKL2 0.959, the figures `D-027` recorded from Foldseek.
+
+**Why whole-protein pairs differ.** On the family pairs the scores normalised by each chain's length agree to within 0.006; what moves is the span the score is divided by, which one stray aligned residue at an end changes. That is `D-027`'s weakness of the whole-protein figure, not a different fold comparison. For unrelated proteins the alignments themselves differ, all at scores under 0.5 ("no shared fold").
+
+**What changes in a run.** A domain-restricted dimension 2 is the same to three decimals in all but about 2% of pairs. A whole-protein one (a protein with no annotated kinase domain) can differ in the second decimal. A pair Foldseek would have dropped as "no alignment" (scored 0.0) is now scored at its low TM-score. Summaries read `TM-align ...` and provenance names `AlphaFold+TM-align`. Composites that include a whole-protein dimension 2 are not comparable with ones computed through Foldseek.
+
+**Not verified.** No full benchmark re-run. Only kinase-family and 41 other AlphaFold models were compared; experimental structures, multi-chain files and non-kinase domain carves were not. The console was not launched. Coverage was not re-measured.
+
+**Reproduce.** `DR_TM_STRUCTURES=<folder of *-dom.pdb> cargo test --release -p dr-sources --lib domain_pairs -- --ignored` fails if any pair differs from Foldseek by more than 0.002. `cargo run --release -p dr-sources --example tm_compare <a.pdb> <b.pdb>` prints one pair.
+
+## D-091 — Protein structures are always compared; `--structures` is removed
+
+**Date:** 2026-12-17. **Decided by:** the human ("Remove the `--structures` option - it is always on").
+
+**Decision.** `dr` has no `--structures` option and the console's Evidence step no longer asks. Every new run compares structures (`InputSpec::structure_comparison`, `true` from `InputSpec::new`), staging AlphaFold models in a scratch folder (`dr-structures-*` under the system temp folder) that is removed when the run ends; the models themselves stay in the cache. There is no switch to turn it off.
+
+**Recorded runs.** A run recorded before this reads back as it ran: `structure_comparison` false, and compared only if it named a folder (`InputSpec::compares_structures`). The console's comparison check uses that. Repeating an old run from the console makes a new run, which compares.
+
+**What changes.** Dimension 2 is scored on every run for every pair with two AlphaFold models, so no composite matches a figure measured without it, and such a figure can no longer be reproduced from the command line. A first run on a cold cache downloads two models per paralog. Verified live: `dr layer1 run cases/cdkl5_n1.yaml` with no flag scores 26 pairs (CDKL1 0.980, CDKL3 0.960, CDKL2 0.959) and leaves no scratch folder behind.
+
+**Not verified.** Benchmark figures under the new default, a cold-cache run's duration, the console launched, Windows.
+
+## D-088 — Paper reading, free copies, the survey and the label lookup are on by default
+
+**Date:** 2026-12-16. **Decided by:** the human.
+
+**Decision.** `dr` runs with extraction, free copies, the literature survey and the label blood-level lookup on. Each has a switch that turns it off: `--no-extract`, `--no-free-copies`, `--no-survey`, `--no-exposure`. The earlier flags are still accepted, and one given after its `--no-` form turns the route back on.
+
+**What follows from it.**
+
+- Every figure recorded before this date was measured with all four off. A run that is to be compared with one passes all four `--no-` switches.
+- The survey and the label lookup read through a signed-in tool: `--reader`'s, or the same model through Claude Code or the Codex CLI when `--reader` is reached by API key. Where none is installed the run says so on stderr and goes on without that route.
+- Extraction still reads with `--reader` as given. The default is `anthropic:claude-opus-5-5`, which needs `ANTHROPIC_API_KEY`; without the key only cached readings are served and every other sentence is reported as unread.
+- A reading fills Slot 2 only with `--reader-trust` (`D-081`), and the disease-model route lists a drug only with `--survey-min-papers` (`D-084`). Neither has a default, so with neither given the two routes report what they read and change no list.
+- `bench run --live` reads papers and labels for every entry. It makes no survey.
+- The Evidence Console is unchanged: each of its inputs is still an explicit choice, and it makes no label lookup.
+- Free copies are looked for only where papers are read.
+
+**Not measured.** How long a default run takes and how many model calls it makes. No default run has been made.
+
+**Reverses if:** the human says so.
+
+---
+
 ## D-087 — A label's peak blood level at or above the tested concentration makes a record reachable, labelled as blood
 
 **Date:** 2026-12-12. **Closes `OQ-43`.** Decided by the human.
@@ -1037,9 +1118,9 @@ The headline metrics do not move because `D-034` had already taken the emissions
 - `dr_sources::label_peak`: a signed-in model is shown the label's pharmacokinetics text (section 12.3, or clinical pharmacology on a label with no 12.3) and proposes a sentence, a number, a unit and a dose. `check` keeps the proposal only when all of these hold: the quote is one whole sentence of that text, verbatim, starting and ending where a sentence does (so a fragment cut to drop a figure, or two sentences run together, is refused); it says peak or maximum, names the drug, and does not say metabolite; the number and unit stand together in it as one figure, exactly once (so the dose's number, a number inside another, a unit that only occurs inside a word, a length such as `200 nm` and a unit carried on into an AUC such as `ng/mL·h` are refused); the figure is not one end of a range, a bound (`less than`, `≤`) or a spread (`±`); when the sentence states more than one level, the figure is followed by `of <the label's drug name>` and the name is not the first part of another compound's (`glucuronide`); and the dose is an amount (`300 mg`, `5 mg/kg`) standing whole in that sentence. A sentence is found by its full stops, so a label that runs a heading into its text, or abbreviates with a full stop, is refused and not misread. The model compares nothing (invariant 5). A combination label is refused. The answer is cached under the whole question and the date (invariant 4).
 - The molecular weight for a mass-to-molar conversion is read from the label's own description section by a fixed phrase, with no model, and only when the label states exactly one. A label stating a salt's and a base's gives none, and so does a figure with a thousands separator, in kilodaltons or given as a range, which would otherwise read a protein's `149,000` as 149.
 - `dr_layer3::exposure`: `ExposureRoute` is `Off` or `On { reader }`. `gather` fetches a label and asks the model once per compound that has a direct screen measurement at one stated concentration, and whose label is its own; every other case is a stated reason and no question. `LabelPeaks` is `NotAsked` or `Asked`, a required argument of `verify_case` (`D-028`).
-- `--exposure` on `dr`, off by default, needs a `--reader` that names a signed-in tool (Claude Code or the Codex CLI) and stops with an error without one. It does not check that the tool is installed or signed in: if it is not, the run goes on and every label's reason reads "the reader could not be asked". It is global: `layer3 run` and `bench run --live` read it (the benchmark's scores do not, since they read the emitted list), and every other command ignores it after printing its notice. The console passes `Off`.
+- The lookup is **on by default** on `dr` (the human's ruling, 2026-12-16); `--no-exposure` turns it off. It reads through `--reader` when that names a signed-in tool (Claude Code or the Codex CLI), and otherwise through the same model on its company's tool, so the default reader `anthropic:claude-opus-5-5` reads as `claude-code:claude-opus-5-5`. Where the tool is not installed, or the reader is Gemini, which has none, the run goes on, looks nothing up and says why on stderr; every record then reads "label blood level not looked up in this run". It does not check that the tool is signed in: if it is not, every label's reason reads "the reader could not be asked". `layer3 run` and `bench run --live` read it (the benchmark's scores do not, since they read the emitted list). The console passes `Off`.
 
-**Measured** (2026-12-12 UTC, CDKL5 anchor, default arm, `--exposure --reader claude-code:claude-opus-5-5`, against a run of the same binary without the flag on the same cache date). One label was read. Allopurinol's states "maximum plasma levels of about 3 mcg/mL of allopurinol tablets" after 300 mg; at the 136.1 g/mol that label states, that is 22.0 uM against the 10 uM the screen tested, so allopurinol → CDKL2 is **reachable**, reach 1.12, printed as not context-matched because its levels are GTEx cortex and its effect is in NGN2 neurons. The lists are 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without, and the emitted and withheld sections of the two reports are byte-identical. **This is one run and it is not a replay**: the reading is a model's answer keyed to the day, and which of openFDA's allopurinol labels comes back decides whether a weight is stated. It holds only in the default arm, since `--no-curated` withholds the screen row.
+**Measured** (2026-12-12 UTC, CDKL5 anchor, default arm, lookup on with `--reader claude-code:claude-opus-5-5`, against a run of the same binary with it off on the same cache date). One label was read. Allopurinol's states "maximum plasma levels of about 3 mcg/mL of allopurinol tablets" after 300 mg; at the 136.1 g/mol that label states, that is 22.0 uM against the 10 uM the screen tested, so allopurinol → CDKL2 is **reachable**, reach 1.12, printed as not context-matched because its levels are GTEx cortex and its effect is in NGN2 neurons. The lists are 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without, and the emitted and withheld sections of the two reports are byte-identical. **This is one run and it is not a replay**: the reading is a model's answer keyed to the day, and which of openFDA's allopurinol labels comes back decides whether a weight is stated. It holds only in the default arm, since `--no-curated` withholds the screen row.
 
 **What it does not establish.**
 

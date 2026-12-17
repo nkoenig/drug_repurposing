@@ -183,39 +183,29 @@ fn a_saved_case_resolves_its_gene_before_next_and_an_unknown_tissue_blocks() {
 }
 
 #[test]
-fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen() {
+fn no_built_in_input_needs_a_choice() {
     let dir = workspace(false);
     let ws = Workspace::new(dir.path());
     let mut e = EvidenceStep::default();
-    assert!(e.blocks(&ws, true).unwrap().contains("protein structures"));
-    e.structures.choice = Choice::Skip;
-    e.redundancy.choice = Choice::Skip;
-    e.ema.choice = Choice::Skip;
-    assert!(e.blocks(&ws, true).unwrap().contains("cell-line"));
-    e.cells.choice = Choice::Skip;
-    assert!(e.blocks(&ws, true).unwrap().contains("gene index"));
-    e.genes.choice = Choice::Skip;
+    // The paralog screen, EU approvals and the two L1000 files are built
+    // in and ask nothing.
     // Paper reading is an input like the others: no choice, no run (`D-081`).
-    assert!(e.blocks(&ws, true).unwrap().contains("reads papers"));
+    assert!(e.blocks(&ws).unwrap().contains("reads papers"));
     e.reading = Choice::Use;
-    assert!(e.blocks(&ws, true).unwrap().contains("under Models"));
+    assert!(e.blocks(&ws).unwrap().contains("under Models"));
     let reader =
         dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::Codex, "gpt-test");
     e.reader = Some(reader.clone());
     assert!(
-        e.blocks(&ws, true)
+        e.blocks(&ws)
             .unwrap()
             .contains("Sign in to ChatGPT (Codex CLI)")
     );
     e.reader_signed_in = true;
     // The literature survey is an input like the others (`D-084`).
-    assert!(
-        e.blocks(&ws, true)
-            .unwrap()
-            .contains("surveys the literature")
-    );
+    assert!(e.blocks(&ws).unwrap().contains("surveys the literature"));
     e.survey = Choice::Skip;
-    assert_eq!(e.blocks(&ws, true), None);
+    assert_eq!(e.blocks(&ws), None);
     let spec = e.spec(&ws);
     assert!(spec.survey.is_none());
     assert!(spec.extract);
@@ -247,42 +237,37 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     };
     std::fs::write(&trust, serde_json::to_string(&stale).unwrap()).unwrap();
     assert!(
-        e.blocks(&ws, true).unwrap().contains("Score it again"),
+        e.blocks(&ws).unwrap().contains("Score it again"),
         "{:?}",
-        e.blocks(&ws, true)
+        e.blocks(&ws)
     );
     let current = dr_layer2::extract::ReadingTrustScore {
         fingerprint: reader.fingerprint(),
         ..stale
     };
     std::fs::write(&trust, serde_json::to_string(&current).unwrap()).unwrap();
-    assert_eq!(e.blocks(&ws, true), None);
+    assert_eq!(e.blocks(&ws), None);
     assert!(
         e.spec(&ws).reader_trust.is_some(),
         "a current score is named"
     );
     e.reading = Choice::Skip;
-    assert_eq!(e.blocks(&ws, true), None);
+    assert_eq!(e.blocks(&ws), None);
     assert!(!e.spec(&ws).extract);
-    // A threshold typed while the register was in use, then left behind in
-    // a field that is no longer drawn, neither blocks nor reaches the run.
+    // The register is built in, so the threshold field is always drawn: an
+    // out-of-range value blocks and a valid one reaches the run.
     e.threshold = "7".into();
-    assert_eq!(e.blocks(&ws, true), None);
-    assert_eq!(e.spec(&ws).transfer_threshold, None);
+    assert!(e.blocks(&ws).unwrap().contains("transfer threshold"));
+    e.threshold = "0.05".into();
+    assert_eq!(e.blocks(&ws), None);
+    assert_eq!(e.spec(&ws).transfer_threshold, Some(0.05));
     e.threshold.clear();
-    e.structures.choice = Choice::Use;
-    assert!(e.blocks(&ws, false).unwrap().contains("Foldseek"));
     // A file that is not there is refused before the run, not during it.
-    e.structures.choice = Choice::Skip;
     e.ema.choice = Choice::Use;
     // No path is assumed: used with none given, it asks for one.
-    assert!(e.blocks(&ws, true).unwrap().contains("give its path"));
+    assert!(e.blocks(&ws).unwrap().contains("give its path"));
     e.ema.path = "anywhere/medicines.xlsx".into();
-    assert!(
-        e.blocks(&ws, true)
-            .unwrap()
-            .contains("EMA register is not at")
-    );
+    assert!(e.blocks(&ws).unwrap().contains("EMA register is not at"));
     // The arm defaults to holding every measurement; the blind test is a
     // choice the user makes.
     assert_eq!(EvidenceStep::default().arm, EvidenceArm::AllHeld);
@@ -290,6 +275,10 @@ fn every_optional_input_needs_a_choice_and_a_missing_foldseek_cannot_be_chosen()
     e.ema.choice = Choice::Skip;
     let spec = e.spec(&ws);
     assert_eq!(spec.structures, None);
+    assert!(
+        spec.compares_structures(),
+        "every new run compares structures"
+    );
     assert_eq!(spec.path_of(dr_run::library::Role::NonUsApprovals), None);
     assert!(!spec.extract, "the console never turns paid extraction on");
 }
@@ -324,7 +313,6 @@ fn a_recorded_run_is_listed_opens_in_the_inspector_and_can_be_run_again() {
         Choice::Use,
         "the recorded inputs come back"
     );
-    assert_eq!(w.evidence.structures.choice, Choice::Skip);
     assert_eq!(w.case.case(), Some(fixture_report().case));
 }
 

@@ -23,7 +23,6 @@ use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
 #[cfg(test)]
 use dr_sources::hgnc;
-use dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 use dr_sources::pubtator::{self, EntityId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -43,18 +42,15 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = Format::Table, global = true)]
     format: Format,
 
-    /// Working directory for dimension 2: AlphaFold models are staged here and
-    /// Foldseek is run over them. Omit to leave structural similarity
-    /// `Unscored` — it is never estimated from sequence identity.
-    #[arg(long, global = true)]
-    structures: Option<PathBuf>,
-
-    /// Paralog functional-redundancy table (Dede 2020 Additional file 3,
-    /// enCas12a zdLFC) supplying paralog-scoring dimension 7. Optional: without
-    /// it the dimension reports `Unscored` rather than guessing, and a pair the
-    /// table does not cover stays `Unscored` even with it.
-    #[arg(long, global = true)]
+    /// A paralog functional-redundancy table supplying paralog-scoring
+    /// dimension 7, in place of the program's own copy of the AbbVie 36K
+    /// screen (`D-089`). A pair the table does not cover stays `Unscored`.
+    #[arg(long, global = true, overrides_with = "no_redundancy")]
     redundancy: Option<PathBuf>,
+
+    /// Use no paralog screen: dimension 7 is left unscored.
+    #[arg(long, global = true, overrides_with = "redundancy")]
+    no_redundancy: bool,
 
     /// EMA's centralised medicines report
     /// (`medicines-output-medicines-report_en.xlsx`, `data/ema/`), supplying
@@ -64,6 +60,11 @@ struct Cli {
     /// nationally are absent, and so is imeglimin, which is Japanese.
     #[arg(long, global = true)]
     ema: Option<PathBuf>,
+
+    /// Do not download EMA's report. Without `--ema`, `layer3` and `bench`
+    /// commands download today's copy and keep it in the cache.
+    #[arg(long, global = true)]
+    no_ema: bool,
 
     /// Withhold this project's hand-curated anchor measurements: the Rarebase
     /// allopurinol -> CDKL2 screen entry and the two curated ADSS2 papers
@@ -86,16 +87,21 @@ struct Cli {
     weights: Option<PathBuf>,
 
     /// Let Engine L read the full text of the papers it retrieves and fill
-    /// Slot 2 from a verified reading (`D-048`). Off by default, because every
-    /// benchmark figure in this repository was measured with it off and
-    /// because it costs one model call per magnitude-bearing sentence about
-    /// each pair -- which on a benchmark run is thousands.
+    /// Slot 2 from a verified reading (`D-048`). On by default (`D-088`);
+    /// `--no-extract` turns it off. Every benchmark figure measured before
+    /// 2026-12-16 was measured with it off, and it costs one model call per
+    /// magnitude-bearing sentence about each pair -- which on a benchmark
+    /// run is thousands.
     ///
     /// Without `ANTHROPIC_API_KEY` this serves cached readings only. A sentence
     /// that is neither cached nor readable is reported as unread, never as a
     /// pair the literature says nothing about (`D-046`).
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_extract")]
     extract: bool,
+
+    /// Do not read retrieved papers' full text.
+    #[arg(long, global = true, overrides_with = "extract")]
+    no_extract: bool,
 
     /// Cap on sentences put to the model per paper, under `--extract`.
     #[arg(long, global = true, default_value_t = 3)]
@@ -118,15 +124,19 @@ struct Cli {
 
     /// Read a paper PubTator has no full text for from a free copy instead:
     /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
-    /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
-    /// so every existing figure stays valid. Takes effect under `--extract`
-    /// and in `dr extract probe`.
+    /// Unpaywall lists, converted with `pdftotext` (`D-058`). On by default
+    /// (`D-088`); `--no-free-copies` turns it off. Takes effect where papers
+    /// are read: with extraction on, and in `dr extract`.
     ///
     /// Unpaywall is asked only when `DR_UNPAYWALL_EMAIL` is set; the address
     /// is sent to Unpaywall and nowhere else. Without it only Europe PMC is
     /// asked, and the run says so rather than reporting that no copy exists.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_free_copies")]
     free_copies: bool,
+
+    /// Do not look for free copies of papers.
+    #[arg(long, global = true, overrides_with = "free_copies")]
+    no_free_copies: bool,
 
     /// Record every Layer 3 report this run produces in an SQLite evidence
     /// store at this path, created if absent (`D-069`, `OQ-7`). Applies to
@@ -138,16 +148,14 @@ struct Cli {
     /// `data/benchmark/l1000_meta/`), which says which cell lines are tumour
     /// lines (`D-067`). A tumour-line L1000 hit is weighed for tissue transfer
     /// only with it, because `D-063`'s weights were measured on that file's
-    /// `sample_type == "tumor"` lines. Omit it and no hit is weighed, which the
-    /// run reports rather than treating every line as a non-tumour line.
+    /// `sample_type == "tumor"` lines. Without the flag the program's own
+    /// copy of that file is used.
     #[arg(long, global = true)]
     l1000_cell_info: Option<PathBuf>,
 
     /// The L1000 gene table (`GSE92742_Broad_LINCS_gene_info.txt.gz`), which
-    /// says how well L1000 measures each gene. Without the flag the copy at
-    /// `tahoe_check/` under the current directory is used when it is there,
-    /// and otherwise every target is treated as not measured by L1000; the
-    /// run says which on stderr.
+    /// says how well L1000 measures each gene. Without the flag the
+    /// program's own copy is used.
     #[arg(long, global = true)]
     l1000_gene_info: Option<PathBuf>,
 
@@ -169,13 +177,22 @@ struct Cli {
     source: Vec<String>,
 
     /// The smallest measured transfer weight at which a tumour-line L1000 hit
-    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
-    /// threshold is the team's policy choice, so there is no default: without
-    /// it no transfer fills Slot 3 and each weighted one is reported as a
-    /// screen lead. `D-063`'s weights are 0.020 (brain, one tumour line),
+    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`).
+    /// Defaults to 0.05 (`D-089`), which admits a hit only where a second
+    /// tumour line agrees. `D-063`'s weights are 0.020 (brain, one tumour line),
     /// 0.053 (brain, two agreeing), 0.035 and 0.089 (skeletal muscle).
-    #[arg(long, global = true, value_parser = parse_transfer_threshold)]
+    #[arg(
+        long,
+        global = true,
+        value_parser = parse_transfer_threshold,
+        overrides_with = "no_transfer_threshold"
+    )]
     transfer_threshold: Option<dr_core::transfer::TransferThreshold>,
+
+    /// Set no transfer threshold: no tumour-line hit fills Slot 3 and each
+    /// weighted one is reported as a screen lead.
+    #[arg(long, global = true, overrides_with = "transfer_threshold")]
+    no_transfer_threshold: bool,
 
     /// Read the figures whose legends name a candidate pair, under `--extract`
     /// (`D-068`). Off by default. Each figure is one model call with an image.
@@ -208,17 +225,32 @@ struct Cli {
     /// Survey the literature on the case's gene as part of `layer3 run`
     /// (`D-084`): search, fetch, have `--reader` read every fetched paper,
     /// and assess every compound the readings name on the disease-model
-    /// route. Reported apart from the paralog route. Needs a `--reader` that
-    /// runs as a signed-in tool, such as `claude-code:<model>`.
-    #[arg(long = "survey", global = true)]
+    /// route. Reported apart from the paralog route. On by default
+    /// (`D-088`); `--no-survey` turns it off. Reads through `--reader`'s
+    /// signed-in tool, or the same model through Claude Code or the Codex
+    /// CLI when `--reader` is reached by API key; where no such tool is
+    /// installed the run says so and makes no survey.
+    #[arg(long = "survey", global = true, overrides_with = "no_survey")]
     with_survey: bool,
 
-    /// Look up each tested drug's peak blood level on its FDA label and
-    /// compare it with the concentration the experiment used (`D-087`). Off
-    /// by default: it asks `--reader`'s signed-in tool once per such drug,
-    /// and its readings are not scored. A level at or above the tested
+    /// Do not survey the literature on the case's gene.
+    #[arg(long, global = true, overrides_with = "with_survey")]
+    no_survey: bool,
+
+    /// Do not look up each tested drug's peak blood level on its FDA label
+    /// (`D-087`). The lookup is on by default for `layer3 run` and
+    /// `bench run --live`: it asks a signed-in tool once per drug a screen
+    /// tested at one stated concentration, and a level at or above that
     /// concentration makes a record reachable, labelled as a blood level.
-    #[arg(long = "exposure", global = true)]
+    /// The tool is `--reader`'s, or the same model through Claude Code or the
+    /// Codex CLI when `--reader` is reached by API key. Where no such tool is
+    /// installed the run says so and looks nothing up.
+    #[arg(long = "no-exposure", global = true, overrides_with = "with_exposure")]
+    no_exposure: bool,
+
+    /// The label lookup is on by default; this is accepted and changes
+    /// nothing.
+    #[arg(long = "exposure", global = true, overrides_with = "no_exposure")]
     with_exposure: bool,
 
     /// Where surveys are kept between runs.
@@ -239,6 +271,38 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+/// The signed-in tool that reads label peaks (`D-087`), or why none does.
+/// `installed` says whether a provider's tool is on this machine.
+fn exposure_reader(
+    turned_off: bool,
+    reader: &dr_sources::reader::ReaderModel,
+    installed: impl Fn(dr_sources::reader::Provider) -> bool,
+) -> Result<dr_sources::reader::ReaderModel, String> {
+    if turned_off {
+        return Err("turned off with --no-exposure".into());
+    }
+    signed_in_reader(reader, installed)
+}
+
+/// `reader` as a signed-in tool installed on this machine, or why not.
+fn signed_in_reader(
+    reader: &dr_sources::reader::ReaderModel,
+    installed: impl Fn(dr_sources::reader::Provider) -> bool,
+) -> Result<dr_sources::reader::ReaderModel, String> {
+    let Some(tool) = reader.as_signed_in_tool() else {
+        return Err(format!(
+            "{reader} has no signed-in tool; give --reader claude-code:<model> or codex:<model>"
+        ));
+    };
+    if !installed(tool.provider) {
+        return Err(format!(
+            "{} is not installed on this machine",
+            tool.provider.label()
+        ));
+    }
+    Ok(tool)
 }
 
 /// The figure route (`D-068`), with a line on stderr saying whether its
@@ -927,6 +991,19 @@ async fn execute_with(
     api_key: Option<String>,
     out: &mut dyn Write,
 ) -> Result<()> {
+    // On unless turned off (`D-088`). The positive flags are accepted and,
+    // given after their `--no-` form, turn the route back on.
+    let mut cli = cli;
+    cli.extract = !cli.no_extract;
+    cli.with_survey = !cli.no_survey;
+    // Free copies are looked for only where papers are read.
+    let reads_papers = matches!(cli.command, Command::Extract { .. })
+        || (cli.extract
+            && matches!(
+                cli.command,
+                Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+            ));
+    cli.free_copies = !cli.no_free_copies && reads_papers;
     // Resolved once, here, and passed to every command that runs Layer 1 —
     // including through Layer 2, Layer 3 and the benchmark. Both flags are
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
@@ -977,7 +1054,7 @@ async fn execute_with(
         other => other,
     };
     let mut spec = input_spec(&cli)?;
-    let resolved = dr_run::Resolved::load(&spec)?;
+    let resolved = dr_run::Resolved::load_fetching(&spec, fetcher).await?;
     // Recorded with the trust score it loaded: the file can be re-scored.
     spec = resolved.recorded(&spec);
     for note in &resolved.notes {
@@ -1063,28 +1140,34 @@ async fn execute_with(
     // line says which indexes will be asked, because a run without Unpaywall
     // finds fewer copies and must not read as a literature with fewer.
     let free_copies = free_copy_route(cli.free_copies);
-    if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
-        eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
-    }
     let figure_route = figure_route(&cli)?;
     if cli.figures && !cli.extract {
         eprintln!("note: --figures takes effect only with --extract");
     }
-    if cli.with_exposure && cli.reader.provider.cli_binary().is_none() {
-        anyhow::bail!(
-            "--exposure reads drug labels through a signed-in tool; give --reader one, such as claude-code:<model>"
-        );
-    }
-    let exposure = if cli.with_exposure {
-        eprintln!(
-            "exposure: label peak blood levels read by {} -- unscored",
-            cli.reader
-        );
-        dr_layer3::exposure::ExposureRoute::On {
-            reader: &cli.reader,
+    // On unless turned off (`D-087`). Named on stderr either way, for the
+    // commands that read it, so a run that looked nothing up says why.
+    let reads_exposure = matches!(
+        &cli.command,
+        Command::Layer3 {
+            what: Layer3Cmd::Run { .. }
+        } | Command::Bench {
+            what: BenchCmd::Run { live: true, .. }
         }
-    } else {
-        dr_layer3::exposure::ExposureRoute::Off
+    );
+    let exposure_reader = exposure_reader(cli.no_exposure, &cli.reader, |p| {
+        dr_sources::reader::cli::find(p).is_some()
+    });
+    if reads_exposure {
+        match &exposure_reader {
+            Ok(reader) => {
+                eprintln!("exposure: label peak blood levels read by {reader} -- unscored")
+            }
+            Err(why) => eprintln!("exposure: label blood levels not looked up -- {why}"),
+        }
+    }
+    let exposure = match &exposure_reader {
+        Ok(reader) => dr_layer3::exposure::ExposureRoute::On { reader },
+        Err(_) => dr_layer3::exposure::ExposureRoute::Off,
     };
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
@@ -4857,13 +4940,10 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
         },
     );
     use dr_run::library::Role;
-    spec.structures = cli.structures.clone();
-    let default_gene_info = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
-    let gene_info = cli.l1000_gene_info.clone().or_else(|| {
-        default_gene_info
-            .is_file()
-            .then(|| default_gene_info.into())
-    });
+    let gene_info = cli.l1000_gene_info.clone();
+    // EMA's report is downloaded only for the commands that ask it.
+    spec.fetch_ema =
+        !cli.no_ema && matches!(cli.command, Command::Layer3 { .. } | Command::Bench { .. });
     for (role, path) in [
         (Role::ParalogScreen, cli.redundancy.clone()),
         (Role::NonUsApprovals, cli.ema.clone()),
@@ -4893,7 +4973,12 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
             spec.put(source);
         }
     }
-    spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
+    if cli.no_transfer_threshold {
+        spec.transfer_threshold = None;
+    } else if let Some(t) = cli.transfer_threshold {
+        spec.transfer_threshold = Some(t.get());
+    }
+    spec.built_in_paralog_screen = !cli.no_redundancy;
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
@@ -4904,31 +4989,23 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
             what: Layer3Cmd::Run { .. }
         }
     );
-    if cli.with_survey && !surveys {
-        // Only `layer3 run` surveys; a flag that silently did nothing would
-        // read as a survey that found nothing (`D-028`).
-        eprintln!(
-            "note: --survey takes effect only with `layer3 run`; this command makes no survey"
-        );
-    } else if !cli.with_survey && cli.survey_min_papers.is_some() {
-        eprintln!("note: the --survey-* options take effect only with --survey");
+    if !cli.with_survey && cli.survey_min_papers.is_some() {
+        eprintln!("note: the --survey-* options take effect only with a survey");
     }
     if cli.with_survey && surveys {
         // A survey reads every paper it fetches, and reads through a
         // signed-in tool.
-        if cli.reader.provider.cli_binary().is_none() {
-            anyhow::bail!(
-                "--survey has a model read every paper it fetches, through a signed-in tool, \
-                 and --reader {} is not one; pass --reader claude-code:<model>",
-                cli.reader
-            );
+        match signed_in_reader(&cli.reader, |p| dr_sources::reader::cli::find(p).is_some()) {
+            Ok(reader) => {
+                let mut survey = dr_run::SurveySpec::new(&cli.survey_dir);
+                survey.fetch_top = cli.survey_fetch;
+                survey.reader_tool = dr_sources::reader::cli::find(reader.provider);
+                survey.reader = Some(reader);
+                survey.min_papers = cli.survey_min_papers;
+                spec.survey = Some(survey);
+            }
+            Err(why) => eprintln!("survey: no literature survey made -- {why}"),
         }
-        let mut survey = dr_run::SurveySpec::new(&cli.survey_dir);
-        survey.fetch_top = cli.survey_fetch;
-        survey.reader = Some(cli.reader.clone());
-        survey.reader_tool = dr_sources::reader::cli::find(cli.reader.provider);
-        survey.min_papers = cli.survey_min_papers;
-        spec.survey = Some(survey);
     }
     Ok(spec)
 }

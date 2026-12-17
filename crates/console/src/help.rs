@@ -100,11 +100,11 @@ impl Help {
                 ],
             },
             Self::Structures => Topic {
-                title: "Protein structures (Foldseek)",
-                about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. It needs the Foldseek program and downloads AlphaFold models into the folder you name.",
+                title: "Protein structures",
+                about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. The comparison is built in and every run makes it, downloading AlphaFold models as it needs them.",
                 choose: &[
-                    "Use it when Foldseek is installed; it is unavailable on this machine otherwise.",
-                    "Without it, dimension 2 is unscored and every composite score is 0.10 of the scale wider, which makes rankings harder to decide.",
+                    "There is nothing to choose: every run compares structures.",
+                    "A run recorded before this was built in may show structures as not compared; its composites are 0.10 of the scale wider.",
                     "It filters out paralogs that do not share the fold; it rarely separates paralogs within one family.",
                 ],
             },

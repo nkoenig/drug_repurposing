@@ -196,7 +196,7 @@ fn a_comparison_says_whether_it_is_clean_before_what_differs() {
         .unwrap()
         .clone();
     if let history::Inputs::Recorded(s) = &mut b.inputs {
-        s.structures = Some(".dr-console/structures".into());
+        s.structure_comparison = !s.structure_comparison;
     }
     let checks = dr_console::compare::preconditions(&a, &b);
     assert!(!dr_console::compare::is_clean(&checks));
@@ -525,13 +525,7 @@ fn a_second_run_starts_while_one_is_going_and_each_is_read_when_it_ends() {
         // The recorded inputs are not in this temporary workspace, and a
         // missing one blocks Run; without them nothing does.
         let e = &mut h.state_mut().wizard.evidence;
-        for row in [
-            &mut e.structures,
-            &mut e.redundancy,
-            &mut e.ema,
-            &mut e.cells,
-            &mut e.weights,
-        ] {
+        for row in [&mut e.redundancy, &mut e.ema, &mut e.cells, &mut e.weights] {
             row.choice = Choice::Skip;
         }
     }

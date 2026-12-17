@@ -13,18 +13,40 @@ Every pull request that changes what a user sees adds a line under
 
 ### Added
 
-- **`--exposure`: a drug can now be *reachable*.** With it, `dr` reads the
+- **A drug can now be *reachable*.** `dr layer3 run` and `bench run --live` read the
   peak blood level off the FDA label of each drug a screen tested at
   one stated concentration, and compares the two. If the label's level is at
   or above the tested one and nothing else is missing, the record moves to
   *reachable* and says "blood level only": nothing shows the drug reaches
   that level in the affected tissue, and the label was read by a model whose
   readings are not scored. Nothing checks that the label's dose is an
-  ordinary adult oral one. `--format csv` gains an `exposure` column. Off by
-  default, needs `--reader claude-code:<model>` with Claude Code signed in, and
-  is not yet in the Evidence Console.
+  ordinary adult oral one. `--format csv` gains an `exposure` column. On by
+  default (`--no-exposure` turns it off). It reads through `--reader`'s signed-in
+  tool, or the same model through Claude Code or the Codex CLI when `--reader` is
+  reached by API key; where no such tool is installed the run says so and
+  looks nothing up. Not yet in the Evidence Console.
 
 ### Changed
+
+- **Protein structures are always compared, and `--structures` is removed.** The comparison is built in, so the Foldseek program is no longer needed; models are staged in a scratch folder the run removes. Every run now scores paralog dimension 2, so composites differ from runs made without it. Not yet run on Windows. Scores over a shared domain match Foldseek to three decimals; whole-protein scores can differ in the second decimal (`D-090`).
+- **Four inputs no longer have to be supplied, and the transfer threshold has
+  a default.** The paralog screen (AbbVie 36K) is carried inside the program
+  (`--no-redundancy` turns it off). The transfer threshold defaults to 0.05,
+  which counts a cancer-line result only when two cell lines agree
+  (`--no-transfer-threshold` sets none). The European approvals
+  list is downloaded from EMA each day it is used (`--no-ema` turns that
+  off; `--ema <file>` still names your own copy), and the two L1000 reference
+  files (cell lines and gene index) are carried inside the program. In the
+  Evidence Console these are no longer choices on the Evidence step; a file
+  of the same kind in your data library can still be picked in their place,
+  and the transfer threshold is always shown.
+
+- **Four routes are now on by default** in `dr`: reading papers' full text
+  (`--no-extract` turns it off), looking for free copies of papers
+  (`--no-free-copies`), the literature survey in `layer3 run` (`--no-survey`)
+  and the label blood-level lookup (`--no-exposure`). A plain run now makes
+  many model calls and takes much longer; all four `--no-` switches together
+  give the run earlier versions made. The Evidence Console is unchanged.
 
 - **A screen measurement that moved the gene the wrong way is now shown, in
   the *rejected* list.** Before, such a row in a supplied screen table was

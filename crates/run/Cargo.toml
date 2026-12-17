@@ -25,7 +25,7 @@ thiserror.workspace = true
 serde_yml.workspace = true
 directories = "6.0.0"
 calamine = { version = "0.40.0", default-features = false }
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio.workspace = true

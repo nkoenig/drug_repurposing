@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Throwaway probe: how many cached openFDA labels could supply a peak blood
-level for `--exposure` (`D-087`).
+level for the label lookup (`D-087`).
 
 Read-only. It reads `.dr-cache/openfda/` and writes nothing. It counts with
 regular expressions, so its figures are a rough estimate of what the

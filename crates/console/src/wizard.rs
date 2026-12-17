@@ -322,10 +322,10 @@ pub struct InputRow {
 }
 
 impl InputRow {
-    fn new(path: &str) -> Self {
+    fn skipped() -> Self {
         Self {
-            choice: Choice::Unset,
-            path: path.into(),
+            choice: Choice::Skip,
+            path: String::new(),
         }
     }
     fn chosen(choice: Choice, path: Option<&Path>, fallback: &str) -> Self {
@@ -376,7 +376,6 @@ pub struct EvidenceStep {
     pub arm: EvidenceArm,
     /// What the data library offers. Set by the app.
     pub library: Vec<LibraryChoice>,
-    pub structures: InputRow,
     pub redundancy: InputRow,
     pub ema: InputRow,
     pub cells: InputRow,
@@ -418,14 +417,16 @@ impl Default for EvidenceStep {
             // The ordinary run holds every measurement the project has. The
             // blind test is offered as a test, named for what it checks.
             arm: EvidenceArm::AllHeld,
-            structures: InputRow::new(".dr-console/structures"),
             library: Vec::new(),
-            redundancy: InputRow::new(""),
-            ema: InputRow::new(""),
-            cells: InputRow::new(""),
-            genes: InputRow::new(""),
+            redundancy: InputRow::skipped(),
+            // Built in: the run downloads EMA's report and reads the
+            // program's own L1000 files. A row is `Use` only on a repeated
+            // run that named a file of its own.
+            ema: InputRow::skipped(),
+            cells: InputRow::skipped(),
+            genes: InputRow::skipped(),
             measurements: Vec::new(),
-            threshold: String::new(),
+            threshold: dr_core::transfer::DEFAULT_TRANSFER_THRESHOLD.to_string(),
             weights: InputRow {
                 choice: Choice::Skip,
                 path: String::new(),
@@ -460,11 +461,6 @@ impl EvidenceStep {
         };
         Self {
             arm: spec.evidence,
-            structures: InputRow::chosen(
-                pick(spec.structures.as_deref()),
-                spec.structures.as_deref(),
-                ".dr-console/structures",
-            ),
             library: Vec::new(),
             redundancy: row(Role::ParalogScreen, ""),
             ema: row(Role::NonUsApprovals, ""),
@@ -529,33 +525,13 @@ impl EvidenceStep {
         }
     }
 
-    pub fn blocks(&self, ws: &Workspace, foldseek: bool) -> Option<String> {
-        if self.structures.choice == Choice::Use && !foldseek {
-            return Some(
-                "Foldseek is not available on this machine, so protein structures cannot be used."
-                    .into(),
-            );
-        }
-        for (name, row) in [
-            ("protein structures", &self.structures),
-            ("the paralog screen", &self.redundancy),
-            ("the EMA register", &self.ema),
-            ("the L1000 cell-line register", &self.cells),
-            ("the L1000 gene index", &self.genes),
-        ] {
-            if row.choice == Choice::Unset {
-                return Some(format!(
-                    "Choose whether to use {name}. No input is used or skipped without a choice."
-                ));
-            }
-        }
+    pub fn blocks(&self, ws: &Workspace) -> Option<String> {
         for (name, row, must_be_file) in [
             ("The paralog screen", &self.redundancy, true),
             ("The EMA register", &self.ema, true),
             ("The L1000 cell-line register", &self.cells, true),
             ("The L1000 gene index", &self.genes, true),
             ("The weight vector file", &self.weights, true),
-            ("The structures folder", &self.structures, false),
         ] {
             if row.choice == Choice::Use {
                 let Some(p) = row.value() else {
@@ -636,17 +612,14 @@ impl EvidenceStep {
         None
     }
 
-    /// The threshold as typed, only while the register it needs is in use.
-    /// Its field is drawn only then, so a value left in it after choosing
-    /// not to use the register is neither applied nor allowed to block.
+    /// The threshold as typed, or `None` when the field is empty.
     fn threshold_text(&self) -> Option<&str> {
         let t = self.threshold.trim();
-        (self.cells.choice == Choice::Use && !t.is_empty()).then_some(t)
+        (!t.is_empty()).then_some(t)
     }
 
     pub fn spec(&self, ws: &Workspace) -> InputSpec {
         let mut s = InputSpec::new(ws.root.clone(), ".dr-cache", self.arm);
-        s.structures = self.structures.value();
         use dr_run::library::Role;
         for (role, row) in [
             (Role::ParalogScreen, &self.redundancy),
@@ -671,6 +644,8 @@ impl EvidenceStep {
             s.put(source.clone());
         }
         s.transfer_threshold = self.threshold_text().and_then(|t| t.parse().ok());
+        s.fetch_ema = true;
+        s.built_in_paralog_screen = self.redundancy.choice != Choice::Use;
         s.max_targets = self.max_targets;
         s.sigcom_limit = self.sigcom_limit;
         if self.reading == Choice::Use
@@ -1021,21 +996,11 @@ impl Wizard {
             Step::Case => self.case.blocks(),
             Step::Evidence => {
                 let ws = self.workspace.as_ref()?;
-                let foldseek = self
-                    .check
-                    .as_ref()
-                    .and_then(|c| c.capabilities.first())
-                    .is_some_and(|c| c.available);
-                self.evidence.blocks(ws, foldseek)
+                self.evidence.blocks(ws)
             }
             Step::Review => self.case.blocks().or_else(|| {
                 let ws = self.workspace.as_ref()?;
-                let foldseek = self
-                    .check
-                    .as_ref()
-                    .and_then(|c| c.capabilities.first())
-                    .is_some_and(|c| c.available);
-                self.evidence.blocks(ws, foldseek)
+                self.evidence.blocks(ws)
             }),
             Step::Run | Step::Results => None,
         }
@@ -1673,11 +1638,6 @@ impl Wizard {
             ui.label(muted("Checks what the pipeline finds without them, which is the situation for a new case that has no such measurement."));
         });
         ui.add_space(space::S3);
-        let foldseek = self
-            .check
-            .as_ref()
-            .and_then(|c| c.capabilities.first())
-            .is_some_and(|c| c.available);
         let root = self
             .workspace
             .as_ref()
@@ -1691,85 +1651,50 @@ impl Wizard {
                 .collect()
         };
         card(ui, |ui| {
-            section(ui, "Optional inputs: each needs a choice");
-            input_row(
-                ui,
-                "Protein structures (Foldseek)",
-                "Whether to compare protein structures (dimension 2)",
-                crate::help::Help::Structures,
-                "Dimension 2: structural similarity over the shared domain.",
-                "Dimension 2 is left unscored and every composite is 0.10 of the scale wider.",
-                &mut self.evidence.structures,
-                foldseek,
-                true,
-                &root,
-                &offered(None),
-            );
-            input_row(
+            section(ui, "Built in");
+            built_in_row(
                 ui,
                 "Paralog screen",
-                "Whether to use measured knockout buffering (dimension 7)",
-                crate::help::Help::ParalogScreen,
-                "Dimension 7: measured double-knockout buffering (AbbVie 36K).",
-                "Dimension 7 is left unscored.",
+                "the program's own copy (AbbVie 36K, Flister 2024)",
+                Some(crate::help::Help::ParalogScreen),
                 &mut self.evidence.redundancy,
-                true,
-                false,
-                &root,
                 &offered(Some(dr_run::library::Role::ParalogScreen)),
             );
-            input_row(
+            built_in_row(
                 ui,
-                "EMA register",
-                "Whether to count EU approvals as approvals",
-                crate::help::Help::EmaRegister,
-                "Non-US approvals. Without it a drug approved only abroad stays unresolved.",
-                "A drug approved only outside the US cannot be emitted, and the report says the register was not loaded.",
+                "EU approvals",
+                "EMA's report, downloaded each day it is used",
+                Some(crate::help::Help::EmaRegister),
                 &mut self.evidence.ema,
-                true,
-                false,
-                &root,
                 &offered(Some(dr_run::library::Role::NonUsApprovals)),
             );
-            input_row(
+            built_in_row(
                 ui,
-                "L1000 cell-line register",
-                "Whether to weigh cancer-line signatures for the case's tissue",
-                crate::help::Help::TumourLineTransfer,
-                "Lets a tumour-line signature be weighed for tissue transfer.",
-                "No tumour-line hit can be weighed for transfer.",
+                "L1000 cell lines",
+                "the program's own copy (GEO GSE92742)",
+                None,
                 &mut self.evidence.cells,
-                true,
-                false,
-                &root,
                 &offered(Some(dr_run::library::Role::CellLineRegister)),
             );
-            input_row(
+            built_in_row(
                 ui,
                 "L1000 gene index",
-                "Whether to say how well L1000 measures each target gene",
-                crate::help::Help::L1000GeneIndex,
-                "Says which genes L1000 measures directly, infers well, or does not measure.",
-                "Every target is treated as not measured by L1000, so no L1000 signature is used.",
+                "the program's own copy (GEO GSE92742)",
+                Some(crate::help::Help::L1000GeneIndex),
                 &mut self.evidence.genes,
-                true,
-                false,
-                &root,
                 &offered(Some(dr_run::library::Role::L1000GeneIndex)),
             );
-            if self.evidence.cells.choice == Choice::Use {
-                ui.horizontal(|ui| {
-                    ui.label("Transfer threshold");
-                    ui.add(
-                        TextEdit::singleline(&mut self.evidence.threshold)
-                            .hint_text("not set")
-                            .desired_width(80.0),
-                    )
-                    .on_hover_text("The smallest carry-over that lets a cancer-line result count");
-                    crate::help::button(ui, crate::help::Help::TumourLineTransfer);
-                    ui.label(muted("between 0 and 1; empty leaves transfer unset"));
-                });
-            }
+            ui.horizontal(|ui| {
+                ui.label("Transfer threshold");
+                ui.add(
+                    TextEdit::singleline(&mut self.evidence.threshold)
+                        .hint_text("not set")
+                        .desired_width(80.0),
+                )
+                .on_hover_text("The smallest carry-over that lets a cancer-line result count");
+                crate::help::button(ui, crate::help::Help::TumourLineTransfer);
+                ui.label(muted("between 0 and 1; 0.05 counts a cancer-line result only when two lines agree; empty leaves transfer unset"));
+            });
         });
         ui.add_space(space::S3);
         card(ui, |ui| {
@@ -2084,7 +2009,15 @@ impl Wizard {
                     .map(|p| mono(p.display().to_string()))
                     .unwrap_or_else(|| muted("not used"))
             };
-            kv(ui, "Protein structures", used(&spec.structures));
+            kv(
+                ui,
+                "Protein structures",
+                if spec.compares_structures() {
+                    mono("compared")
+                } else {
+                    muted("not compared")
+                },
+            );
             {
                 use dr_run::library::Role;
                 let of = |role| used(&spec.path_of(role).map(Path::to_path_buf));
@@ -2307,96 +2240,56 @@ impl Wizard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn input_row(
+/// An input the run has without being asked. A file of the same kind in the
+/// data library, or one a repeated run named, can stand in for it.
+fn built_in_row(
     ui: &mut Ui,
     name: &str,
-    tip: &str,
-    help: crate::help::Help,
-    what: &str,
-    if_skipped: &str,
+    built_in: &str,
+    help: Option<crate::help::Help>,
     row: &mut InputRow,
-    usable: bool,
-    is_folder: bool,
-    root: &Path,
     library: &[&LibraryChoice],
 ) {
-    ui.add_space(space::S2);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(name).family(crate::theme::sans_medium()));
-        match row.choice {
-            Choice::Unset => {
-                badge(ui, "choose", Tone::Warn);
-            }
-            Choice::Use => {
-                badge(ui, "use", Tone::Good);
-            }
-            Choice::Skip => {
-                badge(ui, "don't use", Tone::Neutral);
-            }
-        }
-        crate::help::button(ui, help);
-    });
-    ui.label(muted(what.to_string()));
     ui.horizontal(|ui| {
-        let r = ui
-            .add_enabled(
-                usable,
-                egui::RadioButton::new(row.choice == Choice::Use, "Use"),
-            )
-            .on_hover_text(tip);
-        if r.clicked() {
-            row.choice = Choice::Use;
+        kv(
+            ui,
+            name,
+            match row.value() {
+                Some(p) => mono(p.display().to_string()),
+                None => RichText::new(built_in),
+            },
+        );
+        if let Some(help) = help {
+            crate::help::button(ui, help);
         }
-        if !usable {
-            r.on_disabled_hover_text("Not available on this machine.");
-        }
+    });
+    if library.is_empty() && row.choice != Choice::Use {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
         if ui
-            .radio(row.choice == Choice::Skip, "Don't use")
-            .on_hover_text(tip)
+            .radio(row.choice != Choice::Use, "Built in")
+            .on_hover_text("Use what the program has")
             .clicked()
         {
             row.choice = Choice::Skip;
+            row.path.clear();
+        }
+        for choice in library {
+            let path = choice.source.path.display().to_string();
+            if ui
+                .radio(row.choice == Choice::Use && row.path == path, &choice.name)
+                .on_hover_text("Use this file from your data library instead")
+                .clicked()
+            {
+                row.choice = Choice::Use;
+                row.path = path;
+            }
+            if !choice.ready {
+                badge(ui, "file moved or changed", Tone::Warn);
+            }
         }
     });
-    if !usable && row.choice != Choice::Skip {
-        ui.label(muted(
-            "Not available on this machine, so the only choice is not to use it.",
-        ));
-    }
-    match row.choice {
-        Choice::Use => {
-            if !is_folder {
-                if library.is_empty() {
-                    ui.label(muted(
-                        "Nothing in your data library for this yet. Add the file under Data, \
-                         or point at it here.",
-                    ));
-                }
-                for choice in library {
-                    let path = choice.source.path.display().to_string();
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .radio(row.path == path, &choice.name)
-                            .on_hover_text("Use this file from your data library")
-                            .clicked()
-                        {
-                            row.path = path.clone();
-                        }
-                        ui.label(muted(choice.summary.clone()));
-                        if !choice.ready {
-                            badge(ui, "file moved or changed", Tone::Warn);
-                        }
-                    });
-                }
-            }
-            path_field(ui, &mut row.path, is_folder, root);
-        }
-        Choice::Skip => {
-            ui.label(muted(format!("If not used: {if_skipped}")));
-        }
-        Choice::Unset => {}
-    }
 }
 
 fn path_field(ui: &mut Ui, path: &mut String, folder: bool, root: &Path) {

@@ -187,6 +187,9 @@ fn pair_key(a: &str, b: &str) -> (String, String) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+const BUILT_IN_FLISTER_2024: &[u8] =
+    include_bytes!("../builtin/flister2024_h1299_paralog_gi.tsv.gz");
+
 /// Redundancy records keyed by normalised symbol pair.
 #[derive(Debug, Clone, Default)]
 pub struct ParalogRedundancyLibrary {
@@ -346,7 +349,22 @@ impl ParalogRedundancyLibrary {
             path: display.clone(),
             source,
         })?;
+        Self::from_flister_2024_tsv(&text, display)
+    }
 
+    /// Table S2 as extracted on 2026-10-22 (NCI-H1299, 35,108 pairs), carried
+    /// in the program (`D-089`).
+    pub fn built_in() -> Self {
+        use std::io::Read;
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(BUILT_IN_FLISTER_2024)
+            .read_to_string(&mut text)
+            .expect("the built-in paralog screen decompresses");
+        Self::from_flister_2024_tsv(&text, "the program's own copy".into())
+            .expect("the built-in paralog screen parses")
+    }
+
+    fn from_flister_2024_tsv(text: &str, display: String) -> Result<Self, RedundancyError> {
         let mut records: BTreeMap<(String, String), Vec<RedundancyRecord>> = BTreeMap::new();
         let mut header_seen = false;
         for (idx, line) in text.lines().enumerate() {

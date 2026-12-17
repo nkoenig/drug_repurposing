@@ -633,17 +633,27 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     assert!(surveys.join("cdkl2").exists(), "the survey is kept");
 
     // A survey reads every paper it fetches through a signed-in tool, so a
-    // reader that is not one is refused before anything is fetched.
-    let refused = env
-        .run_into(
-            &["--survey", "layer3", "run", yaml_path.to_str().unwrap()],
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap_err();
+    // reader with none makes no survey and the run goes on.
+    let mut unsurveyed = Vec::new();
+    env.run_into(
+        &[
+            "--survey",
+            "--reader",
+            "google:example-model",
+            "layer3",
+            "run",
+            yaml_path.to_str().unwrap(),
+            "--sigcom-limit",
+            "0",
+        ],
+        &mut unsurveyed,
+    )
+    .await
+    .unwrap();
     assert!(
-        format!("{refused:#}").contains("read every paper it fetches"),
-        "{refused:#}"
+        !String::from_utf8(unsurveyed)
+            .unwrap()
+            .contains("replication rule")
     );
 
     assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
@@ -1319,4 +1329,52 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
         "{text}"
     );
     assert!(!text.contains(dr_core::disease_model::WHAT_THE_SAFETY_CHECK_COVERS));
+}
+
+/// The label lookup is on unless turned off, through the reader's own
+/// signed-in tool, and a run that cannot look anything up says why.
+#[test]
+fn the_label_lookup_is_on_by_default_and_says_why_when_it_cannot_run() {
+    use dr_sources::reader::{Provider, ReaderModel};
+    let default = Cli::parse_from(["dr", "layer3", "run", "case.yaml"]);
+    assert!(!default.no_exposure);
+    assert!(!default.no_extract && !default.no_free_copies && !default.no_survey);
+    // A route turned off is turned back on by naming it afterwards.
+    let back_on = Cli::parse_from(["dr", "--no-extract", "--extract", "layer3", "run", "c"]);
+    assert!(!back_on.no_extract);
+    let off = Cli::parse_from(["dr", "--extract", "--no-extract", "layer3", "run", "c"]);
+    assert!(off.no_extract);
+    assert_eq!(
+        exposure_reader(false, &default.reader, |_| true),
+        Ok(ReaderModel::new(
+            Provider::ClaudeCode,
+            default.reader.model.clone()
+        ))
+    );
+    let codex = ReaderModel::new(Provider::OpenAi, "example-model");
+    assert_eq!(
+        exposure_reader(false, &codex, |_| true).unwrap().provider,
+        Provider::Codex
+    );
+    let named = ReaderModel::new(Provider::ClaudeCode, "example-model");
+    assert_eq!(exposure_reader(false, &named, |_| true), Ok(named.clone()));
+
+    let off = Cli::parse_from(["dr", "--no-exposure", "layer3", "run", "case.yaml"]);
+    assert!(off.no_exposure);
+    assert!(
+        exposure_reader(true, &named, |_| true)
+            .unwrap_err()
+            .contains("--no-exposure")
+    );
+    assert!(
+        exposure_reader(false, &named, |_| false)
+            .unwrap_err()
+            .contains("not installed")
+    );
+    let gemini = ReaderModel::new(Provider::Google, "example-model");
+    assert!(
+        exposure_reader(false, &gemini, |_| true)
+            .unwrap_err()
+            .contains("no signed-in tool")
+    );
 }

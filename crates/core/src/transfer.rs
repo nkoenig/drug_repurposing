@@ -17,6 +17,12 @@ use crate::tissue::Tissue;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// The threshold a run uses unless it names another or turns transfer off
+/// (the human's choice, 2026-12-17, `D-089`). Of `D-063`'s weights it admits
+/// a tumour-line hit only where a second tumour line agrees: brain 0.053 and
+/// skeletal muscle 0.089, and not the single-line 0.020 and 0.035.
+pub const DEFAULT_TRANSFER_THRESHOLD: f64 = 0.05;
+
 /// How many tumour lines put the gene in the same extreme 5% for the drug at
 /// one dose and time. `D-063` measured each basis separately, and requiring
 /// a second line raised the weight two to three times.

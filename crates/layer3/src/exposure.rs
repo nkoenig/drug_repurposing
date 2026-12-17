@@ -11,7 +11,7 @@ use dr_sources::http::Fetcher;
 use dr_sources::reader::ReaderModel;
 use dr_sources::{label_peak, openfda};
 
-/// Whether a run reads label peaks. `Off` by default: `On` asks a signed-in
+/// Whether a run reads label peaks. The caller chooses: `On` asks a signed-in
 /// model once per drug that has a measured amount at a stated concentration.
 #[derive(Debug, Clone, Copy)]
 pub enum ExposureRoute<'a> {

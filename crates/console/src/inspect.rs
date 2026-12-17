@@ -593,7 +593,7 @@ fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
     if counts[0] == 0 {
         ui.add_space(space::S2);
         widgets::callout(ui, Tone::Neutral, |ui| {
-            ui.label("A record is reachable only when the drug's label states a peak blood level at or above the concentration the experiment tested. The console does not look that up yet; `dr --exposure` does, and a run recorded with it shows what it found.");
+            ui.label("A record is reachable only when the drug's label states a peak blood level at or above the concentration the experiment tested. The console does not look that up yet; `dr layer3 run` does, and a run recorded with it shows what it found.");
         });
     }
     true
@@ -1608,10 +1608,6 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                 ui.label(format!("Recorded, but this build cannot read them: {e}"));
             }
             Inputs::Recorded(s) => {
-                let show = |p: &Option<std::path::PathBuf>| match p {
-                    Some(p) => mono(p.display().to_string()),
-                    None => muted("not used"),
-                };
                 kv(
                     ui,
                     "Workspace",
@@ -1621,7 +1617,15 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                         s.workspace.display().to_string()
                     }),
                 );
-                kv(ui, "Structures", show(&s.structures));
+                kv(
+                    ui,
+                    "Structures",
+                    if s.compares_structures() {
+                        mono("compared")
+                    } else {
+                        muted("not compared")
+                    },
+                );
                 for role in dr_run::library::Role::ALL {
                     let mut given = s.sources_in(role).peekable();
                     if given.peek().is_none() {

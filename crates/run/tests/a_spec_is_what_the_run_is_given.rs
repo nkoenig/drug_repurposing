@@ -42,17 +42,16 @@ fn paths_resolve_from_the_workspace_and_an_empty_workspace_is_the_current_folder
 #[test]
 fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
     let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::BlindTest);
-    s.set(Role::ParalogScreen, "data/screen.tsv");
-    s.structures = Some("my structures".into());
+    s.set(Role::ParalogScreen, "data/my screen.tsv");
     s.transfer_threshold = Some(0.5);
     let c = s.equivalent_command(
         Path::new("cases/x.yaml"),
         Some(Path::new(".dr-console/e.sqlite")),
     );
     assert!(c.starts_with("dr --cache .dr-cache"));
-    assert!(c.contains("--redundancy data/screen.tsv"));
+    assert!(!c.contains("--structures"), "there is no such option: {c}");
     assert!(
-        c.contains("--structures \"my structures\""),
+        c.contains("--redundancy \"data/my screen.tsv\""),
         "a path with a space is quoted: {c}"
     );
     assert!(c.contains("--transfer-threshold 0.5"));
@@ -87,7 +86,15 @@ fn a_missing_input_file_fails_loading_and_names_the_file() {
     s.transfer_threshold = None;
     let r = Resolved::load(&s).unwrap();
     assert!(r.weights.is_designed());
-    assert!(r.l1000.is_none());
+    // The paralog screen and the two L1000 files are the program's own
+    // unless the spec says not.
+    assert!(r.l1000.is_some() && r.cells.is_some() && r.redundancy.is_some());
+    assert_eq!(r.notes.len(), 3, "{:?}", r.notes);
+    assert!(r.notes.iter().all(|n| n.contains("the program's own copy")));
+    s.built_in_l1000 = false;
+    s.built_in_paralog_screen = false;
+    let r = Resolved::load(&s).unwrap();
+    assert!(r.l1000.is_none() && r.cells.is_none() && r.redundancy.is_none());
     assert_eq!(r.notes.len(), 1, "{:?}", r.notes);
     assert!(r.notes[0].contains("no L1000 gene index was given"));
 }

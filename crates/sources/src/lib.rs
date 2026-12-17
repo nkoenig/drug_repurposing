@@ -42,6 +42,7 @@ pub mod pmc_oa;
 pub mod pubtator;
 pub mod reader;
 pub mod sheets;
+pub mod tm_align;
 pub mod uniprot;
 pub mod unpaywall;
 

@@ -50,6 +50,27 @@ pub enum FoldseekError {
     Unparseable(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// The built-in comparison could not read one of the two models.
+    #[error("could not compare the structures: {0}")]
+    Structure(String),
+}
+
+/// The TM-score of two staged models, computed by the program itself
+/// ([`crate::tm_align`], `D-090`). The pipeline calls this; [`tm_score`] runs
+/// the Foldseek binary and is kept as the cross-check.
+pub fn built_in_tm_score(
+    query_path: &Path,
+    target_path: &Path,
+    _work_dir: &Path,
+) -> Result<f64, FoldseekError> {
+    use crate::tm_align::TmAlignError;
+    match crate::tm_align::align_files(query_path, target_path) {
+        Ok(a) => Ok(a.tm_aligned),
+        Err(TmAlignError::NoAlignment { query, target }) => {
+            Err(FoldseekError::NoAlignment { query, target })
+        }
+        Err(e) => Err(FoldseekError::Structure(e.to_string())),
+    }
 }
 
 /// The binary, looked up on `PATH`.
@@ -251,8 +272,8 @@ pub fn provenance(
     queried: chrono::DateTime<chrono::Utc>,
 ) -> Provenance {
     Provenance::database(
-        DbSource::Other("AlphaFold+Foldseek".into()),
-        format!("foldseek easy-search {query_model} vs {target_model} (TM-align)"),
+        DbSource::Other("AlphaFold+TM-align".into()),
+        format!("built-in TM-align {query_model} vs {target_model}"),
         queried,
     )
 }
@@ -275,7 +296,7 @@ pub fn summarize(
         "no shared fold"
     };
     format!(
-        "Foldseek TM-align {query_model} vs {target_model} [{}]: TM-score {tm:.3} ({reading})",
+        "TM-align {query_model} vs {target_model} [{}]: TM-score {tm:.3} ({reading})",
         basis.label()
     )
 }
@@ -283,6 +304,14 @@ pub fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_built_in_comparison_reports_an_unreadable_model_as_its_own_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent.pdb");
+        let e = built_in_tm_score(&missing, &missing, dir.path()).unwrap_err();
+        assert!(matches!(e, FoldseekError::Structure(_)), "{e}");
+    }
 
     #[test]
     fn parses_the_real_output_format_including_scientific_notation() {

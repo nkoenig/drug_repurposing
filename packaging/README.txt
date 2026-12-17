@@ -26,7 +26,6 @@ These are not in this archive. Each feature says so when its program is
 missing.
 
 pdftotext, pdftoppm (poppler-utils)   reading free-copy PDFs and their figures
-foldseek                              structure comparison (--structures)
 Claude Code or the Codex CLI          reading papers with a signed-in model
 
 Check a download

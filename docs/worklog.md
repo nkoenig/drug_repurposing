@@ -6,15 +6,51 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-12 (latest) — A label's peak blood level makes a record reachable; wrong-direction screen rows are rejected (`D-087`, `D-086`, closing `OQ-43`)
+## 2026-12-17 (latest) — `--structures` is removed; structures are always compared (`D-091`)
 
-**Done.** The human ruled that a blood level at or above the tested concentration is enough. `dr_core::exposure` compares two concentrations; `dr_sources::label_peak` has a signed-in model propose the label's peak and checks it against the label's text; `dr_layer3::exposure` looks one up per compound with a screen measurement at one stated concentration; `sort` is the only code that produces `DoseBasis::ApprovedHuman`. `--exposure` turns it on. Separately, Engine S keeps a screen row that measured the target moving against the route, and Layer 3 sorts it as `rejected`.
+**Done.** The option is gone from `dr` and the console. A run stages models in a scratch folder it removes.
+
+**Verified.** Clippy clean; the whole suite passes. Live: a default `layer1 run` on CDKL5 scores 26 structure pairs; `--structures` is rejected as unknown.
+
+**Not verified.** Benchmark under the new default, cold-cache duration, console launched, coverage.
+
+## 2026-12-17 — Structure comparison is built in (`D-090`)
+
+**Done.** `crates/sources/src/tm_align.rs`: TM-align in Rust. Layer 1's dimension 2 calls it; the Foldseek binary is no longer needed and is kept as a cross-check. The console no longer blocks protein structures on a missing Foldseek.
+
+**Verified.** Clippy clean; the whole suite passes (count in `CLAUDE.md`). Against Foldseek on real AlphaFold models: 153 of 156 domain pairs within 0.001 (largest 0.0012). The CDKL5 Layer 1 run reproduces 0.980 / 0.960 / 0.959 for CDKL1 / CDKL3 / CDKL2.
+
+**Not verified.** Whole-protein pairs agree less well (table in `D-090`). No benchmark re-run, console not launched, coverage not re-measured.
+
+## 2026-12-17 — EMA's report is downloaded and two L1000 files are built in (`D-089`)
+
+**Done.** `dr_sources::ema::download`, `CellLineRegister::built_in`, `L1000Index::built_in`, `Resolved::load_fetching`; the console's Evidence step lists the three under "Built in" and asks nothing about them.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live once: `dr layer3 direction` downloaded EMA's report (2,329 human products, 1,575 authorised, generated 2026-12-17) and read both built-in files (98 cell lines, 70 tumour).
+
+**Not verified.** No full run; the console was not launched; GEO's redistribution terms.
+
+---
+
+## 2026-12-16 — Four routes are on by default (`D-088`)
+
+**Done.** `dr` reads papers, looks for free copies, surveys the literature in `layer3 run` and looks up label blood levels unless told not to; `--no-extract`, `--no-free-copies`, `--no-survey` and `--no-exposure` turn each off. The survey and the label lookup fall back from an API reader to the same model's signed-in tool, and go without when none is installed. The command-line tests pass all four `--no-` switches so they never run the machine's real tool.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`).
+
+**Not verified.** No default run was made: its duration, its number of model calls and its output are unmeasured.
+
+---
+
+## 2026-12-12 — A label's peak blood level makes a record reachable; wrong-direction screen rows are rejected (`D-087`, `D-086`, closing `OQ-43`)
+
+**Done.** The human ruled that a blood level at or above the tested concentration is enough. `dr_core::exposure` compares two concentrations; `dr_sources::label_peak` has a signed-in model propose the label's peak and checks it against the label's text; `dr_layer3::exposure` looks one up per compound with a screen measurement at one stated concentration; `sort` is the only code that produces `DoseBasis::ApprovedHuman`. It is on by default since 2026-12-16 (the human's ruling); `--no-exposure` turns it off, and a machine with no signed-in tool looks nothing up and says so. Separately, Engine S keeps a screen row that measured the target moving against the route, and Layer 3 sorts it as `rejected`.
 
 **Reviewed adversarially and corrected the same day.** Two independent reviews found: `check` accepted the metabolite's level, the dose's own number, a percentage, the top of a range and a unit found only inside a word; a protein's weight with a thousands separator or in kilodaltons read as a small molecule's; a peak read off another product's label; two mass figures reported as needing a weight; the CSV without the exposure; an opposing row rejected on a measurand that could not have counted for it, and invisible from the same compound's other records; coverage figures from an unrecorded pass that did not match what the code does; and stale text. All are fixed, each with a test, and the figures now come from `bench/extract/label_peak_coverage.py`.
 
 **Reviewed a second time on 2026-12-16 and corrected.** `check` took any fragment the reader quoted, so a quote cut to one figure or cut inside a number passed, as did a dose that was any text in the quote, an AUC, a trough, a length, a bound, a spread and a sentence about a metabolite alone; equal levels in two units read as below in about a fifth of cases; the weight reader could take one of two weights; and a compound no label matched could be reachable by the rule alone. `check` now takes one whole sentence that says peak or maximum and names the drug, the comparison allows for rounding, the weight reader reads the clause after its phrase, and `sort` requires a matched label. Each has a test. Rerun live on 2026-12-16 with the stricter check, a fresh reading: allopurinol → CDKL2 is still reachable on the same sentence, 1 reachable and 36 unresolved of 37.
 
-**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live, CDKL5 anchor, default arm, same binary and cache date with and without `--exposure`: allopurinol → CDKL2 reachable (label 3 mcg/mL after 300 mg = 22.0 uM against 10 uM tested); 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without; emitted and withheld sections byte-identical.
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live, CDKL5 anchor, default arm, same binary and cache date with the lookup on and off: allopurinol → CDKL2 reachable (label 3 mcg/mL after 300 mg = 22.0 uM against 10 uM tested); 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without; emitted and withheld sections byte-identical.
 
 **Not done, not verified.** One label has been read and the reader's accuracy is unmeasured. Whether the label's dose is a recommended adult oral dose is not checked. ADSS1 not rerun: its metformin amount states no concentration. No shipped measurement opposes its route, so no live run has a rejected row. An opposing screen row is not counted in `D-062`'s majority rule, and an opposing amount read from a paper is still not sorted as rejected. `gather`'s path to a kept peak has no offline test. The console does not offer the lookup. The 16-entry set was not run.
 

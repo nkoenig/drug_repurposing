@@ -227,20 +227,14 @@ fn an_api_reader_cannot_read_in_the_console() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
     let mut e = dr_console::wizard::EvidenceStep::default();
-    for row in [
-        &mut e.structures,
-        &mut e.redundancy,
-        &mut e.ema,
-        &mut e.cells,
-        &mut e.genes,
-    ] {
+    for row in [&mut e.redundancy, &mut e.ema, &mut e.cells, &mut e.genes] {
         row.choice = Choice::Skip;
     }
     e.reading = Choice::Use;
     e.reader = Some(ReaderModel::scored_default());
     e.reader_signed_in = true;
     assert!(
-        e.blocks(&ws, true)
+        e.blocks(&ws)
             .unwrap()
             .contains("reads with an API key, which only the command line uses")
     );
@@ -669,7 +663,7 @@ fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
     let helps = h.query_all_by_label("?").count();
     assert!(
         helps >= 10,
-        "arm, four inputs, threshold, weights, breadth, reading and model: {helps}"
+        "arm, two inputs, two built in, threshold, own measurements, weights, breadth, reading and model: {helps}"
     );
 
     h.get_by_label("Use all evidence we hold").hover();
