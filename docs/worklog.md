@@ -6,7 +6,168 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-17 (latest) — The local model is the default reader and its score ships (`D-094`)
+## 2026-12-18 (latest) — A run never holds its own answer (`D-099`)
+
+The human: *"We should always run blind. I don't think it makes sense to use
+the desired result as input into the model."* Then: *"Yes, drop the evidence
+toggle and make it only blind."*
+
+Done: `--no-curated` and the console's "Use all evidence we hold" toggle are
+gone, `CuratedEvidence` and `EvidenceArm` are deleted, `ScreenLibrary::for_run`
+is gone, and Engine L's hand-entered-reading branch is deleted. Slot 2 is
+filled by a verified reading, a figure reading, or nothing. The shipped
+`project.yaml` is kept as this project's record and read by no run, guarded by
+a source scan. `Arm::Curated` is kept so a store written earlier still reads,
+and the history badge is inverted: "retrieval only" is neutral, "HAND-ENTERED
+ANSWERS HELD" is the warning.
+
+**An adversarial review of this change found six defects and all are fixed.**
+Worth naming because two of them were in the guard itself, and a guard that
+passes vacuously is indistinguishable from one that finds nothing wrong:
+
+1. **The source scan was vacuous over the file that matters most.** Its
+   test-module exemption treated any line after a `#[cfg(test)]` as exempt, and
+   `crates/layer2/src/lib.rs:32` is a bare `#[cfg(test)] mod test_support;`
+   *declaration* -- so the whole crate root, where `run_for_target` lives, was
+   exempt from line 32 down. The exemption now counts braces, and the detector
+   is self-tested on that exact shape.
+2. **The scan could read zero files and pass.** It used paths relative to the
+   test's working directory and a `walk` that returns empty on error. It now
+   resolves from `CARGO_MANIFEST_DIR`, asserts the directories exist and that
+   it read more than 40 files, and asserts two-sided: the symbols must still
+   occur *somewhere* in the tree, so stale patterns cannot read as a clean
+   result. Checked by planting a call in `crates/bench/src/lib.rs` and
+   confirming the scan fails on it.
+3. **The scan missed `bench/src`.** Six crates depend on `dr_layer2` and five
+   were scanned; a readmission in `bench` would move a recall figure, which is
+   the most damaging place for one. All six are scanned now.
+4. **`Resolved.arm` was dead and duplicated `record.rs`.** Nothing read it and
+   both hard-coded `Arm::Blinded` -- `D-042`'s one-bit-written-twice. Deleted;
+   `Recording::begin` is the one writer, asserted by a new test that reads the
+   arm back out of a real store.
+5. **The stderr note printed for commands that score nothing** -- `dr store`,
+   `dr data`, `dr rank`. Gated to Layer 2 / Layer 3 / bench like the three
+   provenance lines above it, and checked by running both.
+6. **A mangled `--help` string.** An earlier edit left `--screens` reading
+   "These are read" followed by a new sentence, and the new sentence claimed
+   `--screens` was the *only* route when `--source` with a
+   compound-measurements entry is a second one. Rewritten and checked against
+   rendered `--help`.
+
+Also added rather than fixed: a test that a spec recorded **before** `D-099`
+still reads back (the console offers to repeat any recorded run, and a spec
+that stopped parsing would make every earlier run unrepeatable while looking
+like a corrupt store), and a line on the console's Review step saying the
+measurements are never used -- the command line said so on stderr and the
+console said nothing, which is the two-entry-point drift `D-080` exists to
+prevent.
+
+**Verified.** 102 test suites pass; clippy clean under `-D warnings`; fmt
+clean; the 95% line-coverage gate passes. `run_for_target` against the cached
+ADSS2 responses reports **0** Slot 2 effects where it reported 2, with both
+compounds still surfaced as literature hits and the isoform unresolved -- the
+isoform note travelled with the hand-entered reading. The escape hatch is
+tested end to end: two `--screens` files give a run two screen entries and the
+project's own none.
+
+**Not verified.** No live run. Both anchors' and the generated set's figures
+under this build are unmeasured: the cost quoted in `D-099` comes from that
+unit test and from `D-044`'s earlier `--no-curated` arm, not from a run made
+today. The console has not been launched; Windows is CI's job. Coverage was
+not re-run.
+
+---
+
+## 2026-12-18 — Reading a PDF moved into the program, and step 1 stopped calling itself the data (`D-098`)
+
+The human: "pdftotext should be built into the application, not a system
+dependency." Done: `PdfToText` reads with `pdf-extract` (MIT, pure Rust over
+`lopdf`) instead of running `/usr/bin/pdftotext`; it lost `binary` and
+`is_available()`, and `PdfError::Unreadable` is the new state for a PDF this
+program cannot parse.
+
+**Verified.** 102 test suites and clippy clean under `-D warnings`.
+`bench/extract/pdf_text_agreement.py` against Poppler on four open-access
+articles: word occurrences agreeing **0.9900-0.9973**, word sequence
+**0.7118-0.8148**, every figure legend and table present in both. The low
+figure is reading order (blocks reordered, `dose-response` left as two tokens,
+`99 th` split) and not lost text; the probe prints both so the two cannot be
+confused. Reproduce with `cargo build --release -p dr-sources --example
+pdftext` and `DR_PDF_PROBE=...`.
+
+**Found and fixed on the way.** The page renderer returned from a timeout
+relying on `kill_on_drop`, so `render` could return with `pdftoppm` still
+running. It now kills and waits and drains the error stream as it is written;
+the new test failed before the fix.
+
+**Tests stopped being skippable.** `tests/fixtures/bin/fake-pdftotext` and
+`DR_SKIP_PDFTOTEXT` meant the conversion was never exercised on a machine
+without Poppler. Both are gone; `pdftotext::tiny_pdf` builds a real valid PDF
+and every test reads one. `fake-pdftotext` and `fake-missing-interpreter` are
+now unreferenced files on disk.
+
+**Not verified.** A real scanned PDF (only a page with no text); no benchmark
+or anchor re-measured through the new reader, so no figure in `CLAUDE.md`
+changed; the console not launched; Windows not run.
+
+**Also, in the console's step 1.** The headline is "Which project folder?"
+rather than "Where is the data?", which was wrong twice over -- data files are
+in the data library and the folder holds the cache, the store and typed-in
+cases. The "What this machine can do" card is gone with it (the human's call),
+and `WorkspaceCheck::capabilities` and `Capability` with it, since one of its
+two rows was the pdftotext check this change deleted.
+
+**Still a system dependency: `pdftoppm`.** Rendering a page to an image is not
+text extraction; the alternatives are a C++ library (pdfium) or an AGPL one
+(MuPDF), and nothing was decided. Where it is absent the figure route reports
+the page unavailable, and `ToolMissing` now names the tool.
+
+## 2026-12-18 — The console reads with the model on this computer, and the choice is gone (`D-096`)
+
+The human restarted the app and still saw Claude named in Evidence -> "Read the
+literature". Cause: `D-094` made the local model the default *where none was
+chosen*, and the chosen model is saved in the console's config, so anyone who
+had picked Claude Code before kept it.
+
+Done: the wizard's reader is `ReaderModel::default_reader()`, always -- a fresh
+step, a repeated run, and whatever `config.reader` holds. The Evidence step
+names it ("Read by: local:qwen3.8-27b, on this computer") and has no Model row,
+no "Models..." button and no account line; the gold-set score row stays. The
+only gate left is that the model cannot run here. The Models screen keeps
+sign-in, scoring and the Data screen's proposer, and its wording no longer
+claims to choose the reader. `Help::ReaderModel` rewritten.
+
+Verified: `cargo test --workspace` (1,318 + the reworked console tests) and
+`cargo clippy --workspace --all-targets -- -D warnings` both clean. Four console
+tests that encoded the old choice were re-aimed, one renamed.
+
+Then, the same day and on the human's word, the Evidence step was cut back
+further (`D-097`): the model's name and gold-set score, the "Your own compound
+measurements" card, the "Built in" card and four paragraphs of explanation are
+gone; **Transfer threshold** moved to **Scoring**; what the run does with
+papers and what a reading is worth moved into the card's "?", with a test
+asserting each sentence is in that topic rather than merely deleted; and
+`InputSpec::instead_of_a_file` now names each built-in dataset, since the
+Review step is the only place left that says which one a run read. Removing
+the "Built in" card took away the only way out of a repeated run whose named
+file has moved, so one row comes back for exactly that case, with a button
+that restores the built-in copy -- found by reading the rendered step, not by
+a failing test. The two either-or choices are now `widgets::toggle`
+switches.
+
+**Not verified:** the console was not launched. The screenshot test renders the
+Evidence step above this card, so no screenshot shows the new row; the text is
+asserted through the egui harness instead. Not committed at time of writing.
+
+## 2026-12-18 — Four reviews of PR 62, and what each check actually checked (`D-095`)
+
+**Done.** Fixed what an adversarial review of the whole of PR 62 found — my own read plus four independent readers, one per part of the diff. The label checks kept three readings that put a wrong figure or a wrong dose on a `reachable` record (a run-on second sentence, a quote cut at an abbreviation's full stop, two doses in one sentence, a clause stating two molecular weights, an AUC written with a space). The shipped gold-set score was pinned to a **file name**: the unpacked `llama-server` was never hashed, so any llama.cpp at that path read under 91.7%, on any computer — `EngineSpec::server_sha256` and `engine_is_the_pinned_build()` now pin it, and the score is dropped with a note saying why. Dimension 2's coverage was computed and discarded, so a pair sharing half its length read 1.000 with nothing saying so. One non-finite coordinate hung a run for ever. Three console readers said "not used" for inputs every run uses, and the run comparison called a pre-`D-089` run "Same optional inputs". A failed PMC fetch counted as a paper read. `merge` was not transitive, so one paper could stay two rows. Full list, with what was left, in `D-095`.
+
+**Verified.** 1,318 tests pass; clippy clean under `-D warnings`; the 95% coverage gate passes. Each of the label failures and the half-coverage structure score was reproduced before the fix and is now a test. **The Windows CI job was red on this branch** — a test I added during the previous review used a `cfg(unix)` helper without the gate — and is fixed.
+
+**Not verified.** No run of the pipeline since these changes: no anchor run, no benchmark, the console not launched, Windows and macOS not run. The coverage figure a human might plan on (`D-087`'s 15%) comes from a probe that models none of these refusals, so it reads high; the probe's two-weight bug is fixed but the figure has not been re-measured. The score's remaining mismatch with the route — it is per-row-span precision, taken on a differently built question — is recorded, not closed.
+
+## 2026-12-17 — The local model is the default reader and its score ships (`D-094`)
 
 **Done.** `--reader` defaults to `local:qwen3.8-27b`; `ReadingTrust::shipped` gives it the gold-set score kept in `crates/layer2/trust/`; the console defaults to it and to reading. `dr extract probe` takes `--reader-tool`. A test that ran `extract probe` with the default reader started the real model once and left it running; it was stopped, and the probe now runs no engine a test did not name.
 

@@ -240,52 +240,6 @@ impl fmt::Display for Measurand {
     }
 }
 
-/// Whether a run may use this project's hand-curated anchor measurements.
-///
-/// Both anchors' Slot 2 is entered by hand and compiled into the binary:
-/// `ScreenLibrary::builtin()` carries the Rarebase allopurinol -> CDKL2
-/// measurement with its accession, and `CURATED_LITERATURE_MEASUREMENTS`
-/// carries the two ADSS2 papers. Either way the anchors are useless as a test
-/// of the *method*, because the answer the run is asked to find is an input to
-/// it. **Only the screen row is sourced** -- it is in this project's own study
-/// PDF -- while neither ADSS2 magnitude has a source in the repository at all
-/// (`D-057`, `OQ-24`), so `Admitted` is not a statement that the readings are
-/// evidenced.
-///
-/// `Withheld` removes both, so a result has to come from retrieval. It is not
-/// a quality setting: a withheld run is expected to find less, and what it
-/// fails to find is the measurement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CuratedEvidence {
-    /// Normal operation: hand-entered anchor measurements are available.
-    #[default]
-    Admitted,
-    /// Blinded run: hand-curated entries are withheld.
-    Withheld,
-}
-
-impl CuratedEvidence {
-    pub const fn admits_curated(&self) -> bool {
-        matches!(self, Self::Admitted)
-    }
-
-    /// One word for a report header, so a reader can never mistake which kind
-    /// of run produced a number.
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::Admitted => "curated evidence admitted",
-            Self::Withheld => "curated evidence withheld (blinded)",
-        }
-    }
-}
-
-impl fmt::Display for CuratedEvidence {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
 /// The unit absolute levels are expressed in.
 ///
 /// Carried rather than assumed because a ratio of a TPM to a protein
@@ -882,19 +836,6 @@ mod tests {
             .map(|c| c.to_string()),
             ["exact", "transferred", "mismatched"]
         );
-        // The blinded arm is the one that must never be mistaken for the
-        // default, so its label names the blinding.
-        assert_eq!(
-            CuratedEvidence::Withheld.to_string(),
-            "curated evidence withheld (blinded)"
-        );
-        assert_eq!(CuratedEvidence::default(), CuratedEvidence::Admitted);
-        assert_eq!(
-            CuratedEvidence::Admitted.to_string(),
-            "curated evidence admitted"
-        );
-        assert!(CuratedEvidence::Admitted.admits_curated());
-        assert!(!CuratedEvidence::Withheld.admits_curated());
     }
 
     #[test]

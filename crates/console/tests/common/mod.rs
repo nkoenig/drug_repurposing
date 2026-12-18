@@ -7,7 +7,7 @@ use dr_console::ConsoleApp;
 use dr_console::config::Config;
 use dr_core::provenance::DbSource;
 use dr_layer3::Layer3Report;
-use dr_run::{EvidenceArm, InputSpec, Recording};
+use dr_run::{InputSpec, Recording};
 use dr_sources::cache::{Cache, CacheKey};
 use dr_sources::hgnc;
 use dr_sources::http::TrafficCounts;
@@ -46,8 +46,8 @@ pub fn layer1() -> serde_json::Value {
     json(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cdkl5_n1_layer1.json"))
 }
 
-pub fn spec(root: &Path, arm: EvidenceArm) -> InputSpec {
-    let mut s = InputSpec::new(root, ".dr-cache", arm);
+pub fn spec(root: &Path) -> InputSpec {
+    let mut s = InputSpec::new(root, ".dr-cache");
     s.set(
         dr_run::library::Role::NonUsApprovals,
         "data/ema/ema_medicines.xlsx",
@@ -90,41 +90,60 @@ pub fn seeded() -> (tempfile::TempDir, Runs) {
         let w = dr_rank::WeightVector::designed();
         let cmd = |a: &str| format!("dr layer3 run cases/cdkl5_n1.yaml{a}");
 
-        let r = Recording::begin(
-            Some(&store_path),
-            &spec(&root, EvidenceArm::AllHeld),
-            cmd(""),
-            &w,
-        )
-        .await
-        .unwrap();
+        // Recorded through the store rather than through `Recording`, because
+        // no run records the curated arm any more (`D-099`). A store written
+        // before then holds runs like this one, and the history and the
+        // comparison still have to read them.
         let store = EvidenceStore::open(&store_path).await.unwrap();
+        let curated_run = store
+            .begin_run(&RunMeta {
+                started_at: chrono::Utc::now(),
+                command: cmd(""),
+                dr_version: dr_run::VERSION.to_string(),
+                cache_dir: "./.dr-cache".into(),
+                cache_date: chrono::Utc::now().date_naive(),
+                arm: dr_rank::Arm::Curated,
+                weights: w.clone(),
+                inputs: Some(spec(&root).to_json()),
+            })
+            .await
+            .unwrap();
         let rec = store
-            .record_case(r.run_id().unwrap(), None, &curated())
+            .record_case(curated_run, None, &curated())
             .await
             .unwrap();
         store
             .attach_layer1(rec.case_report_id, &layer1())
             .await
             .unwrap();
-        r.finish(traffic(477, 0)).await.unwrap();
-        let curated_id = r.run_id().unwrap().0;
+        store
+            .record_traffic(
+                curated_run,
+                &dr_store::TrafficRecord {
+                    cached: 477,
+                    live: 0,
+                    absent: 0,
+                    failed: 0,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .finish_run(curated_run, chrono::Utc::now())
+            .await
+            .unwrap();
+        let curated_id = curated_run.0;
 
-        let r = Recording::begin(
-            Some(&store_path),
-            &spec(&root, EvidenceArm::BlindTest),
-            cmd(" --no-curated"),
-            &w,
-        )
-        .await
-        .unwrap();
+        let r = Recording::begin(Some(&store_path), &spec(&root), cmd(""), &w)
+            .await
+            .unwrap();
         r.case(None, &blind(), None).await.unwrap();
         r.finish(traffic(475, 0)).await.unwrap();
         let blind_id = r.run_id().unwrap().0;
 
         let r = Recording::begin(
             Some(&store_path),
-            &spec(&root, EvidenceArm::AllHeld),
+            &spec(&root),
             "dr bench run --live".into(),
             &w,
         )

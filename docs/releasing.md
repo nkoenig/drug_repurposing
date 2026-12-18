@@ -109,6 +109,7 @@ Fix it with a new version.
 ## Not done
 
 - The Windows programs are not code-signed, so Windows warns on first run.
-- The archives do not hold `pdftotext`, Foldseek or a model tool;
-  `packaging/README.txt` lists what each feature needs.
+- The archives do not hold `pdftotext`, llama.cpp or a model tool;
+  `packaging/README.txt` lists what each feature needs. Structure comparison
+  needs nothing: it is compiled in (`D-090`).
 - Linux on ARM and macOS are not built.

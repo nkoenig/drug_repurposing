@@ -306,7 +306,8 @@ impl DataScreen {
                 ui.label(widgets::mono(format!("sha256 {}", shipped.sha256.short())));
             });
             ui.label(muted(format!(
-                "{}. Every run uses them unless you choose the blind test, which withholds them.",
+                "{}. No run reads them: they are this project's record of what it \
+                 measured, not an input, so a run never starts out holding its own answer.",
                 capital(&shipped.summary)
             )));
         });

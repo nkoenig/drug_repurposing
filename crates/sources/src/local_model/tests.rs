@@ -281,6 +281,7 @@ async fn the_programs_own_engine_is_downloaded_and_unpacked_and_a_named_one_must
         bytes: bytes.len() as u64,
         folder: "llama-test",
         server: "llama-server",
+        server_sha256: leak(sha(b"#!/bin/sh\nexit 0\n")),
     };
     let own = engine_in(&dir, &install.engine);
     if engine_is_built_for_this_computer() {
@@ -528,6 +529,7 @@ async fn the_model_is_started_once_asked_over_http_and_stopped() {
 static SERVER_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A host that answers the health check and then never answers a question.
+#[cfg(unix)]
 async fn serve_silence() -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -555,6 +557,7 @@ async fn serve_silence() -> u16 {
 
 /// A computer too slow for the model must not make every piece of a run
 /// wait out the time limit.
+#[cfg(unix)]
 #[tokio::test]
 async fn after_two_answers_in_a_row_run_out_of_time_the_run_stops_asking() {
     let _one_at_a_time = SERVER_TESTS.lock().await;

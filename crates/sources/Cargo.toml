@@ -23,5 +23,6 @@ calamine = { version = "0.40.0", default-features = false }
 getrandom = "0.4.3"
 roxmltree = "0.21"
 tar = "0.4.47"
+pdf-extract = "0.12.1"
 
 [dev-dependencies]

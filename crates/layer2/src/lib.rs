@@ -34,7 +34,7 @@ mod test_support;
 
 use crate::extract::ExtractionRoute;
 use crate::literature::{CounterLiterature, ExtractionFunnel};
-use dr_core::evidence::{CuratedEvidence, Direction, Evidence, MeasuredEffect};
+use dr_core::evidence::{Direction, Evidence, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
 use dr_layer1::{CaseInput, Layer1Error, Layer1Inputs, Layer1Report, Layer1Verdict};
@@ -80,10 +80,6 @@ pub struct Layer2Config {
     pub max_pathway_interactors: usize,
     /// Maximum number of clean Engine K indication/contraindication rows to include.
     pub kg_top_n: usize,
-    /// Whether this run may use the hand-curated anchor measurements
-    /// (`D-044`). `Withheld` is what makes an anchor a test of the method
-    /// rather than a readback of its own input.
-    pub curated: CuratedEvidence,
 }
 
 impl Default for Layer2Config {
@@ -93,7 +89,6 @@ impl Default for Layer2Config {
             sigcom_limit: 5,
             max_pathway_interactors: 4,
             kg_top_n: 5,
-            curated: CuratedEvidence::Admitted,
         }
     }
 }
@@ -213,12 +208,11 @@ pub async fn run_for_target(
     l1000_index: &L1000Index,
     screens: &ScreenLibrary,
     sigcom_limit: usize,
-    curated: CuratedEvidence,
     target_class: (GeneClass, Option<String>),
     route: &ExtractionRoute<'_>,
     cell_lines: CellLines<'_>,
 ) -> Result<TargetCompoundReport, Layer2Error> {
-    let engine_l = literature::run_engine_l(fetcher, target, direction, curated, route).await?;
+    let engine_l = literature::run_engine_l(fetcher, target, direction, route).await?;
     let sig_report = signature::run_engine_s(
         fetcher,
         target,
@@ -326,14 +320,8 @@ pub async fn run_live_case(
         let route = &asked;
         let mut retrieved = Vec::new();
         for cand in candidates.iter().take(config.max_targets) {
-            let engine_l = literature::run_engine_l(
-                fetcher,
-                &cand.target,
-                cand.direction,
-                config.curated,
-                route,
-            )
-            .await?;
+            let engine_l =
+                literature::run_engine_l(fetcher, &cand.target, cand.direction, route).await?;
             let engine_s = signature::gather_engine_s(
                 fetcher,
                 &cand.target,
@@ -594,7 +582,6 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
             &idx,
             &screens,
             1,
-            CuratedEvidence::Admitted,
             (GeneClass::MetabolicEnzyme, Some("Ligase".into())),
             &ExtractionRoute::Off,
             dr_sources::l1000_cells::CellLines::NotLoaded,
@@ -616,11 +603,12 @@ pr_gene_id\tpr_gene_symbol\tpr_gene_title\tpr_is_lm\tpr_is_bing
         assert_eq!(rep.signature_report.l1000_tier, L1000Tier::Bing);
         assert_eq!(rep.signature_report.hits.len(), 1);
         assert_eq!(rep.signature_report.hits[0].compound, "resveratrol");
-        // `D-033`: two, not three. Metformin and imeglimin are Engine L hits
-        // with real primary-literature effect sizes. Resveratrol is a SigCom
-        // LINCS hit, and its rank statistic is not an effect size, so it is
-        // still reported as a hit and contributes nothing to Slot 2.
-        assert_eq!(rep.slot2_effects.len(), 2); // Metformin + imeglimin
+        // None (`D-099`). Metformin and imeglimin used to fill Slot 2 from the
+        // readings typed into the shipped file; no run reads those, and this
+        // run reads no papers, so nothing fills it. Resveratrol is a SigCom
+        // LINCS hit and its rank statistic was never an effect size (`D-033`),
+        // so it is still reported as a hit and contributes nothing either.
+        assert!(rep.slot2_effects.is_empty());
         assert!(
             rep.signature_report.hits[0].effect.quantified().is_none(),
             "a LINCS rank statistic must not present as a measured effect"

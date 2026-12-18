@@ -38,6 +38,82 @@ Every pull request that changes what a user sees adds a line under
 
 ### Changed
 
+- **Every run is now a blind test, and the choice is gone.** A run no longer
+  holds the measurements this project typed in by hand -- the Rarebase
+  allopurinol result for CDKL2 and the two ADSS2 paper readings. They were the
+  answer for the two anchor cases, so a run that used them could not show that
+  the method finds anything. The Evidence step's "Use all evidence we hold"
+  toggle and the `--no-curated` option are both removed, every run says on
+  startup that the measurements are withheld, and a drug's effect size must
+  now come from a paper the program read or from a measurements file you give
+  it. Expect both anchor cases to abstain where they used to name a drug;
+  what they are missing is the measurement, not the software. The file itself
+  still ships and is listed on the Data screen, marked as read by no run. A
+  run recorded earlier that did hold them is now flagged in the history with
+  "HAND-ENTERED ANSWERS HELD".
+- **Reading PDFs needs nothing installed.** Free copies that arrive as a PDF
+  are now read inside the program, so poppler-utils (`pdftotext`) is no
+  longer needed and a machine without it reads papers instead of reporting
+  every PDF copy unreadable. The text is not identical to what Poppler gave:
+  measured against it on four open-access articles, 99.0-99.7% of word
+  occurrences agree and every figure legend and table survives, but blocks
+  can come out in a different order and a word broken across a line stays two
+  words. A PDF copy already cached is served unchanged. Showing a model a
+  figure still needs `pdftoppm` installed, and a run says which tool is
+  missing.
+- **Which project folder** is what the console's first screen now asks, in
+  place of "Where is the data?", and it no longer lists what this machine can
+  do. The folder holds the cache, the run store and typed-in cases; data
+  files live wherever you keep them and are added under **Data**.
+- **The Evidence Console always reads papers with the model on your own
+  computer, and no longer asks you to pick one.** The "Read the literature"
+  step names the model and nothing else; a model picked under Models before
+  this (Claude Code, say) is no longer the one that reads, and repeating an
+  older run reads with the local model too. Models is still where you sign
+  in, score a model on the gold set, and choose the model that proposes a
+  mapping for a data table. To read with another model, use the command
+  line's `--reader`. The step no longer names the model or shows its
+  gold-set score; it warns, in words, only when amounts read from papers
+  will not count as evidence.
+- **The Evidence step is shorter.** "Your own compound measurements" is gone
+  from it -- add a measurement file under Data and give it to a run with
+  `--source`; a repeated run keeps the ones it was given, and the Review step
+  lists them. The explanations of what reading the literature does, what a
+  reading is worth and where it runs have moved into that card's "?". The
+  "Built in" card is gone too -- those four files are built in or downloaded
+  either way, and the Review step names each dataset -- and **Transfer
+  threshold** has moved to **Scoring**. If a run you repeat names a file for
+  one of those inputs and the file has moved, a row appears with a button
+  that puts the run back on the program's own copy.
+- **What a control means is in its "?", not beside it.** The notes under the
+  weights choice and the transfer threshold have moved into those two help
+  topics.
+- **The two either-or choices in the Evidence step are switches.** Use all
+  evidence or run a blind test, and designed weights or a weight file, are
+  each one switch with both options named either side of it.
+- **A label is read more strictly, so fewer drugs come out *reachable*.** The
+  quoted sentence must be exactly one sentence of the label, and a sentence
+  that states two doses or two levels, a quote cut at an abbreviation's full
+  stop, and a figure that is really an AUC (`45 ng/mL hr`) are refused. A
+  label stating two molecular weights in one clause now gives none. Each of
+  these was previously kept and could print a wrong dose or overstate a level
+  by a quarter.
+- **The score that lets the local model's amounts fill Slot 2 now applies
+  only to the llama.cpp build the program downloads**, checked by that file's
+  own hash on each run. Another build at the same path reads unscored and
+  says so. On macOS and Windows a hand-installed `llama-server` therefore
+  reads but fills nothing.
+- **A structure comparison says what it was taken over.** A TM-score is
+  normalised by the part of the two proteins that lines up, so the summary
+  now prints how many residues that was out of each chain, and says "the
+  aligned part only" when it is under four fifths. No score changes.
+- **Runs report the optional inputs they really used.** The Review step, the
+  Inputs tab and the run comparison said "not used" for the built-in paralog
+  screen, the EMA download and the two L1000 files; the command printed for
+  a run now also turns off what that run had off.
+- A paper whose PMC copy could not be read is no longer counted the same as
+  one that was read and says nothing, and the "papers match" figure is now
+  labelled as Europe PMC's own, because no other index reports one.
 - **The model on your own computer is now the default reader.** A run with
   no `--reader` finds papers and has Qwen3.8-27B read them here, and its
   amounts can fill Slot 2 under the gold-set score that ships with the

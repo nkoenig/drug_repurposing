@@ -10,7 +10,7 @@ use dr_console::inspect::Tab;
 use dr_console::wizard::{Choice, Step};
 use dr_core::disease_model::LiteratureEvidence;
 use dr_layer3::RunStage;
-use dr_run::{EvidenceArm, Recording, SurveySpec};
+use dr_run::{Recording, SurveySpec};
 use egui_kittest::kittest::Queryable;
 
 type H<'a> = egui_kittest::Harness<'a, dr_console::ConsoleApp>;
@@ -32,7 +32,7 @@ fn open(h: &mut H<'_>, id: i64, t: Tab) {
 /// that asked for a survey.
 fn record(root: &std::path::Path, literature: LiteratureEvidence) -> i64 {
     let ws = dr_console::workspace::Workspace::new(root);
-    let mut s = spec(root, EvidenceArm::AllHeld);
+    let mut s = spec(root);
     let mut survey = SurveySpec::new(".dr-console/literature");
     survey.fetch_top = 7;
     survey.reader = Some(dr_sources::reader::ReaderModel::new(
@@ -99,10 +99,8 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     assert!(!has(&h, "The safety check asks one thing"));
 
     open(&mut h, ran, Tab::Literature);
-    assert!(has(
-        &h,
-        "2 papers match; 2 listed, 1 fetched, 1 read by a model"
-    ));
+    assert!(has(&h, "2 listed, 1 fetched, 1 read by a model"));
+    assert!(has(&h, "Europe PMC reports 2 matching record(s)"));
     assert!(has(&h, "at least 1 independent paper(s)"));
     assert!(has(
         &h,
@@ -148,10 +146,13 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     let e = &h.state().wizard.evidence;
     assert_eq!(e.reading, Choice::Use);
     assert_eq!((e.survey_fetch, e.survey_min_papers), (7, 2));
+    // The recorded run was read by Claude Code; repeating it makes a new run,
+    // and a new run reads with the model that runs on this computer.
     assert!(has(
         &h,
-        "claude-code:example-model reads 7 paper(s) on the gene whole"
+        "local:qwen3.8-27b reads 7 paper(s) on the gene whole"
     ));
+    assert!(!has(&h, "claude-code:example-model reads"));
     assert!(has(&h, "Disease-model route: replication rule 2 paper(s)"));
     assert!(!has(&h, "EQUIVALENT COMMAND"));
 }
@@ -173,7 +174,10 @@ fn the_wizard_asks_once_whether_to_read_the_literature_and_assumes_nothing() {
     h.get_by_label("Back").click();
     settle(&mut h);
     assert_eq!(h.state().wizard.step, Step::Evidence);
-    assert!(has(&h, "Find the papers and have a model read them"));
+    // The card states the choice and what skipping costs, and nothing else:
+    // what the run does with the papers is in its "?" (`D-097`).
+    assert!(has(&h, "READ THE LITERATURE"));
+    assert!(!has(&h, "Find the papers and have a model read them"));
     assert!(has(&h, "the run reports the paralog route only"));
     // One card, not two.
     assert!(!has(&h, "Literature survey") && !has(&h, "Paper reading by a model"));
@@ -183,11 +187,24 @@ fn the_wizard_asks_once_whether_to_read_the_literature_and_assumes_nothing() {
     h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
     assert!(has(&h, "Papers on the gene, read whole"));
-    assert!(has(&h, "Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ"));
-    assert!(has(
+    // What the run does with the papers, and what its readings are worth, are
+    // in the card's "?" rather than on the step (`D-097`).
+    assert!(!has(
         &h,
-        "the model's accuracy on that route has not been measured"
+        "Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ"
     ));
+    let topic = dr_console::help::Help::PaperReading.topic();
+    assert!(
+        topic
+            .about
+            .contains("Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ")
+    );
+    assert!(
+        topic
+            .choose
+            .iter()
+            .any(|c| c.contains("accuracy has not been measured"))
+    );
 
     let ws = dr_console::workspace::Workspace::new(dir.path());
     let reader = dr_sources::reader::ReaderModel::new(
@@ -222,12 +239,12 @@ fn the_wizard_asks_once_whether_to_read_the_literature_and_assumes_nothing() {
     );
     h.state_mut().wizard.evidence.reading = Choice::Use;
 
-    // Reading needs a chosen, signed-in model whatever else is set.
-    h.state_mut().wizard.evidence.reader = None;
-    assert!(blocks(&h).unwrap().contains("Choose the model that reads"));
-    h.state_mut().wizard.evidence.reader = Some(reader.clone());
+    // There is no model to choose: the console reads with the one that runs
+    // on this computer, so what can block is that it cannot run here.
     h.state_mut().wizard.evidence.reader_signed_in = false;
-    assert!(blocks(&h).unwrap().contains("Sign in to"));
+    let why = blocks(&h).unwrap();
+    assert!(why.contains("cannot run here"), "{why}");
+    assert!(why.contains("Turn reading off"), "{why}");
     h.state_mut().wizard.evidence.reader_signed_in = true;
     assert_eq!(blocks(&h), None);
 
@@ -241,7 +258,12 @@ fn the_wizard_asks_once_whether_to_read_the_literature_and_assumes_nothing() {
     assert!(spec.extract);
     let s = spec.survey.unwrap();
     assert_eq!(s.min_papers, Some(2));
-    assert_eq!(s.reader, Some(reader));
+    // Always the model that runs on this computer, never a saved choice.
+    assert_eq!(
+        s.reader,
+        Some(dr_sources::reader::ReaderModel::default_reader())
+    );
+    assert_ne!(s.reader, Some(reader));
     assert_eq!(s.reader_tool, Some("/somewhere/claude".into()));
     assert!(s.policy().is_ok(), "the run can load what the wizard wrote");
     h.state_mut().wizard.evidence.reading = Choice::Skip;

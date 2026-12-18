@@ -40,7 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # pdftotext converts free-copy PDFs; its tests run the real binary.
+      # A PDF's text is read in this program (`D-098`); `pdftoppm` still
+      # renders a figure page. No test runs the real binary -- they drive
+      # stand-ins -- so this is kept as the one place that would notice if a
+      # figure test started needing it.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - uses: dtolnay/rust-toolchain@master
         with:

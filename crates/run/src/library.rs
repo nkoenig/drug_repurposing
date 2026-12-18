@@ -550,11 +550,14 @@ pub struct ShippedSource {
     pub name: &'static str,
     pub sha256: ContentHash,
     pub summary: String,
-    /// What a run that does not want it does.
-    pub withheld_by: &'static str,
+    /// Which runs read it.
+    pub read_by: &'static str,
 }
 
 /// The project's own hand-entered measurements (`dr_layer2::project`).
+///
+/// They ship inside the program as a record of what this project measured and
+/// **no run reads them** (`D-099`).
 pub fn shipped_project_measurements() -> ShippedSource {
     let held = dr_layer2::project::shipped();
     ShippedSource {
@@ -565,6 +568,6 @@ pub fn shipped_project_measurements() -> ShippedSource {
             held.screens.len(),
             held.papers.len()
         ),
-        withheld_by: "the blind test (--no-curated)",
+        read_by: "no run; they are a record, not an input (`D-099`)",
     }
 }

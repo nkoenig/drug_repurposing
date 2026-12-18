@@ -49,30 +49,41 @@ flowchart TD
         AF("AlphaFold: predicted structures")
         OT("Open Targets: mouse phenotypes, safety, pathways, drugs")
         PT("PubTator 3: relations, search, full text")
+        IDX("Six paper indexes: Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ")
+        PMC("PMC open-access store: article XML, tables, figure images, supplements")
         LINCS("SigCom LINCS: L1000 drug signatures")
         OFDA("OpenFDA: drug labels")
-        ANT("Anthropic API: reads one passage, only with --extract")
+        EMAW("EMA: centralised medicines report, downloaded unless --no-ema")
     end
     CACHE[(".dr-cache/source/date/hash.json")]
     WEB -.->|"every response saved; a same-day re-run replays it"| CACHE
 
+    subgraph READER["The reader: a model, never a scorer (invariant 5)"]
+        LOC("Default: the open model on this computer, no account")
+        TOOL("Or a signed-in tool: Claude Code, the Codex CLI")
+        TRUST{{"Scored on the gold set? Only then may a reading fill Slot 2"}}
+        LOC --> TRUST
+        TOOL --> TRUST
+    end
+
     subgraph LOCAL["Local files and compiled-in data"]
-        RED[("Paralog double-knockout screen TSV, --redundancy")]
-        STR[("AlphaFold models staged in the --structures directory")]
-        FS[["foldseek binary"]]
-        TIER[("L1000 gene-tier table in tahoe_check/")]
-        CUR[("Compiled in: Rarebase screen and curated anchor papers, withheld by --no-curated")]
+        RED[("Paralog double-knockout screen, built in unless --redundancy or --no-redundancy")]
+        STR[("AlphaFold models staged in a scratch folder the run removes")]
+        TIER[("L1000 cell-line register and gene index, built in")]
+        OWN[("A --screens file or a data-library table: the only direct screen measurements a run reads")]
+        PROJ[("This project's own hand-entered measurements: a record, read by no run")]
         TXG[("TxGNN prediction CSVs in txgnn/")]
-        EMA[("EMA medicines register in data/ema/, --ema")]
         ONS[("Compiled in: OnSIDES label extractions")]
     end
+    PDFR[["pdftoppm: renders a PDF page so a figure can be read"]]
 
     subgraph L1["Layer 1: which gene to push, and which way"]
         L1A["1a Variant gate: can a paralog route work for this variant?"]
-        L1B["1b Score each paralog on 7 dimensions, as an interval"]
+        L1B["1b Score each paralog on 7 dimensions, as an interval over one weight vector"]
         L1C["1c Upregulation ceiling: is raising this gene safe?"]
         L1A --> L1B --> L1C
     end
+    TM["Structure comparison, built in (TM-align): always runs"]
 
     subgraph L2["Layer 2: which drug moves that gene, and by how much"]
         EL["Engine L: literature"]
@@ -81,16 +92,24 @@ flowchart TD
         EK["Engine K: knowledge-graph prior, barred from Slot 2"]
     end
 
+    subgraph SURV["Reading the literature: on unless --no-literature"]
+        PIECE["Each paper in pieces: abstract, results, each table, each figure, each supplement"]
+        CHECK["Check every reading against the piece: a verbatim quote, or an exact table cell"]
+        PIECE --> CHECK
+    end
+
     subgraph L3["Layer 3: try to knock each candidate down"]
         CAND["Candidate drug and target pairs from all four engines"]
         ISO["Isoform identity: is the claim about this exact gene?"]
         TIS["Tissue plausibility: measured in the right tissue?"]
         DIR["Direction and safety: does the drug cause the phenotype? Is it approved?"]
+        EXP["Exposure: is the drug's peak blood level, read off its own label, at or above the dose that worked?"]
         CTR["Counter-evidence: PubTator relations that oppose the route, plus compiled-in audits"]
         CONTRACT{"Four-slot contract: all four slots filled and passed, and the drug approved?"}
         CAND --> ISO
         CAND --> TIS
         CAND --> DIR
+        CAND --> EXP
         CAND --> CTR
         ISO -->|"Slot 2: effect size with citation"| CONTRACT
         TIS -->|"Slot 3: tissue context"| CONTRACT
@@ -98,9 +117,11 @@ flowchart TD
         CTR -->|"a contradiction keeps Slot 2 empty"| CONTRACT
     end
 
-    EMIT{{"Emitted candidates, each with a mechanism path"}}
-    WITHHELD{{"Withheld candidates, each with the slot or rejection that blocked it"}}
-    PROPOSED{{"Proposed screens, and abstention when nothing is emitted"}}
+    SORT{"Sort every record: nothing is hidden"}
+    LISTS{{"reachable · delivery gap · unresolved · rejected, each record labelled"}}
+    DM{{"Disease-model route: its own four slots, counted apart from the paralog route"}}
+    SCREENS{{"Proposed screens: what to measure, and which slot a result would fill"}}
+    STORE[("Evidence store, --store: every report, searchable months later. A sink; a run never reads it back")]
 
     subgraph BENCH["Benchmark harness: dr bench run"]
         LABELS[("Labeled sets and generated cases in bench/")]
@@ -113,12 +134,12 @@ flowchart TD
     ENS --> L1B
     GTEX --> L1B
     UNI --> L1B
-    AF --> L1B
+    AF --> TM
+    TM --> L1B
     OT --> L1B
     PT --> L1B
     RED --> L1B
-    STR --> L1B
-    FS --> L1B
+    STR --> TM
     OT --> L1C
     PT --> L1C
 
@@ -128,14 +149,19 @@ flowchart TD
     L1C -->|"disease gene"| EK
     PT --> EL
     HGNC --> EL
-    ANT --> EL
-    CUR --> EL
-    CUR --> ES
+    OWN --> ES
     LINCS --> ES
     TIER --> ES
     OT --> EP
     HGNC --> EP
     TXG --> EK
+
+    IDX --> PIECE
+    PMC --> PIECE
+    PDFR --> PIECE
+    TRUST --> CHECK
+    CHECK -->|"an amount, verified against the article"| EL
+    CHECK -->|"findings about a disease model"| DM
 
     EL --> CAND
     ES --> CAND
@@ -143,18 +169,22 @@ flowchart TD
     EK --> CAND
     OFDA --> DIR
     PT --> DIR
-    EMA --> DIR
+    EMAW --> DIR
     ONS --> DIR
+    OFDA --> EXP
+    TRUST --> EXP
     L1C -->|"Slot 1: target justification"| CONTRACT
 
-    CONTRACT -->|"all pass"| EMIT
-    CONTRACT -->|"any slot unfilled or failed"| WITHHELD
-    ES -->|"no measurement in the right tissue"| PROPOSED
+    CONTRACT --> SORT
+    EXP -->|"a blood level that reaches"| SORT
+    SORT --> LISTS
+    SORT --> SCREENS
+    LISTS --> STORE
+    DM --> STORE
 
     LABELS -->|"--live: each runnable case goes through layers 1 to 3"| CASE
-    EMIT --> SCORE
-    WITHHELD --> SCORE
-    PROPOSED --> SCORE
+    LISTS --> SCORE
+    SCREENS --> SCORE
     MATRIX --> SCORE
     TXG --> SCORE
 ```
@@ -163,8 +193,11 @@ How to read it:
 
 - **Solid arrows** carry data into the step they point at. A label on an arrow names what is passed; an arrow from inside the benchmark box back to the case means `dr bench run --live` runs each case through the same pipeline.
 - **The dotted arrow** is the cache: every web response is saved under `.dr-cache/` keyed by source, query and date, so a same-day re-run replays it rather than fetching again.
-- **Rounded boxes** are web APIs fetched live; **cylinders** are files on disk or data compiled into the binary; the **double-edged box** is an external program the code runs; **plain boxes** are processing steps; the **diamond** is the gate; **hexagons** are what a run reports.
-- A source or file whose label names a flag is read only when that flag is given. Without it the step still runs and reports the affected part as unscored or unresolved.
+- **Rounded boxes** are web APIs fetched live; **cylinders** are files on disk or data compiled into the binary; the **double-edged box** is an external program the code runs; **plain boxes** are processing steps; **diamonds** are gates; **hexagons** are what a run reports.
+- A source or file whose label names a flag is read only when that flag is given. A flag spelled `--no-…` names something that happens **by default**, which the flag turns off. Without an input the step still runs and reports the affected part as unscored or unresolved.
+- **Two things in the picture read nothing into a run.** `PROJ` is this project's own hand-entered measurements: they ship as its record of what it measured and no run reads them, so a run never starts out holding its own answer (`D-099`). The evidence store is a sink — a run writes its reports there and never reads one back, so recording cannot change what a run says.
+- **The reader is a model and the scorer is not.** A model only retrieves, extracts and critiques (invariant 5); its reading fills Slot 2 only after that reader has been scored against the hand-read gold set, and an unscored reader fills nothing.
+- **Every record is reported.** Since `D-086` nothing is hidden: each record is sorted into exactly one of the four lists and carries the labels that say how far to trust it. The four-slot contract still decides which drugs are *emitted*, and the benchmark, the store and the console's history still read that list.
 
 ## 1. What changed from v0.1, and why
 
@@ -402,13 +435,13 @@ repro/                        cargo workspace
 
 *Success criterion:* given `CDKL5` and `ADSS1` as input with no hints, the system independently surfaces Silvestre/Khanal 2024 and Cheng 2022, resolves the ADSS isoform ambiguity on its own, and emits allopurinol and metformin as four-slot-complete candidates — while scoring measurably on the labeled set against the MATRIX baseline.
 
-*Measured 2026-11-16 (`D-070`), both arms, one cache date.* **Three of the four halves survive blinding and one does not.** Blind (`--no-curated`), Engine L retrieves `PMID:36058289` (Cheng 2022) for ADSS2 and `PMID:38326557` (Silvestre 2024) for CDKL2 on its own; the ADSS ambiguity is **detected** (`unresolved`, "matched via pre-rename/alias symbol ADSS") and **not resolved**, since the antibody-immunogen chain that resolves it is a hand-entered constant (`D-057`); both anchors **abstain**, with Slot 2 the empty slot. Curated, both emit and allopurinol ranks 1. Scoring works in both arms and `differentiating_pairs` is empty in both (`OQ-5`). **The build is complete; the criterion is met only on the arm holding two of its own answers.**
+*Measured 2026-11-16 (`D-070`), both arms, one cache date.* **Three of the four halves survive blinding and one does not.** Blind -- the only arm since `D-099` -- Engine L retrieves `PMID:36058289` (Cheng 2022) for ADSS2 and `PMID:38326557` (Silvestre 2024) for CDKL2 on its own; the ADSS ambiguity is **detected** (`unresolved`, "matched via pre-rename/alias symbol ADSS") and **not resolved**, since the antibody-immunogen chain that resolves it is a hand-entered constant (`D-057`); both anchors **abstain**, with Slot 2 the empty slot. On the curated arm, which `D-099` removed, both emit and allopurinol ranks 1. Scoring works in both arms and `differentiating_pairs` is empty in both (`OQ-5`). **The build is complete; the criterion was met only on the arm holding two of its own answers, and that arm no longer exists.**
 
 **Phase 2 — Layer 1 properly, and the prior.** Paralog scoring with all seven dimensions actually computed (real BLASTP, Foldseek, GTEx TPM, DepMap/enAsCas12a redundancy), the upregulation ceiling, Engine K with promiscuity filter and degree normalization, Engine P.
 
 *Success criterion:* on CDKL5 input, CDKL2 ranks top paralog on computed evidence rather than cited evidence; the system reaches allopurinol through Layer 1 → Layer 2 without being told which paralog to look at.
 
-*Measured 2026-11-16 (`D-071`); the build ships and the criterion is **not met**.* It has two halves with different answers. **Computed-evidence ranking: not decidable, and no experiment settles it** — ablating cited dimensions, CDKL1 0.584 leads CDKL2 0.542 with intervals overlapping by 0.346 and the lead contested by 22 of 25 (`D-047`, reproduced). In that arm a cited dimension is dropped *because* it is cited, so its weight sits in the ceiling and no measurement refills it: scoring every genuinely unscored dimension at its best value still leaves CDKL2's floor 0.104 short of CDKL1's ceiling. It is settled only by finding a **computed** source for `substrate_overlap` and `published_compensation`. **Reaching allopurinol: the paralog clause is met and the compound clause is not.** Layer 1 ranks CDKL2 first unaided — no code path in `crates/layer1/src` branches on the symbol — but blinded (`--no-curated`) the paralog route does not reach allopurinol (none of the 13 literature and 6 signature compounds for CDKL2 is it), while Engine P does surface it against XDH; curated, it arrives through the compiled-in Rarebase row that names the pair. Separately, `OQ-9`'s assay on CDKL2 and CDKL1 would make CDKL2's **baseline** #1 decided against all 25 rather than 24 of 25, iff CDKL2 scores no more than 0.034 below CDKL1 — a different question from the one above.
+*Measured 2026-11-16 (`D-071`); the build ships and the criterion is **not met**.* It has two halves with different answers. **Computed-evidence ranking: not decidable, and no experiment settles it** — ablating cited dimensions, CDKL1 0.584 leads CDKL2 0.542 with intervals overlapping by 0.346 and the lead contested by 22 of 25 (`D-047`, reproduced). In that arm a cited dimension is dropped *because* it is cited, so its weight sits in the ceiling and no measurement refills it: scoring every genuinely unscored dimension at its best value still leaves CDKL2's floor 0.104 short of CDKL1's ceiling. It is settled only by finding a **computed** source for `substrate_overlap` and `published_compensation`. **Reaching allopurinol: the paralog clause is met and the compound clause is not.** Layer 1 ranks CDKL2 first unaided — no code path in `crates/layer1/src` branches on the symbol — but blinded -- the only arm since `D-099` -- the paralog route does not reach allopurinol (none of the 13 literature and 6 signature compounds for CDKL2 is it), while Engine P does surface it against XDH; curated, it arrives through the compiled-in Rarebase row that names the pair. Separately, `OQ-9`'s assay on CDKL2 and CDKL1 would make CDKL2's **baseline** #1 decided against all 25 rather than 24 of 25, iff CDKL2 scores no more than 0.034 below CDKL1 — a different question from the one above.
 
 **Phase 3 — learnable ranking and hardening.** Trainable weights once the labeled set supports it, held-out validation, provenance hardening, and whatever access control the foundation-facing use case will need.
 

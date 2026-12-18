@@ -946,7 +946,6 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
                 ema.to_str().unwrap(),
                 "--redundancy",
                 redundancy.to_str().unwrap(),
-                "--no-curated",
                 "--literature",
                 "pubtator",
                 "entity",
@@ -981,11 +980,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
 #[test]
 fn a_new_run_stages_structures_in_scratch_and_an_old_record_keeps_its_own_choice() {
     let env = Offline::new("structures");
-    let mut spec = dr_run::InputSpec::new(
-        std::path::PathBuf::new(),
-        env.path("cache"),
-        dr_run::EvidenceArm::AllHeld,
-    );
+    let mut spec = dr_run::InputSpec::new(std::path::PathBuf::new(), env.path("cache"));
     let scratch = {
         let r = dr_run::Resolved::load(&spec).unwrap();
         let dir = r.structures.clone().expect("a new run compares structures");
@@ -1577,7 +1572,7 @@ async fn the_data_library_adds_inspects_and_hands_a_run_its_sources() {
     // hash even when the user has added nothing.
     assert!(out.contains("The project's own measurements"), "{out}");
     assert!(out.contains("1 screen entry and 2 paper readings"), "{out}");
-    assert!(out.contains("withheld by the blind test"), "{out}");
+    assert!(out.contains("read by no run"), "{out}");
 
     // A known layout, under a name that says nothing about it.
     let screen = env.path("anything.dat");

@@ -131,15 +131,17 @@ Three things in the report are easy to misread, and are deliberate:
   Specificity is only informative *conditional on emitting something*. A run
   that emits zero candidates scores 0 false positives trivially; read that line
   next to `abstention` and `unlabeled emissions`, never alone.
-- **The anchor arm is handed one of its two answers** (`D-044`). The Rarebase
-  allopurinol -> CDKL2 measurement is compiled into `ScreenLibrary::builtin()`
-  and the two ADSS2 papers into `CURATED_LITERATURE_MEASUREMENTS`. Both are
-  sourced, hand-read evidence and both are legitimate in a normal run; they
-  also mean `recall @1` on `bench/labeled_set.yaml` measures a pipeline that
-  already holds the result. Pass **`--no-curated`** to withhold them. Expect
-  the withheld run to find less — that is the measurement, not a regression —
-  and never compare a withheld number against an admitted one as though they
-  were the same arm.
+- **The anchor arm used to be handed one of its two answers, and no longer is**
+  (`D-044`, then `D-099`). The Rarebase allopurinol -> CDKL2 measurement and
+  the two ADSS2 paper readings ship in
+  `crates/layer2/measurements/project.yaml`; a run used to hold them unless
+  `--no-curated` withheld them, and **since `D-099` no run reads them and there
+  is no such option**. So `recall @1` on `bench/labeled_set.yaml` is **0.0%**
+  with both anchors abstaining, and any higher figure in this repository came
+  from a build that held the result. That is the measurement, not a regression.
+  Never compare a figure from one of those builds against a figure from this
+  one. To use a measurement deliberately, name its file with `--screens` or add
+  it to the data library.
 
 ## Known limits
 

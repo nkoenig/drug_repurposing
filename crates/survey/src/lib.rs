@@ -375,9 +375,16 @@ pub struct Survey {
     pub topic: Topic,
     pub query: String,
     pub searched_on: NaiveDate,
-    /// Records matching the query. More than `papers` when a limit cut the
-    /// listing short.
+    /// Records **Europe PMC** reports as matching the query, and no other
+    /// index: it is the one of the six that returns a total. 0 when Europe
+    /// PMC was not asked or did not answer, which is not a claim about the
+    /// other five. Print it under that name or not at all.
     pub hit_count: u64,
+    /// Papers the union held that `limit` cut off. Each index returns up to
+    /// the limit and the merged list is then cut to it, so the papers only
+    /// the later indexes listed are the ones lost.
+    #[serde(default)]
+    pub dropped_by_the_limit: usize,
     pub papers: Vec<PaperRow>,
     /// What each index asked came to. Empty on a survey made before `D-092`.
     #[serde(default)]

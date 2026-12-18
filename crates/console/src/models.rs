@@ -1,6 +1,13 @@
 //! The Models screen: sign in to Claude Code or the Codex CLI, or use the
-//! model that runs on this computer (`D-093`); choose the model that reads
-//! papers, and score it on the gold set (`D-081`).
+//! model that runs on this computer (`D-093`), and score a model on the gold
+//! set (`D-081`).
+//!
+//! **A run's papers are not read by the model chosen here.** The console
+//! reads with the model that runs on this computer and offers no choice of
+//! another (`D-094`); naming a different reader is the command line's, where
+//! its gold-set score must be named too. What the choice here decides is
+//! which model scoring measures and which one proposes a mapping for a data
+//! table on the Data screen.
 
 use crate::accounts::{Accounts, Status, login_command};
 use crate::score::ScoreRun;
@@ -68,7 +75,7 @@ pub fn show(
     let mut action = ModelsAction::default();
     let ctx = ui.ctx().clone();
     widgets::headline(ui, "Models for reading papers");
-    ui.label(muted("The console reads papers through Claude Code or the Codex CLI, signed in to your own Claude or ChatGPT account. Signing in runs the tool's login, which opens your browser. The console never sees a password or a key, and each reading counts against that account's usage."));
+    ui.label(muted("Signing in to Claude Code or the Codex CLI uses your own Claude or ChatGPT account: the tool's login opens your browser, and the console never sees a password or a key. A run's papers are read by the model on this computer, so an account here is for scoring a model on the gold set and for proposing a mapping for a data table; each of those counts against the account's usage."));
     ui.add_space(space::S3);
     for provider in Provider::CLI {
         let (bin, status, checking, logging_in, output, error) = match accounts.get(provider) {
@@ -151,7 +158,9 @@ pub fn show(
                             !t.is_empty() && !is_current,
                             "Read with this model",
                         )
-                        .on_hover_text("Make this the model that reads papers")
+                        .on_hover_text(
+                            "Make this the model that scoring and data-table mappings use",
+                        )
                         .clicked()
                         {
                             action.chose = Some(ReaderModel::new(provider, t));
@@ -251,7 +260,7 @@ pub fn show(
                 can_run && chosen != Some(&reader),
                 "Read with this model",
             )
-            .on_hover_text("Make this the model that reads papers")
+            .on_hover_text("Make this the model that scoring and data-table mappings use")
             .clicked()
             {
                 action.chose = Some(reader);
@@ -261,7 +270,7 @@ pub fn show(
     }
 
     card(ui, |ui| {
-        section(ui, "The model that reads papers");
+        section(ui, "The model that scoring measures");
         let Some(reader) = chosen else {
             ui.label(muted(
                 "None chosen. Sign in above and pick one of the account's models.",

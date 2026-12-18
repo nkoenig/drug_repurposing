@@ -55,6 +55,40 @@ pub enum FoldseekError {
     Structure(String),
 }
 
+/// A TM-score with how much of each chain it was taken over.
+///
+/// The score is normalised by the **aligned** span (Foldseek's `alntmscore`,
+/// which dimension 2 was fitted to), so it says how well the part that lines
+/// up lines up and nothing about how much of each protein that part is: a
+/// 120-residue chain against one whose first 60 residues are the same helix
+/// scores **1.000**, the top of the dimension. The lengths travel with the
+/// number so a reader is never shown the score alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TmReading {
+    pub tm: f64,
+    pub aligned: usize,
+    pub query_len: usize,
+    pub target_len: usize,
+}
+
+impl TmReading {
+    /// The aligned span as a fraction of the longer chain: the conservative
+    /// reading of how much of the two proteins the score is about.
+    pub fn coverage(&self) -> f64 {
+        let longer = self.query_len.max(self.target_len);
+        if longer == 0 {
+            return 0.0;
+        }
+        self.aligned as f64 / longer as f64
+    }
+}
+
+/// Below this fraction of the longer chain, the summary says the score is
+/// over the aligned part only. `D-027` is why: a whole-protein score between
+/// two multi-domain proteins largely reports what fraction of each is the
+/// shared domain.
+pub const COVERAGE_WORTH_SAYING: f64 = 0.8;
+
 /// The TM-score of two staged models, computed by the program itself
 /// ([`crate::tm_align`], `D-090`). The pipeline calls this; [`tm_score`] runs
 /// the Foldseek binary and is kept as the cross-check.
@@ -62,10 +96,15 @@ pub fn built_in_tm_score(
     query_path: &Path,
     target_path: &Path,
     _work_dir: &Path,
-) -> Result<f64, FoldseekError> {
+) -> Result<TmReading, FoldseekError> {
     use crate::tm_align::TmAlignError;
     match crate::tm_align::align_files(query_path, target_path) {
-        Ok(a) => Ok(a.tm_aligned),
+        Ok(a) => Ok(TmReading {
+            tm: a.tm_aligned,
+            aligned: a.aligned,
+            query_len: a.query_len,
+            target_len: a.target_len,
+        }),
         Err(TmAlignError::NoAlignment { query, target }) => {
             Err(FoldseekError::NoAlignment { query, target })
         }
@@ -283,20 +322,32 @@ pub fn provenance(
 /// The basis is always named. A reader comparing two of these lines has to be
 /// able to see whether they were computed over the same thing.
 pub fn summarize(
-    tm: f64,
+    reading: TmReading,
     query_model: &str,
     target_model: &str,
     basis: &ComparisonBasis,
 ) -> String {
-    let reading = if tm >= TM_SAME_FOLD {
+    let tm = reading.tm;
+    let fold = if tm >= TM_SAME_FOLD {
         "same fold"
     } else if tm >= TM_UNRELATED {
         "partial structural similarity"
     } else {
         "no shared fold"
     };
+    // What the score is a score of. Without it a half-shared pair reads the
+    // same as two proteins that line up end to end.
+    let over = format!(
+        ", over {} of {} and {} residues",
+        reading.aligned, reading.query_len, reading.target_len
+    );
+    let partial = if reading.coverage() < COVERAGE_WORTH_SAYING {
+        " -- the aligned part only"
+    } else {
+        ""
+    };
     format!(
-        "TM-align {query_model} vs {target_model} [{}]: TM-score {tm:.3} ({reading})",
+        "TM-align {query_model} vs {target_model} [{}]: TM-score {tm:.3} ({fold}{over}{partial})",
         basis.label()
     )
 }
@@ -346,24 +397,54 @@ mod tests {
         assert!(parse_tm_score("\n  \n").is_err());
     }
 
+    /// A score over every residue of both chains.
+    fn whole(tm: f64) -> TmReading {
+        TmReading {
+            tm,
+            aligned: 300,
+            query_len: 300,
+            target_len: 300,
+        }
+    }
+
     #[test]
     fn the_summary_reads_the_conventional_thresholds_and_names_its_basis() {
-        let whole = ComparisonBasis::WholeProtein;
-        assert!(summarize(0.82, "a", "b", &whole).contains("same fold"));
-        assert!(summarize(0.41, "a", "b", &whole).contains("partial structural similarity"));
-        assert!(summarize(0.11, "a", "b", &whole).contains("no shared fold"));
+        let w = ComparisonBasis::WholeProtein;
+        assert!(summarize(whole(0.82), "a", "b", &w).contains("same fold"));
+        assert!(summarize(whole(0.41), "a", "b", &w).contains("partial structural similarity"));
+        assert!(summarize(whole(0.11), "a", "b", &w).contains("no shared fold"));
         // The basis must be visible: 0.632 whole-protein and 0.959
         // domain-only are both real numbers for CDKL5 vs CDKL2 and mean
         // different things (`D-027`).
-        assert!(summarize(0.82, "a", "b", &whole).contains("whole protein"));
+        assert!(summarize(whole(0.82), "a", "b", &w).contains("whole protein"));
         let dom = ComparisonBasis::Domain {
             description: "Protein kinase".into(),
             query_range: (13, 297),
             target_range: (4, 287),
         };
-        let line = summarize(0.959, "a", "b", &dom);
+        let line = summarize(whole(0.959), "a", "b", &dom);
         assert!(line.contains("Protein kinase domain only"), "{line}");
         assert!(line.contains("13-297"), "{line}");
+    }
+
+    /// The score is normalised by the aligned span, so a half-shared pair
+    /// reads 1.000. What stops that being read as "the same protein" is the
+    /// summary saying what it was taken over.
+    #[test]
+    fn a_score_over_part_of_each_chain_says_so() {
+        let half = TmReading {
+            tm: 1.0,
+            aligned: 60,
+            query_len: 120,
+            target_len: 120,
+        };
+        assert!((half.coverage() - 0.5).abs() < 1e-9);
+        let line = summarize(half, "a", "b", &ComparisonBasis::WholeProtein);
+        assert!(line.contains("over 60 of 120 and 120 residues"), "{line}");
+        assert!(line.contains("the aligned part only"), "{line}");
+        // A pair that lines up end to end is not qualified.
+        let full = summarize(whole(0.82), "a", "b", &ComparisonBasis::WholeProtein);
+        assert!(!full.contains("the aligned part only"), "{full}");
     }
 
     #[test]

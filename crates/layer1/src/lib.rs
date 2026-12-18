@@ -634,8 +634,13 @@ async fn structural_evidence(
 }
 
 /// How dimension 2 turns two staged models into a TM-score.
-type TmScore<'a> =
-    dyn Fn(&Path, &Path, &Path) -> Result<f64, dr_sources::foldseek::FoldseekError> + Sync + 'a;
+type TmScore<'a> = dyn Fn(
+        &Path,
+        &Path,
+        &Path,
+    ) -> Result<dr_sources::foldseek::TmReading, dr_sources::foldseek::FoldseekError>
+    + Sync
+    + 'a;
 
 /// Dimension 2: stage both models, carve
 /// the shared domain, and map every outcome of `tm_score` to its own state.
@@ -735,9 +740,9 @@ async fn compare_structures(
         return StructuralEvidence::NotRun;
     }
     match tm_score(&q_path, &t_path, &tmp) {
-        Ok(tm) => StructuralEvidence::Measured {
-            tm_score: tm,
-            summary: foldseek::summarize(tm, &full[0].0, &full[1].0, &basis),
+        Ok(reading) => StructuralEvidence::Measured {
+            tm_score: reading.tm,
+            summary: foldseek::summarize(reading, &full[0].0, &full[1].0, &basis),
             provenance: foldseek::provenance(&full[0].0, &full[1].0, Utc::now()),
         },
         Err(foldseek::FoldseekError::NoAlignment { .. }) => StructuralEvidence::NoAlignment,
@@ -1726,7 +1731,12 @@ mod tests {
                 seen.lock()
                     .unwrap()
                     .push((residues(q), residues(t), q.to_path_buf()));
-                Ok(0.959)
+                Ok(dr_sources::foldseek::TmReading {
+                    tm: 0.959,
+                    aligned: 8,
+                    query_len: 8,
+                    target_len: 8,
+                })
             },
         )
         .await;
@@ -1786,7 +1796,12 @@ mod tests {
             Some("Q92772"),
             &|q, _, _| {
                 assert!(q.to_string_lossy().ends_with("-full.pdb"));
-                Ok(0.632)
+                Ok(dr_sources::foldseek::TmReading {
+                    tm: 0.632,
+                    aligned: 8,
+                    query_len: 8,
+                    target_len: 8,
+                })
             },
         )
         .await;
@@ -1817,7 +1832,12 @@ mod tests {
             Some("Q92772"),
             &|_, t, _| {
                 assert!(t.to_string_lossy().ends_with("AF-Q92772-F1-full.pdb"));
-                Ok(0.5)
+                Ok(dr_sources::foldseek::TmReading {
+                    tm: 0.5,
+                    aligned: 8,
+                    query_len: 8,
+                    target_len: 8,
+                })
             },
         )
         .await;
@@ -1877,10 +1897,13 @@ mod tests {
     #[tokio::test]
     async fn no_accession_or_no_model_is_no_structure_and_never_a_score() {
         let (_tmp, fetcher, work) = structure_scratch("missing");
-        let never =
-            |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
-                panic!("no comparison may run without two models")
-            };
+        let never = |_: &Path,
+                     _: &Path,
+                     _: &Path|
+         -> Result<
+            dr_sources::foldseek::TmReading,
+            dr_sources::foldseek::FoldseekError,
+        > { panic!("no comparison may run without two models") };
         match compare_structures(&fetcher, &work, None, Some("Q92772"), &never).await {
             StructuralEvidence::NoStructure { reason } => assert!(reason.contains("UniProt")),
             other => panic!("expected NoStructure, got {other:?}"),
@@ -1913,10 +1936,13 @@ mod tests {
     async fn a_work_directory_that_cannot_hold_the_models_does_not_run_foldseek() {
         let (_tmp, fetcher, work) = structure_scratch("staging");
         seed_both(&fetcher);
-        let never =
-            |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
-                panic!("Foldseek must not run")
-            };
+        let never = |_: &Path,
+                     _: &Path,
+                     _: &Path|
+         -> Result<
+            dr_sources::foldseek::TmReading,
+            dr_sources::foldseek::FoldseekError,
+        > { panic!("Foldseek must not run") };
         // The directory does not exist, so the first model cannot be written.
         let gone = work.join("does-not-exist");
         match compare_structures(&fetcher, &gone, Some("O76039"), Some("Q92772"), &never).await {

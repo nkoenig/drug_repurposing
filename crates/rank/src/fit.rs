@@ -189,9 +189,10 @@ pub enum FitRefusal {
     )]
     MixedArms,
     #[error(
-        "the rankings were scored on the curated arm, which compiles both anchors' own \
-         answers into the binary (`D-044`); fit on `--no-curated` or the weights are \
-         fitted to the measurements the pipeline is supposed to find"
+        "the rankings were scored on the curated arm, which held both anchors' own \
+         answers (`D-044`); re-score them with a current build, which holds none \
+         (`D-099`), or the weights are fitted to the measurements the pipeline is \
+         supposed to find"
     )]
     CuratedArm,
     #[error(

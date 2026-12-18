@@ -46,8 +46,8 @@ fn a_known_file_is_added_by_its_contents_and_offered_to_the_wizard() {
     assert!(
         has(&h, "The project's own measurements")
             && has(&h, "1 screen entry and 2 paper readings")
-            && has(&h, "blind test"),
-        "what ships with the app is listed, with how to withhold it"
+            && has(&h, "No run reads them"),
+        "what ships with the app is listed, and that no run reads it"
     );
 
     h.state_mut().data.path = cells.display().to_string();
@@ -69,10 +69,16 @@ fn a_known_file_is_added_by_its_contents_and_offered_to_the_wizard() {
     h.get_by_label("Back to the run wizard").click();
     h.state_mut().wizard.workspace = Some(Workspace::new(project.path()));
     h.state_mut().wizard.step = Step::Evidence;
-    h.state_mut().wizard.evidence.cells.choice = Choice::Use;
+    // The Evidence step no longer offers the built-in files (`D-097`); what
+    // the wizard still has to do is carry a named file into the spec with
+    // the library's hash.
+    {
+        let cells_row = &mut h.state_mut().wizard.evidence.cells;
+        cells_row.choice = Choice::Use;
+        cells_row.path = choices[0].source.path.display().to_string();
+    }
     settle(&mut h);
-    h.get_by_label("any name at all.dat").click();
-    settle(&mut h);
+    assert!(!has(&h, "BUILT IN"));
     let spec = h
         .state()
         .wizard
@@ -167,15 +173,18 @@ fn an_unseen_table_is_mapped_checked_and_added_on_trial() {
     assert!(entry.on_trial);
     assert_eq!(entry.role(), Some(Role::CompoundMeasurements));
 
-    // The wizard offers it as the person's own measurements, unticked.
+    // The Evidence step no longer offers it (`D-097`): a run is given one
+    // with `--source`, and a repeated run keeps the ones it was given. What
+    // the wizard still has to do is carry such a source into the spec and
+    // cite it as on trial.
     h.get_by_label("Back to the run wizard").click();
     h.state_mut().wizard.workspace = Some(Workspace::new(project.path()));
     h.state_mut().wizard.step = Step::Evidence;
     settle(&mut h);
-    assert!(has(&h, "YOUR OWN COMPOUND MEASUREMENTS"));
-    assert!(has(&h, "ON TRIAL"));
+    assert!(!has(&h, "YOUR OWN COMPOUND MEASUREMENTS"));
     assert!(h.state().wizard.evidence.measurements.is_empty());
-    h.get_by_label("screen.csv").click();
+    let theirs = h.state().library.entries[0].source_ref().unwrap();
+    h.state_mut().wizard.evidence.measurements.push(theirs);
     settle(&mut h);
     let ws = Workspace::new(project.path());
     let spec = h.state().wizard.evidence.spec(&ws);
@@ -341,8 +350,13 @@ fn the_wizard_marks_a_moved_file_and_keeps_a_repeated_runs_own_sources() {
     theirs.on_trial = true;
     h.state_mut().wizard.evidence.measurements.push(theirs);
     settle(&mut h);
-    assert!(has(&h, "FILE MOVED OR CHANGED"));
-    assert!(has(
+    // A file that moved is reported on the Data screen, which is where files
+    // are kept; the Evidence step no longer lists them (`D-097`).
+    assert!(!has(&h, "FILE MOVED OR CHANGED"));
+    // The repeated run's own measurement source is not shown on this step
+    // (`D-097`) and still reaches what the run is given; the Review step is
+    // where it is listed, so it is carried and not silent.
+    assert!(!has(
         &h,
         "from the run being repeated; not in your data library"
     ));
@@ -350,11 +364,35 @@ fn the_wizard_marks_a_moved_file_and_keeps_a_repeated_runs_own_sources() {
     let spec = h.state().wizard.evidence.spec(&ws);
     assert_eq!(spec.sources_in(Role::CompoundMeasurements).count(), 1);
 
-    h.get_by_label("Leave out").click();
+    // A file a repeated run named, which has moved, is the one thing the
+    // step still shows for a built-in role -- without it the run is blocked
+    // with no way back to the program's own copy (`D-097`).
+    {
+        let screen = &mut h.state_mut().wizard.evidence.redundancy;
+        screen.choice = Choice::Use;
+        screen.path = "gone/screen.tsv".into();
+    }
     settle(&mut h);
-    assert!(h.state().wizard.evidence.measurements.is_empty());
-    // The paralog screen is built in and asks for nothing.
-    assert!(has(&h, "AbbVie 36K, Flister 2024"));
+    assert!(has(&h, "gone/screen.tsv"));
+    assert!(has(&h, "FILE NOT FOUND"));
+    assert!(has(&h, "named by the run being repeated"));
+    h.get_by_label("Use the built-in copy").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().wizard.evidence.redundancy.choice,
+        Choice::Skip,
+        "the way out puts the run back on the program's own copy"
+    );
+    assert!(!has(&h, "gone/screen.tsv"));
+
+    // The paralog screen is built in and asks for nothing. The Evidence step
+    // no longer lists it (`D-097`); the run is still told which dataset it
+    // read, and that is what the Review step prints.
+    assert!(!has(&h, "AbbVie 36K, Flister 2024"));
+    assert_eq!(
+        spec.instead_of_a_file(Role::ParalogScreen),
+        Some("the program's own copy (AbbVie 36K, Flister 2024)")
+    );
 }
 
 #[test]

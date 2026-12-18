@@ -292,6 +292,49 @@ async fn when_no_index_can_be_asked_the_search_fails_and_names_each() {
     );
 }
 
+/// "Is the same paper" is not transitive as the rows stand: a PMC row with a
+/// PMCID and no PMID shares nothing with a Crossref row carrying only a DOI,
+/// so the two stay apart until an index returns both — and then they must
+/// become one row, not stay two with the third folded into whichever matched
+/// first.
+#[test]
+fn rows_that_share_nothing_become_one_once_an_index_lists_both_names() {
+    use dr_survey::Index;
+    let row = |pmid: Option<u32>, pmcid: Option<&str>, doi: Option<&str>, by: Index| {
+        let mut r =
+            dr_survey::PaperRow::of_pmid(pmid.unwrap_or(0), "One paper", doi, pmcid, vec![]);
+        if pmid.is_none() {
+            r.pmid = None;
+            r.key = pmcid
+                .map(|p| format!("PMC:{p}"))
+                .or_else(|| doi.map(|d| format!("DOI:{d}")))
+                .unwrap();
+        }
+        r.listed_by = vec![by];
+        r
+    };
+    let mut papers = Vec::new();
+    dr_survey::search::merge(&mut papers, row(None, Some("PMC4"), None, Index::Pmc));
+    dr_survey::search::merge(
+        &mut papers,
+        row(None, None, Some("10.x/y"), Index::Crossref),
+    );
+    assert_eq!(papers.len(), 2, "nothing yet links the two");
+    // PubMed returns the paper under both names.
+    dr_survey::search::merge(
+        &mut papers,
+        row(Some(99), Some("PMC4"), Some("10.x/y"), Index::PubMed),
+    );
+    assert_eq!(papers.len(), 1, "one paper is one row");
+    let one = &papers[0];
+    assert_eq!(one.key, "PMID:99");
+    assert_eq!(one.pmcid.as_deref(), Some("PMC4"));
+    assert_eq!(one.doi.as_deref(), Some("10.x/y"));
+    let mut by = one.listed_by.clone();
+    by.sort_by_key(|i| format!("{i:?}"));
+    assert_eq!(by, vec![Index::Crossref, Index::Pmc, Index::PubMed]);
+}
+
 #[test]
 fn every_index_says_what_it_is_and_what_it_covers() {
     for index in Index::ALL {

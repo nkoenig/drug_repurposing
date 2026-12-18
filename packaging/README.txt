@@ -25,7 +25,8 @@ Programs some features need
 These are not in this archive. Each feature says so when its program is
 missing.
 
-pdftotext, pdftoppm (poppler-utils)   reading free-copy PDFs and their figures
+pdftoppm (poppler-utils)              showing a model a figure out of a PDF
+                                      (a PDF's text is read by the program)
 Claude Code or the Codex CLI          reading papers with a signed-in model
 
 Check a download

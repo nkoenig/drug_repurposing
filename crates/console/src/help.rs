@@ -14,7 +14,6 @@ pub enum Help {
     Workspace,
     CaseSource,
     Variant,
-    EvidenceArm,
     Structures,
     ParalogScreen,
     EmaRegister,
@@ -40,11 +39,10 @@ pub struct Topic {
 }
 
 impl Help {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::Workspace,
         Self::CaseSource,
         Self::Variant,
-        Self::EvidenceArm,
         Self::Structures,
         Self::ParalogScreen,
         Self::EmaRegister,
@@ -90,15 +88,6 @@ impl Help {
                     "If the report does not say, stop and ask: a wrong consequence sends Layer 1 down the wrong route without any error.",
                 ],
             },
-            Self::EvidenceArm => Topic {
-                title: "Use all evidence, or run a blind test?",
-                about: "The project holds a few measurements entered by hand from its own documents, such as the Rarebase neuron screen's allopurinol result for CDKL2. They are cited and real, but they are the answer for the anchor cases. A blind test hides them to show what the pipeline finds on its own.",
-                choose: &[
-                    "Use all evidence for an ordinary run: it is the best answer the project can give.",
-                    "Run a blind test to check what the pipeline would find for a case that has no such measurement, which is every new case.",
-                    "Whenever you quote a result, say which of the two it came from.",
-                ],
-            },
             Self::Structures => Topic {
                 title: "Protein structures",
                 about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. The comparison is built in and every run makes it, downloading AlphaFold models as it needs them.",
@@ -134,9 +123,9 @@ impl Help {
             },
             Self::OwnMeasurements => Topic {
                 title: "Your own compound measurements",
-                about: "A screen or experiment of yours that measured how much a compound changed a gene. Added under Data, where you say which columns hold the compound, the gene and the fold change, and state what the file does not: what was measured, in which cells, at what dose.",
+                about: "A screen or experiment of yours that measured how much a compound changed a gene. Added under Data, where you say which columns hold the compound, the gene and the fold change, and state what the file does not: what was measured, in which cells, at what dose. The Evidence step no longer offers them (`D-097`); a run is given one with `--source` on the command line, and a repeated run keeps the ones it was given.",
                 choose: &[
-                    "Tick a source to let it fill Slot 2. It is cited to the name you gave it, and runs that use a source still on trial are marked.",
+                    "A source fills Slot 2 for the compounds and genes it measured, cited to the name you gave it, and a run using one still on trial is marked.",
                     "Run once with it and once without, then compare the two runs, to see exactly what it changed.",
                     "A measurement in cells unlike the case's tissue fills Slot 2 and not Slot 3.",
                 ],
@@ -167,15 +156,16 @@ impl Help {
                 choose: &[
                     "Use the register to have cancer-line results weighed and reported.",
                     "Leave the threshold empty to report them as leads only; that is the cautious choice and the default.",
+                    "It is a number between 0 and 1. 0.05 counts a cancer-line result only where two lines agree; empty leaves transfer unset and nothing is carried over.",
                     "The measured carry-over to neurons and muscle is small (about 0.02 to 0.04); 0.020 admits all of it. Setting a threshold is the team's call, not a tuning knob.",
                 ],
             },
             Self::Weights => Topic {
                 title: "Which weights score the paralogs?",
-                about: "Layer 1 combines seven dimensions into one composite score with a weight vector. Every composite and every 'decided' ranking is a share of that vector. The designed weights were set by hand; a weight file comes from `dr rank fit` and records how it was fitted.",
+                about: "Layer 1 combines seven dimensions into one composite score with a weight vector. Every composite and every 'decided' ranking is a share of that vector. The designed vector was set by hand and has no recorded derivation (OQ-33); a weight file comes from `dr rank fit` and records the labeled set, the arm and both losses of the fit that produced it.",
                 choose: &[
                     "Use the designed weights unless the team has a fitted file it means to use.",
-                    "There is no slider on purpose: changing weights until a chosen drug wins fits the scorer to the answer.",
+                    "There is no slider on purpose: adjusting weights until a chosen drug wins is barred, because it fits the scorer to the answer.",
                 ],
             },
             Self::SearchBreadth => Topic {
@@ -189,20 +179,21 @@ impl Help {
             },
             Self::PaperReading => Topic {
                 title: "Read the literature?",
-                about: "With this on, the run lists the papers on the case's gene from six publication indexes, adds the papers that link each candidate drug to its target, fetches them, and has the chosen model read them. Every answer is checked against the paper's own words. An amount by which a drug changed a target gene fills Slot 2 only when the model has been scored on the gold set and cleared the bar. A drug a paper says improved a model of the disease is reported on a second route, apart.",
+                about: "With this on, the run lists the papers on the case's gene from six publication indexes (Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ), adds the papers that link each candidate drug to its target, fetches them, and has a model read them. Every answer is checked against the paper's own words. From one reading it takes two things: by how much a drug changed a target gene, which can fill Slot 2, and which drugs a paper says improved a model of the disease, which is a second route reported apart.",
                 choose: &[
                     "Use it when you want the papers found and read; it was off in every published figure.",
-                    "It needs the model's tool signed in under Models, and each piece of a paper read is one call on that account.",
-                    "The two counts cap the calls: how many of the gene's papers are read whole, and how many pieces of one paper are read for one drug and target.",
+                    "The model on this computer does the reading, about a minute a piece. Nothing leaves the machine, and readings already made today are not asked again.",
+                    "An amount counts as evidence only because that model was checked against 40 effect statements a person had read by hand; on the disease-model route the model's accuracy has not been measured.",
+                    "The two counts cap the work: how many of the gene's papers are read whole, and how many pieces of one paper are read for one drug and target.",
                 ],
             },
             Self::ReaderModel => Topic {
                 title: "Which model reads papers?",
-                about: "The model that reads, and the tool it runs through. A gold-set score belongs to one exact model through one tool: the same model through Claude Code and through the API are scored separately.",
+                about: "The console reads with the model that runs on this computer: Qwen3.8-27B, through a llama.cpp build the program downloads. There is nothing to choose and no account to sign in to, and no paper leaves the machine. It comes with the score it earned on this project's gold set, so its amounts can fill Slot 2.",
                 choose: &[
-                    "Type the model's full name, such as claude-opus-5-5, not an alias such as opus. An alias can come to mean another model, and the score would not follow it.",
-                    "A larger model reads more carefully and uses more of the account per call.",
-                    "A model fills nothing until it has been scored. The model on this computer comes with the score it earned on this project's gold set, and needs no account.",
+                    "Nothing to choose here. To read with another model, run from the command line with --reader, and score it there: a gold-set score belongs to one exact model through one tool, so an unscored reader fills nothing.",
+                    "The program downloads the engine for Linux on x86-64 only. Elsewhere, install llama.cpp and name its server with --reader-tool on the command line -- a build the program did not download is unscored, so its amounts fill nothing.",
+                    "Each piece takes about a minute on a graphics card with 24 GB. Readings already made today are not asked again.",
                 ],
             },
             Self::GoldSetScore => Topic {

@@ -17,8 +17,7 @@ use chrono::{TimeZone, Utc};
 use dr_core::candidate::Slot;
 use dr_core::compound::CompoundRef;
 use dr_core::evidence::{
-    CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
-    MeasuredEffect,
+    Direction, EffectError, ExperimentalCondition, Levels, Measurand, MeasuredEffect,
 };
 use dr_core::gene::GeneRef;
 use dr_core::gene_class::GeneClass;
@@ -463,22 +462,16 @@ pub struct ScreenLibrary {
 impl ScreenLibrary {
     /// The screen entries this project entered by hand, from the file that
     /// ships with the program (`crate::project`).
+    ///
+    /// **No run reads this (`D-099`).** It is the project's own record of what
+    /// it measured and a fixture for tests; a run's screens come only from a
+    /// `--screens` file a person named.
+    /// `tests/no_run_reads_the_hand_entered_measurements.rs` scans the source
+    /// of all six crates that can reach this crate, so a call cannot come back
+    /// unnoticed.
     pub fn builtin() -> Self {
         Self {
             entries: crate::project::shipped().screens.clone(),
-        }
-    }
-
-    /// The screen library a run of this mode may see (`D-044`).
-    ///
-    /// Under [`CuratedEvidence::Withheld`] this is empty, not reduced: the
-    /// only built-in entry *is* the CDKL5 anchor's answer, so a blinded run
-    /// has no curated screens at all. A `--screens` YAML file supplied on the
-    /// command line is a separate input and is unaffected.
-    pub fn for_run(curated: CuratedEvidence) -> Self {
-        match curated {
-            CuratedEvidence::Admitted => Self::builtin(),
-            CuratedEvidence::Withheld => Self::default(),
         }
     }
 

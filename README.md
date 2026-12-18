@@ -62,7 +62,7 @@ A run works without any of these. Each one switches on something that otherwise 
 |---|---|---|
 | Claude Code, signed in | reading the literature with a model, on the command line and in the console's **Literature** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
 | A graphics card with about 24 GB of memory | reading the literature, which is on by default and by default uses `local:qwen3.8-27b`, an open model run on this computer | no account or key. The first use downloads 16.6 GB of model and llama.cpp into `~/.cache/dr-models` (`DR_MODELS_DIR` moves it). Linux only unless you install llama.cpp and pass `--reader-tool <llama-server>`. No figure images yet |
-| `pdftotext` and `pdftoppm` at `/usr/bin` | reading PDF copies of papers and their figures | `poppler-utils` on Debian and Ubuntu |
+| `pdftoppm` at `/usr/bin` | showing a model a figure out of a PDF copy of a paper | `poppler-utils` on Debian and Ubuntu. Reading a PDF's **text** needs nothing installed (`D-098`) |
 | `ANTHROPIC_API_KEY` in the environment | `dr extract probe` and `dr extract figures` without `--dry-run` | read from the environment and nowhere else. Every call costs money. A run's papers are not read with it |
 | `DR_UNPAYWALL_EMAIL` in the environment | free copies of papers from Unpaywall, when the literature is read | the contact address Unpaywall requires, sent to Unpaywall only |
 
@@ -116,11 +116,11 @@ dr literature search CDKL5 --disease "CDKL5 deficiency disorder"          # list
 dr --store ./evidence.sqlite store runs                                    # runs recorded with --store
 ```
 
-Flags placed before the subcommand (`--redundancy`, `--ema`, `--no-curated`, `--cache`, `--format` and others) work with every subcommand. `--format json` or `--format csv` gives machine-readable output. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
+Flags placed before the subcommand (`--redundancy`, `--ema`, `--cache`, `--format` and others) work with every subcommand. `--format json` or `--format csv` gives machine-readable output. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
 
 **The cache.** Every external response is saved under `<source>/<date>/<hash>.json` in the cache folder, keyed by source, query and date. A re-run on the same day replays it; a run on a later day fetches again, because the source may have changed. Two runs are comparable only on the same cache date.
 
-**Two arms.** The anchors' key measurements are compiled into the program, so a default anchor run is handed one of its own answers. `--no-curated` (on the command line) or the **blind test** (in the console) withholds them. Expect it to find less, and say which arm a number came from.
+**Every run is blind.** The anchors' key measurements ship inside the program, and **no run reads them** (`D-099`): a run that found an answer it had been handed would not show that the method works. Slot 2 is filled from a paper the program read, from a measurements file you name with `--screens`, or not at all. Expect the anchor cases to abstain, and never quote a figure from a build that held those measurements as if it came from this one.
 
 `bench/README.md` explains the benchmark report. `CLAUDE.md` lists every reproduce command.
 

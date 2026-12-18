@@ -13,7 +13,7 @@
 //! unread rather than as a literature without an effect size, and every test
 //! asserts that nothing was fetched live.
 
-use dr_core::evidence::{CuratedEvidence, Direction, Measurand};
+use dr_core::evidence::{Direction, Measurand};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::DbSource;
@@ -206,15 +206,9 @@ fn seeded_cache(name: &str) -> (TempDir, Cache) {
 }
 
 async fn run(fetcher: &Fetcher, route: &ExtractionRoute<'_>) -> EngineLOutput {
-    let out = run_engine_l(
-        fetcher,
-        &utrn(),
-        Direction::Up,
-        CuratedEvidence::Admitted,
-        route,
-    )
-    .await
-    .unwrap();
+    let out = run_engine_l(fetcher, &utrn(), Direction::Up, route)
+        .await
+        .unwrap();
     assert_eq!(
         fetcher.traffic().live_fetches,
         0,

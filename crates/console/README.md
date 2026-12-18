@@ -55,9 +55,11 @@ powershell -ExecutionPolicy Bypass -File .\install-dr-console.ps1
 
 Known limits on Windows:
 
-- **Dimension 2 cannot be computed.** Foldseek publishes no Windows build.
-  The evidence step shows protein structures as unavailable and says what
-  skipping them costs (composites 0.10 of the scale wider).
+- **The model that reads papers does not run here.** The program downloads
+  llama.cpp for Linux on x86-64 only, so install llama.cpp yourself and name
+  its `llama-server` with `--reader-tool`, or choose a reader that signs in.
+  A build you name is one the gold set has not scored, so its amounts fill
+  Slot 2 nowhere.
 - **Renderer.** Windows starts with wgpu (Direct3D 12), which survives
   Remote Desktop where OpenGL often does not. If it fails, the app relaunches
   itself once with OpenGL. `DR_CONSOLE_RENDERER=glow` or `=wgpu` forces one.

@@ -11,7 +11,7 @@ use dr_console::wizard::{CaseSource, Choice, EvidenceStep, Step};
 use dr_console::workspace::Workspace;
 use dr_core::provenance::DbSource;
 use dr_layer3::Layer3Report;
-use dr_run::{EvidenceArm, InputSpec};
+use dr_run::InputSpec;
 use dr_sources::cache::{Cache, CacheKey};
 use dr_sources::hgnc;
 use egui_kittest::Harness;
@@ -50,7 +50,7 @@ fn workspace(with_run: bool) -> tempfile::TempDir {
         .unwrap();
     if with_run {
         std::fs::create_dir_all(ws.console_dir()).unwrap();
-        let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+        let mut spec = InputSpec::new(dir.path(), ".dr-cache");
         spec.set(
             dr_run::library::Role::NonUsApprovals,
             "data/ema/ema_medicines.xlsx",
@@ -195,29 +195,24 @@ fn no_built_in_input_needs_a_choice() {
     e.reading = Choice::Unset;
     assert!(e.blocks(&ws).unwrap().contains("reads the literature"));
     e.reading = Choice::Use;
-    assert!(e.blocks(&ws).unwrap().contains("under Models"));
-    // The model on this computer needs no sign-in, only an engine.
-    e.reader = Some(dr_sources::reader::ReaderModel::default_reader());
+    // There is no model to choose: the step reads with the one that runs on
+    // this computer, which needs no sign-in, only an engine.
+    assert_eq!(
+        e.reader,
+        Some(dr_sources::reader::ReaderModel::default_reader())
+    );
     e.reader_signed_in = false;
     let why = e.blocks(&ws).unwrap();
     assert!(
         why.contains("cannot run here") && why.contains("Linux"),
         "{why}"
     );
+    assert!(!why.contains("under Models"), "no model to choose: {why}");
     e.reader_signed_in = true;
     assert_eq!(e.blocks(&ws), None, "it reads under the shipped score");
-    e.reader_signed_in = false;
-    let reader =
-        dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::Codex, "gpt-test");
-    e.reader = Some(reader.clone());
-    assert!(
-        e.blocks(&ws)
-            .unwrap()
-            .contains("Sign in to ChatGPT (Codex CLI)")
-    );
-    e.reader_signed_in = true;
-    assert_eq!(e.blocks(&ws), None);
-    // The one choice lists the papers and reads them (`D-092`).
+    // The one choice lists the papers and reads them (`D-092`), with the
+    // model that runs here.
+    let reader = dr_sources::reader::ReaderModel::default_reader();
     let spec = e.spec(&ws);
     assert_eq!(spec.survey.as_ref().unwrap().reader, Some(reader.clone()));
     assert!(spec.extract);
@@ -228,7 +223,7 @@ fn no_built_in_input_needs_a_choice() {
     );
     assert!(
         spec.equivalent_command(Path::new("cases/x.yaml"), None)
-            .contains("--reader codex:gpt-test")
+            .contains("--reader local:qwen3.8-27b")
     );
     // A score taken under another request blocks rather than reading as none.
     let trust = ws.reader_trust_path(&reader);
@@ -280,9 +275,6 @@ fn no_built_in_input_needs_a_choice() {
     assert!(e.blocks(&ws).unwrap().contains("give its path"));
     e.ema.path = "anywhere/medicines.xlsx".into();
     assert!(e.blocks(&ws).unwrap().contains("EMA register is not at"));
-    // The arm defaults to holding every measurement; the blind test is a
-    // choice the user makes.
-    assert_eq!(EvidenceStep::default().arm, EvidenceArm::AllHeld);
     // A run built from the step names exactly what was chosen.
     e.ema.choice = Choice::Skip;
     let spec = e.spec(&ws);
@@ -354,7 +346,7 @@ fn export_says_what_the_file_holds_about_the_patient_before_writing_anything() {
 fn a_run_whose_inputs_cannot_load_fails_before_recording_anything() {
     let dir = workspace(false);
     let ws = Workspace::new(dir.path());
-    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache");
     spec.set(dr_run::library::Role::Weights, "no-such-weights.json");
     let case =
         dr_layer1::CaseInput::from_yaml_file(ws.shared_cases_dir().join("cdkl5_n1.yaml")).unwrap();

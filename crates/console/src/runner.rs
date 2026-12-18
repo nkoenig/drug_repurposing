@@ -76,6 +76,10 @@ impl RunHandle {
             crate::bg::block_on(dr_store::EvidenceStore::open(&store))
                 .map_err(|e| format!("creating the evidence store: {e}"))?;
         }
+        // Giving up on the local model lasts for one run. This process
+        // outlives a run, so a slow load in an earlier one must not leave
+        // every later run reporting its pieces unread.
+        dr_sources::local_model::ask_again();
         let surveys = spec.survey.is_some();
         let (tx, rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();

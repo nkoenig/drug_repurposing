@@ -55,10 +55,16 @@ fn string(v: &Value) -> Option<String> {
 /// A DOI in the one spelling records are compared by.
 pub fn normal_doi(doi: &str) -> Option<String> {
     let d = doi.trim().to_lowercase();
+    // Every prefix a register writes a DOI with. One missing spelling drops
+    // the record: a DOI that does not normalise is no identifier at all, and
+    // the row is dropped before any index's count sees it.
     let d = d
         .trim_start_matches("https://doi.org/")
         .trim_start_matches("http://doi.org/")
+        .trim_start_matches("https://dx.doi.org/")
         .trim_start_matches("http://dx.doi.org/")
+        .trim_start_matches("dx.doi.org/")
+        .trim_start_matches("doi.org/")
         .trim_start_matches("doi:")
         .trim();
     d.starts_with("10.").then(|| d.to_string())

@@ -64,10 +64,7 @@ async fn a_run_records_which_arm_it_was_and_which_scale_it_used() {
         .await
         .unwrap();
     store
-        .begin_run(&meta(
-            "dr --no-curated layer3 run cases/cdkl5_n1.yaml",
-            Arm::Blinded,
-        ))
+        .begin_run(&meta("dr layer3 run cases/cdkl5_n1.yaml", Arm::Blinded))
         .await
         .unwrap();
 
@@ -87,7 +84,7 @@ async fn a_run_records_which_arm_it_was_and_which_scale_it_used() {
 #[tokio::test]
 async fn a_run_whose_arm_was_not_recorded_is_refused() {
     // `Arm::NotRecorded` is honest about a Layer 1 paralog ranking, which the
-    // flag never reaches. It is not honest about a Layer 3 run: `--no-curated`
+    // withholding never reached. It is not honest about a Layer 3 run: it
     // reaches Layer 2 and Layer 3, so the arm is always known there, and
     // writing "not recorded" would turn a fact the process holds into a gap in
     // the record someone later reads as "curated" by default.
