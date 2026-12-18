@@ -11,6 +11,8 @@ Every pull request that changes what a user sees adds a line under
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - **A model that runs on your own computer can read the papers.**
@@ -21,8 +23,9 @@ Every pull request that changes what a user sees adds a line under
   per piece. On the 40 hand-read rows it scored 91.7% with no false
   positives, against 92.3% for Claude Opus 5.5. It does not read figure
   images yet. The program downloads llama.cpp for Linux only; elsewhere,
-  install llama.cpp and name its `llama-server` with `--reader-tool`. The
-  Evidence Console offers it under **Models**.
+  install llama.cpp and name its `llama-server` with `--reader-tool`. It is
+  the reader a run uses unless `--reader` names another, and the only one the
+  Evidence Console uses.
 - **A drug can now be *reachable*.** `dr layer3 run` and `bench run --live` read the
   peak blood level off the FDA label of each drug a screen tested at
   one stated concentration, and compares the two. If the label's level is at
@@ -31,10 +34,14 @@ Every pull request that changes what a user sees adds a line under
   that level in the affected tissue, and the label was read by a model whose
   readings are not scored. Nothing checks that the label's dose is an
   ordinary adult oral one. `--format csv` gains an `exposure` column. On by
-  default (`--no-exposure` turns it off). It reads through `--reader`'s signed-in
-  tool, or the same model through Claude Code or the Codex CLI when `--reader` is
-  reached by API key; where no such tool is installed the run says so and
-  looks nothing up. Not yet in the Evidence Console.
+  default (`--no-exposure` turns it off). The label is read by whichever
+  reader the run uses -- by default the model on your own computer, so this
+  needs no account; with `--reader` naming a model reached by API key, it is
+  read through Claude Code or the Codex CLI instead. Where no reader is
+  available the run says so and looks nothing up. **The Evidence Console
+  never looks a blood level up**, so a run started from the console has an
+  empty *reachable* list whatever its evidence; those records are
+  *unresolved* instead.
 
 ### Changed
 
@@ -218,5 +225,6 @@ The first tagged release, and the first with binaries to download.
   not gate the disease-model route.
 - Label text quoted from openFDA tables is shown without its HTML tags.
 
-[Unreleased]: https://github.com/nkoenig/drug_repurposing/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nkoenig/drug_repurposing/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nkoenig/drug_repurposing/releases/tag/v0.3.0
 [0.2.0]: https://github.com/nkoenig/drug_repurposing/releases/tag/v0.2.0
