@@ -6,7 +6,15 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-17 (latest) — The local model is the default reader and its score ships (`D-094`)
+## 2026-12-18 (latest) — Four reviews of PR 62, and what each check actually checked (`D-095`)
+
+**Done.** Fixed what an adversarial review of the whole of PR 62 found — my own read plus four independent readers, one per part of the diff. The label checks kept three readings that put a wrong figure or a wrong dose on a `reachable` record (a run-on second sentence, a quote cut at an abbreviation's full stop, two doses in one sentence, a clause stating two molecular weights, an AUC written with a space). The shipped gold-set score was pinned to a **file name**: the unpacked `llama-server` was never hashed, so any llama.cpp at that path read under 91.7%, on any computer — `EngineSpec::server_sha256` and `engine_is_the_pinned_build()` now pin it, and the score is dropped with a note saying why. Dimension 2's coverage was computed and discarded, so a pair sharing half its length read 1.000 with nothing saying so. One non-finite coordinate hung a run for ever. Three console readers said "not used" for inputs every run uses, and the run comparison called a pre-`D-089` run "Same optional inputs". A failed PMC fetch counted as a paper read. `merge` was not transitive, so one paper could stay two rows. Full list, with what was left, in `D-095`.
+
+**Verified.** 1,318 tests pass; clippy clean under `-D warnings`; the 95% coverage gate passes. Each of the label failures and the half-coverage structure score was reproduced before the fix and is now a test. **The Windows CI job was red on this branch** — a test I added during the previous review used a `cfg(unix)` helper without the gate — and is fixed.
+
+**Not verified.** No run of the pipeline since these changes: no anchor run, no benchmark, the console not launched, Windows and macOS not run. The coverage figure a human might plan on (`D-087`'s 15%) comes from a probe that models none of these refusals, so it reads high; the probe's two-weight bug is fixed but the figure has not been re-measured. The score's remaining mismatch with the route — it is per-row-span precision, taken on a differently built question — is recorded, not closed.
+
+## 2026-12-17 — The local model is the default reader and its score ships (`D-094`)
 
 **Done.** `--reader` defaults to `local:qwen3.8-27b`; `ReadingTrust::shipped` gives it the gold-set score kept in `crates/layer2/trust/`; the console defaults to it and to reading. `dr extract probe` takes `--reader-tool`. A test that ran `extract probe` with the default reader started the real model once and left it running; it was stopped, and the probe now runs no engine a test did not name.
 

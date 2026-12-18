@@ -4897,14 +4897,18 @@ fn render_literature(
     }
     writeln!(
         out,
-        "  {} papers match; {} listed, {} fetched, {} read by a model. Searched {}. Survey {:?}.",
-        r.papers_matching,
-        r.papers_listed,
-        r.papers_fetched,
-        r.papers_read,
-        r.searched_on,
-        r.survey
+        "  {} listed, {} fetched, {} read by a model. Searched {}. Survey {:?}.",
+        r.papers_listed, r.papers_fetched, r.papers_read, r.searched_on, r.survey
     )?;
+    // Europe PMC's own total, under its own name: the other five indexes
+    // return no total, so this is not a figure the listing is a cut of.
+    if r.papers_matching > 0 {
+        writeln!(
+            out,
+            "  Europe PMC reports {} matching record(s); the other indexes report no total.",
+            r.papers_matching
+        )?;
+    }
     if r.pair_papers > 0 {
         writeln!(
             out,

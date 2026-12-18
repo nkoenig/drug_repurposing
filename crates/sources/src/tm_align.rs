@@ -18,6 +18,19 @@
 //! with the Foldseek binary on real structures, not taken from its source.
 //! Measured 2026-12-17: 153 of 156 kinase-domain pairs within 0.001 and the
 //! largest difference 0.0012; whole-protein pairs agree less well (`D-090`).
+//!
+//! # What this is not a clean-room copy of
+//!
+//! `D-090` records that this was not written from **Foldseek's** GPL source,
+//! and that is accurate. It is a narrower claim than it reads as: the numeric
+//! constants below are the **Zhang lab reference `TMalign.cpp`'s**, not the
+//! 2005 paper's -- the `d8` cut-off, the `d0` floors, the simplification
+//! step, the gap penalties, the fragment lengths and jumps, and the
+//! secondary-structure distance thresholds are in that program and not in the
+//! paper. Whether using them requires its notice to travel with this file is
+//! a question for a person, not for this comment, and no notice is carried
+//! here or in `packaging/` yet. Say "from the published method" only
+//! alongside this paragraph.
 
 // Index arithmetic over several arrays at once reads more plainly as loops
 // over indices than as zipped iterators.
@@ -968,7 +981,14 @@ pub fn read_ca(path: &Path) -> Result<Vec<[f64; 3]>, TmAlignError> {
         if last_residue == Some(residue) {
             continue;
         }
-        let coord = |r: std::ops::Range<usize>| line[r].trim().parse::<f64>().ok();
+        // A coordinate that is not finite is dropped with the residue. Both
+        // widening loops in the search compare distances with `<`, which is
+        // false for a NaN at every width, so one such atom makes them run
+        // without end -- and since `D-091` there is no way to skip the
+        // comparison and no timeout around it.
+        let coord = |r: std::ops::Range<usize>| {
+            line[r].trim().parse::<f64>().ok().filter(|v| v.is_finite())
+        };
         if let (Some(px), Some(py), Some(pz)) = (coord(30..38), coord(38..46), coord(46..54)) {
             out.push([px, py, pz]);
             last_residue = Some(residue);
@@ -1096,6 +1116,37 @@ mod tests {
         let a = align_files(&one, &two).unwrap();
         assert!(a.tm_aligned > 0.999, "{a:?}");
         assert_eq!((a.query_range, a.target_range), ((1, 60), (1, 60)));
+    }
+
+    /// Both widening loops compare distances with `<`, which is false for a
+    /// NaN at every width, so one such atom used to make the search run
+    /// without end -- and since `D-091` there is no switch to skip dimension
+    /// 2 and no timeout around it, so one bad cached model wedged every run
+    /// of that case.
+    #[test]
+    fn a_coordinate_that_is_not_a_number_is_dropped_rather_than_searched_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = chain(60);
+        let bad = dir.path().join("nan.pdb");
+        let mut text = pdb(&x, 'A');
+        let line = text.lines().nth(21).unwrap().to_string();
+        assert!(line[12..16].trim() == "CA", "{line}");
+        let broken = format!(
+            "{}{:>8}{:>8}{:>8}{}",
+            &line[..30],
+            "nan",
+            "nan",
+            "nan",
+            &line[54..]
+        );
+        text = text.replace(&line, &broken);
+        std::fs::write(&bad, &text).unwrap();
+        assert_eq!(read_ca(&bad).unwrap().len(), 59, "the residue is dropped");
+
+        let good = dir.path().join("good.pdb");
+        std::fs::write(&good, pdb(&moved(&x), 'A')).unwrap();
+        // The point of the test is that this returns at all.
+        assert!(align_files(&bad, &good).unwrap().tm_aligned > 0.9);
     }
 
     #[test]

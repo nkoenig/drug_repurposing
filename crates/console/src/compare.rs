@@ -166,7 +166,10 @@ pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
         ("L1000 gene index", Role::L1000GeneIndex),
         ("compound measurements", Role::CompoundMeasurements),
     ] {
-        check(name, a.same_sources(b, role));
+        check(
+            name,
+            a.same_sources(b, role) && a.instead_of_a_file(role) == b.instead_of_a_file(role),
+        );
     }
     check(
         "transfer threshold",

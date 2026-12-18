@@ -216,11 +216,32 @@ fn same_paper(a: &PaperRow, b: &PaperRow) -> bool {
 }
 
 /// Add `new` to `papers`, or fold it into the row that is the same paper.
+///
+/// Folding can give a row an identifier it lacked, and that identifier may be
+/// the one another row is keyed by: PMC lists a paper with a PMCID and no
+/// PMID, Crossref lists it by DOI alone, and the two rows share nothing until
+/// a third index returns both. "Is the same paper" is therefore not
+/// transitive as the rows stand, and taking the first match alone left the
+/// list reporting two papers where there is one.
 pub fn merge(papers: &mut Vec<PaperRow>, new: PaperRow) {
-    let Some(have) = papers.iter_mut().find(|p| same_paper(p, &new)) else {
+    let Some(mut at) = papers.iter().position(|p| same_paper(p, &new)) else {
         papers.push(new);
         return;
     };
+    fold_into(&mut papers[at], new);
+    while let Some(other) =
+        (0..papers.len()).find(|&j| j != at && same_paper(&papers[j], &papers[at]))
+    {
+        let row = papers.remove(other);
+        if other < at {
+            at -= 1;
+        }
+        fold_into(&mut papers[at], row);
+    }
+}
+
+/// Fold `new`'s fields into `have`, which is the same paper.
+fn fold_into(have: &mut PaperRow, new: PaperRow) {
     for index in new.listed_by {
         if !have.listed_by.contains(&index) {
             have.listed_by.push(index);
@@ -518,6 +539,9 @@ pub async fn search(
             }
         }
     }
+    // What the limit cut off. Without it the only counts a reader has are
+    // each index's own `returned`, which say nothing about the union.
+    let dropped_by_the_limit = papers.len().saturating_sub(limit);
     papers.truncate(limit);
     for row in &mut papers {
         row.counts = earlier
@@ -529,6 +553,7 @@ pub async fn search(
         query: topic.query(),
         searched_on: CacheKey::today(source(), "").date,
         hit_count,
+        dropped_by_the_limit,
         papers,
         indexes: reports,
         genes: earlier.map(|e| e.genes.clone()).unwrap_or_default(),

@@ -23,6 +23,7 @@ fn ran(vocab_names: usize) -> ExtractionFunnel {
         compounds_considered: 3,
         compounds_unresolved: 0,
         papers_read: 4,
+        papers_whose_full_text_failed: 0,
         statements_about_a_pair: 6,
         sentences_attempted: 6,
         readings_verified: 1,
@@ -73,17 +74,31 @@ fn the_stage_that_emptied_is_the_stage_the_report_names() {
     f.compounds_considered = 0;
     assert!(f.why_no_reading().unwrap().contains("direction filter"));
 
+    // A paper read from its abstract alone because PMC could not be reached
+    // is not a paper that says nothing (`D-023`).
+    let mut f = ran(5);
+    f.readings_verified = 0;
+    f.statements_about_a_pair = 0;
+    f.papers_whose_full_text_failed = 3;
+    let why = f.why_no_reading().unwrap();
+    assert!(why.contains("4 paper(s) were read"), "{why}");
+    assert!(why.contains("3 of them from the abstract alone"), "{why}");
+
     // Every compound failed to resolve (invariant 7).
     let mut f = ran(5);
     f.readings_verified = 0;
     f.compounds_unresolved = f.compounds_considered;
     assert!(f.why_no_reading().unwrap().contains("MeSH id"));
 
-    // No full text.
+    // No paper had any piece at all, full text or abstract.
     let mut f = ran(5);
     f.readings_verified = 0;
     f.papers_read = 0;
-    assert!(f.why_no_reading().unwrap().contains("full text"));
+    assert!(
+        f.why_no_reading()
+            .unwrap()
+            .contains("no paper had a piece to read")
+    );
 
     // Papers read, nothing about the pair — the `D-046` result for both anchors.
     let mut f = ran(5);

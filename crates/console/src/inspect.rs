@@ -1313,13 +1313,15 @@ pub fn literature(ui: &mut Ui, r: &Layer3Report) -> Option<String> {
     card(ui, |ui| {
         section(ui, "Survey");
         ui.label(format!(
-            "{} papers match; {} listed, {} fetched, {} read by a model. Searched {}.",
-            lit.papers_matching,
-            lit.papers_listed,
-            lit.papers_fetched,
-            lit.papers_read,
-            lit.searched_on
+            "{} listed, {} fetched, {} read by a model. Searched {}.",
+            lit.papers_listed, lit.papers_fetched, lit.papers_read, lit.searched_on
         ));
+        if lit.papers_matching > 0 {
+            ui.label(muted(format!(
+                "Europe PMC reports {} matching record(s); the other indexes report no total.",
+                lit.papers_matching
+            )));
+        }
         for index in &lit.indexes {
             ui.label(muted(index.as_str()));
         }
@@ -1647,7 +1649,11 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                 for role in dr_run::library::Role::ALL {
                     let mut given = s.sources_in(role).peekable();
                     if given.peek().is_none() {
-                        kv(ui, &capitalised(role.label()), muted("not used"));
+                        kv(
+                            ui,
+                            &capitalised(role.label()),
+                            muted(s.instead_of_a_file(role).unwrap_or("not used")),
+                        );
                     }
                     for source in given {
                         kv(

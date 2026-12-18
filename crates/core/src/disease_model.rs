@@ -485,8 +485,10 @@ pub struct LiteratureReport {
     pub survey: String,
     pub query: String,
     pub searched_on: NaiveDate,
-    /// Papers matching, and of those how many were listed, fetched and read
-    /// by a model in whole or part.
+    /// How many records **Europe PMC** reports as matching, and no other
+    /// index -- it is the only one of the six that returns a total, so this
+    /// is not the number the listing is a cut of. 0 when Europe PMC was not
+    /// asked or did not answer. Never print it as the whole search's.
     pub papers_matching: u64,
     pub papers_listed: usize,
     pub papers_fetched: usize,
