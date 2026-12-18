@@ -1,0 +1,200 @@
+{
+ "header": {
+  "type": "esummary",
+  "version": "0.3"
+ },
+ "result": {
+  "uids": [
+   "9723029",
+   "6293279"
+  ],
+  "9723029": {
+   "uid": "9723029",
+   "pubdate": "2022 Oct",
+   "epubdate": "2022 Sep 15",
+   "printpubdate": "2022 Oct",
+   "source": "Neurotherapeutics",
+   "authors": [
+    {
+     "name": "Medici G",
+     "authtype": "Author"
+    },
+    {
+     "name": "Tassinari M",
+     "authtype": "Author"
+    },
+    {
+     "name": "Galvani G",
+     "authtype": "Author"
+    },
+    {
+     "name": "Bastianini S",
+     "authtype": "Author"
+    },
+    {
+     "name": "Gennaccaro L",
+     "authtype": "Author"
+    },
+    {
+     "name": "Loi M",
+     "authtype": "Author"
+    },
+    {
+     "name": "Mottolese N",
+     "authtype": "Author"
+    },
+    {
+     "name": "Alvente S",
+     "authtype": "Author"
+    },
+    {
+     "name": "Berteotti C",
+     "authtype": "Author"
+    },
+    {
+     "name": "Sagona G",
+     "authtype": "Author"
+    },
+    {
+     "name": "Lupori L",
+     "authtype": "Author"
+    },
+    {
+     "name": "Candini G",
+     "authtype": "Author"
+    },
+    {
+     "name": "Baggett HR",
+     "authtype": "Author"
+    },
+    {
+     "name": "Zoccoli G",
+     "authtype": "Author"
+    },
+    {
+     "name": "Giustetto M",
+     "authtype": "Author"
+    },
+    {
+     "name": "Muotri A",
+     "authtype": "Author"
+    },
+    {
+     "name": "Pizzorusso T",
+     "authtype": "Author"
+    },
+    {
+     "name": "Nakai H",
+     "authtype": "Author"
+    },
+    {
+     "name": "Trazzi S",
+     "authtype": "Author"
+    },
+    {
+     "name": "Ciani E",
+     "authtype": "Author"
+    }
+   ],
+   "title": "Expression of a Secretable, Cell-Penetrating CDKL5 Protein Enhances the Efficacy of Gene Therapy for CDKL5 Deficiency Disorder.",
+   "volume": "19",
+   "issue": "6",
+   "pages": "1886-1904",
+   "articleids": [
+    {
+     "idtype": "pmid",
+     "value": "36109452"
+    },
+    {
+     "idtype": "pmcid",
+     "value": "PMC9723029"
+    },
+    {
+     "idtype": "doi",
+     "value": "10.1007/s13311-022-01295-8"
+    },
+    {
+     "idtype": "pii",
+     "value": "S1878-7479(23)00142-3"
+    }
+   ],
+   "fulljournalname": "Neurotherapeutics : the journal of the American Society for Experimental NeuroTherapeutics",
+   "sortdate": "2022/10/01 00:00",
+   "pmclivedate": "2022/12/07"
+  },
+  "6293279": {
+   "uid": "6293279",
+   "pubdate": "2018 Dec 14",
+   "epubdate": "2018 Sep 28",
+   "printpubdate": "2018 Dec 14",
+   "source": "EMBO J",
+   "authors": [
+    {
+     "name": "Muñoz IM",
+     "authtype": "Author"
+    },
+    {
+     "name": "Morgan ME",
+     "authtype": "Author"
+    },
+    {
+     "name": "Peltier J",
+     "authtype": "Author"
+    },
+    {
+     "name": "Weiland F",
+     "authtype": "Author"
+    },
+    {
+     "name": "Gregorczyk M",
+     "authtype": "Author"
+    },
+    {
+     "name": "Brown FC",
+     "authtype": "Author"
+    },
+    {
+     "name": "Macartney T",
+     "authtype": "Author"
+    },
+    {
+     "name": "Toth R",
+     "authtype": "Author"
+    },
+    {
+     "name": "Trost M",
+     "authtype": "Author"
+    },
+    {
+     "name": "Rouse J",
+     "authtype": "Author"
+    }
+   ],
+   "title": "Phosphoproteomic screening identifies physiological substrates of the CDKL5 kinase.",
+   "volume": "37",
+   "issue": "24",
+   "pages": "",
+   "articleids": [
+    {
+     "idtype": "pmid",
+     "value": "30266825"
+    },
+    {
+     "idtype": "pmcid",
+     "value": "PMC6293279"
+    },
+    {
+     "idtype": "doi",
+     "value": "10.15252/embj.201899559"
+    },
+    {
+     "idtype": "pii",
+     "value": "embj.201899559"
+    }
+   ],
+   "fulljournalname": "The EMBO journal",
+   "sortdate": "2018/12/14 00:00",
+   "pmclivedate": "2018/12/18"
+  }
+ }
+}

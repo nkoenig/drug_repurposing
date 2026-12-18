@@ -147,6 +147,10 @@ pub struct SurveySpec {
     /// Where surveys are kept, so a later run reuses what was fetched and
     /// read.
     pub dir: PathBuf,
+    /// The publication indexes asked for papers (`D-092`). A survey
+    /// recorded before then asked Europe PMC alone.
+    #[serde(default = "europe_pmc_alone")]
+    pub indexes: Vec<dr_survey::Index>,
     /// Papers listed by the search.
     pub limit: usize,
     /// Papers whose files are fetched, taken in the search's order from
@@ -162,6 +166,10 @@ pub struct SurveySpec {
     /// The replication rule: independent papers that must report the
     /// improvement. `None` is "not set", and then nothing is emitted.
     pub min_papers: Option<usize>,
+}
+
+fn europe_pmc_alone() -> Vec<dr_survey::Index> {
+    vec![dr_survey::Index::EuropePmc]
 }
 
 impl SurveySpec {
@@ -182,6 +190,7 @@ impl SurveySpec {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
+            indexes: dr_survey::Index::ALL.to_vec(),
             limit: Self::DEFAULT_LIMIT,
             fetch_top: Self::DEFAULT_FETCH_TOP,
             reader: None,
@@ -427,8 +436,14 @@ impl InputSpec {
         if self.evidence == EvidenceArm::BlindTest {
             args.push("--no-curated".into());
         }
+        // Reading the literature is one switch (`D-092`). A run recorded
+        // before then could read papers for compounds and targets without
+        // listing the gene's own, or the reverse; no command repeats that,
+        // and such a run prints as one that read both.
+        if !self.extract && self.survey.is_none() {
+            args.push("--no-literature".into());
+        }
         if let Some(reader) = self.reader() {
-            args.push("--extract".into());
             args.push(format!("--reader {reader}"));
             if let Some(p) = &self.reader_trust {
                 args.push("--reader-trust".into());
@@ -438,23 +453,27 @@ impl InputSpec {
                 .extract_max_statements
                 .filter(|n| *n != DEFAULT_EXTRACT_MAX_STATEMENTS)
             {
-                args.push(format!("--extract-max-statements {n}"));
+                args.push(format!("--literature-max-pieces {n}"));
             }
         }
         if let Some(survey) = &self.survey {
-            args.push("--survey".into());
-            args.push("--survey-dir".into());
+            args.push("--literature-dir".into());
             args.push(quote(&survey.dir.display().to_string()));
             if survey.fetch_top != SurveySpec::DEFAULT_FETCH_TOP {
-                args.push(format!("--survey-fetch {}", survey.fetch_top));
+                args.push(format!("--literature-fetch {}", survey.fetch_top));
             }
             // One `--reader` serves both; a run that also extracts has
             // already named it.
             if let (Some(reader), None) = (&survey.reader, self.reader()) {
                 args.push(format!("--reader {reader}"));
             }
+            if survey.indexes != dr_survey::Index::ALL {
+                for index in &survey.indexes {
+                    args.push(format!("--literature-index {}", index.slug()));
+                }
+            }
             if let Some(n) = survey.min_papers {
-                args.push(format!("--survey-min-papers {n}"));
+                args.push(format!("--literature-min-papers {n}"));
             }
         }
         args.push("layer3 run".into());
@@ -684,18 +703,31 @@ impl Resolved {
                     .with_context(|| format!("trust score {}", path.display()))?
             }
             (None, Some(_)) => {
-                notes.push("note: --reader-trust takes effect only with --extract".into());
+                notes.push(
+                    "note: --reader-trust takes effect only where the literature is read".into(),
+                );
                 ReadingTrust::Unmeasured
             }
-            (_, None) => ReadingTrust::Unmeasured,
+            (Some(reader), None) => {
+                let shipped = ReadingTrust::shipped(&reader);
+                if shipped != ReadingTrust::Unmeasured {
+                    notes.push(format!(
+                        "reader trust: the program's own score for {reader} -- {}",
+                        shipped.label()
+                    ));
+                }
+                shipped
+            }
+            (None, None) => ReadingTrust::Unmeasured,
         };
         let survey_policy = match &spec.survey {
             None => None,
             Some(s) => {
                 let replication = s.policy()?;
                 notes.push(format!(
-                    "literature survey: on. Disease-model route: replication rule {}. The \
-                     reader's accuracy is not measured.",
+                    "literature: the gene's own papers are listed and read. Disease-model \
+                     route: replication rule {}. The reader's accuracy on that route is not \
+                     measured.",
                     replication.describe()
                 ));
                 Some(replication)

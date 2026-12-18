@@ -6,7 +6,35 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-17 (latest) — `--structures` is removed; structures are always compared (`D-091`)
+## 2026-12-17 (latest) — The local model is the default reader and its score ships (`D-094`)
+
+**Done.** `--reader` defaults to `local:qwen3.8-27b`; `ReadingTrust::shipped` gives it the gold-set score kept in `crates/layer2/trust/`; the console defaults to it and to reading. `dr extract probe` takes `--reader-tool`. A test that ran `extract probe` with the default reader started the real model once and left it running; it was stopped, and the probe now runs no engine a test did not name.
+
+**Verified.** Clippy clean. 1,312 tests pass after the review fixes, coverage gate passes. `dr layer3 run cases/adss1.yaml` with no reader flag, once, on this machine (RTX 5090): exit 0 in 32 min 34 s; 76 papers listed, 22 fetched, 22 read by `local:qwen3.8-27b` under the shipped score; 5 amounts read; 14 of the 22 papers had figure pieces the model could not be shown; 0 reachable; no model process left running afterwards.
+
+**Reviewed and fixed.** An adversarial review found the shipped score's fingerprint did not cover the model's settings, another engine named with `--reader-tool` read under the shipped score and shared its cache, the default printed "papers read by" on computers with no engine, a slow computer waited ten minutes on every piece, the label lookup ignored `--reader-tool`, and the console's scoring passed the local model no engine. All fixed; the list and what was left is in `D-094`. The shipped score was re-written from the same cached readings.
+
+**Not verified.** See `D-094`.
+
+## 2026-12-17 — An open model on this computer reads the literature (`D-093`)
+
+**Done.** `dr_sources::local_model`: Qwen3.8-27B (4-bit) run by a pinned llama.cpp the program downloads, checks, starts and stops. `Provider::Local`, `--reader local:qwen3.8-27b`. Console: offered under Models with no sign-in.
+
+**Verified.** Clippy clean. 1,305 tests pass, coverage gate passes. Gold set through the program itself, one run: 91.7% over 12 proposals, 0 false positives, 40 of 40 attempted; row 24 needs a person. The server was gone and the graphics card free after the command ended. Trials before building: Gemma 4 31B 75.0% with 1 false positive; Qwen with thinking capped at 512, 1 false positive; thinking off, 88.9%.
+
+**Not verified.** See `D-093`. The trust file is in session scratch and is not installed anywhere.
+
+## 2026-12-17 — Paper reading and the survey are one step, over six indexes (`D-092`)
+
+**Done.** One reader (`dr_survey::read`) answers both questions from one reading of a piece; Engine L and the survey both use it. One switch, `--no-literature`. Paper lists come from Europe PMC, PubMed, PMC, PubTator, Crossref and DOAJ (`dr_sources::paper_lists`). `dr extract score` scores the merged reader. The console has one "Read the literature" card and no Papers screen; `crates/console/src/papers.rs` is no longer part of the program and its file is still on disk.
+
+**Verified.** Clippy clean under `-D warnings`. Tests: see the count in `CLAUDE.md`. Live once: `dr literature search CDKL5 --disease "CDKL5 deficiency disorder" --limit 60` returned one merged list with PMID, DOI-only and preprint rows.
+
+Gold set, one run: `claude-code:claude-opus-5-5` 92.3% over 13 proposals, 0 false positives, 40 of 40 attempted; row 24 needs a person (gold 2.0x, read 1.7x). Coverage 95.00%, at the gate with no margin.
+
+**Not verified.** No case has been run live with the step on. Benchmark, console launched, Windows. Before the tests were given a stand-in tool, two test runs asked this machine's real Claude Code a few questions.
+
+## 2026-12-17 — `--structures` is removed; structures are always compared (`D-091`)
 
 **Done.** The option is gone from `dr` and the console. A run stages models in a scratch folder it removes.
 

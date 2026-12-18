@@ -17,14 +17,14 @@ use dr_core::evidence::{CuratedEvidence, Direction, Measurand};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::DbSource;
-use dr_layer2::extract::{ExtractionRoute, read_pair};
+use dr_layer2::extract::{Asking, ExtractionRoute, PairPaper, ReadingTrust, read_pair};
 use dr_layer2::literature::{EngineLOutput, GeneVocabularyBasis, gene_vocabulary, run_engine_l};
-use dr_sources::bioc::parse_biocjson;
 use dr_sources::free_copy::{ChemicalNames, FreeCopyRoute};
 use dr_sources::pubtator::{self, EntityId, Relation, RelationType};
-use dr_sources::{Cache, CacheKey, Fetcher, anthropic, hgnc};
+use dr_sources::{Cache, CacheKey, Fetcher, hgnc};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use tempfile::TempDir;
 
 const RELATIONS: &str = include_str!("fixtures/utrn/relations_utrn.json");
@@ -33,7 +33,6 @@ const SEARCH_SMT_C1100: &str = include_str!("fixtures/utrn/search_smt_c1100_utrn
 const AUTOCOMPLETE_NABUMETONE: &str = include_str!("fixtures/utrn/autocomplete_nabumetone.json");
 const HGNC_UTRN: &str = include_str!("fixtures/utrn/hgnc_utrn.json");
 const ARTICLE: &str = include_str!("fixtures/utrn/biocjson_22028826_trimmed.json");
-const READING: &str = include_str!("fixtures/utrn/reading_nabumetone_utrn.json");
 
 const PMID: u32 = 22028826;
 
@@ -65,80 +64,86 @@ fn put(cache: &Cache, source: DbSource, query: impl Into<String>, body: &str) {
     cache.put(&CacheKey::today(source, query), body).unwrap();
 }
 
-/// The request schema `dr_sources::anthropic` constrains a reading to.
-///
-/// Repeated here because the cache key is the whole request body and the
-/// crate does not expose it. If this drifts from the client, the seeded
-/// reading misses and the tests below fail on `sentences_unread`, which says
-/// exactly that.
-fn response_schema() -> serde_json::Value {
+/// What the papers are read about. In a run this is the case's own gene and
+/// the targets Layer 1 chose.
+static ASKING: LazyLock<Asking> = LazyLock::new(|| Asking {
+    topic: dr_survey::Topic {
+        gene: "DMD".into(),
+        names: vec!["DMD".into(), "dystrophin".into()],
+        disease: None,
+        scope: dr_survey::Scope::TitleOrAbstract,
+    },
+    genes: vec!["UTRN".into()],
+});
+
+const QUOTE: &str = "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein";
+
+/// A reader's answer for the results piece: one amount, quoted as `quote`.
+fn answer(quote: &str, magnitude_kind: &str) -> serde_json::Value {
     json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "supports_effect_size", "agent", "agent_is_a_compound",
-            "measured_entity", "measured_entity_is_the_gene_product",
-            "magnitude", "magnitude_kind", "direction", "measurand",
-            "system", "condition", "quote", "rejection_reason"
-        ],
-        "properties": {
-            "supports_effect_size": { "type": "boolean" },
-            "agent": { "type": "string" },
-            "agent_is_a_compound": { "type": "boolean" },
-            "measured_entity": { "type": "string" },
-            "measured_entity_is_the_gene_product": { "type": "boolean" },
-            "magnitude": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
-            "magnitude_kind": {
-                "type": "string",
-                "enum": ["fold", "percent_change", "residual_level",
-                         "not_a_magnitude_of_change", "none"]
-            },
-            "direction": {
-                "type": "string",
-                "enum": ["increase", "decrease", "no_change", "not_stated"]
-            },
-            "measurand": {
-                "type": "string",
-                "enum": ["transcript", "protein", "transcript_and_protein",
-                         "promoter_reporter", "activity", "not_a_gene_product",
-                         "unspecified"]
-            },
-            "system": { "type": "string" },
-            "condition": { "type": "string" },
-            "quote": { "type": "string" },
-            "rejection_reason": { "type": "string" }
-        }
+        "describes": "Nabumetone and utrophin in muscle cells.",
+        "compound_column": "", "result_columns": [], "findings": [],
+        "amounts": [{
+            "agent": "nabumetone", "agent_is_a_compound": true, "gene": "UTRN",
+            "measured_entity": "utrophin", "measured_entity_is_the_gene_product": true,
+            "magnitude": 1.2, "magnitude_kind": magnitude_kind, "direction": "increase",
+            "measurand": "protein", "system": "C2C12 cells", "condition": "4 days",
+            "quote": quote
+        }]
     })
 }
 
-/// The cache key the extraction client reads for one passage and one pair.
-fn reading_key(chemical: &str, gene: &str) -> CacheKey {
-    let doc = parse_biocjson(ARTICLE).unwrap().remove(0);
-    let passage = doc
-        .passages
-        .iter()
-        .find(|p| p.text.contains("1.2-fold increase in utrophin protein"))
-        .expect("the trimmed article keeps the RESULTS passage");
-    let user = format!(
-        "PMID: {PMID}\nSection: {}\nCandidate chemical mention: {chemical}\nCandidate gene mention: {gene}\n\nPassage:\n{}",
-        passage.section.as_str(),
-        passage.text
+/// Put `answer` in the cache as the signed-in tool's reading of the one
+/// piece Engine L selects, found by running the route once with nothing to
+/// read it.
+async fn seed_reading(fetcher: &Fetcher, answer: &serde_json::Value) {
+    let reader = dr_sources::reader::ReaderModel::scored_default();
+    let unread = run(fetcher, &on(&reader, &ReadingTrust::Unmeasured, fetcher, 4)).await;
+    let paper = &unread.funnel.papers[0];
+    assert_eq!(paper.pieces.len(), 1, "{paper:?}");
+    let row = dr_survey::PaperRow::of_pmid(
+        paper.pmid,
+        &paper.title,
+        paper.doi.as_deref(),
+        paper.pmcid.as_deref(),
+        Vec::new(),
     );
-    let body = json!({
-        "model": anthropic::MODEL,
-        "max_tokens": 16_000,
-        "system": anthropic::SYSTEM_PROMPT,
-        "fallbacks": "default",
-        "output_config": {
-            "effort": "high",
-            "format": { "type": "json_schema", "schema": response_schema() }
-        },
-        "messages": [{ "role": "user", "content": user }]
-    });
-    CacheKey::today(
-        DbSource::Other("anthropic-extraction".into()),
-        body.to_string(),
+    let (page, _) = dr_survey::fetch::fetch_text(fetcher, &row, &FreeCopyRoute::Off).await;
+    let index = page
+        .pieces
+        .iter()
+        .position(|p| p.label == paper.pieces[0])
+        .unwrap();
+    dr_survey::seed::reading(
+        fetcher,
+        &reader.as_signed_in_tool().unwrap(),
+        &ASKING.topic,
+        &ASKING.genes,
+        &page,
+        index,
+        answer,
     )
+    .unwrap();
+}
+
+/// The route on, with no tool installed: only cached readings are served.
+fn on<'a>(
+    reader: &'a dr_sources::reader::ReaderModel,
+    trust: &'a ReadingTrust,
+    fetcher: &'a Fetcher,
+    cap: usize,
+) -> ExtractionRoute<'a> {
+    ExtractionRoute::On {
+        reader,
+        trust,
+        model: fetcher,
+        api_key: None,
+        max_statements_per_paper: cap,
+        free_copies: &FreeCopyRoute::Off,
+        figures: &dr_layer2::figure::FigureRoute::Off,
+        tool: None,
+        asking: Some(&ASKING),
+    }
 }
 
 /// Every retrieval Engine L makes for UTRN, seeded. The model reading is left
@@ -189,6 +194,14 @@ fn seeded_cache(name: &str) -> (TempDir, Cache) {
         pubtator::urls::export_biocjson(&[Pmid::new(PMID).unwrap()], true),
         ARTICLE,
     );
+    // PMC's open-access store does not hold this paper, so its text is
+    // PubTator's.
+    dr_survey::seed::listing(
+        &cache,
+        "PMC3197614",
+        "<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>",
+    )
+    .unwrap();
     (tmp, cache)
 }
 
@@ -213,21 +226,11 @@ async fn run(fetcher: &Fetcher, route: &ExtractionRoute<'_>) -> EngineLOutput {
 #[tokio::test]
 async fn a_cached_reading_of_a_retrieved_paper_fills_slot_two_and_the_funnel_says_how() {
     let (_tmp, cache) = seeded_cache("engine-l-reading");
-    cache
-        .put(&reading_key("Nabumetone", "UTRN"), READING)
-        .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    seed_reading(&fetcher, &answer(QUOTE, "fold")).await;
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 4,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 4);
 
     let out = run(&fetcher, &route).await;
 
@@ -291,7 +294,7 @@ async fn a_reading_from_an_unmeasured_reader_is_reported_and_fills_nothing() {
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let mut below = dr_layer2::extract::ReadingTrustScore {
         reader: reader.clone(),
-        fingerprint: reader.fingerprint(),
+        fingerprint: dr_layer2::extract::reading_fingerprint(&reader).1,
         gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
         gold_rows: 40,
         attempted: 40,
@@ -315,19 +318,9 @@ async fn a_reading_from_an_unmeasured_reader_is_reported_and_fills_nothing() {
     ] {
         assert!(!trust.admits(), "{}", trust.label());
         let (_tmp, cache) = seeded_cache("engine-l-unmeasured");
-        cache
-            .put(&reading_key("Nabumetone", "UTRN"), READING)
-            .unwrap();
         let fetcher = Fetcher::new(cache).unwrap();
-        let route = ExtractionRoute::On {
-            reader: &reader,
-            trust: &trust,
-            model: &fetcher,
-            api_key: None,
-            max_statements_per_paper: 4,
-            free_copies: &FreeCopyRoute::Off,
-            figures: &dr_layer2::figure::FigureRoute::Off,
-        };
+        seed_reading(&fetcher, &answer(QUOTE, "fold")).await;
+        let route = on(&reader, &trust, &fetcher, 4);
         let out = run(&fetcher, &route).await;
         let f = &out.funnel;
         assert_eq!(
@@ -357,7 +350,7 @@ fn a_trust_score_for_another_reader_or_request_is_refused() {
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let score = dr_layer2::extract::ReadingTrustScore {
         reader: reader.clone(),
-        fingerprint: reader.fingerprint(),
+        fingerprint: dr_layer2::extract::reading_fingerprint(&reader).1,
         gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
         gold_rows: 40,
         attempted: 40,
@@ -389,15 +382,7 @@ async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
     let fetcher = Fetcher::new(cache).unwrap();
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 4,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 4);
 
     let out = run(&fetcher, &route).await;
 
@@ -408,7 +393,7 @@ async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
     assert_eq!(f.readings_verified, 0);
     assert!(!f.zero_is_about_the_literature());
     let why = f.why_no_reading().unwrap();
-    assert!(why.contains("missing credential"), "{why}");
+    assert!(why.contains("signed-in tool is not installed"), "{why}");
     assert!(
         out.hits.iter().all(|h| h.measured_effect.is_none()),
         "an unread sentence must not fill Slot 2"
@@ -418,42 +403,28 @@ async fn a_sentence_with_no_cached_reading_and_no_key_is_unread_not_empty() {
 #[tokio::test]
 async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
     let (_tmp, cache) = seeded_cache("engine-l-refused");
-    // The real reading with its quote paraphrased: the model's word against
-    // the article's, which is the one check verification makes against text.
-    let paraphrased = READING.replace(
-        "nabumetone treatment resulted in a 1.2-fold increase in utrophin protein",
-        "nabumetone raised utrophin protein 1.2-fold",
-    );
-    assert_ne!(paraphrased, READING);
-    cache
-        .put(&reading_key("Nabumetone", "UTRN"), &paraphrased)
-        .unwrap();
+    // The quote paraphrased, and long enough to be in the piece's own words
+    // nowhere: the reading is checked against the text shown, so it is
+    // dropped there and never reaches the article check.
     let fetcher = Fetcher::new(cache).unwrap();
+    seed_reading(
+        &fetcher,
+        &answer("nabumetone raised utrophin protein 1.2-fold", "fold"),
+    )
+    .await;
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 4,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 4);
 
     let out = run(&fetcher, &route).await;
 
     let f = &out.funnel;
     assert_eq!(f.sentences_attempted, 1);
     assert_eq!(f.readings_verified, 0);
-    assert_eq!(
-        f.refused_by_rule
-            .get("quote is not in the retrieved article"),
-        Some(&1)
-    );
+    assert!(f.refused_by_rule.is_empty(), "{:?}", f.refused_by_rule);
     assert_eq!(
         f.why_no_reading().unwrap(),
-        "1 sentence(s) were read and every one was refused"
+        "1 piece(s) were read and no amount in them passed the checks"
     );
     assert!(out.hits.iter().all(|h| h.measured_effect.is_none()));
 }
@@ -461,27 +432,14 @@ async fn a_reading_whose_quote_the_article_does_not_carry_is_refused_by_name() {
 #[tokio::test]
 async fn a_model_that_finds_no_effect_size_is_neither_a_reading_nor_a_rule_refusal() {
     let (_tmp, cache) = seeded_cache("engine-l-no-effect");
-    // The real reading with the model's verdict turned to a refusal.
-    let declined = READING.replace(
-        r#"supports_effect_size\":true"#,
-        r#"supports_effect_size\":false"#,
-    );
-    assert_ne!(declined, READING);
-    cache
-        .put(&reading_key("Nabumetone", "UTRN"), &declined)
-        .unwrap();
+    // A reading that gives no amount at all.
     let fetcher = Fetcher::new(cache).unwrap();
+    let mut none = answer(QUOTE, "fold");
+    none["amounts"] = json!([]);
+    seed_reading(&fetcher, &none).await;
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 4,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 4);
 
     let out = run(&fetcher, &route).await;
     let f = &out.funnel;
@@ -510,21 +468,11 @@ async fn the_route_off_reads_nothing_and_says_so() {
 #[tokio::test]
 async fn the_per_paper_cap_bounds_what_is_put_to_the_model() {
     let (_tmp, cache) = seeded_cache("engine-l-cap");
-    cache
-        .put(&reading_key("Nabumetone", "UTRN"), READING)
-        .unwrap();
     let fetcher = Fetcher::new(cache).unwrap();
+    seed_reading(&fetcher, &answer(QUOTE, "fold")).await;
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 0,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 0);
     let out = run(&fetcher, &route).await;
     // Selected and counted, but a cap of zero sends nothing.
     assert_eq!(out.funnel.statements_about_a_pair, 1);
@@ -576,20 +524,12 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
     let nabumetone = ChemicalNames::new("MESH:D000077430", ["Nabumetone".to_string()]);
     let reader = dr_sources::reader::ReaderModel::scored_default();
     let trust = admitted(&reader);
-    let route = ExtractionRoute::On {
-        reader: &reader,
-        trust: &trust,
-        model: &fetcher,
-        api_key: None,
-        max_statements_per_paper: 4,
-        free_copies: &FreeCopyRoute::Off,
-        figures: &dr_layer2::figure::FigureRoute::Off,
-    };
+    let route = on(&reader, &trust, &fetcher, 4);
 
     let r = read_pair(
         &fetcher,
         &route,
-        &[(unreadable, None), (unparseable, None), (elsewhere, None)],
+        &[paper(unreadable), paper(unparseable), paper(elsewhere)],
         "Nabumetone",
         &nabumetone,
         "UTRN",
@@ -604,7 +544,7 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
     let off = read_pair(
         &fetcher,
         &ExtractionRoute::Off,
-        &[(elsewhere, None)],
+        &[paper(elsewhere)],
         "Nabumetone",
         &nabumetone,
         "UTRN",
@@ -615,13 +555,22 @@ async fn read_pair_skips_a_paper_it_cannot_fetch_or_parse_or_find() {
     assert_eq!(fetcher.traffic().live_fetches, 0);
 }
 
+fn paper(pmid: Pmid) -> PairPaper {
+    PairPaper {
+        pmid,
+        doi: None,
+        pmcid: None,
+        title: String::new(),
+    }
+}
+
 /// A trust that clears the bar, so a test of what a reading does once
 /// admitted is not also a test of the gate (`D-081`).
 fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::ReadingTrust {
     dr_layer2::extract::ReadingTrust::measured(
         dr_layer2::extract::ReadingTrustScore {
             reader: reader.clone(),
-            fingerprint: reader.fingerprint(),
+            fingerprint: dr_layer2::extract::reading_fingerprint(reader).1,
             gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
             gold_rows: 40,
             attempted: 40,

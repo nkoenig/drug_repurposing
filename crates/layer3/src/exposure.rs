@@ -16,7 +16,11 @@ use dr_sources::{label_peak, openfda};
 #[derive(Debug, Clone, Copy)]
 pub enum ExposureRoute<'a> {
     Off,
-    On { reader: &'a ReaderModel },
+    On {
+        reader: &'a ReaderModel,
+        /// The reader's tool or local engine, or none on this machine.
+        tool: Option<&'a std::path::Path>,
+    },
 }
 
 /// What one drug's label gave.
@@ -82,7 +86,7 @@ pub async fn gather(
     // keyed as here.
     compounds: &BTreeMap<String, CompoundRef>,
 ) -> Result<LabelPeaks, openfda::OpenFdaError> {
-    let ExposureRoute::On { reader } = route else {
+    let ExposureRoute::On { reader, tool } = route else {
         return Ok(LabelPeaks::NotAsked);
     };
     let mut peaks: BTreeMap<String, LabelPeak> = BTreeMap::new();
@@ -121,7 +125,13 @@ pub async fn gather(
                     molecular_weight: None,
                 },
                 Some((label, _)) => LabelPeak {
-                    peak: label_peak::read_peak(fetcher, reader, &label).await,
+                    peak: label_peak::read_peak_with(
+                        fetcher,
+                        reader,
+                        &label,
+                        tool.map(std::path::Path::to_path_buf),
+                    )
+                    .await,
                     molecular_weight: label_peak::stated_molecular_weight(&label)
                         .map(|mw| (mw, "the label's description section".to_string())),
                 },

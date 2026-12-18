@@ -41,15 +41,14 @@ use dr_core::evidence::{
 use dr_core::gene::GeneRef;
 use dr_core::ids::Pmid;
 use dr_core::provenance::{DbSource, Provenance};
-use dr_sources::anthropic::ExtractionRequest;
 use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand, RawProposal};
 use dr_sources::bioc::{BiocDocument, Grounding, QuoteLocation, Section, TextOrigin};
 use dr_sources::bioc::{GeneVocabulary, parse_biocjson};
 use dr_sources::cache::CacheKey;
-use dr_sources::free_copy::{self, ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
+use dr_sources::free_copy::{ChemicalNames, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::http::Fetcher;
 use dr_sources::pubtator;
-use dr_sources::reader::{self, Provider, ReaderModel};
+use dr_sources::reader::{Provider, ReaderModel};
 
 use crate::figure::{FigureRoute, FigureTally, VerifiedFigureReading};
 use serde::{Deserialize, Serialize};
@@ -286,12 +285,48 @@ pub enum ExtractionRoute<'a> {
         /// Whether figure legends naming the pair have their figures read
         /// (`D-068`). `Off` by default.
         figures: &'a FigureRoute,
+        /// Where the reader's signed-in tool is on this machine, or `None`
+        /// when it is not installed. A reading already cached is served
+        /// without it.
+        tool: Option<&'a std::path::Path>,
+        /// What the papers are read about (`D-092`). `None` until
+        /// [`ExtractionRoute::asking`] supplies it, and then no piece is put
+        /// to a model: each is counted as unread.
+        asking: Option<&'a Asking>,
     },
 }
 
-impl ExtractionRoute<'_> {
+impl<'a> ExtractionRoute<'a> {
     pub const fn is_on(&self) -> bool {
         matches!(self, Self::On { .. })
+    }
+
+    /// This route, reading about `asking`.
+    pub fn asking(&self, asking: &'a Asking) -> ExtractionRoute<'a> {
+        match self {
+            Self::Off => Self::Off,
+            Self::On {
+                model,
+                reader,
+                trust,
+                api_key,
+                max_statements_per_paper,
+                free_copies,
+                figures,
+                tool,
+                ..
+            } => Self::On {
+                model,
+                reader,
+                trust,
+                api_key: *api_key,
+                max_statements_per_paper: *max_statements_per_paper,
+                free_copies,
+                figures,
+                tool: *tool,
+                asking: Some(asking),
+            },
+        }
     }
 }
 
@@ -420,6 +455,15 @@ impl ReadingTrustScore {
 
 /// Whether a reader's verified readings may fill Slot 2 (`D-081`). A state,
 /// not an `Option`, for `D-028`'s reason.
+/// The reader papers are read through, and what decides its answers apart
+/// from the paper (`D-092`): pieces go to a signed-in tool, so a reader
+/// reached by API key reads as the same model through its provider's tool.
+pub fn reading_fingerprint(reader: &ReaderModel) -> (ReaderModel, String) {
+    let reads_as = reader.as_signed_in_tool().unwrap_or_else(|| reader.clone());
+    let fingerprint = dr_survey::read::fingerprint(&reads_as);
+    (reads_as, fingerprint)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadingTrust {
     /// The gold set has not been scored with this reader. Readings are
@@ -439,20 +483,37 @@ pub enum ReadingTrustError {
     Stale { reader: String },
 }
 
+/// Gold-set scores shipped in the program, one per built-in reader
+/// (`D-094`). Each was measured by `dr extract score --write-trust`.
+const SHIPPED_SCORES: &[&str] = &[include_str!("../trust/local__qwen3.8-27b.json")];
+
 impl ReadingTrust {
+    /// The trust `reader` has with no score file named: the program's own
+    /// score when it ships one taken under exactly this reader's request,
+    /// and `Unmeasured` otherwise. A shipped score that has gone stale is
+    /// never used.
+    pub fn shipped(reader: &ReaderModel) -> Self {
+        SHIPPED_SCORES
+            .iter()
+            .filter_map(|text| serde_json::from_str::<ReadingTrustScore>(text).ok())
+            .find_map(|score| Self::measured(score, reader).ok())
+            .unwrap_or(Self::Unmeasured)
+    }
+
     /// A measured trust for `reader`, refused when the score is another
     /// reader's or was taken under a different request.
     pub fn measured(
         score: ReadingTrustScore,
         reader: &ReaderModel,
     ) -> Result<Self, ReadingTrustError> {
-        if &score.reader != reader {
+        let (reads_as, fingerprint) = reading_fingerprint(reader);
+        if &score.reader != reader && score.reader != reads_as {
             return Err(ReadingTrustError::AnotherReader {
                 scored: score.reader.to_string(),
                 current: reader.to_string(),
             });
         }
-        if score.fingerprint != reader.fingerprint() {
+        if score.fingerprint != fingerprint {
             return Err(ReadingTrustError::Stale {
                 reader: reader.to_string(),
             });
@@ -523,6 +584,9 @@ pub struct PairReadings {
     /// Figure readings that survived verification. Not admitted to Slot 2
     /// here: that is [`crate::figure::FigureTrust::admit`]'s decision.
     pub figure_readings: Vec<VerifiedFigureReading>,
+    /// Every paper fetched, with the labels of its pieces that name the
+    /// pair, read or not.
+    pub papers: Vec<(PairPaper, Vec<String>)>,
 }
 
 /// One magnitude-bearing sentence selected as about the pair.
@@ -808,27 +872,59 @@ pub fn verify(
     }))
 }
 
+/// One paper Engine L retrieved for a compound and a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairPaper {
+    pub pmid: Pmid,
+    pub doi: Option<String>,
+    pub pmcid: Option<String>,
+    pub title: String,
+}
+
+/// What a paper is being read about: the case's gene and disease, and every
+/// gene whose amounts are wanted (`D-092`). The same for every paper of a
+/// run, so a piece two compounds or two targets share is read once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    pub topic: dr_survey::Topic,
+    /// The disease gene and every target Layer 1 chose, by symbol.
+    pub genes: Vec<String>,
+}
+
+fn section_of(piece: &dr_survey::Piece) -> Section {
+    match piece.kind {
+        dr_survey::PieceKind::Figure => Section::FigureCaption,
+        dr_survey::PieceKind::Table | dr_survey::PieceKind::Sheet => Section::TableCaption,
+        dr_survey::PieceKind::Text if piece.label == dr_survey::fetch::ABSTRACT_LABEL => {
+            Section::Abstract
+        }
+        dr_survey::PieceKind::Text if piece.label == dr_survey::fetch::LEGENDS_LABEL => {
+            Section::FigureCaption
+        }
+        dr_survey::PieceKind::Text => Section::Results,
+    }
+}
+
+/// Characters of a piece quoted on a report to say which text a count is of.
+const EXCERPT_CHARS: usize = 240;
+
 /// Read the papers linking one chemical to one gene, and verify every answer.
 ///
-/// The stage between `D-041`'s retrieval and `D-045`'s reading, as a function
-/// Engine L can call. It performs no scoring and makes no judgement: each
-/// sentence goes to the model and each answer goes through [`verify`].
+/// Each paper is fetched as a page of pieces (`dr_survey::fetch::fetch_text`:
+/// PMC's open-access copy, else PubTator's text, else a free copy when
+/// `free_copies` is on). A piece is put to the model only when its text or
+/// legend names the compound and the gene, each by a name on record for it
+/// and as a whole word: the compound by the names PubTator resolved it under
+/// (invariant 7), the gene by its HGNC vocabulary (`D-049`). The model reads
+/// the whole piece once and answers for every gene of the run
+/// (`dr_survey::read`), and every amount it gives for this pair goes through
+/// [`verify`].
 ///
-/// `chemical_names.mesh()` selects sentences by what the tagger *resolved* a
-/// mention to rather than by its spelling, which is invariant 7's argument
-/// applied to sentence selection and one of the two defects `D-046`'s control
-/// found.
-/// `vocab` does the same on the gene side, where the trap is the opposite:
-/// selecting by the human accession alone finds nothing on a paper whose body
-/// tags the mouse ortholog.
-///
-/// A paper whose PubTator export has no body text is read from a free copy
-/// when `free_copies` is on (`D-058`); `chemical_names` are what its
-/// sentences are matched by, since no tagger has read that text.
+/// It performs no scoring and makes no judgement.
 pub async fn read_pair(
     fetcher: &Fetcher,
     route: &ExtractionRoute<'_>,
-    papers: &[(Pmid, Option<String>)],
+    papers: &[PairPaper],
     chemical: &str,
     chemical_names: &ChemicalNames,
     gene_mention: &str,
@@ -842,6 +938,8 @@ pub async fn read_pair(
         max_statements_per_paper,
         free_copies,
         figures,
+        tool,
+        asking,
         ..
     } = route
     else {
@@ -860,71 +958,96 @@ pub async fn read_pair(
         out.figures.route_on = true;
         out.figures.trust = reader.trust.label();
     }
-
-    for (pmid, doi) in papers {
-        let doc = match pubtator_full_text(fetcher, *pmid).await {
-            PubTatorText::Unavailable => {
-                out.free_copies.pubtator_unavailable += 1;
-                continue;
-            }
-            PubTatorText::NotInExport => None,
-            PubTatorText::Document(d) => Some(d),
-        };
-        let doc = match (doc, free_copies.reader()) {
-            (Some(d), _) if d.has_body_text() => Some(d),
-            (pubtator, Some(reader)) => {
-                out.free_copies.papers_without_full_text += 1;
-                let search = free_copy::read(fetcher, reader, *pmid, doi.as_deref()).await;
-                *out.free_copies
-                    .by_verdict
-                    .entry(search.verdict())
-                    .or_insert(0) += 1;
-                match search.document {
-                    Some(mut d) => {
-                        free_copy::ground(&mut d, vocab, chemical_names);
-                        Some(d)
-                    }
-                    None => pubtator,
+    // Pieces are read through a signed-in tool: the reader itself when it is
+    // one, else the same model through its provider's tool.
+    let tool_reader = reader.as_signed_in_tool();
+    let named_by = |text: &str, names: &[String]| names.iter().any(|n| dr_survey::names(text, n));
+    // A gene symbol is matched in its own case and any other name in any
+    // case: `REST`, `MAX` and `SET` are symbols and also words.
+    let names_the_gene = |text: &str| {
+        vocab
+            .names_as_written()
+            .iter()
+            .filter(|n| n.chars().count() >= 3)
+            .any(|n| {
+                if dr_sources::free_copy::is_symbol(n) {
+                    dr_survey::names_exactly(text, n)
+                } else {
+                    dr_survey::names(text, n)
                 }
-            }
-            (pubtator, None) => pubtator,
-        };
-        let Some(doc) = doc else {
-            continue;
-        };
-        out.full_text_read += 1;
+            })
+    };
 
-        let about: Vec<_> = doc
-            .candidate_statements(false)
+    for paper in papers {
+        let pmid = paper.pmid;
+        let row = dr_survey::PaperRow::of_pmid(
+            pmid.get(),
+            &paper.title,
+            paper.doi.as_deref(),
+            paper.pmcid.as_deref(),
+            vec![dr_survey::Pair {
+                compound: chemical.to_string(),
+                gene: gene_mention.to_string(),
+            }],
+        );
+        let (mut page, elsewhere) = dr_survey::fetch::fetch_text(fetcher, &row, free_copies).await;
+        if elsewhere.pubtator_unavailable {
+            out.free_copies.pubtator_unavailable += 1;
+        }
+        if let Some(verdict) = elsewhere.free_copy {
+            out.free_copies.papers_without_full_text += 1;
+            *out.free_copies.by_verdict.entry(verdict).or_insert(0) += 1;
+        }
+        // A paper with only its abstract is still read: the abstract is a
+        // piece like any other.
+        if page.pieces.is_empty() {
+            continue;
+        }
+        out.full_text_read += 1;
+        let from_free_copy = matches!(page.text_from, Some(dr_survey::TextFrom::FreeCopy(_)));
+
+        // Amounts are quoted from text and legends, so only those pieces can
+        // carry one; a table's rows and a supplementary sheet cannot.
+        let about: Vec<usize> = dr_survey::read::readable(&page)
             .into_iter()
-            .filter(|c| c.is_about(chemical_names.mesh(), vocab).is_some())
+            .filter(|i| {
+                let piece = &page.pieces[*i];
+                let text = dr_survey::read::quotable(piece);
+                !matches!(piece.content, dr_survey::Content::Grid { .. })
+                    && named_by(text, chemical_names.names())
+                    && names_the_gene(text)
+            })
             .collect();
         out.statements_about_pair += about.len();
-        let from_free_copy = doc.origin.free_copy().is_some();
         if from_free_copy {
             out.free_copies.statements_about_pair += about.len();
         }
-        out.selected.extend(about.iter().map(|c| {
+        out.selected.extend(about.iter().map(|i| {
+            let piece = &page.pieces[*i];
             SelectedStatement {
                 pmid: pmid.get(),
-                section: c.section.clone(),
+                section: section_of(piece),
                 from_free_copy,
-                sentence: c.sentence.text.clone(),
-                groundings: c
-                    .genes
-                    .iter()
-                    .chain(&c.chemicals)
-                    .map(|m| m.grounding)
-                    .collect(),
+                sentence: format!(
+                    "{}: {}",
+                    piece.label,
+                    dr_survey::read::quotable(piece)
+                        .chars()
+                        .take(EXCERPT_CHARS)
+                        .collect::<String>()
+                ),
+                groundings: Vec::new(),
             }
         }));
 
-        if let FigureRoute::On(reader) = figures {
+        if let FigureRoute::On(figure_reader) = figures
+            && let PubTatorText::Document(doc) = pubtator_full_text(fetcher, pmid).await
+        {
             let (tally, verified) = crate::figure::read_figures(
                 fetcher,
                 model,
                 *api_key,
-                reader,
+                figure_reader,
                 free_copies.reader().map(|r| &r.pdf),
                 &doc,
                 chemical,
@@ -937,30 +1060,59 @@ pub async fn read_pair(
             out.figure_readings.extend(verified);
         }
 
-        for c in about.into_iter().take(*max_statements_per_paper) {
-            let passage = &doc.passages[c.passage_index];
-            let request = ExtractionRequest {
-                pmid: pmid.get(),
-                section: passage.section.as_str(),
-                passage: &passage.text,
-                chemical,
-                gene: gene_mention,
-            };
+        out.papers.push((
+            paper.clone(),
+            about
+                .iter()
+                .take(*max_statements_per_paper)
+                .map(|i| page.pieces[*i].label.clone())
+                .collect(),
+        ));
+        let Some(document) = page.document() else {
+            continue;
+        };
+        for index in about.into_iter().take(*max_statements_per_paper) {
             out.attempted += 1;
-            match reader::extract(model, reader, *api_key, &request, None).await {
-                Ok((proposal, _)) => {
-                    match verify(&proposal, &doc, chemical, gene_mention) {
-                        ExtractionOutcome::Verified(r) => out.readings.push(*r),
-                        ExtractionOutcome::Rejected { rejection } => out.refused.push(rejection),
-                        // The model read it and found no effect size, which is
-                        // the expected answer for most candidates and is not a
-                        // refusal of anything.
-                        ExtractionOutcome::NoEffectSize { .. } => {}
-                    }
-                }
-                Err(_) => {
-                    out.attempted -= 1;
-                    out.unread += 1;
+            let read = match (&tool_reader, asking) {
+                (Some(tool_reader), Some(asking)) => dr_survey::read::read_piece(
+                    model,
+                    tool_reader,
+                    tool.map(std::path::Path::to_path_buf),
+                    &asking.topic,
+                    &asking.genes,
+                    &mut page,
+                    index,
+                )
+                .await
+                .is_ok(),
+                // No signed-in tool for this reader, or nothing said what
+                // the run is asking about: not read, which is not "nothing
+                // found".
+                _ => false,
+            };
+            if !read {
+                out.attempted -= 1;
+                out.unread += 1;
+                continue;
+            }
+            let amounts = page.pieces[index]
+                .reading
+                .iter()
+                .flat_map(|r| r.amounts.iter());
+            for amount in amounts.filter(|a| a.gene.eq_ignore_ascii_case(gene_mention)) {
+                // The name the paper wrote the compound under, of those on
+                // record for it. An amount whose agent is none of them is
+                // another compound's and is not this pair's to refuse.
+                let Some(written) = std::iter::once(chemical)
+                    .chain(chemical_names.names().iter().map(String::as_str))
+                    .find(|n| names_the_same_thing(&amount.agent, n))
+                else {
+                    continue;
+                };
+                match verify(&amount.proposal(), &document, written, gene_mention) {
+                    ExtractionOutcome::Verified(r) => out.readings.push(*r),
+                    ExtractionOutcome::Rejected { rejection } => out.refused.push(rejection),
+                    ExtractionOutcome::NoEffectSize { .. } => {}
                 }
             }
         }
@@ -1726,8 +1878,40 @@ mod tests {
                 max_statements_per_paper: 1,
                 free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
                 figures: &crate::figure::FigureRoute::Off,
+                tool: None,
+                asking: None,
             }
             .is_on()
         );
+        // Saying what the papers are read about keeps every other setting.
+        let asking = Asking {
+            topic: dr_survey::Topic {
+                gene: "GENE1".into(),
+                names: vec!["GENE1".into()],
+                disease: None,
+                scope: dr_survey::Scope::TitleOrAbstract,
+            },
+            genes: vec!["GENE1".into(), "GENE2".into()],
+        };
+        assert!(!ExtractionRoute::Off.asking(&asking).is_on());
+        let on = ExtractionRoute::On {
+            model: &fetcher,
+            reader: &dr_sources::reader::ReaderModel::scored_default(),
+            trust: &ReadingTrust::Unmeasured,
+            api_key: None,
+            max_statements_per_paper: 7,
+            free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
+            figures: &crate::figure::FigureRoute::Off,
+            tool: None,
+            asking: None,
+        };
+        match on.asking(&asking) {
+            ExtractionRoute::On {
+                asking: Some(a),
+                max_statements_per_paper: 7,
+                ..
+            } => assert_eq!(a.genes.len(), 2),
+            other => panic!("{other:?}"),
+        }
     }
 }

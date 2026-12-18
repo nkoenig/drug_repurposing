@@ -301,6 +301,29 @@ pub async fn run_live_case(
     // drug is corrected for every drug, tissue and target the case looked at.
     let mut target_reports = Vec::new();
     if let Layer1Verdict::Targets { candidates, .. } = &l1_report.verdict {
+        // What every paper of this case is read about (`D-092`). Built only
+        // when papers are read, so a run that reads none asks HGNC nothing
+        // more.
+        let asking = if route.is_on() {
+            let (topic, genes) = dr_survey::search::asking(
+                fetcher,
+                &case.gene_symbol,
+                &case.disease_name,
+                candidates
+                    .iter()
+                    .take(config.max_targets)
+                    .map(|c| c.target.symbol().to_string()),
+            )
+            .await;
+            Some(extract::Asking { topic, genes })
+        } else {
+            None
+        };
+        let asked = match &asking {
+            Some(asking) => route.asking(asking),
+            None => ExtractionRoute::Off,
+        };
+        let route = &asked;
         let mut retrieved = Vec::new();
         for cand in candidates.iter().take(config.max_targets) {
             let engine_l = literature::run_engine_l(

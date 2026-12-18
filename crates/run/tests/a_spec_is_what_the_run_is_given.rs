@@ -99,6 +99,36 @@ fn a_missing_input_file_fails_loading_and_names_the_file() {
     assert!(r.notes[0].contains("no L1000 gene index was given"));
 }
 
+/// `D-094`: with no trust file named, the default reader reads under the
+/// score the program ships for it, and the run says so. No other reader does.
+#[test]
+fn the_default_reader_needs_no_trust_file_and_no_other_reader_borrows_its_score() {
+    use dr_layer2::extract::ReadingTrust;
+    use dr_sources::reader::{Provider, ReaderModel};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    s.extract = true;
+    s.reader = Some(ReaderModel::default_reader());
+    let r = Resolved::load(&s).unwrap();
+    assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("the program's own score for local:qwen3.8-27b")),
+        "{:?}",
+        r.notes
+    );
+
+    s.reader = Some(ReaderModel::new(Provider::ClaudeCode, "claude-opus-5-5"));
+    let r = Resolved::load(&s).unwrap();
+    assert_eq!(r.reading_trust, ReadingTrust::Unmeasured);
+    assert!(
+        !r.notes
+            .iter()
+            .any(|n| n.contains("the program's own score"))
+    );
+}
+
 /// `D-081`: the reader and its trust file are part of what a run is given,
 /// and a score that is not this reader's is an error, never "no score".
 #[test]
@@ -109,7 +139,7 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     let reader = ReaderModel::new(Provider::Google, "gemini-test");
     let score = ReadingTrustScore {
         reader: reader.clone(),
-        fingerprint: reader.fingerprint(),
+        fingerprint: dr_layer2::extract::reading_fingerprint(&reader).1,
         gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
         gold_rows: 40,
         attempted: 40,
@@ -137,7 +167,9 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
     let cmd = s.equivalent_command(Path::new("cases/x.yaml"), None);
     assert!(
-        cmd.contains("--extract --reader google:gemini-test --reader-trust trust.json --extract-max-statements 5"),
+        cmd.contains(
+            "--reader google:gemini-test --reader-trust trust.json --literature-max-pieces 5"
+        ),
         "{cmd}"
     );
 

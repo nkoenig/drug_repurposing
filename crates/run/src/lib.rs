@@ -101,12 +101,17 @@ pub async fn run_case(
                     &spec.workspace,
                     replication,
                     case,
+                    &layer2,
                     &layer3,
                     &SurveyReader {
                         model,
                         tool: survey.reader_tool.clone(),
                     },
                     &resolved.ema_lookup(),
+                    match route {
+                        ExtractionRoute::On { free_copies, .. } => free_copies,
+                        ExtractionRoute::Off => &dr_sources::free_copy::FreeCopyRoute::Off,
+                    },
                 )
                 .await
             }

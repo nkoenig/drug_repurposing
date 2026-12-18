@@ -504,6 +504,59 @@ pub struct LiteratureReport {
     /// Drugs the paralog route emitted or withheld that a surveyed paper's
     /// findings also name.
     pub also_named: Vec<CompoundMention>,
+    /// What each publication index asked came to, one line each
+    /// (`D-092`). Empty on a report written before then.
+    #[serde(default)]
+    pub indexes: Vec<String>,
+    /// Papers in the list because a compound-and-target search retrieved
+    /// them, not counted in `papers_matching`.
+    #[serde(default)]
+    pub pair_papers: usize,
+    /// Amounts a model read in these papers by which a compound changed one
+    /// of the run's genes. Reported as read: only an amount the paralog
+    /// route read for its own compound and target, and verified, can fill
+    /// that route's Slot 2, and that is recorded there.
+    #[serde(default)]
+    pub amounts: Vec<AmountRead>,
+}
+
+/// What an amount listed with the literature is, printed above the list.
+pub const WHAT_AN_AMOUNT_IS: &str = "Each amount is a model's reading, kept only where its quote \
+    is in the paper's own text. It fills nothing here: the paralog route records the amounts it \
+    verified for its own compound and target.";
+
+impl AmountRead {
+    /// One line: who changed what by how much, where, and the quote.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} -> {}: {}{} [{}, {}] \"{}\"",
+            self.compound,
+            self.gene,
+            self.amount,
+            if self.system.is_empty() {
+                String::new()
+            } else {
+                format!(", in {}", self.system)
+            },
+            self.paper,
+            self.piece,
+            self.quote
+        )
+    }
+}
+
+/// One amount a model read in a paper (`D-092`). A reading, not evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AmountRead {
+    pub paper: String,
+    pub piece: String,
+    pub compound: String,
+    pub gene: String,
+    /// The amount as read: the number, its kind, its direction and what was
+    /// measured.
+    pub amount: String,
+    pub system: String,
+    pub quote: String,
 }
 
 /// A fetched paper the reader did not get through.
@@ -830,6 +883,9 @@ mod tests {
             }],
             not_compounds: 0,
             also_named: vec![],
+            indexes: Vec::new(),
+            pair_papers: 0,
+            amounts: Vec::new(),
         };
         assert_eq!(report.drug_leads().count(), 1);
         let ran = LiteratureEvidence::Ran(Box::new(report));

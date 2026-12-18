@@ -168,7 +168,8 @@ impl Workspace {
     ) -> Result<dr_layer2::extract::ReadingTrust, String> {
         let path = self.reader_trust_path(reader);
         if !path.is_file() {
-            return Ok(dr_layer2::extract::ReadingTrust::Unmeasured);
+            // No score taken here: the program's own, if it ships one.
+            return Ok(dr_layer2::extract::ReadingTrust::shipped(reader));
         }
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

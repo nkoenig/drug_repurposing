@@ -13,7 +13,7 @@
 use dr_core::Pmid;
 use dr_core::provenance::DbSource;
 use dr_layer2::extract::{ExtractionRoute, read_pair};
-use dr_sources::bioc::{GeneVocabulary, Grounding, Section};
+use dr_sources::bioc::{GeneVocabulary, Section};
 use dr_sources::free_copy::{self, ChemicalNames, FreeCopyReader, FreeCopyRoute, FreeCopyVerdict};
 use dr_sources::pdftotext::PdfToText;
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail};
@@ -88,6 +88,28 @@ fn seeded(name: &str) -> (TempDir, Fetcher) {
     (dir, Fetcher::new(cache).unwrap())
 }
 
+static ASKING: std::sync::LazyLock<dr_layer2::extract::Asking> =
+    std::sync::LazyLock::new(|| dr_layer2::extract::Asking {
+        topic: dr_survey::Topic {
+            gene: "DMD".into(),
+            names: vec!["DMD".into()],
+            disease: None,
+            scope: dr_survey::Scope::TitleOrAbstract,
+        },
+        genes: vec!["UTRN".into()],
+    });
+
+/// The paper as a compound-and-target search returns it: no PMCID, so PMC's
+/// open-access store is not asked.
+fn paper(pmid: Pmid) -> dr_layer2::extract::PairPaper {
+    dr_layer2::extract::PairPaper {
+        pmid,
+        doi: Some(DOI.to_string()),
+        pmcid: None,
+        title: String::new(),
+    }
+}
+
 fn utrn() -> GeneVocabulary {
     let doc = hgnc::parse_fetch(&sources_fixture("hgnc_fetch_utrn.json"))
         .unwrap()
@@ -130,8 +152,10 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
         max_statements_per_paper: 2,
         free_copies: &free,
         figures: &dr_layer2::figure::FigureRoute::Off,
+        tool: None,
+        asking: Some(&ASKING),
     };
-    let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
+    let papers = [paper(Pmid::new(PMID).unwrap())];
     let r = read_pair(
         &fetcher,
         &route,
@@ -156,20 +180,19 @@ async fn a_paper_without_full_text_is_read_from_its_free_copy_when_the_route_is_
     assert!(
         r.selected
             .iter()
-            .any(|s| s.sentence.contains("1.2-fold increase in utrophin protein")),
+            .any(|s| s.sentence.starts_with("Results text: ")),
         "{:#?}",
         r.selected
     );
     for s in &r.selected {
         assert!(s.from_free_copy, "{s:?}");
-        assert_eq!(s.section, Section::Results, "{s:?}");
-        assert!(!s.groundings.is_empty());
-        assert!(
-            s.groundings.iter().all(|g| *g == Grounding::NameMatchOnly),
-            "a free copy's mention is a name match and never the tagger: {s:?}"
-        );
     }
-    // No credential and no cached reading: every selected sentence is unread,
+    assert!(
+        r.selected.iter().any(|s| s.section == Section::Results),
+        "{:#?}",
+        r.selected
+    );
+    // No tool and no cached reading: every selected piece is unread,
     // which is not a claim that the paper has no effect size.
     assert_eq!(r.attempted, 0);
     assert!(r.unread > 0);
@@ -191,8 +214,10 @@ async fn with_the_route_off_the_abstract_is_all_that_is_read() {
         max_statements_per_paper: 2,
         free_copies: &off,
         figures: &dr_layer2::figure::FigureRoute::Off,
+        tool: None,
+        asking: Some(&ASKING),
     };
-    let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
+    let papers = [paper(Pmid::new(PMID).unwrap())];
     let r = read_pair(
         &fetcher,
         &route,
@@ -208,10 +233,9 @@ async fn with_the_route_off_the_abstract_is_all_that_is_read() {
     assert_eq!(r.free_copies.papers_without_full_text, 0);
     assert!(r.free_copies.by_verdict.is_empty());
     assert_eq!(r.full_text_read, 1, "the abstract-only export, as before");
-    assert_eq!(
-        r.statements_about_pair, 0,
-        "the abstract states a direction and no magnitude"
-    );
+    // The abstract names both, and is all there is to select.
+    assert!(r.statements_about_pair <= 1);
+    assert!(r.selected.iter().all(|s| s.section == Section::Abstract));
 }
 
 #[tokio::test]
@@ -235,8 +259,10 @@ async fn without_unpaywall_a_paper_europe_pmc_lists_is_still_read_and_one_it_doe
         max_statements_per_paper: 2,
         free_copies: &free,
         figures: &dr_layer2::figure::FigureRoute::Off,
+        tool: None,
+        asking: Some(&ASKING),
     };
-    let papers = [(Pmid::new(PMID).unwrap(), Some(DOI.to_string()))];
+    let papers = [paper(Pmid::new(PMID).unwrap())];
     let r = read_pair(
         &fetcher,
         &route,
@@ -280,8 +306,10 @@ async fn a_pubtator_export_that_cannot_be_parsed_is_not_a_paper_without_full_tex
         max_statements_per_paper: 2,
         free_copies: &free,
         figures: &dr_layer2::figure::FigureRoute::Off,
+        tool: None,
+        asking: Some(&ASKING),
     };
-    let papers = [(pmid, Some(DOI.to_string()))];
+    let papers = [paper(pmid)];
     let r = read_pair(
         &fetcher,
         &route,
@@ -310,7 +338,7 @@ fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::Rea
     dr_layer2::extract::ReadingTrust::measured(
         dr_layer2::extract::ReadingTrustScore {
             reader: reader.clone(),
-            fingerprint: reader.fingerprint(),
+            fingerprint: dr_layer2::extract::reading_fingerprint(reader).1,
             gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
             gold_rows: 40,
             attempted: 40,

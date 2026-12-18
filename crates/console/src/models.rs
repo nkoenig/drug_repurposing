@@ -1,5 +1,6 @@
-//! The Models screen: sign in to Claude Code or the Codex CLI, choose the
-//! model that reads papers, and score it on the gold set (`D-081`).
+//! The Models screen: sign in to Claude Code or the Codex CLI, or use the
+//! model that runs on this computer (`D-093`); choose the model that reads
+//! papers, and score it on the gold set (`D-081`).
 
 use crate::accounts::{Accounts, Status, login_command};
 use crate::score::ScoreRun;
@@ -26,6 +27,28 @@ pub fn suggested_models(provider: Provider) -> &'static [&'static str] {
         Provider::ClaudeCode => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
         _ => &[],
     }
+}
+
+/// What a person should know before choosing a model that runs here.
+pub fn local_model_note(
+    spec: &dr_sources::local_model::ModelSpec,
+    models_dir: Option<&std::path::Path>,
+) -> String {
+    let size = spec.bytes as f64 / 1e9;
+    let place = match models_dir {
+        Some(dir) if dir.join(spec.folder).join(spec.file).is_file() => {
+            format!("It is already in {}.", dir.display())
+        }
+        Some(dir) => format!(
+            "The first reading downloads it ({size:.1} GB) and llama.cpp into {}.",
+            dir.display()
+        ),
+        None => format!("The first reading downloads it ({size:.1} GB) and llama.cpp."),
+    };
+    format!(
+        "An open model ({}) that runs on this computer's graphics card: no account, and no paper leaves the machine. It needs a card with about 24 GB of memory and takes about a minute per piece. {place}",
+        spec.license
+    )
 }
 
 /// The Models screen's own state: the model name being typed per tool.
@@ -201,6 +224,39 @@ pub fn show(
         if check {
             accounts.refresh(provider, &ctx);
         }
+        ui.add_space(space::S3);
+    }
+
+    for spec in dr_sources::local_model::MODELS {
+        let reader = ReaderModel::new(Provider::Local, spec.id);
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(spec.title).family(crate::theme::sans_medium()));
+                badge(ui, "on this computer", Tone::Good);
+            });
+            ui.label(muted(local_model_note(
+                spec,
+                dr_sources::local_model::models_dir().as_deref(),
+            )));
+            ui.hyperlink_to("About this model", spec.page);
+            let can_run = crate::accounts::local_model_can_run();
+            if !can_run {
+                ui.label(muted(format!(
+                    "It cannot run here: {}",
+                    crate::wizard::NO_LOCAL_ENGINE
+                )));
+            }
+            if widgets::primary(
+                ui,
+                can_run && chosen != Some(&reader),
+                "Read with this model",
+            )
+            .on_hover_text("Make this the model that reads papers")
+            .clicked()
+            {
+                action.chose = Some(reader);
+            }
+        });
         ui.add_space(space::S3);
     }
 

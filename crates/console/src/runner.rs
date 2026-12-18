@@ -258,6 +258,9 @@ async fn work(
         }
         (_, n) => n.unwrap_or(0),
     };
+    // The tool the wizard found through the console's accounts, never one
+    // looked up again here: a test's stand-in decides what can run.
+    let reader_tool = spec.survey.as_ref().and_then(|s| s.reader_tool.clone());
     let route = match &reader {
         Some(reader) => ExtractionRoute::On {
             model: &model_fetcher,
@@ -268,6 +271,8 @@ async fn work(
             max_statements_per_paper: max_statements,
             free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
             figures: &dr_layer2::figure::FigureRoute::Off,
+            tool: reader_tool.as_deref(),
+            asking: None,
         },
         None => ExtractionRoute::Off,
     };

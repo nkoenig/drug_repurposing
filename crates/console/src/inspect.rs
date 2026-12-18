@@ -117,6 +117,15 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    /// The name of the paper list this run made, when it read the
+    /// literature and its report is loaded.
+    pub fn survey(&self) -> Option<&str> {
+        match &self.view.as_ref()?.as_ref().ok()?.report.literature {
+            dr_core::disease_model::LiteratureEvidence::Ran(lit) => Some(lit.survey.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn open(run: RunSummary, store: &Path) -> Self {
         let mut me = Self {
             run,
@@ -1311,6 +1320,15 @@ pub fn literature(ui: &mut Ui, r: &Layer3Report) -> Option<String> {
             lit.papers_read,
             lit.searched_on
         ));
+        for index in &lit.indexes {
+            ui.label(muted(index.as_str()));
+        }
+        if lit.pair_papers > 0 {
+            ui.label(format!(
+                "{} more paper(s) are listed because a search for a compound and a target returned them.",
+                lit.pair_papers
+            ));
+        }
         kv(ui, "Replication rule", lit.replication.describe());
         ui.label(muted(WHAT_A_RESULT_IS));
         if lit.papers_read == 0 {

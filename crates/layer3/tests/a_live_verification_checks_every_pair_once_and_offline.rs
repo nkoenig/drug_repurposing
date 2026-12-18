@@ -549,7 +549,11 @@ async fn a_label_with_no_pharmacokinetics_section_is_a_stated_reason_and_asks_no
         dr_sources::reader::Provider::ClaudeCode,
         "claude-test",
     );
-    let (l3, traffic) = run_with(&dr_layer3::exposure::ExposureRoute::On { reader: &reader }).await;
+    let (l3, traffic) = run_with(&dr_layer3::exposure::ExposureRoute::On {
+        reader: &reader,
+        tool: None,
+    })
+    .await;
     assert_eq!(traffic.live_fetches, 0, "{traffic:?}");
     // The allopurinol label is read once more, for its peak.
     assert_eq!(traffic.cache_hits, 13, "{traffic:?}");
@@ -599,7 +603,10 @@ async fn an_unresolved_compound_is_refused_before_any_label_is_fetched() {
     );
     let on = gather(
         &fetcher,
-        &ExposureRoute::On { reader: &reader },
+        &ExposureRoute::On {
+            reader: &reader,
+            tool: None,
+        },
         &layer2(),
         &none,
     )

@@ -12,6 +12,7 @@ dr-layer2 = { path = "../layer2" }
 dr-layer3 = { path = "../layer3" }
 dr-rank = { path = "../rank" }
 dr-sources = { path = "../sources" }
+dr-survey = { path = "../survey" }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

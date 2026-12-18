@@ -35,6 +35,7 @@ fn raw(findings: Vec<RawFinding>) -> RawReading {
         compound_column: String::new(),
         result_columns: vec![],
         findings,
+        amounts: vec![],
     }
 }
 
@@ -57,9 +58,15 @@ async fn page() -> (Scratch, Survey, PaperPage) {
         ),
     )
     .unwrap();
-    let survey = search::search(&s.fetcher, &topic(), 10, None)
-        .await
-        .unwrap();
+    let survey = search::search(
+        &s.fetcher,
+        &topic(),
+        10,
+        None,
+        &[dr_survey::Index::EuropePmc],
+    )
+    .await
+    .unwrap();
     let page = fetch::fetch_page(&s.fetcher, &survey.papers[0]).await;
     (s, survey, page)
 }
@@ -84,6 +91,7 @@ async fn in_text_a_finding_needs_its_quote_and_its_intervention_in_the_text_show
             finding("  ", "restored network activity to 64% of control"),
         ]),
         text,
+        &[],
         &reader(),
     );
     assert_eq!(r.findings.len(), 1);
@@ -115,6 +123,77 @@ async fn in_text_a_finding_needs_its_quote_and_its_intervention_in_the_text_show
     assert!(r.compound_column.is_none() && r.result_columns.is_empty());
 }
 
+/// `D-092`: an amount is kept only for a gene that was asked about, with its
+/// quote and its agent in the text shown, and never from a table's rows.
+#[tokio::test]
+async fn an_amount_needs_an_asked_gene_its_quote_and_its_agent_in_the_text_shown() {
+    let (_s, _, page) = page().await;
+    let amount = |agent: &str, gene: &str, quote: &str| -> read::RawAmount {
+        serde_json::from_value(serde_json::json!({
+            "agent": agent, "agent_is_a_compound": true, "gene": gene,
+            "measured_entity": "GENE2 mRNA", "measured_entity_is_the_gene_product": true,
+            "magnitude": 64, "magnitude_kind": "residual_level", "direction": "increase",
+            "measurand": "transcript", "system": " GENE1-deficient  neurons ", "condition": "",
+            "quote": quote
+        }))
+        .unwrap()
+    };
+    const QUOTE: &str = "Examplamine restored network activity to 64% of control";
+    let genes = ["GENE1".to_string(), "GENE2".to_string()];
+    let mut reading = raw(vec![]);
+    reading.amounts = vec![
+        amount("Examplamine", "gene2", QUOTE),
+        amount("Examplamine", "GENE9", QUOTE),
+        amount("Examplamine", "GENE2", "Examplamine doubled GENE2 mRNA"),
+        amount(
+            "Otherol",
+            "GENE2",
+            "restored network activity to 64% of control",
+        ),
+        amount(" ", "GENE2", QUOTE),
+    ];
+    let r = read::check(
+        reading.clone(),
+        piece(&page, "Results text"),
+        &genes,
+        &reader(),
+    );
+    assert_eq!(r.amounts.len(), 1);
+    let a = &r.amounts[0];
+    // The gene is kept as it was asked for, and spacing is squashed.
+    assert_eq!(
+        (a.gene.as_str(), a.system.as_str()),
+        ("GENE2", "GENE1-deficient neurons")
+    );
+    assert_eq!(a.quote, QUOTE);
+    let dropped = r.dropped.join("\n");
+    for why in [
+        "its gene \"GENE9\" is not one that was asked about",
+        "is not in the text shown",
+        "amount for Otherol: the text shown does not name its agent",
+        "amount for ?: an amount naming no agent",
+    ] {
+        assert!(dropped.contains(why), "{why}: {dropped}");
+    }
+
+    // With no gene asked about, nothing is kept.
+    let r = read::check(
+        reading.clone(),
+        piece(&page, "Results text"),
+        &[],
+        &reader(),
+    );
+    assert!(r.amounts.is_empty());
+    // A table's rows state no amount.
+    let r = read::check(reading, piece(&page, "Table S1"), &genes, &reader());
+    assert!(r.amounts.is_empty());
+    assert!(
+        r.dropped
+            .iter()
+            .any(|d| d.contains("an amount is not read from a table's rows"))
+    );
+}
+
 #[tokio::test]
 async fn in_a_table_a_finding_is_a_row_and_its_value_is_the_tables_own() {
     let (_s, _, page) = page().await;
@@ -126,7 +205,7 @@ async fn in_a_table_a_finding_is_a_row_and_its_value_is_the_tables_own() {
     ]);
     reading.compound_column = "Product Name".into();
     reading.result_columns = vec!["Recovery".into(), "Recovery".into(), "Potency".into()];
-    let r = read::check(reading, table, &reader());
+    let r = read::check(reading, table, &[], &reader());
     assert_eq!(r.findings.len(), 2);
     assert_eq!(
         r.findings[0].located,
@@ -154,7 +233,7 @@ async fn in_a_table_a_finding_is_a_row_and_its_value_is_the_tables_own() {
 
     let mut wrong = raw(vec![finding("Examplamine", "Examplamine")]);
     wrong.compound_column = "Drug".into();
-    let r = read::check(wrong, table, &reader());
+    let r = read::check(wrong, table, &[], &reader());
     assert!(r.compound_column.is_none());
     assert_eq!(
         r.findings[0].value, "",
@@ -176,6 +255,7 @@ async fn in_a_figure_a_quote_must_be_in_the_legend_and_an_image_only_reading_is_
             finding("Examplamine", "a sentence the legend does not hold"),
         ]),
         fig,
+        &[],
         &reader(),
     );
     assert_eq!(r.findings.len(), 2);
@@ -192,7 +272,7 @@ async fn in_a_figure_a_quote_must_be_in_the_legend_and_an_image_only_reading_is_
 #[tokio::test]
 async fn the_model_is_shown_the_topic_and_the_piece_and_no_more_rows_than_the_limit() {
     let (_s, survey, mut page) = page().await;
-    let shown = read::message(&survey.topic, &page, piece(&page, "Table S1"));
+    let shown = read::message(&survey.topic, &[], &page, piece(&page, "Table S1"));
     assert!(shown.starts_with(
         "Gene: GENE1 (also written: OLD1, example gene 1)\nDisease: GENE1 deficiency"
     ));
@@ -200,15 +280,16 @@ async fn the_model_is_shown_the_topic_and_the_piece_and_no_more_rows_than_the_li
     assert!(shown.contains("Rows shown: 3 of 3."));
     assert!(shown.contains("columns: Catalog | Product Name | Recovery"));
     assert!(shown.contains("row 3: X3 | Examplamine | 0.61"));
-    let fig = read::message(&survey.topic, &page, piece(&page, "Fig. 1"));
+    let fig = read::message(&survey.topic, &[], &page, piece(&page, "Fig. 1"));
     assert!(fig.contains("Legend:\nDose-response") && fig.ends_with("The image is attached."));
-    let text = read::message(&survey.topic, &page, piece(&page, "Results text"));
+    let text = read::message(&survey.topic, &[], &page, piece(&page, "Results text"));
     assert!(text.ends_with("64% of control."));
     let mut bare = survey.topic.clone();
     bare.names.truncate(1);
     bare.disease = None;
     assert!(
-        read::message(&bare, &page, piece(&page, "Table 1")).starts_with("Gene: GENE1\nArticle:")
+        read::message(&bare, &[], &page, piece(&page, "Table 1"))
+            .starts_with("Gene: GENE1\nArticle:")
     );
 
     let rows = (0..90).map(|i| vec![format!("C{i}")]).collect();
@@ -223,13 +304,14 @@ async fn the_model_is_shown_the_topic_and_the_piece_and_no_more_rows_than_the_li
         },
         reading: None,
     });
-    let big = read::message(&survey.topic, &page, piece(&page, "Big"));
+    let big = read::message(&survey.topic, &[], &page, piece(&page, "Big"));
     assert!(big.contains("Rows shown: 40 of 5000."));
     assert!(big.contains("row 40: C39") && !big.contains("row 41"));
     // A row past the ones shown cannot place a finding.
     let r = read::check(
         raw(vec![finding("C80", "C80")]),
         piece(&page, "Big"),
+        &[],
         &reader(),
     );
     assert!(r.findings.is_empty());
@@ -321,6 +403,7 @@ async fn a_piece_is_put_to_the_tool_checked_and_kept_on_the_page() {
         &reader(),
         Some(tool.clone()),
         &survey.topic,
+        &[],
         &mut page,
         fig,
     )
@@ -361,6 +444,7 @@ async fn a_piece_is_put_to_the_tool_checked_and_kept_on_the_page() {
         &reader(),
         Some(odd),
         &survey.topic,
+        &[],
         &mut page,
         1,
     )
@@ -370,15 +454,24 @@ async fn a_piece_is_put_to_the_tool_checked_and_kept_on_the_page() {
     assert!(page.pieces[1].reading.is_none());
 
     // No tool, no such piece, an empty piece, an image gone from the cache.
-    let err = read::read_piece(&s.fetcher, &reader(), None, &survey.topic, &mut page, 1)
-        .await
-        .unwrap_err();
+    let err = read::read_piece(
+        &s.fetcher,
+        &reader(),
+        None,
+        &survey.topic,
+        &[],
+        &mut page,
+        1,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("not installed"), "{err}");
     let err = read::read_piece(
         &s.fetcher,
         &reader(),
         Some(tool.clone()),
         &survey.topic,
+        &[],
         &mut page,
         99,
     )
@@ -393,6 +486,7 @@ async fn a_piece_is_put_to_the_tool_checked_and_kept_on_the_page() {
         &reader(),
         Some(tool.clone()),
         &survey.topic,
+        &[],
         &mut page,
         0,
     )
@@ -405,6 +499,7 @@ async fn a_piece_is_put_to_the_tool_checked_and_kept_on_the_page() {
         &reader(),
         Some(tool),
         &survey.topic,
+        &[],
         &mut page,
         fig,
     )

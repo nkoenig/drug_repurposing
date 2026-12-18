@@ -601,17 +601,24 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     )
     .unwrap();
     let surveys = env.path("literature");
+    let tool = env.write("claude", "");
     let mut surveyed = Vec::new();
     env.run_into(
         &[
-            "--survey",
+            "--literature",
             "--reader",
             "claude-code:example-model",
-            "--survey-dir",
+            // A stand-in for the signed-in tool, so this does not depend on
+            // one being installed. No paper is listed, so it is never run.
+            "--reader-tool",
+            tool.to_str().unwrap(),
+            "--literature-dir",
             surveys.to_str().unwrap(),
-            "--survey-fetch",
+            "--literature-index",
+            "europe-pmc",
+            "--literature-fetch",
             "3",
-            "--survey-min-papers",
+            "--literature-min-papers",
             "2",
             "layer3",
             "run",
@@ -637,7 +644,7 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     let mut unsurveyed = Vec::new();
     env.run_into(
         &[
-            "--survey",
+            "--literature",
             "--reader",
             "google:example-model",
             "layer3",
@@ -1232,14 +1239,16 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
         String::from_utf8(buf).unwrap()
     };
     // A run that made no survey prints nothing about one.
-    assert!(!table(&report).contains("LITERATURE SURVEY"));
+    assert!(!table(&report).contains("THE LITERATURE"));
 
     report.literature = LiteratureEvidence::Failed {
         why: "the search could not be reached".into(),
     };
     let text = table(&report);
     assert!(
-        text.contains("NOT MADE, which says nothing about the literature: the search could"),
+        text.contains(
+            "NOT LISTED OR READ, which says nothing about the literature: the search could"
+        ),
         "{text}"
     );
 
@@ -1338,18 +1347,26 @@ fn the_label_lookup_is_on_by_default_and_says_why_when_it_cannot_run() {
     use dr_sources::reader::{Provider, ReaderModel};
     let default = Cli::parse_from(["dr", "layer3", "run", "case.yaml"]);
     assert!(!default.no_exposure);
-    assert!(!default.no_extract && !default.no_free_copies && !default.no_survey);
-    // A route turned off is turned back on by naming it afterwards.
-    let back_on = Cli::parse_from(["dr", "--no-extract", "--extract", "layer3", "run", "c"]);
-    assert!(!back_on.no_extract);
-    let off = Cli::parse_from(["dr", "--extract", "--no-extract", "layer3", "run", "c"]);
-    assert!(off.no_extract);
+    // Reading the literature is one switch, on unless turned off (`D-092`).
+    assert!(!default.no_literature);
+    let off = Cli::parse_from(["dr", "--no-literature", "layer3", "run", "c"]);
+    assert!(off.no_literature);
+    // Turned off and then named again, it is back on.
+    let back_on = Cli::parse_from([
+        "dr",
+        "--no-literature",
+        "--literature",
+        "layer3",
+        "run",
+        "c",
+    ]);
+    assert!(!back_on.no_literature);
+    for retired in ["--extract", "--no-extract", "--survey", "--no-free-copies"] {
+        assert!(Cli::try_parse_from(["dr", retired, "layer3", "run", "c"]).is_err());
+    }
     assert_eq!(
         exposure_reader(false, &default.reader, |_| true),
-        Ok(ReaderModel::new(
-            Provider::ClaudeCode,
-            default.reader.model.clone()
-        ))
+        Ok(ReaderModel::default_reader())
     );
     let codex = ReaderModel::new(Provider::OpenAi, "example-model");
     assert_eq!(

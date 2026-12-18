@@ -1,0 +1,17 @@
+{
+ "header": {
+  "type": "esearch",
+  "version": "0.3"
+ },
+ "esearchresult": {
+  "count": "762",
+  "retmax": "2",
+  "retstart": "0",
+  "idlist": [
+   "35596878",
+   "36388193"
+  ],
+  "translationset": [],
+  "querytranslation": "\"CDKL5\"[Title/Abstract] OR \"STK9\"[Title/Abstract]"
+ }
+}

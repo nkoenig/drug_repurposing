@@ -304,8 +304,22 @@ impl Accounts {
         self.accounts.iter_mut().find(|a| a.provider == provider)
     }
 
-    /// Whether `provider` can read now. An API provider never can here.
+    /// The tool `provider` reads through: a signed-in tool's program, or
+    /// the local model's engine. Asked of the same `Tools` as everything
+    /// else here, so a test's stand-in decides it.
+    pub fn tool(&self, provider: Provider) -> Option<PathBuf> {
+        if provider == Provider::Local {
+            return self.tools.find(provider);
+        }
+        self.get(provider).and_then(|a| a.bin.clone())
+    }
+
+    /// Whether `provider` can read now. An API provider never can here,
+    /// and a model on this computer needs no account, only its engine.
     pub fn is_signed_in(&self, provider: Provider) -> bool {
+        if provider == Provider::Local {
+            return local_model_can_run();
+        }
         self.get(provider).is_some_and(Account::is_signed_in)
     }
 
@@ -403,6 +417,12 @@ impl Accounts {
             self.refresh(p, ctx);
         }
     }
+}
+
+/// Whether the model on this computer has an engine to run on: the
+/// program's own copy is there, or can be downloaded for this computer.
+pub fn local_model_can_run() -> bool {
+    dr_sources::reader::cli::find(Provider::Local).is_some()
 }
 
 #[cfg(test)]

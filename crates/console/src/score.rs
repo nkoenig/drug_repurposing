@@ -39,7 +39,12 @@ impl ScoreRun {
         GoldSet::from_yaml_bytes(&ws.gold_set()?).map(|g| g.rows.len())
     }
 
-    pub fn start(ws: &Workspace, reader: ReaderModel, ctx: egui::Context) -> Result<Self, String> {
+    pub fn start(
+        ws: &Workspace,
+        reader: ReaderModel,
+        tool: Option<PathBuf>,
+        ctx: egui::Context,
+    ) -> Result<Self, String> {
         let gold_bytes = ws.gold_set()?;
         let set = GoldSet::from_yaml_bytes(&gold_bytes)?;
         let total = set.rows.len();
@@ -72,7 +77,7 @@ impl ScoreRun {
                             &fetcher,
                             &model_fetcher,
                             &r,
-                            None,
+                            tool.clone(),
                             row,
                             None,
                         )

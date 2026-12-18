@@ -61,6 +61,8 @@ fn open(dir: &Path, bin: Option<PathBuf>, reader: bool) -> Harness<'static, Cons
 }
 
 fn search(h: &mut Harness<'_, ConsoleApp>) {
+    // The scratch cache holds Europe PMC's answer and no other index's.
+    h.state_mut().literature.indexes = vec![dr_survey::Index::EuropePmc];
     h.state_mut().literature.gene = "GENE1".into();
     h.state_mut().literature.disease = "GENE1 deficiency".into();
     h.get_by_label("Search").click();
@@ -105,6 +107,8 @@ fn a_search_fills_the_overview_table_and_a_click_opens_the_papers_page() {
     }
     h.run();
 
+    // This test is about a console with no model chosen.
+    h.state_mut().config.reader = None;
     // Fetch what PMC holds, from the overview.
     h.get_by_label("Fetch the next 1").click();
     settle(&mut h);
@@ -233,6 +237,13 @@ fn a_signed_in_model_reads_the_pieces_and_the_findings_reach_the_overview() {
             {"intervention": "Madeupol", "intervention_is_a_compound": true,
              "system": "", "readout": "", "effect": "worsened",
              "value": "", "quote": "Madeupol", "where": ""}
+        ],
+        "amounts": [
+            {"agent": "Examplamine", "agent_is_a_compound": true, "gene": "GENE2",
+             "measured_entity": "GENE2 mRNA", "measured_entity_is_the_gene_product": true,
+             "magnitude": 64, "magnitude_kind": "residual_level", "direction": "increase",
+             "measurand": "transcript", "system": "GENE1-deficient neurons", "condition": "",
+             "quote": "Examplamine restored network activity to 64% of control"}
         ]}});
     let tool = dir.path().join("claude");
     std::fs::write(
@@ -247,6 +258,8 @@ fn a_signed_in_model_reads_the_pieces_and_the_findings_reach_the_overview() {
     h.state_mut().accounts.refresh(Provider::ClaudeCode, &ctx);
     settle(&mut h);
     search(&mut h);
+    // As a run leaves it: the genes whose amounts are asked for.
+    h.state_mut().literature.survey.as_mut().unwrap().genes = vec!["GENE2".into()];
     h.get_by_label("An example screen in GENE1 neurons").click();
     settle(&mut h);
     h.get_by_label("Fetch this paper").click();
@@ -306,6 +319,35 @@ fn a_signed_in_model_reads_the_pieces_and_the_findings_reach_the_overview() {
     assert!(has(&h, "Compounds are named in column “Product Name”"));
     assert!(has(&h, "What was measured is in: Recovery."));
     assert!(has(&h, "Recovery = 0.64"), "the table's own value");
+
+    // An amount is kept only from a piece whose text holds its quote, and a
+    // person's verdict on it is recorded for the team (`D-092`).
+    let amounts = page.amounts().count();
+    assert!(amounts >= 1, "the results text states it");
+    assert!(
+        amounts < c.pieces_read,
+        "a table's rows and a legend without the quote keep none"
+    );
+    assert!(has(&h, "AMOUNTS READ"));
+    let ws = dr_console::workspace::Workspace::new(dir.path());
+    assert!(dr_console::reviews::load_reviews(&ws).unwrap().is_empty());
+    h.query_all_by_label("Disagree").next().unwrap().click();
+    settle(&mut h);
+    assert!(has(&h, "Review recorded to"));
+    let reviews = dr_console::reviews::load_reviews(&ws).unwrap();
+    assert_eq!(reviews.len(), 1);
+    let r = &reviews[0];
+    assert_eq!(
+        (r.pmid, r.chemical.as_str(), r.gene.as_str(), r.verdict),
+        (
+            101,
+            "Examplamine",
+            "GENE2",
+            dr_console::reviews::Verdict::Disagree
+        )
+    );
+    assert_eq!(r.fold_change, Some(64.0));
+    assert_eq!(r.reader, "claude-code:example-model");
     assert!(has(
         &h,
         "were not kept, because the piece does not bear them out"

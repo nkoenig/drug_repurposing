@@ -410,12 +410,39 @@ fn gold() -> String {
 /// the digest of the request body, so a change to the prompt, schema or model
 /// moves it and this reading stops matching -- which the scorer then reports
 /// as "not attempted", never as a paid call, because no credential is given.
-fn seed_row5_reading(env: &Offline) {
-    let dir = env.path("other-anthropic-extraction/2026-11-06");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("59259c8ce4195e0bb4f8c7d5d3b122b6.json"),
-        fixture("anthropic_reading_22028826_nabumetone_utrophin_2026-11-06.json"),
+/// A reading of gold row 5's piece, as the signed-in tool gave it on
+/// 2026-11-06: one amount, quoted from the piece.
+async fn seed_row5_reading(env: &Offline) {
+    let set =
+        dr_bench::extract_gold::GoldSet::from_yaml_file(std::path::Path::new(&gold())).unwrap();
+    let row = set.rows.iter().find(|r| r.n == 5).unwrap();
+    let (doc, _) = dr_bench::extract_gold::prepare_row(&env.fetcher, row)
+        .await
+        .unwrap();
+    let q = dr_bench::extract_gold::row_question(&doc, row).unwrap();
+    let answer = serde_json::json!({
+        "describes": "Nabumetone and utrophin in muscle cells.",
+        "compound_column": "", "result_columns": [], "findings": [],
+        "amounts": [{
+            "agent": row.chemical.text, "agent_is_a_compound": true, "gene": row.gene.text,
+            "measured_entity": "utrophin", "measured_entity_is_the_gene_product": true,
+            "magnitude": 1.2, "magnitude_kind": "fold", "direction": "increase",
+            "measurand": "protein", "system": "C2C12 cells", "condition": "4 days",
+            "quote": row.quote
+        }]
+    });
+    let reader = dr_sources::reader::ReaderModel::scored_default()
+        .as_signed_in_tool()
+        .unwrap();
+    dr_survey::seed::reading_on(
+        &env.fetcher,
+        &reader,
+        &q.topic,
+        &q.genes,
+        &q.page,
+        q.index,
+        &answer,
+        "2026-11-06".parse().unwrap(),
     )
     .unwrap();
 }
@@ -485,6 +512,124 @@ async fn score_dry_run_separates_reachable_rows_from_retrieval_failures() {
     assert_eq!(doc["unreachable"].as_array().unwrap().len(), 2);
 }
 
+/// `D-093`: the model on this computer is a reader like any other. With no
+/// engine to run, a row with no cached reading is not attempted, and nothing
+/// is downloaded or started.
+#[tokio::test]
+async fn score_with_the_local_model_and_no_engine_attempts_nothing() {
+    let env = Offline::new("score-local");
+    let gold = gold();
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+    let table = env
+        .ok(&[
+            "--reader",
+            "local:qwen3.8-27b",
+            "extract",
+            "score",
+            "--gold",
+            &gold,
+            "--rows",
+            "5",
+            "--verbose",
+        ])
+        .await;
+    assert!(
+        table.contains("model route     0 attempted | 40 not attempted"),
+        "{table}"
+    );
+    assert!(
+        table.contains("row  5  gold usable  not attempted"),
+        "{table}"
+    );
+}
+
+/// `D-094`: a score for the local model is for the llama.cpp build the
+/// program downloads. Through another build named with `--reader-tool` no
+/// score is written and none is accepted.
+#[tokio::test]
+async fn a_score_for_the_local_model_is_never_another_engines() {
+    let env = Offline::new("score-local-named");
+    let gold = gold();
+    env.seed_pubtator(
+        full_text_url(NABUMETONE_UTROPHIN_PMID),
+        &fixture("pubtator_biocjson_22028826.json"),
+    );
+    let engine = env.write("llama-server", "");
+    let engine = engine.to_str().unwrap();
+    let trust_path = env.write("trust.json", "{}");
+    let trust = trust_path.to_str().unwrap();
+    let local = ["--reader", "local:qwen3.8-27b", "--reader-tool", engine];
+
+    let mut args = local.to_vec();
+    args.extend(["extract", "score", "--gold", &gold]);
+    args.extend(["--write-trust", trust]);
+    let err = env.err(&args).await;
+    assert!(err.contains("no trust score would be written"), "{err}");
+    assert!(
+        err.contains("the llama.cpp build the program downloads"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&trust_path).unwrap(), "{}");
+
+    let mut args = local.to_vec();
+    args.extend(["--reader-trust", trust, "extract", "score", "--dry-run"]);
+    let err = env.err(&args).await;
+    assert!(
+        err.contains("--reader-trust cannot be used with --reader-tool"),
+        "{err}"
+    );
+
+    // The program's own engine is not "another build", and neither is a
+    // tool named for a reader that is not the local model.
+    let own = dr_sources::local_model::engine_path().unwrap();
+    let own = own.to_str().unwrap();
+    for (argv, named) in [
+        (
+            vec!["dr", "--reader-tool", own, "layer3", "run", "c"],
+            false,
+        ),
+        (
+            vec!["dr", "--reader-tool", engine, "layer3", "run", "c"],
+            true,
+        ),
+        (vec!["dr", "layer3", "run", "c"], false),
+        (
+            vec![
+                "dr",
+                "--reader",
+                "codex:m",
+                "--reader-tool",
+                engine,
+                "layer3",
+                "run",
+                "c",
+            ],
+            false,
+        ),
+    ] {
+        let cli = Cli::parse_from(&argv);
+        // The shipped score is dropped for a named engine, once, and said.
+        let reader = dr_sources::reader::ReaderModel::default_reader();
+        let mut trust = dr_layer2::extract::ReadingTrust::shipped(&reader);
+        assert!(trust.admits());
+        let note = unscored_through(Path::new(engine), &reader, &mut trust).unwrap();
+        assert!(note.contains("another build"), "{note}");
+        assert_eq!(trust, dr_layer2::extract::ReadingTrust::Unmeasured);
+        assert_eq!(
+            unscored_through(Path::new(engine), &reader, &mut trust),
+            None
+        );
+        assert_eq!(
+            engine_named_by_the_person(&cli).is_some(),
+            named,
+            "{argv:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn score_rescoring_a_dated_run_needs_no_credential() {
     let env = Offline::new("score-asof");
@@ -493,7 +638,7 @@ async fn score_rescoring_a_dated_run_needs_no_credential() {
         full_text_url(NABUMETONE_UTROPHIN_PMID),
         &fixture("pubtator_biocjson_22028826.json"),
     );
-    seed_row5_reading(&env);
+    seed_row5_reading(&env).await;
 
     let table = env
         .ok(&[
@@ -802,7 +947,7 @@ async fn global_inputs_load_from_their_files_and_fail_loudly_on_a_bad_path() {
                 "--redundancy",
                 redundancy.to_str().unwrap(),
                 "--no-curated",
-                "--extract",
+                "--literature",
                 "pubtator",
                 "entity",
                 "CDKL2",
@@ -1058,7 +1203,7 @@ async fn probe_reads_a_free_copy_of_a_paper_pubtator_has_no_body_for() {
     );
 
     let args = [
-        "--free-copies",
+        "--literature",
         "extract",
         "probe",
         "--chemical",
@@ -1104,7 +1249,7 @@ async fn free_copies_outside_extraction_say_they_do_nothing() {
         r#"[{"_id":"@GENE_CDKL2","biotype":"gene","db_id":"8999","db":"ncbi_gene","name":"CDKL2"}]"#,
     );
     let out = env
-        .ok(&["--free-copies", "pubtator", "entity", "CDKL2"])
+        .ok(&["--literature", "pubtator", "entity", "CDKL2"])
         .await;
     assert!(out.contains("@GENE_CDKL2"), "{out}");
 }

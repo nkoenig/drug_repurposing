@@ -189,10 +189,24 @@ fn no_built_in_input_needs_a_choice() {
     let mut e = EvidenceStep::default();
     // The paralog screen, EU approvals and the two L1000 files are built
     // in and ask nothing.
-    // Paper reading is an input like the others: no choice, no run (`D-081`).
-    assert!(e.blocks(&ws).unwrap().contains("reads papers"));
+    // Reading the literature is on unless turned off (`D-094`); a step
+    // with the choice cleared does not run.
+    assert_eq!(e.reading, Choice::Use);
+    e.reading = Choice::Unset;
+    assert!(e.blocks(&ws).unwrap().contains("reads the literature"));
     e.reading = Choice::Use;
     assert!(e.blocks(&ws).unwrap().contains("under Models"));
+    // The model on this computer needs no sign-in, only an engine.
+    e.reader = Some(dr_sources::reader::ReaderModel::default_reader());
+    e.reader_signed_in = false;
+    let why = e.blocks(&ws).unwrap();
+    assert!(
+        why.contains("cannot run here") && why.contains("Linux"),
+        "{why}"
+    );
+    e.reader_signed_in = true;
+    assert_eq!(e.blocks(&ws), None, "it reads under the shipped score");
+    e.reader_signed_in = false;
     let reader =
         dr_sources::reader::ReaderModel::new(dr_sources::reader::Provider::Codex, "gpt-test");
     e.reader = Some(reader.clone());
@@ -202,12 +216,10 @@ fn no_built_in_input_needs_a_choice() {
             .contains("Sign in to ChatGPT (Codex CLI)")
     );
     e.reader_signed_in = true;
-    // The literature survey is an input like the others (`D-084`).
-    assert!(e.blocks(&ws).unwrap().contains("surveys the literature"));
-    e.survey = Choice::Skip;
     assert_eq!(e.blocks(&ws), None);
+    // The one choice lists the papers and reads them (`D-092`).
     let spec = e.spec(&ws);
-    assert!(spec.survey.is_none());
+    assert_eq!(spec.survey.as_ref().unwrap().reader, Some(reader.clone()));
     assert!(spec.extract);
     assert_eq!(spec.reader(), Some(reader.clone()));
     assert_eq!(
@@ -216,7 +228,7 @@ fn no_built_in_input_needs_a_choice() {
     );
     assert!(
         spec.equivalent_command(Path::new("cases/x.yaml"), None)
-            .contains("--extract --reader codex:gpt-test")
+            .contains("--reader codex:gpt-test")
     );
     // A score taken under another request blocks rather than reading as none.
     let trust = ws.reader_trust_path(&reader);
@@ -242,7 +254,7 @@ fn no_built_in_input_needs_a_choice() {
         e.blocks(&ws)
     );
     let current = dr_layer2::extract::ReadingTrustScore {
-        fingerprint: reader.fingerprint(),
+        fingerprint: dr_layer2::extract::reading_fingerprint(&reader).1,
         ..stale
     };
     std::fs::write(&trust, serde_json::to_string(&current).unwrap()).unwrap();

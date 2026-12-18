@@ -513,6 +513,8 @@ fn a_model_is_shown_only_what_the_person_previewed_and_its_proposal_fills_the_fo
     settle(&mut h);
 
     // With no signed-in model chosen, nothing can be asked.
+    h.state_mut().config.reader = None;
+    settle(&mut h);
     assert!(has(&h, "Ask a model to propose this"));
     assert!(has(&h, "choose a model under Models that signs in"));
     h.state_mut().config.reader = Some(ReaderModel::new(Provider::Anthropic, "claude-opus-5-5"));

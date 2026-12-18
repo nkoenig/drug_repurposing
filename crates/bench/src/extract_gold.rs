@@ -700,9 +700,10 @@ impl Scorecard {
                     .into(),
             );
         }
+        let (reads_as, fingerprint) = dr_layer2::extract::reading_fingerprint(reader);
         Ok(dr_layer2::extract::ReadingTrustScore {
-            reader: reader.clone(),
-            fingerprint: reader.fingerprint(),
+            reader: reads_as,
+            fingerprint,
             gold_sha256: gold_sha256.to_string(),
             gold_rows: self.scores.len(),
             attempted: self.attempted(),
@@ -758,38 +759,138 @@ pub async fn prepare_row(
     Ok((doc, location.passage_index))
 }
 
-/// Put one gold row to `reader` and verify the answer.
+/// What a reader is asked for one gold row: a piece of the paper's page and
+/// the gene whose amounts are wanted.
+#[derive(Debug)]
+pub struct RowQuestion {
+    pub page: dr_survey::PaperPage,
+    pub index: usize,
+    pub topic: dr_survey::Topic,
+    pub genes: Vec<String>,
+}
+
+/// The question for `row` over `doc`, PubTator's text of its paper, or
+/// `None` when the row's quote is in no piece a run reads.
+pub fn row_question(doc: &dr_sources::bioc::BiocDocument, row: &GoldRow) -> Option<RowQuestion> {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wanted = squash(&row.quote);
+    // The page a run builds from PubTator's text: the row's quote was read
+    // in that text.
+    let mut pieces = Vec::new();
+    dr_survey::fetch::document_pieces(doc, &mut pieces);
+    let page = dr_survey::PaperPage {
+        key: format!("PMID:{}", row.pmid),
+        pmid: Some(row.pmid),
+        pmcid: None,
+        title: String::new(),
+        fetched_on: chrono::Utc::now().date_naive(),
+        package: dr_survey::Package::NoPmcid,
+        pieces,
+        files_not_read: Vec::new(),
+        text_from: Some(dr_survey::TextFrom::PubTator),
+    };
+    let index = dr_survey::read::readable(&page).into_iter().find(|i| {
+        let piece = &page.pieces[*i];
+        !matches!(piece.content, dr_survey::Content::Grid { .. })
+            && squash(dr_survey::read::quotable(piece)).contains(&wanted)
+    })?;
+    Some(RowQuestion {
+        page,
+        index,
+        topic: dr_survey::Topic {
+            gene: row.gene.text.clone(),
+            names: vec![row.gene.text.clone()],
+            disease: None,
+            scope: dr_survey::Scope::TitleOrAbstract,
+        },
+        genes: vec![row.gene.text.clone()],
+    })
+}
+
+/// Put the piece of the article that holds one gold row to `reader`, and
+/// verify the amount it gives for the row's compound and gene (`D-092`).
+///
+/// The page is built from PubTator's text as a run builds it, since the
+/// row's quote was read in that text, and the piece is the one that holds
+/// the quote. A row whose quote sits in a section no run reads (methods,
+/// introduction, discussion) is answered "no effect size" without asking:
+/// that is what the route does with it.
+///
+/// Of the amounts the reader gives for the pair, the row's is the one whose
+/// quote overlaps the row's own. An amount elsewhere in the piece is another
+/// statement and is not scored here.
 ///
 /// `Err` is "this row could not be asked", which the scorer counts as not
-/// attempted rather than as a miss. A model refusal is not an error here — it
-/// is a reading, and `verify` turns it into an outcome.
+/// attempted rather than as a miss. A piece is read through `reader`'s
+/// signed-in tool at `bin`; with none, only an answer already cached is
+/// used.
 pub async fn read_row(
     fetcher: &dr_sources::http::Fetcher,
     model_fetcher: &dr_sources::http::Fetcher,
     reader: &dr_sources::reader::ReaderModel,
-    api_key: Option<&str>,
+    bin: Option<std::path::PathBuf>,
     row: &GoldRow,
     as_of: Option<NaiveDate>,
 ) -> Result<ExtractionOutcome, String> {
-    let (doc, passage_index) = prepare_row(fetcher, row).await?;
-    let passage = &doc.passages[passage_index];
-    let request = dr_sources::anthropic::ExtractionRequest {
-        pmid: row.pmid,
-        section: passage.section.as_str(),
-        passage: &passage.text,
-        chemical: &row.chemical.text,
-        gene: &row.gene.text,
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (doc, _) = prepare_row(fetcher, row).await?;
+    let tool_reader = reader.as_signed_in_tool().ok_or_else(|| {
+        format!(
+            "row {}: {reader} has no signed-in tool, and a paper is read through one",
+            row.n
+        )
+    })?;
+    let wanted = squash(&row.quote);
+    let Some(RowQuestion {
+        page,
+        index,
+        topic,
+        genes,
+    }) = row_question(&doc, row)
+    else {
+        return Ok(ExtractionOutcome::NoEffectSize {
+            reason: "the row's text is in a section no run reads".into(),
+        });
     };
-    let (proposal, _response) =
-        dr_sources::reader::extract(model_fetcher, reader, api_key, &request, as_of)
-            .await
-            .map_err(|e| format!("row {}: {e}", row.n))?;
-    Ok(dr_layer2::extract::verify(
-        &proposal,
-        &doc,
-        &row.chemical.text,
-        &row.gene.text,
-    ))
+    let reading = dr_survey::read::ask(
+        model_fetcher,
+        &tool_reader,
+        bin,
+        &topic,
+        &genes,
+        &page,
+        index,
+        as_of,
+    )
+    .await
+    .map_err(|e| format!("row {}: {e}", row.n))?;
+    let document = page
+        .document()
+        .ok_or_else(|| format!("row {}: the page has no PMID", row.n))?;
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    let chemical = norm(&row.chemical.text);
+    let mine = reading.amounts.iter().find(|a| {
+        let (agent, quote) = (norm(&a.agent), squash(&a.quote));
+        !agent.is_empty()
+            && (agent.contains(&chemical) || chemical.contains(&agent))
+            && (wanted.contains(&quote) || quote.contains(&wanted))
+    });
+    Ok(match mine {
+        Some(amount) => dr_layer2::extract::verify(
+            &amount.proposal(),
+            &document,
+            &row.chemical.text,
+            &row.gene.text,
+        ),
+        None => ExtractionOutcome::NoEffectSize {
+            reason: "the reader gave no amount for this compound and gene in the row's text".into(),
+        },
+    })
 }
 
 fn ratio(num: usize, den: usize) -> f64 {

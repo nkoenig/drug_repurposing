@@ -16,7 +16,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum LiteratureCmd {
-    /// List the papers Europe PMC returns for a gene's names, and save the
+    /// List the papers six publication indexes return for a gene's names
+    /// (Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ), and save the
     /// list as a survey. Asks no model.
     Search {
         /// The gene's approved symbol. Its earlier symbols, aliases and
@@ -31,11 +32,12 @@ pub enum LiteratureCmd {
         /// Search only the names typed here, without asking HGNC.
         #[arg(long)]
         no_hgnc: bool,
-        /// Match anywhere Europe PMC indexes, body text included, and not
+        /// Match anywhere an index looks, body text included, and not
         /// only the title and abstract.
         #[arg(long)]
         anywhere: bool,
-        /// The most papers to list, in Europe PMC's relevance order.
+        /// The most papers to list from each index and in all, taking the
+        /// indexes' own orders in turn.
         #[arg(long, default_value_t = 1000)]
         limit: usize,
     },
@@ -161,13 +163,22 @@ pub(crate) fn overview(survey: &Survey, format: Format, out: &mut dyn Write) -> 
         }
         Format::Table => {
             writeln!(out, "LITERATURE SURVEY: {}", survey.topic.gene)?;
-            writeln!(out, "  searched     {} on Europe PMC", survey.searched_on)?;
+            writeln!(out, "  searched     {}", survey.searched_on)?;
             writeln!(out, "  query        {}", survey.query)?;
+            if survey.indexes.is_empty() {
+                writeln!(
+                    out,
+                    "  index        Europe PMC: {} matching",
+                    survey.hit_count
+                )?;
+            }
+            for index in &survey.indexes {
+                writeln!(out, "  index        {}", index.describe())?;
+            }
             writeln!(
                 out,
-                "  papers       {} listed of {} matching",
-                survey.papers.len(),
-                survey.hit_count
+                "  papers       {} listed, each once however many indexes list it",
+                survey.papers.len()
             )?;
             let fetched = survey.papers.iter().filter(|p| p.counts.is_some()).count();
             let read = survey
@@ -361,15 +372,26 @@ fn package_line(page: &PaperPage) -> String {
     }
 }
 
+/// The model that reads, and where its signed-in tool is when one is
+/// installed.
+pub struct Reader<'a> {
+    pub model: &'a ReaderModel,
+    pub tool: Option<PathBuf>,
+}
+
 pub async fn run(
     cmd: LiteratureCmd,
     dir: PathBuf,
     fetcher: &Fetcher,
-    reader: &ReaderModel,
-    tool: Option<PathBuf>,
+    reader: Reader<'_>,
+    indexes: &[dr_survey::Index],
     format: Format,
     out: &mut dyn Write,
 ) -> Result<()> {
+    let Reader {
+        model: reader,
+        tool,
+    } = reader;
     let store = SurveyStore::new(dir);
     match cmd {
         LiteratureCmd::Search {
@@ -401,7 +423,7 @@ pub async fn run(
                 }
             }
             let earlier = store.load(&topic.slug())?;
-            let survey = search::search(fetcher, &topic, limit, earlier.as_ref()).await?;
+            let survey = search::search(fetcher, &topic, limit, earlier.as_ref(), indexes).await?;
             store.save(&survey)?;
             eprintln!(
                 "saved as {:?} under {}",
@@ -496,7 +518,7 @@ pub async fn run(
                 for &i in &which {
                     let p = &page.pieces[i];
                     writeln!(out, "# ---- piece {i}: what the model would be shown ----")?;
-                    writeln!(out, "{}", read::message(&survey.topic, &page, p))?;
+                    writeln!(out, "{}", read::message(&survey.topic, &[], &page, p))?;
                     if let Content::Image { url, .. } = &p.content {
                         writeln!(out, "# with the image at {url}")?;
                     }
@@ -510,8 +532,16 @@ pub async fn run(
             }
             for i in which {
                 let label = page.pieces[i].label.clone();
-                match read::read_piece(fetcher, reader, tool.clone(), &survey.topic, &mut page, i)
-                    .await
+                match read::read_piece(
+                    fetcher,
+                    reader,
+                    tool.clone(),
+                    &survey.topic,
+                    &[],
+                    &mut page,
+                    i,
+                )
+                .await
                 {
                     Ok(()) => {
                         let r = page.pieces[i].reading.as_ref().expect("just read");

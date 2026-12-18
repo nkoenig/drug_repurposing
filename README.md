@@ -60,10 +60,11 @@ A run works without any of these. Each one switches on something that otherwise 
 
 | What | Switches on | Notes |
 |---|---|---|
-| Claude Code, signed in | reading papers with a model: the literature survey, and the console's **Papers** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
+| Claude Code, signed in | reading the literature with a model, on the command line and in the console's **Literature** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
+| A graphics card with about 24 GB of memory | reading the literature, which is on by default and by default uses `local:qwen3.8-27b`, an open model run on this computer | no account or key. The first use downloads 16.6 GB of model and llama.cpp into `~/.cache/dr-models` (`DR_MODELS_DIR` moves it). Linux only unless you install llama.cpp and pass `--reader-tool <llama-server>`. No figure images yet |
 | `pdftotext` and `pdftoppm` at `/usr/bin` | reading PDF copies of papers and their figures | `poppler-utils` on Debian and Ubuntu |
-| `ANTHROPIC_API_KEY` in the environment | `--extract` over the API, and `dr extract score` without `--dry-run` | read from the environment and nowhere else. Every call costs money |
-| `DR_UNPAYWALL_EMAIL` in the environment | the Unpaywall half of `--free-copies` | the contact address Unpaywall requires, sent to Unpaywall only |
+| `ANTHROPIC_API_KEY` in the environment | `dr extract probe` and `dr extract figures` without `--dry-run` | read from the environment and nowhere else. Every call costs money. A run's papers are not read with it |
+| `DR_UNPAYWALL_EMAIL` in the environment | free copies of papers from Unpaywall, when the literature is read | the contact address Unpaywall requires, sent to Unpaywall only |
 
 Data files live under `data/`, which is never committed. In the console, add them on the **Data** screen from wherever they are. On the command line, pass them by flag:
 
@@ -81,7 +82,7 @@ Start **Evidence Console** from the applications or Start menu, or run `dr-conso
 
 Then:
 
-1. **+ New run** opens a six-step wizard: workspace, case, evidence, review, run, results. Pick `cases/cdkl5_n1.yaml` to start. Every optional input is an explicit choice, and the **Review** step shows what the run will use.
+1. **+ New run** opens a six-step wizard: workspace, case, evidence, review, run, results. Pick `cases/cdkl5_n1.yaml` to start. Every optional input is an explicit choice, except that reading the literature starts switched on with the model that runs on this computer, and the **Review** step shows what the run will use.
 2. The first run of a case queries the live sources and takes several minutes. A repeat on the same day replays the cache and takes seconds.
 3. **Results** shows the verdict and why, every drug considered with the evidence it has and lacks, the literature survey if the run made one, the paralog ranking, and the lab experiment that would change the answer.
 4. Every run is kept in the run history. Open one to inspect it, compare it with another, run it again, or export its candidates to CSV.

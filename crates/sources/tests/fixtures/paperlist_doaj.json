@@ -1,0 +1,161 @@
+{
+ "total": 172,
+ "page": 1,
+ "pageSize": 2,
+ "timestamp": "2026-12-17T14:50:19.454987Z",
+ "query": "bibjson.title:\"CDKL5\" OR bibjson.abstract:\"CDKL5\"",
+ "results": [
+  {
+   "last_updated": "2026-12-11T12:29:44Z",
+   "bibjson": {
+    "identifier": [
+     {
+      "id": "1664-2295",
+      "type": "eissn"
+     },
+     {
+      "id": "10.3389/fneur.2026.2023466",
+      "type": "doi"
+     }
+    ],
+    "journal": {
+     "volume": "17",
+     "country": "CH",
+     "issns": [
+      "1664-2295"
+     ],
+     "publisher": "Frontiers Media S.A.",
+     "language": [
+      "EN"
+     ],
+     "title": "Frontiers in Neurology"
+    },
+    "month": "12",
+    "year": "2026",
+    "author": [
+     {
+      "name": "Juan Francisco Velarde-García"
+     },
+     {
+      "name": "Juan Francisco Velarde-García"
+     },
+     {
+      "name": "Juan Francisco Velarde-García"
+     },
+     {
+      "name": "Javier Güeita-Rodríguez"
+     },
+     {
+      "name": "Javier Güeita-Rodríguez"
+     },
+     {
+      "name": "Domingo Palacios-Ceña"
+     },
+     {
+      "name": "Domingo Palacios-Ceña"
+     },
+     {
+      "name": "Stella Maris Gómez-Sánchez"
+     },
+     {
+      "name": "Stella Maris Gómez-Sánchez"
+     },
+     {
+      "name": "Cristina García-Bravo"
+     },
+     {
+      "name": "Cristina García-Bravo"
+     },
+     {
+      "name": "Ángel Aledo-Serrano"
+     },
+     {
+      "name": "Juan Nicolás Cuenca-Zaldívar"
+     },
+     {
+      "name": "Carmen Jiménez-Antona"
+     },
+     {
+      "name": "Carmen Jiménez-Antona"
+     }
+    ],
+    "link": [
+     {
+      "content_type": "HTML",
+      "type": "fulltext",
+      "url": "https://www.frontiersin.org/articles/10.3389/fneur.2026.2023466/full"
+     }
+    ],
+    "abstract": "BackgroundDevelopmental and epileptic encephalopathies (DEEs) are rare disorders associated with epilepsy, developmental impairment, and complex lifelong care needs. Although their clinical burden is well recognized, less is known about how healthcare, education, and social care systems shape families’ experiences of accessing support. This study explored the experiences of parents raising children with DEEs in Spain, focusing on access to support and coordination across these systems.MethodsAn exploratory qualitative study was conducted using in-depth, semi-structured interviews with 21 parents of children aged 4–10 years with DEEs associated with SCN1A, KCNQ2, CDKL5, PCDH19, or GNAO1 variants. Participants were recruited through patient associations using purposive maximum variation sampling. Data were analyzed using inductive thematic analysis.ResultsThree themes were identified: barriers to social and healthcare support; challenges to educational inclusion; and the economic burden of caregiving. Parents described administrative complexity, insufficient information, fragmented services, and unequal access to specialized care and early intervention. They also reported inadequate support in mainstream schools, limited availability of trained personnel, and insufficient coordination between education and healthcare services. Out-of-pocket expenses and regional disparities in benefits and services placed additional pressure on family resources. Parents’ accounts suggested that these barriers constrained children’s participation and access to developmental and educational support.ConclusionThe findings suggest that fragmentation across healthcare, education, and social care systems compounds the demands of caring for children with DEEs. Integrated, family-centered care pathways, equitable access to specialized resources, and sustained support across developmental stages may help reduce avoidable family burden and support children’s participation. Addressing these organizational and structural barriers is an important component of comprehensive care for children with rare neurogenetic disorders and their families.",
+    "title": "Care fragmentation and structural inequalities experienced by families of children with developmental and epileptic encephalopathies: a qualitative study in Spain"
+   },
+   "id": "04469e5a34e248b291705b43ae8eae9d",
+   "created_date": "2026-12-11T12:29:44Z"
+  },
+  {
+   "last_updated": "2025-08-19T16:10:25Z",
+   "bibjson": {
+    "identifier": [
+     {
+      "id": "1664-2295",
+      "type": "eissn"
+     },
+     {
+      "id": "10.3389/fneur.2022.817195",
+      "type": "doi"
+     }
+    ],
+    "journal": {
+     "volume": "13",
+     "country": "CH",
+     "issns": [
+      "1664-2295"
+     ],
+     "publisher": "Frontiers Media S.A.",
+     "language": [
+      "EN"
+     ],
+     "title": "Frontiers in Neurology"
+    },
+    "month": "3",
+    "year": "2022",
+    "author": [
+     {
+      "name": "Giorgia Tascini"
+     },
+     {
+      "name": "Giovanni Battista Dell'Isola"
+     },
+     {
+      "name": "Elisabetta Mencaroni"
+     },
+     {
+      "name": "Giuseppe Di Cara"
+     },
+     {
+      "name": "Pasquale Striano"
+     },
+     {
+      "name": "Pasquale Striano"
+     },
+     {
+      "name": "Alberto Verrotti"
+     }
+    ],
+    "link": [
+     {
+      "content_type": "HTML",
+      "type": "fulltext",
+      "url": "https://www.frontiersin.org/articles/10.3389/fneur.2022.817195/full"
+     }
+    ],
+    "abstract": "Rett Syndrome (RTT) is a rare and severe X-linked developmental brain disorder that occurs primarily in females, with a ratio of 1:10.000. De novo mutations in the Methyl-CpG Binding protein 2 (MECP2) gene on the long arm of X chromosome are responsible for more than 95% cases of classical Rett. In the remaining cases (atypical Rett), other genes are involved such as the cyclin-dependent kinase-like 5 (CDKL5) and the forkhead box G1 (FOXG1). Duplications of the MECP2 locus cause MECP2 duplication syndrome (MDS) which concerns about 1% of male patients with intellectual disability. Sleep disorders are common in individuals with intellectual disability, while the prevalence in children is between 16 and 42%. Over 80% of individuals affected by RTT show sleep problems, with a higher prevalence in the first 7 years of life and some degree of variability in correlation to age and genotype. Abnormalities in circadian rhythm and loss of glutamate homeostasis play a key role in the development of these disorders. Sleep disorders, epilepsy, gastrointestinal problems characterize CDKL5 Deficiency Disorder (CDD). Sleep impairment is an area of overlap between RTT and MECP2 duplication syndrome along with epilepsy, regression and others. Sleep dysfunction and epilepsy are deeply linked. Sleep deprivation could be an aggravating factor of epilepsy and anti-comitial therapy could interfere in sleep structure. Epilepsy prevalence in atypical Rett syndrome with severe clinical phenotype is higher than in classical Rett syndrome. However, RTT present a significant lifetime risk of epilepsy too. Sleep disturbances impact on child's development and patients' families and the evidence for its management is still limited. The aim of this review is to analyze pathophysiology, clinical features, the impact on other comorbidities and the management of sleep disorders in Rett syndrome and Rett-related syndrome.",
+    "title": "Sleep Disorders in Rett Syndrome and Rett-Related Disorders: A Narrative Review"
+   },
+   "id": "05c1b1a9d77f452cb7dd1f94eb3217ba",
+   "created_date": "2022-03-01T05:00:02Z"
+  }
+ ],
+ "next": "https://doaj.org/api/v4/search/articles/bibjson.title:%22CDKL5%22%20OR%20bibjson.abstract:%22CDKL5%22?page=2&pageSize=2",
+ "last": "https://doaj.org/api/v4/search/articles/bibjson.title:%22CDKL5%22%20OR%20bibjson.abstract:%22CDKL5%22?page=86&pageSize=2"
+}

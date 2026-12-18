@@ -800,7 +800,7 @@ async fn image_for(
     pdf_text: Option<&PdfToText>,
 ) -> Result<(FigureImage, FigureDocument), String> {
     match &doc.origin {
-        TextOrigin::PubTator => {
+        TextOrigin::PubTator | TextOrigin::PmcOpenAccess => {
             let pmcid = doc.pmcid.as_deref().ok_or("the export names no PMCID")?;
             let file = legend
                 .figure

@@ -1,7 +1,6 @@
-//! `D-081`: signing in to Claude Code or the Codex CLI, choosing the model
-//! that reads papers, and reading and reviewing one paper with it,
-//! headlessly. The tools here are stand-ins and every reading comes from the
-//! cache, so no test runs a real tool or reaches a network.
+//! `D-081`: signing in to Claude Code or the Codex CLI and choosing the
+//! model that reads papers, headlessly. The tools here are stand-ins, so no
+//! test runs a real tool or reaches a network.
 
 mod common;
 
@@ -10,7 +9,6 @@ use dr_console::ConsoleApp;
 use dr_console::accounts::{Accounts, Login, Status, Tools};
 use dr_console::app::View;
 use dr_console::config::Config;
-use dr_console::papers::{self, Verdict};
 use dr_console::wizard::{Choice, Step};
 use dr_console::workspace::Workspace;
 use dr_core::provenance::DbSource;
@@ -23,7 +21,6 @@ use std::sync::{Arc, Mutex};
 
 const ARTICLE: &str =
     include_str!("../../layer2/tests/fixtures/utrn/biocjson_22028826_trimmed.json");
-const READING: &str = include_str!("../../layer2/tests/fixtures/utrn/reading_nabumetone_utrn.json");
 
 fn has(h: &egui_kittest::Harness<'_, ConsoleApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
@@ -125,28 +122,6 @@ fn claude_code() -> ReaderModel {
     ReaderModel::new(Provider::ClaudeCode, "claude-haiku-5-5")
 }
 
-fn as_claude_code_result(anthropic_message: &str) -> String {
-    let proposal = dr_sources::anthropic::parse_response(anthropic_message).unwrap();
-    serde_json::json!({
-        "type": "result", "subtype": "success", "is_error": false,
-        "structured_output": proposal
-    })
-    .to_string()
-}
-
-fn cache_article(ws: &Workspace, pmid: u32, body: &str) {
-    let p = dr_core::Pmid::new(pmid).unwrap();
-    Cache::new(ws.cache_dir())
-        .put(
-            &CacheKey::today(
-                DbSource::PubTator,
-                dr_sources::pubtator::urls::export_biocjson(&[p], true),
-            ),
-            body,
-        )
-        .unwrap();
-}
-
 #[test]
 fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
     let (dir, _runs) = seeded();
@@ -162,7 +137,10 @@ fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
         "Claude Code is installed and signed out"
     );
     assert!(has(&h, "NOT INSTALLED"), "Codex is not installed");
-    assert!(has(&h, "None chosen"));
+    assert!(
+        has(&h, "local:qwen3.8-27b"),
+        "with none chosen, the model on this computer reads"
+    );
     assert!(has(&h, "run `claude auth login` in a terminal"));
 
     h.get_by_label("Sign in").click();
@@ -240,84 +218,6 @@ fn an_api_reader_cannot_read_in_the_console() {
     );
 }
 
-#[test]
-fn a_paper_is_read_one_statement_at_a_time_and_a_review_is_recorded() {
-    let (dir, _runs) = seeded();
-    let ws = Workspace::new(dir.path());
-    cache_article(&ws, 22028826, ARTICLE);
-    let doc = dr_sources::bioc::parse_biocjson(ARTICLE).unwrap().remove(0);
-    let statements = papers::statements(&doc);
-    let (i, s) = statements
-        .iter()
-        .enumerate()
-        .find(|(_, s)| {
-            s.sentence.contains("1.2-fold increase in utrophin protein")
-                && s.chemical.eq_ignore_ascii_case("nabumetone")
-        })
-        .expect("the RESULTS sentence is a candidate statement");
-    let passage = &doc.passages[s.passage_index];
-    let request = dr_sources::anthropic::ExtractionRequest {
-        pmid: 22028826,
-        section: passage.section.as_str(),
-        passage: &passage.text,
-        chemical: &s.chemical,
-        gene: &s.gene,
-    };
-    let reader = claude_code();
-    Cache::new(ws.cache_dir())
-        .put(
-            &reader.cache_key_for(&request, None),
-            &as_claude_code_result(READING),
-        )
-        .unwrap();
-
-    let mut h = harness(app_with(
-        Some(dir.path()),
-        claude_signed_in(),
-        Some(reader.clone()),
-    ));
-    h.state_mut().view = View::Papers;
-    h.state_mut().papers.pmid_text = "22028826".into();
-    settle(&mut h);
-    h.get_by_label("Open").click();
-    settle(&mut h);
-    assert_eq!(h.state().papers.statements, statements);
-    assert!(has(&h, "candidate statement(s)"));
-    h.get_by_label("Read with claude-haiku-5-5").click();
-    settle(&mut h);
-    assert!(
-        has(&h, "the quote is in the article"),
-        "the reading is verified"
-    );
-    assert!(has(&h, "1.20-fold"));
-    let _ = i;
-
-    h.get_by_label("Agree").click();
-    settle(&mut h);
-    let reviews = papers::load_reviews(&ws).unwrap();
-    assert_eq!(reviews.len(), 1);
-    let r = &reviews[0];
-    assert_eq!(r.pmid, 22028826);
-    assert_eq!(r.verdict, Verdict::Agree);
-    assert_eq!(r.reader, reader.to_string());
-    assert!(r.outcome.starts_with("verified"), "{}", r.outcome);
-    assert!(has(&h, "REVIEWS OF THIS PAPER"));
-    assert!(ws.reviews_path().starts_with(ws.console_dir()));
-}
-
-#[test]
-fn a_paper_cannot_be_read_without_a_signed_in_reader() {
-    let (dir, _runs) = seeded();
-    let mut h = harness(app_with(
-        Some(dir.path()),
-        FakeTools::default(),
-        Some(claude_code()),
-    ));
-    h.state_mut().view = View::Papers;
-    settle(&mut h);
-    assert!(has(&h, "claude-code:claude-haiku-5-5: not signed in"));
-}
-
 /// Scoring a reader from the console makes the command line's measurement,
 /// and a workspace whose gold set is not the project's writes no score: a
 /// precision over another file is not this reader's. A one-row gold set, its
@@ -351,25 +251,28 @@ fn scoring_from_the_console_measures_and_refuses_another_gold_set() {
             ARTICLE,
         )
         .unwrap();
+    // The reading of the row's piece, as the signed-in tool would give it.
     let doc = dr_sources::bioc::parse_biocjson(ARTICLE).unwrap().remove(0);
-    let at = doc
-        .locate_verbatim("nabumetone treatment resulted in a 1.2-fold increase in utrophin protein")
-        .unwrap();
-    let passage = &doc.passages[at.passage_index];
-    let request = dr_sources::anthropic::ExtractionRequest {
-        pmid: 22028826,
-        section: passage.section.as_str(),
-        passage: &passage.text,
-        chemical: "nabumetone",
-        gene: "utrophin",
-    };
+    let set = dr_bench::extract_gold::GoldSet::from_yaml_file(&gold_path).unwrap();
+    let row = &set.rows[0];
+    let q = dr_bench::extract_gold::row_question(&doc, row).expect("the row's piece");
+    let answer = serde_json::json!({
+        "describes": "Nabumetone and utrophin in muscle cells.",
+        "compound_column": "", "result_columns": [], "findings": [],
+        "amounts": [{
+            "agent": row.chemical.text, "agent_is_a_compound": true, "gene": row.gene.text,
+            "measured_entity": "utrophin", "measured_entity_is_the_gene_product": true,
+            "magnitude": 1.2, "magnitude_kind": "fold", "direction": "increase",
+            "measurand": "protein", "system": "C2C12 cells", "condition": "4 days",
+            "quote": row.quote
+        }]
+    });
     let reader = claude_code();
-    cache
-        .put(
-            &reader.cache_key_for(&request, None),
-            &as_claude_code_result(READING),
-        )
-        .unwrap();
+    let fetcher = dr_sources::Fetcher::new(Cache::new(ws.cache_dir())).unwrap();
+    dr_survey::seed::reading(
+        &fetcher, &reader, &q.topic, &q.genes, &q.page, q.index, &answer,
+    )
+    .unwrap();
 
     let mut h = harness(app_with(
         Some(dir.path()),
@@ -422,11 +325,13 @@ fn the_evidence_step_shows_the_reader_its_score_and_its_account() {
     h.state_mut().wizard.step = Step::Evidence;
     h.state_mut().wizard.evidence.reading = Choice::Skip;
     settle(&mut h);
-    assert!(has(&h, "If not used: no paper is read by a model"));
+    assert!(has(&h, "If not used: no paper is listed or read"));
     h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
     assert!(has(&h, "claude-code:claude-haiku-5-5"));
-    assert!(has(&h, "Sentences per paper"));
+    assert!(has(&h, "Pieces per paper, for a drug and a target"));
+    assert!(has(&h, "Papers on the gene, read whole"));
+    assert!(has(&h, "Papers that must report an improvement"));
     assert!(has(
         &h,
         "one model call on your Claude (Claude Code) account"
@@ -435,113 +340,6 @@ fn the_evidence_step_shows_the_reader_its_score_and_its_account() {
     h.get_by_label("Models…").click();
     settle(&mut h);
     assert!(matches!(h.state().view, View::Models));
-}
-
-/// Every outcome a reading can have is shown for what it is: a refusal by
-/// verification, a model finding no effect size, and a reading that could
-/// not be made at all. API readers are used so that the uncached one fails
-/// for want of a key rather than starting a real tool.
-#[test]
-fn each_outcome_of_a_reading_is_shown_and_none_reads_as_another() {
-    let (dir, runs) = seeded();
-    let ws = Workspace::new(dir.path());
-    cache_article(&ws, 22028826, ARTICLE);
-    let doc = dr_sources::bioc::parse_biocjson(ARTICLE).unwrap().remove(0);
-    let s0 = papers::statements(&doc)[0].clone();
-    let finds_none = ReaderModel::scored_default();
-    let inventive = ReaderModel::new(Provider::Anthropic, "claude-inventive");
-    let unread = ReaderModel::new(Provider::Anthropic, "claude-uncached");
-    let envelope = |proposal: serde_json::Value| {
-        serde_json::json!({
-            "content": [{"type": "text", "text": proposal.to_string()}],
-            "stop_reason": "end_turn"
-        })
-        .to_string()
-    };
-    let none = serde_json::json!({
-        "supports_effect_size": false, "agent": "", "agent_is_a_compound": false,
-        "measured_entity": "", "measured_entity_is_the_gene_product": false,
-        "magnitude": null, "magnitude_kind": "none", "direction": "not_stated",
-        "measurand": "unspecified", "system": "", "condition": "", "quote": "",
-        "rejection_reason": "rule 2: the number is not nabumetone's"
-    });
-    let invented = serde_json::json!({
-        "supports_effect_size": true, "agent": "nabumetone", "agent_is_a_compound": true,
-        "measured_entity": "utrophin protein", "measured_entity_is_the_gene_product": true,
-        "magnitude": 9.0, "magnitude_kind": "fold", "direction": "increase",
-        "measurand": "protein", "system": "C2C12 myotubes", "condition": "",
-        "quote": "nabumetone raised utrophin protein ninefold", "rejection_reason": ""
-    });
-    let key_for = |r: &ReaderModel| {
-        let passage = &doc.passages[s0.passage_index];
-        r.cache_key_for(
-            &dr_sources::anthropic::ExtractionRequest {
-                pmid: 22028826,
-                section: passage.section.as_str(),
-                passage: &passage.text,
-                chemical: &s0.chemical,
-                gene: &s0.gene,
-            },
-            None,
-        )
-    };
-    let cache = Cache::new(ws.cache_dir());
-    cache.put(&key_for(&finds_none), &envelope(none)).unwrap();
-    cache
-        .put(&key_for(&inventive), &envelope(invented))
-        .unwrap();
-
-    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
-    settle(&mut h);
-    // Opened from a recorded run, the screen offers the papers that run cites.
-    h.state_mut().open_run(runs.curated);
-    settle(&mut h);
-    h.state_mut().open_papers();
-    settle(&mut h);
-    let cited = h.state().papers.cited.clone().expect("the run's papers");
-    assert_eq!(cited.0, runs.curated);
-    assert!(!cited.1.is_empty());
-    assert!(has(&h, &format!("Run {} cites", runs.curated)));
-    assert!(has(&h, "none chosen"));
-
-    let ctx = h.ctx.clone();
-    h.state_mut().papers.open(22028826, &ws, &ctx);
-    settle(&mut h);
-    h.state_mut().papers.read(0, &ws, finds_none, &ctx);
-    settle(&mut h);
-    assert!(has(&h, "rule 2: the number is not"));
-    h.state_mut().papers.read(0, &ws, inventive, &ctx);
-    settle(&mut h);
-    assert!(has(&h, "verification refused it"));
-    assert!(has(&h, "(checked against the article)"));
-    h.state_mut().papers.read(0, &ws, unread, &ctx);
-    settle(&mut h);
-    assert!(has(&h, "could not read this"));
-}
-
-#[test]
-fn a_missing_paper_and_an_abstract_only_paper_are_said_so() {
-    let (dir, _runs) = seeded();
-    let ws = Workspace::new(dir.path());
-    cache_article(&ws, 1, ARTICLE);
-    cache_article(
-        &ws,
-        22028826,
-        include_str!("../../layer2/tests/fixtures/pubtator_biocjson_abstract_22028826.json"),
-    );
-    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
-    h.state_mut().view = View::Papers;
-    settle(&mut h);
-    let ctx = h.ctx.clone();
-    h.state_mut().papers.open(1, &ws, &ctx);
-    settle(&mut h);
-    assert!(has(&h, "PubTator returned no document for PMID 1"));
-    h.state_mut().papers.open(22028826, &ws, &ctx);
-    settle(&mut h);
-    assert!(has(
-        &h,
-        "PubTator holds only this paper's title and abstract"
-    ));
 }
 
 /// A repeated run shows its reader on the review step, and its recorded
@@ -565,7 +363,7 @@ fn the_review_step_names_the_reader_and_the_command_carries_it() {
     settle(&mut h);
     assert!(has(
         &h,
-        "claude-code:claude-haiku-5-5, up to 3 sentence(s) per paper"
+        "up to 3 piece(s) per paper for a drug and a target"
     ));
     // The review step shows no command; the one recorded with the run
     // carries the reader.
@@ -578,7 +376,8 @@ fn the_review_step_names_the_reader_and_the_command_carries_it() {
         .spec(&ws)
         .equivalent_command(std::path::Path::new("cases/x.yaml"), None);
     assert!(
-        command.contains("--extract --reader claude-code:claude-haiku-5-5"),
+        command.contains("--reader claude-code:claude-haiku-5-5")
+            && !command.contains("--no-literature"),
         "{command}"
     );
 }
@@ -609,9 +408,9 @@ fn a_reader_cannot_be_scored_signed_out_or_without_a_workspace() {
     ));
 }
 
-/// Models and Papers always lead back to the screen they were opened from.
+/// Models and Literature always lead back to the screen they were opened from.
 #[test]
-fn models_and_papers_lead_back_to_where_they_were_opened() {
+fn models_and_literature_lead_back_to_where_they_were_opened() {
     let (dir, runs) = seeded();
     let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
     settle(&mut h);
@@ -623,14 +422,14 @@ fn models_and_papers_lead_back_to_where_they_were_opened() {
     settle(&mut h);
     assert!(matches!(h.state().view, View::Wizard));
 
-    // From a run, through Models to Papers, and back to the run.
+    // From a run, through Models to Literature, and back to the run.
     h.state_mut().open_run(runs.curated);
     settle(&mut h);
     h.get_by_label("Models").click();
     settle(&mut h);
-    h.get_by_label("Papers").click();
+    h.get_by_label("Literature").click();
     settle(&mut h);
-    assert!(matches!(h.state().view, View::Papers));
+    assert!(matches!(h.state().view, View::Literature));
     h.get_by_label(&format!("Back to run {}", runs.curated))
         .click();
     settle(&mut h);
@@ -702,4 +501,54 @@ fn runs_read_by_different_readers_do_not_compare_clean() {
     let mut d = a.clone();
     d.reader_trust = Some("t.json".into());
     assert!(input_differences(&a, &d).contains(&"reader trust score"));
+}
+
+/// `D-093`: the open model that runs on this computer is offered with no
+/// tool installed and no account, and choosing it needs no sign-in.
+#[test]
+fn the_model_on_this_computer_is_offered_with_no_account_and_chosen_in_one_click() {
+    let (dir, _runs) = seeded();
+    let mut h = harness(app_with(Some(dir.path()), FakeTools::default(), None));
+    h.state_mut().view = View::Models;
+    settle(&mut h);
+    assert!(has(&h, "Qwen3.8-27B (4-bit)"));
+    assert!(has(&h, "ON THIS COMPUTER"));
+    assert!(has(&h, "no paper leaves the machine"));
+    assert!(!h.state().accounts.is_signed_in(Provider::ClaudeCode));
+    assert!(h.state().accounts.is_signed_in(Provider::Local));
+
+    h.get_by_label("Read with this model").click();
+    settle(&mut h);
+    let local = ReaderModel::new(Provider::Local, "qwen3.8-27b");
+    assert_eq!(h.state().config.reader, Some(local.clone()));
+    assert!(h.state().wizard.evidence.reader_signed_in);
+    // It reads under the score the program ships, with none taken here.
+    assert!(
+        Workspace::new(dir.path())
+            .reading_trust(&local)
+            .unwrap()
+            .admits()
+    );
+
+    h.state_mut().view = View::Wizard;
+    h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));
+    h.state_mut().wizard.step = Step::Evidence;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
+    settle(&mut h);
+    assert!(has(&h, "local:qwen3.8-27b"));
+    assert!(has(&h, "not needed: it runs on this computer"));
+    assert!(has(&h, "Each piece is read on this computer"));
+
+    // The note says where the model is, or that it will be downloaded.
+    let spec = &dr_sources::local_model::QWEN_27B;
+    let note = |d: Option<&Path>| dr_console::models::local_model_note(spec, d);
+    assert!(note(None).contains("downloads it (16.6 GB) and llama.cpp."));
+    assert!(note(Some(dir.path())).contains("downloads it (16.6 GB) and llama.cpp into"));
+    let there = dir.path().join(spec.folder);
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join(spec.file), "").unwrap();
+    assert!(note(Some(dir.path())).contains("It is already in"));
+
+    // Nothing was started, so stopping is a no-op that must not fail.
+    dr_console::app::stop_local_models();
 }

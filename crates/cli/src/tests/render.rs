@@ -625,11 +625,13 @@ fn a_target_report_shows_the_extraction_funnel_and_never_dresses_up_a_reporter_a
     );
     assert!(table.contains("refused x2: rule 4: measurand"), "{table}");
     assert!(
-        table.contains("free copies: 2 paper(s) without PubTator full text -> 1 read, 3 statement(s) about a pair ["),
+        table.contains("free copies: 2 paper(s) without PubTator full text -> 1 read, 3 piece(s) naming a pair ["),
         "{table}"
     );
     assert!(
-        table.contains("no reading, because 2 sentence(s) were read and every one was refused"),
+        table.contains(
+            "no reading, because 2 piece(s) were read and no amount in them passed the checks"
+        ),
         "{table}"
     );
     assert!(
@@ -665,7 +667,10 @@ fn a_target_report_shows_the_extraction_funnel_and_never_dresses_up_a_reporter_a
         table.contains("NOTE: a zero from this funnel is NOT a claim"),
         "{table}"
     );
-    assert!(table.contains("this is a missing credential"), "{table}");
+    assert!(
+        table.contains("signed-in tool is not installed or did not answer"),
+        "{table}"
+    );
     assert!(
         table.contains("[Engine S] No measured perturbation hits returned"),
         "{table}"

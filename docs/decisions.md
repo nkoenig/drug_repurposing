@@ -1081,9 +1081,90 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 **Not verified.** Benchmark figures under the new default, a cold-cache run's duration, the console launched, Windows.
 
+## D-094 — The open model on this computer is the default reader, and its score ships in the program
+
+**Date:** 2026-12-17. **Decided by:** the human ("make sure that ai powered lit finding and review and paper reading is on by default using the open source model"). This reverses `D-093`'s "the default reader is unchanged".
+
+**Decision.**
+
+- **`--reader` defaults to `local:qwen3.8-27b`** (`ReaderModel::default_reader`). Reading the literature was already on by default (`D-092`), so a run with no reader flag now lists papers from six indexes and has Qwen read them on this computer. The label blood-level lookup (`D-087`) reads with it too.
+- **The gold-set score ships in the program** (`crates/layer2/trust/local__qwen3.8-27b.json`, `ReadingTrust::shipped`): with no `--reader-trust`, a reader whose fingerprint matches a shipped score reads under it, and the run prints that it did. Without this the default run would read every paper and fill no Slot 2. The score is the one `D-093` measured, tied to the fingerprint, so a change of prompt, schema, weights, engine build or thinking cap makes it stale; a stale shipped score is not used, and a test fails until the gold set is scored again. No other reader gets it.
+- **Console.** With no model chosen the console reads with this one, and the Evidence step's "Read the literature" starts at **use** instead of asking. This reverses `D-080`'s "every optional input is an explicit choice" for this one input.
+- **`dr extract probe` honours `--reader-tool`** and, with the default reader, reads with the local model. `--figures` is Claude-only and now needs `--reader anthropic:<model>` named.
+
+**Fixed under review, same day.**
+
+- **The score did not cover the settings it claimed to.** A score is checked against `dr_survey::read::fingerprint`, which hashed the reader's name, the prompt and the schema and nothing else, so a changed thinking cap (512 gave a false positive, `D-093`), weights file or engine build kept the shipped score. `ReaderModel::local_settings` is now in it. The shipped file was written again by re-scoring the same 40 cached readings (`--as-of 2026-12-18`): same 12 proposals, 11 agreed, 0 false positives, new fingerprint.
+- **The score is for the program's own llama.cpp build.** With the local model and `--reader-tool <another server>`, the shipped score is not used, `--reader-trust` is refused, `--write-trust` writes nothing, and readings are cached apart from the pinned build's. So on Windows and macOS, where a named server is the only route, the local model's amounts fill nothing.
+- **Where the program has no engine** (not Linux x86-64, none put there by hand) the local model counts as not installed: the command line says so before the run instead of printing "papers read by", and the console chooses no model by default and says why this one cannot run.
+- **A slow computer no longer waits out every piece.** After a model that did not load, or two answers in a row past the time limit, the run stops asking and each remaining piece is reported unread with that reason.
+- **The label blood-level lookup ignored `--reader-tool`**; it now uses the same tool as the papers.
+- **The console's "Score on the gold set" passed no engine for the local model**, so every row came back not attempted.
+- A download that sends nothing for two minutes is given up on and resumed by the next run; the engine is unpacked beside its place and moved in whole.
+
+**Not fixed.** A run killed with SIGTERM leaves the server running until it has idled for ten minutes. The unpacked engine is not hashed again after the archive is. Two runs downloading at once write the same partial file. No check for a graphics card or free disk space before the download. The label lookup has read **one** label with this model: on the CDKL5 anchor (`--no-literature`, 2026-12-18 UTC) it read allopurinol's peak and the record sorted as reachable, as it did with Claude Code on 2026-12-12. One label is not a measurement of the reader.
+
+**What this costs.** A first default run downloads 16.6 GB. A machine without a graphics card of about 24 GB is very slow or cannot load the model, and the run then reports its pieces as unread. Figure images are not read. The shipped score is one run of 12 proposals. A score a person did not take on their own machine now gates Slot 2 for them: the weights and engine are pinned by SHA-256, the graphics card and driver are not.
+
+**Not verified.** Anything on another machine. The first-use download from the real hosts. The console launched.
+
+## D-093 — An open model that runs on this computer reads the literature: Qwen3.8-27B through llama.cpp
+
+**Date:** 2026-12-17. **Decided by:** the human ("find an open source model … that we can build into this app", then "Try Qwen first", "TRye Gemma first", "Build Qwen into the app").
+
+**Measured first, on the 40-row gold set, one run each, thinking capped at 2,048 tokens unless said, 4-bit weights, text only.**
+
+| Reader | Attempted | Proposed | Agreed | False positives | Precision |
+|---|---|---|---|---|---|
+| Qwen3.8-27B | 40 | 12 | 11 | 0 | 91.7% |
+| Qwen3.8-27B, thinking capped at 512 | 40 | 12 | 11 | 1 (row 9, 360-fold) | 91.7% |
+| Qwen3.8-27B, thinking off | 40 | 9 | 8 | 0 | 88.9% |
+| Gemma 4 31B (Google's QAT 4-bit) | 40 | 12 | 9 (+1 alternate) | 1 (row 10, 3.22-fold) | 75.0% |
+| Claude Opus 5.5 through Claude Code (`D-092`) | 40 | 13 | 12 | 0 | 92.3% |
+
+Row 24 (gold 2.0x) is read as 1.7x by all three models. With thinking uncapped Qwen wrote over 9,000 tokens on the first row and never answered. With a 16,384-token window row 15's answer was cut off; 32,768 holds it.
+
+**Decision.**
+
+- **`local` is a reader provider** (`Provider::Local`, `--reader local:qwen3.8-27b`). `dr_sources::local_model::QWEN_27B` holds the model: Apache-2.0, unsloth's `UD-Q4_K_M` GGUF at a pinned revision, 16.6 GB, SHA-256 in the source. Its settings (weights hash, engine build, window 32,768, thinking cap 2,048, temperature 0, seed 0) are in the request the fingerprint is made from, so changing any is a new reader with no score.
+- **llama.cpp is downloaded and run, not linked in.** On first use the program downloads llama.cpp's own release `b13418` (Linux x86-64, Vulkan; SHA-256 in the source) and the weights into the models folder (`DR_MODELS_DIR`, else `~/.cache/dr-models`), checks both, starts `llama-server` on a local port, asks it over HTTP with the schema as a grammar, and stops it when the command or the console exits. Linking it in needs a C++ and GPU toolchain at build time that neither this machine nor CI has. A run that is killed leaves a server that frees the graphics card after ten idle minutes.
+- **`--reader-tool` names another `llama-server`**, which is the only route on Windows and macOS: the program downloads an engine for Linux x86-64 only.
+- **The default reader is unchanged.** A default that downloads 16.6 GB and needs a 24 GB graphics card is the human's to choose.
+- **Gemma 4 31B is not built in:** it proposed an amount on a row the hand-read marks wrong.
+- **Console.** Models offers the model with no sign-in; the wizard treats it as ready.
+
+**Scored through the program itself, 2026-12-17 (cache date 2026-12-18 UTC), one run:** 40 attempted, 12 proposed, 11 agreed, 1 disagreed (row 24), 0 false positives, measurand 100%, **91.7%**. It clears `ReadingTrust`'s bar. About 80 s per piece, 56 minutes for the 40 rows, on an RTX 5090.
+
+**Not built.** Showing the local model a figure's image: a figure piece is reported as not read. Reading several pieces at once. A CUDA build.
+
+**Not verified.** A second run. A case run with this reader. The first-use download from the real hosts by the program (the files were already in place; the download code is tested against local servers). Any other graphics card, a machine without one, Windows, macOS. The label blood-level lookup and the table-mapping proposal with this reader. The console launched.
+
+## D-092 — Paper reading and the literature survey are one step, "read the literature", over six indexes
+
+**Date:** 2026-12-17. **Decided by:** the human ("Let's merge these two into 'Read the literature'. It should also get papers from more than just Europe PMC … Do the full merge").
+
+**What was merged.** Two routes each found papers, fetched them and put them to a model: Engine L's sentence reader (`D-045`, `D-048`), which asked by how much a compound changed a target gene, and the survey (`D-083`, `D-084`), which asked which compounds improved a model of the disease. They had two switches, two prompts, two caches and two screens.
+
+**Decision.**
+
+- **One switch.** `--no-literature` turns the whole step off and `--literature` turns it back on. `--extract`, `--no-extract`, `--survey`, `--no-survey`, `--free-copies` and `--no-free-copies` are removed and rejected. `--extract-max-statements` is `--literature-max-pieces`; `--survey-dir`, `--survey-fetch` and `--survey-min-papers` are `--literature-dir`, `--literature-fetch` and `--literature-min-papers`. `dr literature` lost its own `--dir`.
+- **One reader.** `dr_survey::read` holds the one prompt and schema. A piece of a paper (abstract, results text, table, figure with legend, supplementary sheet) is read once and the answer carries both `findings` (the disease-model route) and `amounts` (a compound changing the product of one of the run's target genes). Engine L selects the pieces that name its compound and gene and reads them with that reader; the survey reads the gene's own papers whole. Both ask the same question of the same piece, so the second asker is served from the cache.
+- **The two result lists stay apart.** An amount becomes a Slot 2 reading only through `dr_layer2::extract::verify`, as before. A finding goes to the disease-model route, as before. Nothing converts one into the other (invariant 1).
+- **Six indexes.** A paper list is the union of Europe PMC, PubMed, PMC, PubTator, Crossref and DOAJ, each paper once however many list it (`dr_survey::Index`, `--literature-index` to narrow). All six need no key. OpenAlex, Semantic Scholar and CORE need a key or an account and are not wired.
+- **Reading is through a signed-in tool only.** Claude Code or the Codex CLI; `--reader-tool <PATH>` names it. An API-key reader is run as the same model through its tool, so `ANTHROPIC_API_KEY` no longer buys a run's reading or a gold-set score. `dr extract probe` and `dr extract figures` still read over the API with the old sentence and figure prompts; they fill nothing in a run.
+- **Console.** The Evidence step has one card, "Read the literature". The Papers screen is removed; a paper's page on the Literature screen shows its amounts, with the agree/disagree record that screen kept.
+
+**What this costs.** A trust score belongs to one prompt and schema. The 81.8% (API) and 91.7% (Claude Code) figures were measured on the sentence prompt, so they do not transfer: `reading_fingerprint` differs, a trust file written before this is refused with "score the gold set again", and until a reader is scored again on the 40-row gold set its amounts fill no Slot 2. **Measured 2026-12-17, one run: `claude-code:claude-opus-5-5` through the merged reader, 40 of 40 rows attempted, 13 proposed, 12 agreed, 1 disagreed (row 24: gold 2.0x, read 1.7x, needs a person), 0 false positives, measurand right on every checkable row, precision 92.3%. That clears the bar.** The trust file is not installed anywhere; it was written to session scratch. `dr extract score` now scores the merged reader: the row's piece is the readable piece of the PubTator text that holds the row's quote, and a row whose quote sits in a section no run reads is answered "no effect size" without a call.
+
+**Other changes of behaviour.** A paper with only an abstract now counts as read in the funnel. An answer without the expected fields is an error and is not cached. A tool run is counted apart from a live fetch (`Fetcher::tool_runs`).
+
+**Not verified.** Any reader but that one. A live case run with the step on. How many calls a default run makes. PMC's and DOAJ's listings beyond one live search for CDKL5. The benchmark. The console launched. Windows.
+
 ## D-088 — Paper reading, free copies, the survey and the label lookup are on by default
 
 **Date:** 2026-12-16. **Decided by:** the human.
+
+(`D-092` then made the first three one step with one switch, `--no-literature`.)
 
 **Decision.** `dr` runs with extraction, free copies, the literature survey and the label blood-level lookup on. Each has a switch that turns it off: `--no-extract`, `--no-free-copies`, `--no-survey`, `--no-exposure`. The earlier flags are still accepted, and one given after its `--no-` form turns the route back on.
 

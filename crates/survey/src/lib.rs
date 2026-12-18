@@ -98,6 +98,138 @@ impl Topic {
     }
 }
 
+/// A publication index a survey asks (`D-092`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Index {
+    EuropePmc,
+    PubMed,
+    Pmc,
+    PubTator,
+    Crossref,
+    Doaj,
+}
+
+impl Index {
+    /// Every index, in the order they are asked.
+    pub const ALL: [Self; 6] = [
+        Self::EuropePmc,
+        Self::PubMed,
+        Self::Pmc,
+        Self::PubTator,
+        Self::Crossref,
+        Self::Doaj,
+    ];
+
+    /// The index's name on the command line.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::EuropePmc => "europe-pmc",
+            Self::PubMed => "pubmed",
+            Self::Pmc => "pmc",
+            Self::PubTator => "pubtator",
+            Self::Crossref => "crossref",
+            Self::Doaj => "doaj",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EuropePmc => "Europe PMC",
+            Self::PubMed => "PubMed",
+            Self::Pmc => "PMC",
+            Self::PubTator => "PubTator",
+            Self::Crossref => "Crossref",
+            Self::Doaj => "DOAJ",
+        }
+    }
+
+    /// What the index covers, in a phrase.
+    pub const fn covers(self) -> &'static str {
+        match self {
+            Self::EuropePmc => "PubMed, PMC full text and preprints",
+            Self::PubMed => "titles and abstracts MEDLINE indexes",
+            Self::Pmc => "the papers PubMed Central holds",
+            Self::PubTator => "PubMed records with tagged genes and chemicals",
+            Self::Crossref => "every registered DOI, loosely matched",
+            Self::Doaj => "open-access journals",
+        }
+    }
+}
+
+impl std::str::FromStr for Index {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|i| i.slug() == s.trim().to_ascii_lowercase())
+            .ok_or_else(|| {
+                format!(
+                    "{s:?} is not a publication index; the indexes are {}",
+                    Self::ALL.map(Self::slug).join(", ")
+                )
+            })
+    }
+}
+
+/// What asking one index came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum IndexState {
+    Listed {
+        /// Records the index says match.
+        matching: u64,
+        /// Records it returned for this list.
+        returned: usize,
+        /// Returned records left out because neither the title nor the
+        /// returned abstract names the topic.
+        off_topic: usize,
+        query: String,
+    },
+    /// The index could not be asked. Not a finding of no papers.
+    Failed { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexReport {
+    pub index: Index,
+    #[serde(flatten)]
+    pub state: IndexState,
+}
+
+impl IndexReport {
+    pub fn describe(&self) -> String {
+        match &self.state {
+            IndexState::Listed {
+                matching,
+                returned,
+                off_topic,
+                ..
+            } => format!(
+                "{}: {matching} matching, {returned} returned{}",
+                self.index.label(),
+                if *off_topic > 0 {
+                    format!(", {off_topic} left out as off topic")
+                } else {
+                    String::new()
+                }
+            ),
+            IndexState::Failed { why } => {
+                format!("{}: could not be asked ({why})", self.index.label())
+            }
+        }
+    }
+}
+
+/// Why a paper is in a list beyond matching the topic: Engine L retrieved it
+/// for a compound and a target gene (`D-092`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pair {
+    pub compound: String,
+    pub gene: String,
+}
+
 /// Where a record names the topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,9 +311,51 @@ pub struct PaperRow {
     pub abstract_text: Option<String>,
     /// `None` until the paper is fetched.
     pub counts: Option<Counts>,
+    /// The indexes that listed it. Empty on a survey made before `D-092`,
+    /// which asked Europe PMC alone.
+    #[serde(default)]
+    pub listed_by: Vec<Index>,
+    /// The compound and target pairs it was retrieved for, if any.
+    #[serde(default)]
+    pub wanted_for: Vec<Pair>,
 }
 
 impl PaperRow {
+    /// A paper known by its PMID and nothing an index returned about it:
+    /// one a compound-and-target search retrieved, or a gold row's.
+    pub fn of_pmid(
+        pmid: u32,
+        title: &str,
+        doi: Option<&str>,
+        pmcid: Option<&str>,
+        wanted_for: Vec<Pair>,
+    ) -> Self {
+        Self {
+            key: format!("PMID:{pmid}"),
+            pmid: Some(pmid),
+            pmcid: pmcid.and_then(dr_sources::paper_lists::normal_pmcid),
+            doi: doi.and_then(dr_sources::paper_lists::normal_doi),
+            title: title.to_string(),
+            authors: String::new(),
+            journal: None,
+            year: None,
+            kinds: Vec::new(),
+            substances: Vec::new(),
+            cited_by: 0,
+            mention: Mention::Elsewhere,
+            access: Access::AbstractOnly,
+            has_supplementary: false,
+            abstract_text: None,
+            counts: None,
+            listed_by: if wanted_for.is_empty() {
+                Vec::new()
+            } else {
+                vec![Index::PubTator]
+            },
+            wanted_for,
+        }
+    }
+
     /// A file name for this paper's page.
     pub fn file_stem(&self) -> String {
         self.key
@@ -205,6 +379,14 @@ pub struct Survey {
     /// listing short.
     pub hit_count: u64,
     pub papers: Vec<PaperRow>,
+    /// What each index asked came to. Empty on a survey made before `D-092`.
+    #[serde(default)]
+    pub indexes: Vec<IndexReport>,
+    /// The genes whose amounts a reader is asked for: a run's targets. A
+    /// piece read again is asked the same question, so today's answer is
+    /// reused. Empty on a survey no run made.
+    #[serde(default)]
+    pub genes: Vec<String>,
 }
 
 impl Survey {
@@ -396,8 +578,89 @@ pub struct Reading {
     #[serde(default)]
     pub result_columns: Vec<String>,
     pub findings: Vec<Finding>,
+    /// Amounts by which a compound changed a gene's product (`D-092`). Empty
+    /// on a reading made before the reader was asked for them.
+    #[serde(default)]
+    pub amounts: Vec<Amount>,
     /// What the model returned and the check refused, each with its reason.
     pub dropped: Vec<String>,
+}
+
+/// One amount by which a compound changed a gene's product, as a model read
+/// it and [`read::check`] located it in the piece (`D-092`).
+///
+/// A reading and not evidence: it has no provenance and no accession, and
+/// `dr_layer2::extract::verify` decides whether it can become a measured
+/// effect. `gene` is the model's choice among the genes it was asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Amount {
+    pub agent: String,
+    pub agent_is_a_compound: bool,
+    pub gene: String,
+    pub measured_entity: String,
+    pub measured_entity_is_the_gene_product: bool,
+    /// The number as printed, without its unit.
+    pub magnitude: Option<serde_json::Number>,
+    pub magnitude_kind: dr_sources::anthropic::MagnitudeKind,
+    pub direction: dr_sources::anthropic::ProposedDirection,
+    pub measurand: dr_sources::anthropic::ProposedMeasurand,
+    pub system: String,
+    pub condition: String,
+    /// Verbatim in the piece's text or legend.
+    pub quote: String,
+}
+
+impl Amount {
+    /// The amount as one phrase: the number, its kind, its direction and
+    /// what was measured, each as the model gave it.
+    pub fn describe(&self) -> String {
+        use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand};
+        let number = self
+            .magnitude
+            .as_ref()
+            .map_or("no number".to_string(), ToString::to_string);
+        let kind = match self.magnitude_kind {
+            MagnitudeKind::Fold => "-fold",
+            MagnitudeKind::PercentChange => "%",
+            MagnitudeKind::ResidualLevel => "% of control (a level, not a change)",
+            MagnitudeKind::NotAMagnitudeOfChange | MagnitudeKind::None => " (not a change)",
+        };
+        let direction = match self.direction {
+            ProposedDirection::Increase => "increase",
+            ProposedDirection::Decrease => "decrease",
+            ProposedDirection::NoChange => "no change",
+            ProposedDirection::NotStated => "direction not stated",
+        };
+        let measured = match self.measurand {
+            ProposedMeasurand::Transcript => "mRNA",
+            ProposedMeasurand::Protein => "protein",
+            ProposedMeasurand::TranscriptAndProtein => "mRNA and protein",
+            ProposedMeasurand::PromoterReporter => "promoter reporter",
+            ProposedMeasurand::Activity => "activity",
+            ProposedMeasurand::NotAGeneProduct => "not the gene's product",
+            ProposedMeasurand::Unspecified => "measurand not stated",
+        };
+        format!("{number}{kind} {direction}, {measured}")
+    }
+
+    /// This amount as the proposal `dr_layer2::extract::verify` checks.
+    pub fn proposal(&self) -> dr_sources::anthropic::RawProposal {
+        dr_sources::anthropic::RawProposal {
+            supports_effect_size: true,
+            agent: self.agent.clone(),
+            agent_is_a_compound: self.agent_is_a_compound,
+            measured_entity: self.measured_entity.clone(),
+            measured_entity_is_the_gene_product: self.measured_entity_is_the_gene_product,
+            magnitude: self.magnitude.as_ref().and_then(serde_json::Number::as_f64),
+            magnitude_kind: self.magnitude_kind,
+            direction: self.direction,
+            measurand: self.measurand.clone(),
+            system: self.system.clone(),
+            condition: self.condition.clone(),
+            quote: self.quote.clone(),
+            rejection_reason: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,6 +682,35 @@ pub struct PaperPage {
     pub pieces: Vec<Piece>,
     /// Supplementary files named and not read: `(file, why)`.
     pub files_not_read: Vec<(String, String)>,
+    /// Where the text pieces came from. `None` on a page fetched before
+    /// `D-092`, whose text was PMC's or the search record's abstract.
+    #[serde(default)]
+    pub text_from: Option<TextFrom>,
+}
+
+/// Where a page's text came from (`D-092`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum TextFrom {
+    /// PMC's open-access copy of the article.
+    PmcOpenAccess,
+    /// PubTator's export of the article's text.
+    PubTator,
+    /// A free copy found elsewhere and converted from PDF.
+    FreeCopy(dr_sources::free_copy::FreeCopyCitation),
+    /// Only the abstract an index returned.
+    AbstractOnly,
+}
+
+impl TextFrom {
+    pub fn label(&self) -> String {
+        match self {
+            Self::PmcOpenAccess => "PMC's open-access copy".into(),
+            Self::PubTator => "PubTator's copy of the text".into(),
+            Self::FreeCopy(c) => format!("a free copy ({})", c.url),
+            Self::AbstractOnly => "the abstract only".into(),
+        }
+    }
 }
 
 impl PaperPage {
@@ -432,6 +724,65 @@ impl PaperPage {
                 .find(|o| o.label == piece.label && o.content == piece.content)
                 .and_then(|o| o.reading.clone());
         }
+    }
+
+    /// Every amount a model read on this page, with its piece.
+    pub fn amounts(&self) -> impl Iterator<Item = (&Piece, &Amount)> {
+        self.pieces.iter().flat_map(|p| {
+            p.reading
+                .iter()
+                .flat_map(move |r| r.amounts.iter().map(move |a| (p, a)))
+        })
+    }
+
+    /// The page's text as the document a quote is located in and whose
+    /// sections decide whether a number can be this paper's own result.
+    /// `None` for a page with no PMID, which no reading can cite.
+    pub fn document(&self) -> Option<dr_sources::bioc::BiocDocument> {
+        use dr_sources::bioc::{BiocDocument, BiocPassage, Section, TextOrigin};
+        let pmid = dr_core::Pmid::new(self.pmid?).ok()?;
+        let mut passages = Vec::new();
+        let mut offset = 0;
+        let mut push = |section: Section, text: &str| {
+            if text.trim().is_empty() {
+                return;
+            }
+            passages.push(BiocPassage {
+                section,
+                document_offset: offset,
+                text: text.to_string(),
+                annotations: Vec::new(),
+                figure: None,
+            });
+            offset += text.len() + 1;
+        };
+        for piece in &self.pieces {
+            match (&piece.kind, &piece.content) {
+                (PieceKind::Text, Content::Text { text }) => {
+                    let section = if piece.label == fetch::ABSTRACT_LABEL {
+                        Section::Abstract
+                    } else if piece.label == fetch::LEGENDS_LABEL {
+                        Section::FigureCaption
+                    } else {
+                        Section::Results
+                    };
+                    push(section, text);
+                }
+                (PieceKind::Figure, _) => push(Section::FigureCaption, &piece.caption),
+                (PieceKind::Table, _) => push(Section::TableCaption, &piece.caption),
+                _ => {}
+            }
+        }
+        Some(BiocDocument {
+            pmid,
+            pmcid: self.pmcid.clone(),
+            passages,
+            origin: match &self.text_from {
+                Some(TextFrom::FreeCopy(c)) => TextOrigin::FreeCopy(c.clone()),
+                Some(TextFrom::PmcOpenAccess) => TextOrigin::PmcOpenAccess,
+                _ => TextOrigin::PubTator,
+            },
+        })
     }
 
     pub fn findings(&self) -> impl Iterator<Item = (&Piece, &Finding)> {
@@ -482,6 +833,18 @@ pub fn names(text: &str, name: &str) -> bool {
     })
 }
 
+/// [`names`], in the name's own case: for a gene symbol that is also a word.
+pub fn names_exactly(text: &str, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    text.match_indices(name).any(|(at, m)| {
+        edge(text[..at].chars().next_back()) && edge(text[at + m.len()..].chars().next())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +876,9 @@ mod tests {
         assert!(!names("CDKL50 is another thing", "CDKL5"));
         assert!(!names("xCDKL5", "CDKL5"));
         assert!(!names("anything", " "));
+        assert!(names_exactly("the REST gene", "REST"));
+        assert!(!names_exactly("the rest of the cells", "REST"));
+        assert!(!names_exactly("anything", " "));
     }
 
     #[test]

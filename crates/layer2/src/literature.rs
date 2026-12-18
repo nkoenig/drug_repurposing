@@ -508,8 +508,15 @@ async fn read_retrieved_papers(
             continue;
         };
 
-        let papers: Vec<(Pmid, Option<String>)> =
-            hits.iter().map(|h| (h.pmid, h.doi.clone())).collect();
+        let papers: Vec<crate::extract::PairPaper> = hits
+            .iter()
+            .map(|h| crate::extract::PairPaper {
+                pmid: h.pmid,
+                doi: h.doi.clone(),
+                pmcid: h.pmcid.clone(),
+                title: h.title.clone(),
+            })
+            .collect();
         let readings = crate::extract::read_pair(
             fetcher,
             route,
@@ -521,6 +528,16 @@ async fn read_retrieved_papers(
         )
         .await;
         funnel.papers_read += readings.full_text_read;
+        funnel
+            .papers
+            .extend(readings.papers.iter().map(|(p, pieces)| PairPaperRead {
+                pmid: p.pmid.get(),
+                title: p.title.clone(),
+                doi: p.doi.clone(),
+                pmcid: p.pmcid.clone(),
+                compound: compound.clone(),
+                pieces: pieces.clone(),
+            }));
         funnel.statements_about_a_pair += readings.statements_about_pair;
         funnel.sentences_attempted += readings.attempted;
         funnel.sentences_unread += readings.unread;
@@ -662,6 +679,23 @@ pub struct ExtractionFunnel {
     /// rather than used.
     #[serde(default)]
     pub readings_not_admitted: usize,
+    /// Every paper fetched for a compound and this target, with the pieces
+    /// that name both (`D-092`). The run's one paper list takes them from
+    /// here.
+    #[serde(default)]
+    pub papers: Vec<PairPaperRead>,
+}
+
+/// One paper fetched for a compound and a target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairPaperRead {
+    pub pmid: u32,
+    pub title: String,
+    pub doi: Option<String>,
+    pub pmcid: Option<String>,
+    pub compound: String,
+    /// The labels of its pieces that name the compound and the target.
+    pub pieces: Vec<String>,
 }
 
 impl ExtractionFunnel {
@@ -682,6 +716,7 @@ impl ExtractionFunnel {
             reader: None,
             reader_trust: None,
             readings_not_admitted: 0,
+            papers: Vec::new(),
         }
     }
 
@@ -733,19 +768,19 @@ impl ExtractionFunnel {
             "no paper's full text could be fetched and parsed".into()
         } else if self.statements_about_a_pair == 0 {
             format!(
-                "{} paper(s) were read and none carried a magnitude-bearing sentence about \
-                 one of these pairs",
+                "{} paper(s) were read and none has a piece naming both a compound and the \
+                 target",
                 self.papers_read
             )
         } else if self.sentences_unread > 0 && self.sentences_attempted == 0 {
             format!(
-                "{} sentence(s) were selected and none could be read; this is a missing \
-                 credential, not an absent effect size",
+                "{} piece(s) were selected and none could be read; the reader's signed-in \
+                 tool is not installed or did not answer, which is not an absent effect size",
                 self.sentences_unread
             )
         } else {
             format!(
-                "{} sentence(s) were read and every one was refused",
+                "{} piece(s) were read and no amount in them passed the checks",
                 self.sentences_attempted
             )
         })

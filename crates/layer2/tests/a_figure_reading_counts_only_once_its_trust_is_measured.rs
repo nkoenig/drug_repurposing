@@ -154,11 +154,18 @@ async fn read(fetcher: &Fetcher, figures: &FigureRoute) -> dr_layer2::extract::P
         max_statements_per_paper: 2,
         free_copies: &off,
         figures,
+        tool: None,
+        asking: None,
     };
     read_pair(
         fetcher,
         &route,
-        &[(Pmid::new(PMID).unwrap(), None)],
+        &[dr_layer2::extract::PairPaper {
+            pmid: Pmid::new(PMID).unwrap(),
+            doi: None,
+            pmcid: None,
+            title: String::new(),
+        }],
         "compoundx",
         &chem(),
         "GENE1",
@@ -243,7 +250,7 @@ fn admitted(reader: &dr_sources::reader::ReaderModel) -> dr_layer2::extract::Rea
     dr_layer2::extract::ReadingTrust::measured(
         dr_layer2::extract::ReadingTrustScore {
             reader: reader.clone(),
-            fingerprint: reader.fingerprint(),
+            fingerprint: dr_layer2::extract::reading_fingerprint(reader).1,
             gold_sha256: dr_layer2::extract::GOLD_SET_SHA256.into(),
             gold_rows: 40,
             attempted: 40,

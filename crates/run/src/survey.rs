@@ -1,29 +1,35 @@
-//! The literature survey a run makes, and its disease-model route (`D-084`).
+//! Reading the literature at the end of a run (`D-084`, `D-092`).
 //!
-//! After the three layers, a run that asks for it surveys the literature on
-//! the case's own gene: search, fetch the first papers PMC holds, have the
-//! chosen model read them if a tool is given, then assess every compound the
-//! readings name against the disease-model route's four slots. The outcome
-//! is written to `Layer3Report::literature`.
+//! After the three layers, a run that reads the literature makes one list of
+//! papers: those the publication indexes return for the case's own gene, and
+//! those Engine L retrieved for a compound and a target. It fetches the
+//! first gene papers PMC holds and every compound-and-target paper, has the
+//! chosen model read them, then assesses every compound the readings name
+//! against the disease-model route's four slots. The outcome is written to
+//! `Layer3Report::literature`.
 //!
-//! The paralog route never reads any of this, so it cannot change what that
-//! route emits.
+//! A piece Engine L already had read is the same question, so its answer
+//! comes from the cache. The paralog route reads nothing from here, so this
+//! step cannot change what that route emits: an amount read in a gene paper
+//! is reported and fills nothing.
 
 use crate::inputs::SurveySpec;
 use dr_core::compound::CompoundRef;
 use dr_core::disease_model::{
-    CompoundMention, DiseaseModelBuilder, LiteratureEvidence, LiteratureReport, PaperNotRead,
-    Replication,
+    AmountRead, CompoundMention, DiseaseModelBuilder, LiteratureEvidence, LiteratureReport,
+    PaperNotRead, Replication,
 };
 use dr_layer1::CaseInput;
+use dr_layer2::Layer2Report;
 use dr_layer3::Layer3Report;
 use dr_layer3::direction::{OnSidesLibrary, run_direction_check};
 use dr_sources::Fetcher;
 use dr_sources::ema::EmaLookup;
+use dr_sources::free_copy::FreeCopyRoute;
 use dr_sources::reader::ReaderModel;
 use dr_survey::store::SurveyStore;
-use dr_survey::{PaperPage, PaperRow, Scope, fetch, read, route, search};
-use std::collections::BTreeSet;
+use dr_survey::{PaperPage, PaperRow, fetch, read, route, search};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The model that reads, and where its signed-in tool is.
@@ -44,9 +50,11 @@ pub async fn survey_case(
     workspace: &Path,
     replication: Replication,
     case: &CaseInput,
+    layer2: &Layer2Report,
     layer3: &Layer3Report,
     reader: &SurveyReader<'_>,
     ema: &EmaLookup<'_>,
+    free_copies: &FreeCopyRoute,
 ) -> LiteratureEvidence {
     match survey(
         fetcher,
@@ -54,9 +62,11 @@ pub async fn survey_case(
         workspace,
         replication,
         case,
+        layer2,
         layer3,
         reader,
         ema,
+        free_copies,
     )
     .await
     {
@@ -72,9 +82,11 @@ async fn survey(
     workspace: &Path,
     replication: Replication,
     case: &CaseInput,
+    layer2: &Layer2Report,
     layer3: &Layer3Report,
     reader: &SurveyReader<'_>,
     ema: &EmaLookup<'_>,
+    free_copies: &FreeCopyRoute,
 ) -> Result<LiteratureReport, String> {
     let dir = if spec.dir.is_absolute() {
         spec.dir.clone()
@@ -82,21 +94,27 @@ async fn survey(
         workspace.join(&spec.dir)
     };
     let store = SurveyStore::new(dir);
-    let disease = Some(case.disease_name.trim().to_string()).filter(|d| !d.is_empty());
-    let topic =
-        search::topic_from_hgnc(fetcher, &case.gene_symbol, disease, Scope::TitleOrAbstract)
-            .await
-            .map_err(|e| e.to_string())?;
+    // The same topic and genes Engine L read its papers about, so a piece
+    // both read is one question and one answer.
+    let (topic, genes) = search::asking(
+        fetcher,
+        &case.gene_symbol,
+        &case.disease_name,
+        layer2
+            .target_reports
+            .iter()
+            .map(|t| t.target.symbol().to_string()),
+    )
+    .await;
     let slug = topic.slug();
     let earlier = store.load(&slug).map_err(|e| e.to_string())?;
-    let mut survey = search::search(fetcher, &topic, spec.limit, earlier.as_ref())
+    let mut survey = search::search(fetcher, &topic, spec.limit, earlier.as_ref(), &spec.indexes)
         .await
         .map_err(|e| e.to_string())?;
-    store.save(&survey).map_err(|e| e.to_string())?;
+    survey.genes = genes.clone();
 
-    // Papers an earlier run or a person already fetched come first, then the
-    // search's order, among those PMC holds. One already fetched is reused
-    // as it was.
+    // The gene's papers to fetch: those an earlier run or a person already
+    // fetched come first, then the search's order, among those PMC holds.
     let mut rows: Vec<PaperRow> = survey
         .papers
         .iter()
@@ -105,12 +123,51 @@ async fn survey(
         .collect();
     rows.sort_by_key(|r| r.counts.is_none());
     rows.truncate(spec.fetch_top);
+    // These are read whole. A paper only a compound-and-target search
+    // retrieved has just the pieces naming its pair read.
+    let gene_papers: BTreeSet<String> = rows.iter().map(|r| r.key.clone()).collect();
+
+    // The papers Engine L fetched for a compound and a target join the list,
+    // each with the pieces that name its pair.
+    let mut pair_pieces: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    let listed_before = survey.papers.len();
+    for report in &layer2.target_reports {
+        for paper in &report.extraction.papers {
+            pair_pieces
+                .entry(paper.pmid)
+                .or_default()
+                .extend(paper.pieces.iter().cloned());
+            search::merge(
+                &mut survey.papers,
+                PaperRow::of_pmid(
+                    paper.pmid,
+                    &paper.title,
+                    paper.doi.as_deref(),
+                    paper.pmcid.as_deref(),
+                    vec![dr_survey::Pair {
+                        compound: paper.compound.clone(),
+                        gene: report.target.symbol().to_string(),
+                    }],
+                ),
+            );
+        }
+    }
+    let pair_papers = survey.papers.len() - listed_before;
+    store.save(&survey).map_err(|e| e.to_string())?;
+    for row in survey.papers.iter().filter(|r| !r.wanted_for.is_empty()) {
+        let has_pieces = row
+            .pmid
+            .is_some_and(|p| pair_pieces.get(&p).is_some_and(|l| !l.is_empty()));
+        if has_pieces && !rows.iter().any(|r| r.key == row.key) {
+            rows.push(row.clone());
+        }
+    }
     let mut papers: Vec<(PaperRow, PaperPage)> = Vec::new();
     for row in rows {
         let page = match store.load_page(&slug, &row).map_err(|e| e.to_string())? {
             Some(page) => page,
             None => {
-                let page = fetch::fetch_page(fetcher, &row).await;
+                let (page, _) = fetch::fetch_text(fetcher, &row, free_copies).await;
                 store
                     .save_page(&slug, &row, &page)
                     .map_err(|e| e.to_string())?;
@@ -135,15 +192,26 @@ async fn survey(
             });
             continue;
         }
+        let whole = gene_papers.contains(&row.key);
+        let for_a_pair = row.pmid.and_then(|p| pair_pieces.get(&p));
         let unread: Vec<usize> = readable
             .into_iter()
             .filter(|i| page.pieces[*i].reading.is_none())
+            .filter(|i| whole || for_a_pair.is_some_and(|l| l.contains(&page.pieces[*i].label)))
             .collect();
         let mut failed = 0;
         let mut why = None;
         for i in unread {
-            match read::read_piece(fetcher, reader.model, reader.tool.clone(), &topic, page, i)
-                .await
+            match read::read_piece(
+                fetcher,
+                reader.model,
+                reader.tool.clone(),
+                &topic,
+                &genes,
+                page,
+                i,
+            )
+            .await
             {
                 Ok(()) => store
                     .save_page(&slug, row, page)
@@ -164,6 +232,20 @@ async fn survey(
         survey.absorb(page);
     }
     store.save(&survey).map_err(|e| e.to_string())?;
+
+    let amounts = papers
+        .iter()
+        .flat_map(|(row, page)| page.amounts().map(move |(piece, a)| (row, piece, a)))
+        .map(|(row, piece, a)| AmountRead {
+            paper: row.key.clone(),
+            piece: piece.label.clone(),
+            compound: a.agent.clone(),
+            gene: a.gene.clone(),
+            amount: a.describe(),
+            system: a.system.clone(),
+            quote: a.quote.clone(),
+        })
+        .collect();
 
     let gathered = route::gather(&papers);
     let onsides = OnSidesLibrary::builtin();
@@ -258,5 +340,8 @@ async fn survey(
         leads,
         not_compounds: gathered.not_compounds,
         also_named,
+        indexes: survey.indexes.iter().map(|i| i.describe()).collect(),
+        pair_papers,
+        amounts,
     })
 }

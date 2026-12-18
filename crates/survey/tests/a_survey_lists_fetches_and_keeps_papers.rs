@@ -61,9 +61,15 @@ async fn searched(s: &Scratch, limit: usize, earlier: Option<&Survey>) -> Survey
     )
     .unwrap();
     seed::search_page(&s.cache, &q, "c3", &page_body(4, "c3", vec![])).unwrap();
-    search::search(&s.fetcher, &topic(), limit, earlier)
-        .await
-        .unwrap()
+    search::search(
+        &s.fetcher,
+        &topic(),
+        limit,
+        earlier,
+        &[dr_survey::Index::EuropePmc],
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -140,17 +146,27 @@ async fn a_topic_takes_every_name_hgnc_records_and_an_unknown_symbol_is_an_error
     let mut empty = topic();
     empty.names.clear();
     empty.disease = None;
-    let err = search::search(&s.fetcher, &empty, 10, None)
+    let err = search::search(&s.fetcher, &empty, 10, None, &[dr_survey::Index::EuropePmc])
         .await
         .unwrap_err();
     assert!(err.to_string().contains("nothing to search for"), "{err}");
 
     // An error object sent with a 200 is not an empty result.
     seed::search_page(&s.cache, &topic().query(), "*", r#"{"errCode":500}"#).unwrap();
-    let err = search::search(&s.fetcher, &topic(), 10, None)
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("Europe PMC's answer"), "{err}");
+    let err = search::search(
+        &s.fetcher,
+        &topic(),
+        10,
+        None,
+        &[dr_survey::Index::EuropePmc],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("no index could be asked: Europe PMC:"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -372,6 +388,8 @@ fn a_survey_and_its_pages_are_kept_on_disk_and_read_back() {
             }))
             .unwrap(),
         ],
+        indexes: Vec::new(),
+        genes: vec![],
     };
     assert!(survey.papers[0].is_review());
     store.save(&survey).unwrap();
@@ -389,6 +407,7 @@ fn a_survey_and_its_pages_are_kept_on_disk_and_read_back() {
         package: Package::NoPmcid,
         pieces: vec![],
         files_not_read: vec![("f".into(), "why".into())],
+        text_from: None,
     };
     store.save_page("gene1", row, &page).unwrap();
     assert_eq!(store.load_page("gene1", row).unwrap(), Some(page));

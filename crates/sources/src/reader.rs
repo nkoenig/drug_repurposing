@@ -45,6 +45,9 @@ pub enum Provider {
     ClaudeCode,
     /// The Codex CLI (`codex`), signed in to a ChatGPT account (`D-081`).
     Codex,
+    /// An open model run on this computer by llama.cpp (`D-093`): no
+    /// account, no key, and nothing leaves the machine.
+    Local,
 }
 
 impl Provider {
@@ -52,12 +55,16 @@ impl Provider {
     pub const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Google];
     /// Reached through a signed-in command-line tool.
     pub const CLI: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+    /// Run on this computer.
+    pub const LOCAL: [Self; 1] = [Self::Local];
 
     /// The command-line tool this provider runs, if it is one.
     pub const fn cli_binary(self) -> Option<&'static str> {
         match self {
             Self::ClaudeCode => Some("claude"),
             Self::Codex => Some("codex"),
+            // llama.cpp's server, which the program downloads itself.
+            Self::Local => Some("llama-server"),
             _ => None,
         }
     }
@@ -70,6 +77,7 @@ impl Provider {
             Self::Google => "Gemini (Google)",
             Self::ClaudeCode => "Claude (Claude Code)",
             Self::Codex => "ChatGPT (Codex CLI)",
+            Self::Local => "Open model (on this computer)",
         }
     }
 
@@ -80,6 +88,7 @@ impl Provider {
             Self::Google => "google",
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Local => "local",
         }
     }
 
@@ -90,7 +99,7 @@ impl Provider {
             Self::OpenAi => "OPENAI_API_KEY",
             Self::Google => "GEMINI_API_KEY",
             // Signed in through the tool itself; no key.
-            Self::ClaudeCode | Self::Codex => "",
+            Self::ClaudeCode | Self::Codex | Self::Local => "",
         }
     }
 
@@ -104,6 +113,7 @@ impl Provider {
             Self::Google => "https://aistudio.google.com/apikey",
             Self::ClaudeCode => "https://docs.claude.com/en/docs/claude-code/setup",
             Self::Codex => "https://github.com/openai/codex",
+            Self::Local => crate::local_model::QWEN_27B.page,
         }
     }
 
@@ -111,6 +121,7 @@ impl Provider {
         Self::ALL
             .into_iter()
             .chain(Self::CLI)
+            .chain(Self::LOCAL)
             .find(|p| p.slug() == s)
     }
 
@@ -144,7 +155,7 @@ impl std::str::FromStr for ReaderModel {
             .ok_or_else(|| format!("expected provider:model, got {s:?}"))?;
         let provider = Provider::from_slug(p.trim()).ok_or_else(|| {
             format!(
-                "unknown provider {p:?}: expected anthropic, openai, google, claude-code or codex"
+                "unknown provider {p:?}: expected anthropic, openai, google, claude-code, codex or local"
             )
         })?;
         let model = m.trim();
@@ -173,6 +184,7 @@ impl ReaderModel {
         let provider = match self.provider {
             Provider::ClaudeCode | Provider::Anthropic => Provider::ClaudeCode,
             Provider::Codex | Provider::OpenAi => Provider::Codex,
+            Provider::Local => Provider::Local,
             Provider::Google => return None,
         };
         Some(Self::new(provider, self.model.clone()))
@@ -182,6 +194,21 @@ impl ReaderModel {
     /// `D-053`), and the command line's default.
     pub fn scored_default() -> Self {
         Self::new(Provider::Anthropic, anthropic::MODEL)
+    }
+
+    /// The settings that decide a local model's answers apart from the
+    /// prompt: weights, engine build, window, thinking cap. `None` for a
+    /// reader that has none of its own to state.
+    pub fn local_settings(&self) -> Option<serde_json::Value> {
+        (self.provider == Provider::Local)
+            .then(|| crate::local_model::model(&self.model).map(|m| m.settings()))
+            .flatten()
+    }
+
+    /// The reader a run uses when none is named: the open model that runs
+    /// on this computer (`D-094`).
+    pub fn default_reader() -> Self {
+        Self::new(Provider::Local, crate::local_model::QWEN_27B.id)
     }
 
     /// The request this reader sends for `request`.
@@ -217,6 +244,16 @@ impl ReaderModel {
                 "developer_instructions": anthropic::SYSTEM_PROMPT,
                 "schema": nullable_by_type(),
                 "args": CODEX_ARGS,
+                "user": request.user_message()
+            }),
+            // The model's settings are in it, so a change of weights, engine
+            // or thinking limit is a new fingerprint.
+            Provider::Local => json!({
+                "settings": crate::local_model::model(&self.model)
+                    .map_or(serde_json::Value::Null, |m| m.settings()),
+                "model": self.model,
+                "system": anthropic::SYSTEM_PROMPT,
+                "schema": nullable_by_type(),
                 "user": request.user_message()
             }),
             Provider::Google => json!({
@@ -304,13 +341,27 @@ pub async fn extract(
     request: &ExtractionRequest<'_>,
     as_of: Option<NaiveDate>,
 ) -> Result<(RawProposal, CachedResponse), ModelError> {
+    let tool = cli::find(reader.provider);
+    extract_with_tool(fetcher, reader, api_key, request, as_of, tool).await
+}
+
+/// [`extract`], with the tool or local engine a reader that needs one runs,
+/// or none: then only a cached reading is served.
+pub async fn extract_with_tool(
+    fetcher: &Fetcher,
+    reader: &ReaderModel,
+    api_key: Option<&str>,
+    request: &ExtractionRequest<'_>,
+    as_of: Option<NaiveDate>,
+    tool: Option<std::path::PathBuf>,
+) -> Result<(RawProposal, CachedResponse), ModelError> {
     let endpoint = match reader.provider {
         Provider::Anthropic => {
             return anthropic::extract_with_model(fetcher, &reader.model, api_key, request, as_of)
                 .await;
         }
-        Provider::ClaudeCode | Provider::Codex => {
-            return cli::extract(fetcher, reader, request, as_of).await;
+        Provider::ClaudeCode | Provider::Codex | Provider::Local => {
+            return cli::extract_with(fetcher, reader, request, as_of, tool).await;
         }
         Provider::OpenAi => OPENAI_ENDPOINT.to_string(),
         Provider::Google => format!("{GOOGLE_BASE}/models/{}:generateContent", reader.model),
@@ -353,7 +404,7 @@ async fn extract_at(
 
 fn auth_headers(provider: Provider, key: &str) -> Vec<(&'static str, String)> {
     match provider {
-        Provider::ClaudeCode | Provider::Codex => vec![],
+        Provider::ClaudeCode | Provider::Codex | Provider::Local => vec![],
         Provider::Anthropic => vec![
             ("x-api-key", key.to_string()),
             ("anthropic-version", anthropic::API_VERSION.to_string()),
@@ -369,7 +420,7 @@ pub fn parse_response(provider: Provider, body: &str) -> Result<RawProposal, Mod
     let text = match provider {
         Provider::Anthropic => return anthropic::parse_response(body),
         Provider::ClaudeCode => cli::claude_code_text(body)?,
-        Provider::Codex => body.to_string(),
+        Provider::Codex | Provider::Local => body.to_string(),
         Provider::OpenAi => openai_text(body)?,
         Provider::Google => google_text(body)?,
     };
@@ -581,6 +632,14 @@ pub mod cli {
 
     /// Where `provider`'s tool is, if it is on `PATH`.
     pub fn find(provider: Provider) -> Option<std::path::PathBuf> {
+        if provider == Provider::Local {
+            // The program's own copy, which it downloads on first use where
+            // one is built for this computer. Elsewhere there is none
+            // unless the person put one there.
+            return crate::local_model::engine_path().filter(|p| {
+                p.is_file() || crate::local_model::engine_is_built_for_this_computer()
+            });
+        }
         let name = provider.cli_binary()?;
         let path = std::env::var_os("PATH")?;
         let exts: Vec<String> = if cfg!(windows) {
@@ -599,13 +658,13 @@ pub mod cli {
         })
     }
 
-    pub(super) async fn extract(
-        fetcher: &Fetcher,
-        reader: &ReaderModel,
-        request: &ExtractionRequest<'_>,
-        as_of: Option<NaiveDate>,
-    ) -> Result<(RawProposal, CachedResponse), ModelError> {
-        extract_with(fetcher, reader, request, as_of, find(reader.provider)).await
+    /// The llama.cpp server at `bin`, when the reader is the local model and
+    /// that server is not the program's own pinned build. Its readings are
+    /// another reader's: the pinned build is what the fingerprint names.
+    pub fn named_engine(reader: &ReaderModel, bin: Option<&std::path::Path>) -> Option<String> {
+        let bin = bin.filter(|_| reader.provider == Provider::Local)?;
+        (Some(bin) != crate::local_model::engine_path().as_deref())
+            .then(|| bin.display().to_string())
     }
 
     /// [`extract`] with the tool at `bin`, or none installed.
@@ -617,8 +676,14 @@ pub mod cli {
         bin: Option<std::path::PathBuf>,
     ) -> Result<(RawProposal, CachedResponse), ModelError> {
         let body = reader.body(request);
-        let read_key = reader.cache_key(&body, as_of);
-        let write_key = reader.cache_key(&body, None);
+        // A reading through an engine the person named is kept apart from
+        // one through the program's own build.
+        let mut keyed = body.clone();
+        if let Some(engine) = named_engine(reader, bin.as_deref()) {
+            keyed["engine_named_by_the_person"] = engine.into();
+        }
+        let read_key = reader.cache_key(&keyed, as_of);
+        let write_key = reader.cache_key(&keyed, None);
         let parse = |b: &str| parse_response(reader.provider, b);
         if let Ok(Some(hit)) = fetcher.cached(&read_key) {
             return Ok((parse(&hit.body)?, hit));
@@ -682,6 +747,17 @@ pub mod cli {
     ) -> Result<String, ModelError> {
         use tokio::io::AsyncWriteExt;
         let provider = reader.provider;
+        if provider == Provider::Local {
+            return crate::local_model::answer(
+                bin,
+                &reader.model,
+                system,
+                codex_schema,
+                user,
+                image.is_some(),
+            )
+            .await;
+        }
         if image.is_some() && provider != Provider::ClaudeCode {
             return Err(unavailable(
                 provider,
@@ -920,11 +996,26 @@ pub mod cli {
         purpose: &str,
         bin: Option<std::path::PathBuf>,
     ) -> Result<(serde_json::Value, CachedResponse), ModelError> {
-        let key = CacheKey::today(
+        ask_cached_as_of(fetcher, reader, question, purpose, bin, None, &|_| Ok(())).await
+    }
+
+    /// Where the answer to `question` is kept: under the tool and purpose,
+    /// the whole question and the date.
+    fn question_key(
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        purpose: &str,
+        date: chrono::NaiveDate,
+        bin: Option<&std::path::Path>,
+    ) -> CacheKey {
+        CacheKey::new(
             dr_core::provenance::DbSource::Other(format!("{}-{purpose}", reader.provider.slug())),
             format!(
-                "{}\n{}\n{}\n{}\n{}",
+                "{}{}\n{}\n{}\n{}\n{}",
                 reader.fingerprint(),
+                named_engine(reader, bin).map_or(String::new(), |e| format!(
+                    "\nengine named by the person: {e}"
+                )),
                 question.system,
                 question.schema,
                 question.user,
@@ -934,6 +1025,54 @@ pub mod cli {
                     format!("{}:{:x?}", i.mime, sha2::Sha256::digest(i.bytes).as_slice())
                 })
             ),
+            date,
+        )
+    }
+
+    /// Put `answer` into the cache as the tool's answer to `question` on
+    /// `date`, for tests and tools that must not run a model.
+    pub fn store_answer(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        purpose: &str,
+        answer: &serde_json::Value,
+        date: chrono::NaiveDate,
+    ) -> Result<(), ModelError> {
+        let body = match reader.provider {
+            Provider::ClaudeCode => serde_json::json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "structured_output": answer,
+            })
+            .to_string(),
+            _ => answer.to_string(),
+        };
+        let key = question_key(reader, question, purpose, date, None);
+        fetcher.store(&key, &body)?;
+        Ok(())
+    }
+
+    /// [`ask_cached_with`], or with `as_of`, the answer cached on that date
+    /// and nothing else: the tool is not run, and a question with no answer
+    /// from that day is an error (`D-048`). The same question, model and
+    /// instructions gave that answer, and no later date makes it another.
+    /// An answer `accept` refuses is an error and is not cached, so a
+    /// malformed one is asked for again.
+    pub async fn ask_cached_as_of(
+        fetcher: &Fetcher,
+        reader: &ReaderModel,
+        question: &ToolQuestion<'_>,
+        purpose: &str,
+        bin: Option<std::path::PathBuf>,
+        as_of: Option<chrono::NaiveDate>,
+        accept: &dyn Fn(&serde_json::Value) -> Result<(), String>,
+    ) -> Result<(serde_json::Value, CachedResponse), ModelError> {
+        let key = question_key(
+            reader,
+            question,
+            purpose,
+            as_of.unwrap_or_else(|| chrono::Utc::now().date_naive()),
+            bin.as_deref(),
         );
         let parse = |output: &str| -> Result<serde_json::Value, ModelError> {
             let text = match reader.provider {
@@ -946,6 +1085,12 @@ pub mod cli {
         };
         if let Ok(Some(hit)) = fetcher.cached(&key) {
             return Ok((parse(&hit.body)?, hit));
+        }
+        if let Some(date) = as_of {
+            return Err(unavailable(
+                reader.provider,
+                format!("no answer to this question was cached on {date}"),
+            ));
         }
         let (Some(_), Some(bin)) = (reader.provider.cli_binary(), bin) else {
             fetcher.record_tool_failure(&key, reader.provider.label());
@@ -965,7 +1110,11 @@ pub mod cli {
             question.image.as_ref(),
         )
         .await
-        .and_then(|output| Ok((parse(&output)?, output)));
+        .and_then(|output| {
+            let value = parse(&output)?;
+            accept(&value).map_err(|reason| ModelError::Unparseable { reason })?;
+            Ok((value, output))
+        });
         match answered {
             Ok((value, output)) => Ok((value, fetcher.store(&key, &output)?)),
             Err(e) => {
@@ -1035,6 +1184,16 @@ pub async fn list_models(provider: Provider, api_key: &str) -> Result<Vec<ModelI
         Provider::ClaudeCode | Provider::Codex => {
             return Err(format!("{} lists no models", provider.label()));
         }
+        // The models the program itself can run; nothing is asked.
+        Provider::Local => {
+            return Ok(crate::local_model::MODELS
+                .iter()
+                .map(|m| ModelInfo {
+                    id: m.id.to_string(),
+                    display_name: Some(m.title.to_string()),
+                })
+                .collect());
+        }
         Provider::Anthropic => ANTHROPIC_MODELS.to_string(),
         Provider::OpenAi => OPENAI_MODELS.to_string(),
         Provider::Google => format!("{GOOGLE_BASE}/models"),
@@ -1083,7 +1242,7 @@ async fn list_models_at(
     };
     let mut out = Vec::new();
     match provider {
-        Provider::ClaudeCode | Provider::Codex => {}
+        Provider::ClaudeCode | Provider::Codex | Provider::Local => {}
         Provider::Anthropic => {
             let mut after: Option<String> = None;
             loop {
@@ -1472,7 +1631,7 @@ mod tests {
         let (_tmp, root) = scratch("reader-cli-cache");
         let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
         let req = request();
-        for provider in Provider::CLI {
+        for provider in Provider::CLI.into_iter().chain(Provider::LOCAL) {
             let reader = ReaderModel::new(provider, "some-model");
             let body = match provider {
                 Provider::ClaudeCode => json!({"type":"result","subtype":"success",
@@ -1705,7 +1864,11 @@ mod tests {
 
     #[test]
     fn every_provider_names_itself_and_parses_back_from_its_slug() {
-        for p in Provider::ALL.into_iter().chain(Provider::CLI) {
+        for p in Provider::ALL
+            .into_iter()
+            .chain(Provider::CLI)
+            .chain(Provider::LOCAL)
+        {
             assert_eq!(Provider::from_slug(p.slug()), Some(p));
             assert!(!p.label().is_empty());
             assert!(p.key_page().starts_with("https://"));
@@ -1735,6 +1898,102 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("session expired"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_local_model_needs_no_account_and_its_settings_are_in_its_fingerprint() {
+        let spec = &crate::local_model::QWEN_27B;
+        let local: ReaderModel = "local:qwen3.8-27b".parse().unwrap();
+        assert_eq!(local, ReaderModel::new(Provider::Local, spec.id));
+        assert_eq!(local.as_signed_in_tool(), Some(local.clone()));
+        assert!(auth_headers(Provider::Local, "sk-secret").is_empty());
+        assert_eq!(
+            cli::find(Provider::Local),
+            crate::local_model::engine_path()
+        );
+        let listed = list_models(Provider::Local, "").await.unwrap();
+        assert_eq!(listed[0].id, spec.id);
+        assert_eq!(listed[0].display_name.as_deref(), Some(spec.title));
+
+        // Weights, engine and thinking limit decide an answer, so they are
+        // in the request the fingerprint is made from.
+        let body = local.body(&request());
+        assert_eq!(body["settings"]["weights_sha256"], spec.sha256);
+        assert_eq!(body["settings"], spec.settings());
+        let unknown = ReaderModel::new(Provider::Local, "llama");
+        assert!(unknown.body(&request())["settings"].is_null());
+        assert_ne!(local.fingerprint(), unknown.fingerprint());
+
+        // A model the program does not run is refused before anything is
+        // downloaded or started, and nothing is cached.
+        let (_tmp, root) = scratch("reader-local");
+        let fetcher = Fetcher::new(Cache::new(&root)).unwrap();
+        let question = cli::ToolQuestion {
+            system: "s",
+            schema: json!({ "type": "object" }),
+            user: "u",
+            image: None,
+        };
+        let engine = || Some(std::path::PathBuf::from("/nowhere/llama-server"));
+        let e = cli::ask_cached_as_of(
+            &fetcher,
+            &unknown,
+            &question,
+            "test",
+            engine(),
+            None,
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("no local model is called"), "{e}");
+        let e = cli::extract_with(&fetcher, &unknown, &request(), None, engine())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no local model is called"), "{e}");
+        let e = cli::ask_with(&unknown, &question, engine())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no local model is called"), "{e}");
+        assert_eq!(fetcher.traffic().failures, 2);
+
+        // An answer already kept is served with no engine at all.
+        let today = chrono::Utc::now().date_naive();
+        cli::store_answer(&fetcher, &local, &question, "test", &json!({"a": 1}), today).unwrap();
+        let (answer, hit) =
+            cli::ask_cached_as_of(&fetcher, &local, &question, "test", None, None, &|_| Ok(()))
+                .await
+                .unwrap();
+        assert_eq!(answer["a"], 1);
+        assert!(hit.from_cache);
+
+        // The program's own engine is served it too. An engine the person
+        // named is another reader: it is not served the pinned build's
+        // answer, so one build's reading never passes for the other's.
+        let own = crate::local_model::engine_path();
+        assert_eq!(cli::named_engine(&local, own.as_deref()), None);
+        assert_eq!(cli::named_engine(&local, None), None);
+        let other = std::path::Path::new("/elsewhere/llama-server");
+        assert_eq!(
+            cli::named_engine(&local, Some(other)).as_deref(),
+            Some("/elsewhere/llama-server")
+        );
+        let codex = ReaderModel::new(Provider::Codex, "m");
+        assert_eq!(cli::named_engine(&codex, Some(other)), None);
+        let ask = |bin: Option<std::path::PathBuf>| {
+            cli::ask_cached_as_of(
+                &fetcher,
+                &local,
+                &question,
+                "test",
+                bin,
+                Some(today),
+                &|_| Ok(()),
+            )
+        };
+        assert!(ask(own).await.is_ok());
+        let e = ask(Some(other.to_path_buf())).await.unwrap_err();
+        assert!(e.to_string().contains("cannot read here"), "{e}");
     }
 
     #[test]

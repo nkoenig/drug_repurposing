@@ -19,11 +19,10 @@ pub enum View {
     Compare(Box<Comparison>),
     /// Sign in to a provider and choose the reader (`D-081`).
     Models,
-    /// Read and review one paper (`D-081`).
-    Papers,
     /// The data library: add, check and remove the files runs choose from.
     Data,
-    /// A literature survey: papers found for a gene, and each paper's page.
+    /// The literature: the papers found for a gene, and each paper's page
+    /// with what a model read in it (`D-092`).
     Literature,
 }
 
@@ -60,12 +59,10 @@ pub struct ConsoleApp {
     library_error: Option<String>,
     /// The Data screen, kept between visits.
     pub data: crate::data::DataScreen,
-    /// The Papers screen, kept between visits.
-    pub papers: crate::papers::PaperReview,
     /// The Literature screen, kept between visits.
     pub literature: crate::literature::LiteratureScreen,
     models: crate::models::ModelsState,
-    /// The screen Models or Papers was opened from, for their Back button.
+    /// The screen Models, Data or Literature was opened from, for their Back button.
     back: Option<View>,
 }
 
@@ -100,6 +97,13 @@ impl ConsoleApp {
         persist: bool,
         accounts: crate::accounts::Accounts,
     ) -> Self {
+        // With no model chosen, the one that runs on this computer reads,
+        // where the program can get its engine. Elsewhere none is chosen
+        // and the Evidence step asks for one.
+        let mut config = config;
+        if config.reader.is_none() && crate::accounts::local_model_can_run() {
+            config.reader = Some(dr_sources::reader::ReaderModel::default_reader());
+        }
         let mut wizard = Wizard::new(config.workspace.clone());
         wizard.evidence.reader = config.reader.clone();
         // A test keeps its library in memory; `set_library` gives it a file.
@@ -119,7 +123,6 @@ impl ConsoleApp {
             data: crate::data::DataScreen::default(),
             accounts,
             scoring: None,
-            papers: crate::papers::PaperReview::default(),
             literature: crate::literature::LiteratureScreen::default(),
             models: crate::models::ModelsState::default(),
             back: None,
@@ -237,7 +240,6 @@ impl ConsoleApp {
     /// drive it directly.
     pub fn show(&mut self, ui: &mut Ui) {
         self.accounts.poll(ui.ctx());
-        self.papers.poll(self.workspace().as_ref());
         if let Some(s) = &mut self.scoring {
             s.pump();
             if s.is_running() {
@@ -250,8 +252,7 @@ impl ConsoleApp {
             .evidence
             .reader
             .as_ref()
-            .and_then(|r| self.accounts.get(r.provider))
-            .and_then(|a| a.bin.clone());
+            .and_then(|r| self.accounts.tool(r.provider));
         // The wizard learns whether its reader's tool is signed in.
         self.wizard.evidence.reader_signed_in = self
             .wizard
@@ -366,16 +367,12 @@ impl ConsoleApp {
                     self.show_screen(View::Data);
                 }
                 if widgets::ghost(ui, true, "Literature")
-                    .on_hover_text("Survey what has been published on a gene, paper by paper")
+                    .on_hover_text(
+                        "The papers on a gene and what a model read in each. From a run, the papers that run read",
+                    )
                     .clicked()
                 {
-                    self.show_screen(View::Literature);
-                }
-                if widgets::ghost(ui, true, "Papers")
-                    .on_hover_text("Read and review one paper with the chosen model")
-                    .clicked()
-                {
-                    self.open_papers();
+                    self.open_literature();
                 }
                 // The theme on screen, whether chosen or the system's.
                 let on_screen = crate::config::ThemeChoice::of(ui.ctx().theme());
@@ -519,10 +516,7 @@ impl ConsoleApp {
 
     fn central(&mut self, ui: &mut Ui) {
         let store = self.workspace().map(|w| w.store_path());
-        if matches!(
-            self.view,
-            View::Models | View::Papers | View::Data | View::Literature
-        ) {
+        if matches!(self.view, View::Models | View::Data | View::Literature) {
             if widgets::ghost(ui, true, &self.back_label())
                 .on_hover_text("Return to the screen you came from")
                 .clicked()
@@ -590,10 +584,7 @@ impl ConsoleApp {
                 let signed_in = reader
                     .as_ref()
                     .is_some_and(|r| self.accounts.is_signed_in(r.provider));
-                self.literature.tool = reader
-                    .as_ref()
-                    .and_then(|r| self.accounts.get(r.provider))
-                    .and_then(|a| a.bin.clone());
+                self.literature.tool = reader.as_ref().and_then(|r| self.accounts.tool(r.provider));
                 if self
                     .literature
                     .show(ui, ws.as_ref(), reader.as_ref(), signed_in)
@@ -601,45 +592,28 @@ impl ConsoleApp {
                     self.show_screen(View::Models);
                 }
             }
-            View::Papers => {
-                let ws = self.workspace();
-                let reader = self.config.reader.clone();
-                let signed_in = reader
-                    .as_ref()
-                    .is_some_and(|r| self.accounts.is_signed_in(r.provider));
-                if self
-                    .papers
-                    .show(ui, ws.as_ref(), reader.as_ref(), signed_in)
-                {
-                    self.show_screen(View::Models);
-                }
-            }
         }
     }
 
-    /// Show Models or Papers, remembering the screen they were opened from.
+    /// Show Models, Data or Literature, remembering the screen they were opened from.
     /// Pressing the screen's own button again goes back.
     pub fn show_screen(&mut self, to: View) {
         let same = matches!(
             (&self.view, &to),
             (View::Models, View::Models)
-                | (View::Papers, View::Papers)
                 | (View::Data, View::Data)
                 | (View::Literature, View::Literature)
         );
         if same {
             self.go_back();
-        } else if matches!(
-            self.view,
-            View::Models | View::Papers | View::Data | View::Literature
-        ) {
+        } else if matches!(self.view, View::Models | View::Data | View::Literature) {
             self.view = to;
         } else {
             self.back = Some(std::mem::replace(&mut self.view, to));
         }
     }
 
-    /// Return from Models or Papers to the screen they were opened from.
+    /// Return from Models, Data or Literature to the screen they were opened from.
     pub fn go_back(&mut self) {
         self.view = self.back.take().unwrap_or(View::Wizard);
     }
@@ -664,33 +638,25 @@ impl ConsoleApp {
         let (Some(ws), Some(reader)) = (self.workspace(), self.config.reader.clone()) else {
             return;
         };
-        match crate::score::ScoreRun::start(&ws, reader, ctx.clone()) {
+        // Papers are read through the reader's signed-in tool.
+        let tool = reader
+            .as_signed_in_tool()
+            .and_then(|r| self.accounts.tool(r.provider));
+        match crate::score::ScoreRun::start(&ws, reader, tool, ctx.clone()) {
             Ok(s) => self.scoring = Some(s),
             Err(e) => self.notice = Some((Tone::Bad, format!("Scoring could not start: {e}"))),
         }
     }
 
-    /// Show the Papers screen, offering the papers the run on screen cites.
-    pub fn open_papers(&mut self) {
-        if let (View::Inspect(insp), Some(ws)) = (&self.view, self.workspace()) {
-            let run = insp.run.row.run_id;
-            let cited = crate::bg::block_on(async {
-                dr_store::EvidenceStore::open_existing(ws.store_path())
-                    .await?
-                    .cited_pmids(dr_store::RunId(run))
-                    .await
-            });
-            match cited {
-                Ok(p) => self.papers.cited = Some((run, p)),
-                Err(e) => {
-                    self.notice = Some((
-                        Tone::Warn,
-                        format!("Run {run}'s papers could not be listed: {e}"),
-                    ))
-                }
-            }
+    /// Show the Literature screen. From a run that read the literature, it
+    /// opens on the papers that run listed and read.
+    pub fn open_literature(&mut self) {
+        if let (View::Inspect(insp), Some(ws)) = (&self.view, self.workspace())
+            && let Some(slug) = insp.survey().map(str::to_string)
+        {
+            self.literature.open_survey(&ws, &slug);
         }
-        self.show_screen(View::Papers);
+        self.show_screen(View::Literature);
     }
 
     fn wizard_action(&mut self, a: WizardAction, ctx: &egui::Context) {
@@ -846,6 +812,18 @@ impl ConsoleApp {
 impl eframe::App for ConsoleApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+
+    /// A local model the app started is stopped with it.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        stop_local_models();
+    }
+}
+
+/// Stop every local model this process started.
+pub fn stop_local_models() {
+    if let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() {
+        rt.block_on(dr_sources::local_model::stop_all());
     }
 }
 
