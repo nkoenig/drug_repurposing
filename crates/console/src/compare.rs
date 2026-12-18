@@ -144,8 +144,8 @@ pub fn preconditions(a: &RunSummary, b: &RunSummary) -> Vec<Check> {
 /// The optional inputs two runs were given differently, by name. The arm is
 /// left out (it has its own check, and differing is often the point), and so
 /// are the workspace and cache folders, which say where and not what.
-/// Protein structures compare by whether they were used, since their path is
-/// a working folder; every other input compares by its path or value.
+/// Protein structures compare by whether they were compared, which every run
+/// since `D-091` does; every other input compares by its path or value.
 pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
     let mut out = Vec::new();
     let mut check = |name, same: bool| {
@@ -155,7 +155,7 @@ pub fn input_differences(a: &InputSpec, b: &InputSpec) -> Vec<&'static str> {
     };
     check(
         "protein structures",
-        a.structures.is_some() == b.structures.is_some(),
+        a.compares_structures() == b.compares_structures(),
     );
     use dr_run::library::Role;
     for (name, role) in [

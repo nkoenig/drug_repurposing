@@ -293,6 +293,12 @@ pub fn cached_file_body(bytes: &[u8]) -> String {
     .unwrap_or_default()
 }
 
+/// A file kept under `key` in [`cached_file_body`]'s form, if it is there
+/// and still has the hash it was kept with.
+pub fn file_in_cache(fetcher: &Fetcher, key: &CacheKey) -> Option<StoredFile> {
+    from_cache(fetcher, key)
+}
+
 fn from_cache(fetcher: &Fetcher, key: &CacheKey) -> Option<StoredFile> {
     let hit = fetcher.cached(key).ok()??;
     let kept: CachedFile = serde_json::from_str(&hit.body).ok()?;

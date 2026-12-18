@@ -23,7 +23,6 @@ use dr_sources::Fetcher;
 use dr_sources::cache::{Cache, CacheKey};
 #[cfg(test)]
 use dr_sources::hgnc;
-use dr_sources::lincs::DEFAULT_GENE_INFO_GZ_PATH;
 use dr_sources::pubtator::{self, EntityId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -43,18 +42,15 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = Format::Table, global = true)]
     format: Format,
 
-    /// Working directory for dimension 2: AlphaFold models are staged here and
-    /// Foldseek is run over them. Omit to leave structural similarity
-    /// `Unscored` — it is never estimated from sequence identity.
-    #[arg(long, global = true)]
-    structures: Option<PathBuf>,
-
-    /// Paralog functional-redundancy table (Dede 2020 Additional file 3,
-    /// enCas12a zdLFC) supplying paralog-scoring dimension 7. Optional: without
-    /// it the dimension reports `Unscored` rather than guessing, and a pair the
-    /// table does not cover stays `Unscored` even with it.
-    #[arg(long, global = true)]
+    /// A paralog functional-redundancy table supplying paralog-scoring
+    /// dimension 7, in place of the program's own copy of the AbbVie 36K
+    /// screen (`D-089`). A pair the table does not cover stays `Unscored`.
+    #[arg(long, global = true, overrides_with = "no_redundancy")]
     redundancy: Option<PathBuf>,
+
+    /// Use no paralog screen: dimension 7 is left unscored.
+    #[arg(long, global = true, overrides_with = "redundancy")]
+    no_redundancy: bool,
 
     /// EMA's centralised medicines report
     /// (`medicines-output-medicines-report_en.xlsx`, `data/ema/`), supplying
@@ -64,6 +60,11 @@ struct Cli {
     /// nationally are absent, and so is imeglimin, which is Japanese.
     #[arg(long, global = true)]
     ema: Option<PathBuf>,
+
+    /// Do not download EMA's report. Without `--ema`, `layer3` and `bench`
+    /// commands download today's copy and keep it in the cache.
+    #[arg(long, global = true)]
+    no_ema: bool,
 
     /// Withhold this project's hand-curated anchor measurements: the Rarebase
     /// allopurinol -> CDKL2 screen entry and the two curated ADSS2 papers
@@ -85,48 +86,79 @@ struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     weights: Option<PathBuf>,
 
-    /// Let Engine L read the full text of the papers it retrieves and fill
-    /// Slot 2 from a verified reading (`D-048`). Off by default, because every
-    /// benchmark figure in this repository was measured with it off and
-    /// because it costs one model call per magnitude-bearing sentence about
-    /// each pair -- which on a benchmark run is thousands.
+    /// Do not read the literature (`D-092`). Reading it is on by default
+    /// and is one step with two parts. For each compound and target, the
+    /// papers PubTator links them by are fetched and a model reads the
+    /// pieces that name both; a verified amount can fill Slot 2 when
+    /// `--reader-trust` clears the bar. Then, on `layer3 run`, six
+    /// publication indexes are asked for the case's own gene, the first
+    /// papers are fetched and read whole, and every compound the readings
+    /// name is assessed on the disease-model route.
     ///
-    /// Without `ANTHROPIC_API_KEY` this serves cached readings only. A sentence
-    /// that is neither cached nor readable is reported as unread, never as a
-    /// pair the literature says nothing about (`D-046`).
-    #[arg(long, global = true)]
-    extract: bool,
+    /// A paper's text comes from PMC's open-access store, else PubTator's
+    /// copy, else a free copy that Europe PMC or Unpaywall lists. Unpaywall
+    /// is asked only when `DR_UNPAYWALL_EMAIL` is set; the address is sent
+    /// to Unpaywall and nowhere else.
+    ///
+    /// Papers are read through `--reader`'s signed-in tool. Where none is
+    /// installed only readings already cached are used, and a piece with
+    /// none is reported as unread, never as a paper that says nothing
+    /// (`D-046`). Every benchmark figure measured before 2026-12-16 was
+    /// measured with this off.
+    #[arg(long, global = true, overrides_with = "literature")]
+    no_literature: bool,
 
-    /// Cap on sentences put to the model per paper, under `--extract`.
+    /// Read the literature, which is the default. Given after
+    /// `--no-literature` it turns reading back on.
+    #[arg(long, global = true, overrides_with = "no_literature")]
+    literature: bool,
+
+    /// Set from `no_literature`, per command.
+    #[arg(skip)]
+    extract: bool,
+    #[arg(skip)]
+    free_copies: bool,
+    #[arg(skip)]
+    with_survey: bool,
+
+    /// Cap on the pieces of one paper put to the model for one compound and
+    /// target.
     #[arg(long, global = true, default_value_t = 3)]
-    extract_max_statements: usize,
+    literature_max_pieces: usize,
+
+    /// Where `--reader`'s signed-in tool is, when it is not on `PATH`.
+    #[arg(long, global = true, value_name = "PATH")]
+    reader_tool: Option<PathBuf>,
+
+    /// Look for no signed-in tool on this machine: only `--reader-tool`
+    /// counts. Set by tests, so none runs the machine's real tool.
+    #[arg(skip)]
+    no_installed_tools: bool,
 
     /// The model that reads papers, as `provider:model`, where provider is
-    /// `anthropic`, `openai` or `google` (`D-081`). The key comes from
-    /// `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`. Applies to
-    /// `--extract`, `dr extract score` and `dr extract probe`.
-    #[arg(long, global = true, default_value = "anthropic:claude-opus-5-5")]
+    /// `local`, `claude-code`, `codex`, `anthropic`, `openai` or `google`
+    /// (`D-081`). The default is the open model that runs on this computer
+    /// (`D-094`): its first use downloads 16.6 GB and it needs a graphics
+    /// card with about 24 GB of memory.
+    /// A run's papers and `dr extract score` are otherwise read through a
+    /// signed-in tool: Claude Code for `claude-code` and `anthropic`, the
+    /// Codex CLI for `codex` and `openai`; `google` has none and reads
+    /// nothing there.
+    /// `dr extract probe` reads through the local model or a signed-in tool
+    /// the same way, and through an API provider with the key from
+    /// `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`.
+    #[arg(long, global = true, default_value = "local:qwen3.8-27b")]
     reader: dr_sources::reader::ReaderModel,
 
     /// A trust score `dr extract score --write-trust` wrote for this reader.
-    /// Under `--extract`, a verified reading fills Slot 2 only when this
+    /// A verified reading of a paper fills Slot 2 only when this
     /// score clears the bar: precision 60% as a true reading of the article,
     /// over at least 10 proposals, with no proposal on a row a person judged
-    /// unusable (`D-081`). Without it, readings are reported and fill nothing.
+    /// unusable (`D-081`). Without it, the default reader reads under the
+    /// score that ships with the program (`D-094`), and any other reader's
+    /// readings are reported and fill nothing.
     #[arg(long, global = true, value_name = "PATH")]
     reader_trust: Option<PathBuf>,
-
-    /// Read a paper PubTator has no full text for from a free copy instead:
-    /// Europe PMC's open-access XML, or an open PDF that Europe PMC or
-    /// Unpaywall lists, converted with `pdftotext` (`D-058`). Off by default,
-    /// so every existing figure stays valid. Takes effect under `--extract`
-    /// and in `dr extract probe`.
-    ///
-    /// Unpaywall is asked only when `DR_UNPAYWALL_EMAIL` is set; the address
-    /// is sent to Unpaywall and nowhere else. Without it only Europe PMC is
-    /// asked, and the run says so rather than reporting that no copy exists.
-    #[arg(long, global = true)]
-    free_copies: bool,
 
     /// Record every Layer 3 report this run produces in an SQLite evidence
     /// store at this path, created if absent (`D-069`, `OQ-7`). Applies to
@@ -138,16 +170,14 @@ struct Cli {
     /// `data/benchmark/l1000_meta/`), which says which cell lines are tumour
     /// lines (`D-067`). A tumour-line L1000 hit is weighed for tissue transfer
     /// only with it, because `D-063`'s weights were measured on that file's
-    /// `sample_type == "tumor"` lines. Omit it and no hit is weighed, which the
-    /// run reports rather than treating every line as a non-tumour line.
+    /// `sample_type == "tumor"` lines. Without the flag the program's own
+    /// copy of that file is used.
     #[arg(long, global = true)]
     l1000_cell_info: Option<PathBuf>,
 
     /// The L1000 gene table (`GSE92742_Broad_LINCS_gene_info.txt.gz`), which
-    /// says how well L1000 measures each gene. Without the flag the copy at
-    /// `tahoe_check/` under the current directory is used when it is there,
-    /// and otherwise every target is treated as not measured by L1000; the
-    /// run says which on stderr.
+    /// says how well L1000 measures each gene. Without the flag the
+    /// program's own copy is used.
     #[arg(long, global = true)]
     l1000_gene_info: Option<PathBuf>,
 
@@ -169,16 +199,26 @@ struct Cli {
     source: Vec<String>,
 
     /// The smallest measured transfer weight at which a tumour-line L1000 hit
-    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`). The
-    /// threshold is the team's policy choice, so there is no default: without
-    /// it no transfer fills Slot 3 and each weighted one is reported as a
-    /// screen lead. `D-063`'s weights are 0.020 (brain, one tumour line),
+    /// may fill Slot 3 for a brain or muscle case (`D-058`, `D-067`).
+    /// Defaults to 0.05 (`D-089`), which admits a hit only where a second
+    /// tumour line agrees. `D-063`'s weights are 0.020 (brain, one tumour line),
     /// 0.053 (brain, two agreeing), 0.035 and 0.089 (skeletal muscle).
-    #[arg(long, global = true, value_parser = parse_transfer_threshold)]
+    #[arg(
+        long,
+        global = true,
+        value_parser = parse_transfer_threshold,
+        overrides_with = "no_transfer_threshold"
+    )]
     transfer_threshold: Option<dr_core::transfer::TransferThreshold>,
 
-    /// Read the figures whose legends name a candidate pair, under `--extract`
-    /// (`D-068`). Off by default. Each figure is one model call with an image.
+    /// Set no transfer threshold: no tumour-line hit fills Slot 3 and each
+    /// weighted one is reported as a screen lead.
+    #[arg(long, global = true, overrides_with = "transfer_threshold")]
+    no_transfer_threshold: bool,
+
+    /// Read the figures whose legends name a candidate pair, with Claude over
+    /// its API, where the literature is read (`D-068`). Off by default. Each
+    /// figure is one model call with an image.
     ///
     /// Without `--figure-trust`, readings are reported on the funnel and fill
     /// nothing: the figure reader's precision has not been measured.
@@ -205,32 +245,80 @@ struct Cli {
     #[arg(long, global = true, requires = "figure_trust")]
     figure_min_proposed: Option<usize>,
 
-    /// Survey the literature on the case's gene as part of `layer3 run`
-    /// (`D-084`): search, fetch, have `--reader` read every fetched paper,
-    /// and assess every compound the readings name on the disease-model
-    /// route. Reported apart from the paralog route. Needs a `--reader` that
-    /// runs as a signed-in tool, such as `claude-code:<model>`.
-    #[arg(long = "survey", global = true)]
-    with_survey: bool,
+    /// Do not look up each tested drug's peak blood level on its FDA label
+    /// (`D-087`). The lookup is on by default for `layer3 run` and
+    /// `bench run --live`: it asks a signed-in tool once per drug a screen
+    /// tested at one stated concentration, and a level at or above that
+    /// concentration makes a record reachable, labelled as a blood level.
+    /// The tool is `--reader`'s, or the same model through Claude Code or the
+    /// Codex CLI when `--reader` is reached by API key. Where no such tool is
+    /// installed the run says so and looks nothing up.
+    #[arg(long = "no-exposure", global = true, overrides_with = "with_exposure")]
+    no_exposure: bool,
 
-    /// Where surveys are kept between runs.
+    /// The label lookup is on by default; this is accepted and changes
+    /// nothing.
+    #[arg(long = "exposure", global = true, overrides_with = "no_exposure")]
+    with_exposure: bool,
+
+    /// A publication index to ask for papers; give it once per index. With
+    /// none given all six are asked: `europe-pmc`, `pubmed`, `pmc`,
+    /// `pubtator`, `crossref`, `doaj`. Applies to a run's paper list and to
+    /// `dr literature search`.
+    #[arg(long = "literature-index", global = true, value_name = "INDEX")]
+    literature_indexes: Vec<dr_survey::Index>,
+
+    /// Where the paper lists and fetched papers are kept between runs.
     #[arg(long, global = true, default_value = ".dr-console/literature")]
-    survey_dir: PathBuf,
+    literature_dir: PathBuf,
 
-    /// Papers whose files a survey fetches. `--reader` reads every one of
-    /// them through its signed-in tool, one model call per piece.
+    /// Papers on the case's own gene that are fetched and read whole, one
+    /// model call per piece. Papers retrieved for a compound and a target
+    /// are fetched besides, and only their pieces naming both are read.
     #[arg(long, global = true, default_value_t = dr_run::SurveySpec::DEFAULT_FETCH_TOP)]
-    survey_fetch: usize,
+    literature_fetch: usize,
 
     /// The disease-model route's replication rule: independent papers that
     /// must report the improvement. The team's to set; with none, the route
-    /// emits nothing. The reader's accuracy is not measured and does not
-    /// gate.
+    /// emits nothing. The reader's accuracy on that route is not measured
+    /// and does not gate.
     #[arg(long, global = true)]
-    survey_min_papers: Option<usize>,
+    literature_min_papers: Option<usize>,
 
     #[command(subcommand)]
     command: Command,
+}
+
+/// The signed-in tool that reads label peaks (`D-087`), or why none does.
+/// `installed` says whether a provider's tool is on this machine.
+fn exposure_reader(
+    turned_off: bool,
+    reader: &dr_sources::reader::ReaderModel,
+    installed: impl Fn(dr_sources::reader::Provider) -> bool,
+) -> Result<dr_sources::reader::ReaderModel, String> {
+    if turned_off {
+        return Err("turned off with --no-exposure".into());
+    }
+    signed_in_reader(reader, installed)
+}
+
+/// `reader` as a signed-in tool installed on this machine, or why not.
+fn signed_in_reader(
+    reader: &dr_sources::reader::ReaderModel,
+    installed: impl Fn(dr_sources::reader::Provider) -> bool,
+) -> Result<dr_sources::reader::ReaderModel, String> {
+    let Some(tool) = reader.as_signed_in_tool() else {
+        return Err(format!(
+            "{reader} has no signed-in tool; give --reader claude-code:<model>, codex:<model> or local:<model>"
+        ));
+    };
+    if !installed(tool.provider) {
+        return Err(format!(
+            "{} is not installed on this machine",
+            tool.provider.label()
+        ));
+    }
+    Ok(tool)
 }
 
 /// The figure route (`D-068`), with a line on stderr saying whether its
@@ -362,13 +450,11 @@ enum Command {
         #[command(subcommand)]
         what: DataCmd,
     },
-    /// A literature survey for one gene: every paper found, and what its
-    /// text, tables, figures and supplementary tables report (`D-083`). For
-    /// reading; it reaches no run.
+    /// The papers on one gene, by hand: every paper the indexes list, and
+    /// what its text, tables, figures and supplementary tables report
+    /// (`D-083`). A run does this itself; this is for looking. Kept under
+    /// `--literature-dir`.
     Literature {
-        /// Where surveys are kept.
-        #[arg(long, default_value = ".dr-console/literature")]
-        dir: PathBuf,
         #[command(subcommand)]
         what: literature::LiteratureCmd,
     },
@@ -898,7 +984,10 @@ fn symbols_for_query(gene: &str, exact_symbol: bool) -> Vec<String> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
-    execute(cli, &mut out).await
+    let result = execute(cli, &mut out).await;
+    // A local model this run started is stopped with it.
+    dr_sources::local_model::stop_all().await;
+    result
 }
 
 async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
@@ -907,6 +996,53 @@ async fn execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     // provider it belongs to and nowhere else.
     let api_key = dr_sources::reader::api_key_from_env(cli.reader.provider);
     execute_with(cli, &fetcher, api_key, out).await
+}
+
+/// The llama.cpp server `--reader-tool` names for the local model, when it
+/// is not the program's own. The gold-set score was taken on the program's
+/// own pinned build, and the reader's fingerprint says so, so a reading
+/// through another build is an unscored reader's (`D-094`).
+fn engine_named_by_the_person(cli: &Cli) -> Option<&PathBuf> {
+    (cli.reader.provider == dr_sources::reader::Provider::Local)
+        .then_some(cli.reader_tool.as_ref())
+        .flatten()
+        .filter(|p| Some(p.as_path()) != dr_sources::local_model::engine_path().as_deref())
+}
+
+/// Drop a measured trust for a reading that goes through `engine`, a build
+/// the score was not taken on, and say so.
+fn unscored_through(
+    engine: &std::path::Path,
+    reader: &dr_sources::reader::ReaderModel,
+    trust: &mut dr_layer2::extract::ReadingTrust,
+) -> Option<String> {
+    use dr_layer2::extract::ReadingTrust;
+    if *trust == ReadingTrust::Unmeasured {
+        return None;
+    }
+    *trust = ReadingTrust::Unmeasured;
+    Some(format!(
+        "reader trust: not used. The program's score for {reader} was taken on the \
+         llama.cpp build it downloads; {} is another build, so its readings are \
+         reported and fill nothing",
+        engine.display()
+    ))
+}
+
+/// The signed-in tool for `provider`: the one `--reader-tool` names, else
+/// the one installed on this machine.
+fn signed_in_tool(
+    reader_tool: Option<&PathBuf>,
+    no_installed_tools: bool,
+    provider: dr_sources::reader::Provider,
+) -> Option<PathBuf> {
+    reader_tool.cloned().or_else(|| {
+        if no_installed_tools {
+            None
+        } else {
+            dr_sources::reader::cli::find(provider)
+        }
+    })
 }
 
 /// [`execute`] with the REST fetcher and the model credential supplied by the
@@ -919,6 +1055,19 @@ async fn execute_with(
     api_key: Option<String>,
     out: &mut dyn Write,
 ) -> Result<()> {
+    // Reading the literature is one switch, on unless turned off (`D-092`).
+    let mut cli = cli;
+    cli.extract = !cli.no_literature;
+    cli.with_survey = !cli.no_literature;
+    // Free copies are looked for only where papers are read.
+    cli.free_copies = cli.extract
+        && matches!(
+            cli.command,
+            Command::Extract { .. }
+                | Command::Layer2 { .. }
+                | Command::Layer3 { .. }
+                | Command::Bench { .. }
+        );
     // Resolved once, here, and passed to every command that runs Layer 1 —
     // including through Layer 2, Layer 3 and the benchmark. Both flags are
     // `global = true`, so before `D-028` they parsed on `dr layer3 run` and
@@ -940,6 +1089,8 @@ async fn execute_with(
                         },
                 },
             reader,
+            reader_tool,
+            no_installed_tools,
             ..
         } => {
             let sharing = if names_only {
@@ -947,7 +1098,7 @@ async fn execute_with(
             } else {
                 dr_run::review::Sharing::SampleRows
             };
-            let tool = dr_sources::reader::cli::find(reader.provider);
+            let tool = signed_in_tool(reader_tool.as_ref(), no_installed_tools, reader.provider);
             return propose_mapping(&file, sheet.as_deref(), sharing, send, &reader, tool, out)
                 .await;
         }
@@ -958,18 +1109,53 @@ async fn execute_with(
             ..
         } => return run_data(what, library, format, out),
         Cli {
-            command: Command::Literature { dir, what },
+            command: Command::Literature { what },
             reader,
+            reader_tool,
+            no_installed_tools,
+            literature_dir,
+            literature_indexes,
             format,
             ..
         } => {
-            let tool = dr_sources::reader::cli::find(reader.provider);
-            return literature::run(what, dir, fetcher, &reader, tool, format, out).await;
+            let tool = signed_in_tool(reader_tool.as_ref(), no_installed_tools, reader.provider);
+            let indexes = if literature_indexes.is_empty() {
+                dr_survey::Index::ALL.to_vec()
+            } else {
+                literature_indexes
+            };
+            return literature::run(
+                what,
+                literature_dir,
+                fetcher,
+                literature::Reader {
+                    model: &reader,
+                    tool,
+                },
+                &indexes,
+                format,
+                out,
+            )
+            .await;
         }
         other => other,
     };
     let mut spec = input_spec(&cli)?;
-    let resolved = dr_run::Resolved::load(&spec)?;
+    let mut resolved = dr_run::Resolved::load_fetching(&spec, fetcher).await?;
+    let named_engine = engine_named_by_the_person(&cli).cloned();
+    if let Some(engine) = &named_engine {
+        if cli.reader_trust.is_some() {
+            anyhow::bail!(
+                "--reader-trust cannot be used with --reader-tool {}: a score for {} is for \
+                 the llama.cpp build the program downloads, and another build is unscored",
+                engine.display(),
+                cli.reader
+            );
+        }
+        if let Some(note) = unscored_through(engine, &cli.reader, &mut resolved.reading_trust) {
+            resolved.notes.push(note);
+        }
+    }
     // Recorded with the trust score it loaded: the file can be re-scored.
     spec = resolved.recorded(&spec);
     for note in &resolved.notes {
@@ -1027,21 +1213,35 @@ async fn execute_with(
         dr_sources::anthropic::TIMEOUT,
     )
     .context("building the extraction http client")?;
+    // Papers are read through a signed-in tool: the reader's own, or its
+    // provider's for a reader reached by API key.
+    let reader_tool: Option<PathBuf> = cli
+        .reader
+        .as_signed_in_tool()
+        .and_then(|r| signed_in_tool(cli.reader_tool.as_ref(), cli.no_installed_tools, r.provider));
     let extract_key = if cli.extract {
-        let k = api_key.clone();
-        if k.is_none() && cli.reader.provider.cli_binary().is_none() {
-            eprintln!(
-                "note: --extract without {} -- cached readings only; \
-                 an uncached sentence reports as unread, not as an absent effect size",
-                cli.reader.provider.env_var()
-            );
+        if matches!(
+            cli.command,
+            Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+        ) {
+            match (cli.reader.as_signed_in_tool(), &reader_tool) {
+                (Some(tool), Some(_)) => eprintln!(
+                    "literature: papers read by {tool} -- trust {}",
+                    resolved.reading_trust.label()
+                ),
+                (Some(tool), None) => eprintln!(
+                    "literature: {} is not installed, so only readings already cached are \
+                     used; a piece with none reports as unread, not as a paper that says nothing",
+                    tool.provider.label()
+                ),
+                (None, _) => eprintln!(
+                    "literature: {} has no signed-in tool, so no paper is read; give \
+                     --reader local:<model>, claude-code:<model> or codex:<model>",
+                    cli.reader
+                ),
+            }
         }
-        eprintln!(
-            "reader: {} -- trust {}",
-            cli.reader,
-            resolved.reading_trust.label()
-        );
-        k
+        api_key.clone()
     } else {
         None
     };
@@ -1055,22 +1255,55 @@ async fn execute_with(
     // line says which indexes will be asked, because a run without Unpaywall
     // finds fewer copies and must not read as a literature with fewer.
     let free_copies = free_copy_route(cli.free_copies);
-    if cli.free_copies && !cli.extract && !matches!(cli.command, Command::Extract { .. }) {
-        eprintln!("note: --free-copies takes effect only with --extract or in `dr extract probe`");
-    }
     let figure_route = figure_route(&cli)?;
     if cli.figures && !cli.extract {
-        eprintln!("note: --figures takes effect only with --extract");
+        eprintln!("note: --figures takes effect only where the literature is read");
     }
+    // On unless turned off (`D-087`). Named on stderr either way, for the
+    // commands that read it, so a run that looked nothing up says why.
+    let reads_exposure = matches!(
+        &cli.command,
+        Command::Layer3 {
+            what: Layer3Cmd::Run { .. }
+        } | Command::Bench {
+            what: BenchCmd::Run { live: true, .. }
+        }
+    );
+    let exposure_reader = exposure_reader(cli.no_exposure, &cli.reader, |p| {
+        signed_in_tool(cli.reader_tool.as_ref(), cli.no_installed_tools, p).is_some()
+    });
+    if reads_exposure {
+        match &exposure_reader {
+            Ok(reader) => {
+                eprintln!("exposure: label peak blood levels read by {reader} -- unscored")
+            }
+            Err(why) => eprintln!("exposure: label blood levels not looked up -- {why}"),
+        }
+    }
+    let exposure_tool = exposure_reader
+        .as_ref()
+        .ok()
+        .and_then(|r| signed_in_tool(cli.reader_tool.as_ref(), cli.no_installed_tools, r.provider));
+    let exposure = match &exposure_reader {
+        Ok(reader) => dr_layer3::exposure::ExposureRoute::On {
+            reader,
+            tool: exposure_tool.as_deref(),
+        },
+        Err(_) => dr_layer3::exposure::ExposureRoute::Off,
+    };
     let route = if cli.extract {
         dr_layer2::extract::ExtractionRoute::On {
             model: &model_fetcher,
             reader: &cli.reader,
             trust: &resolved.reading_trust,
             api_key: extract_key.as_deref(),
-            max_statements_per_paper: cli.extract_max_statements,
+            max_statements_per_paper: cli.literature_max_pieces,
             free_copies: &free_copies,
             figures: &figure_route,
+            tool: reader_tool.as_deref(),
+            // Layer 2 says what the papers are read about, once Layer 1 has
+            // chosen the targets.
+            asking: None,
         }
     } else {
         dr_layer2::extract::ExtractionRoute::Off
@@ -1199,8 +1432,16 @@ async fn execute_with(
                 spec.sigcom_limit = sigcom_limit;
                 let before = fetcher.traffic();
                 let recording = begin_recording(store_path.as_deref(), &spec, &weights).await?;
-                let run =
-                    dr_run::run_case(fetcher, &spec, &resolved, &case, &route, &mut |_| {}).await?;
+                let run = dr_run::run_case(
+                    fetcher,
+                    &spec,
+                    &resolved,
+                    &case,
+                    &route,
+                    &exposure,
+                    &mut |_| {},
+                )
+                .await?;
                 recording.case(None, &run.layer3, Some(&run.layer1)).await?;
                 recording.finish(fetcher.traffic().since(before)).await?;
                 let l3 = run.layer3;
@@ -1408,6 +1649,7 @@ async fn execute_with(
                                 &ema,
                                 cell_lines,
                                 &transfer,
+                                &exposure,
                             )
                             .await
                             .map(|(_l1, _l2, l3)| l3)
@@ -1527,6 +1769,17 @@ async fn execute_with(
                 as_of,
                 dry_run,
             } => {
+                // Said before an hour of reading, not after it.
+                if write_trust.is_some()
+                    && let Some(engine) = &named_engine
+                {
+                    anyhow::bail!(
+                        "no trust score would be written: {} is read through {}, and a \
+                         score for it is for the llama.cpp build the program downloads",
+                        cli.reader,
+                        engine.display()
+                    );
+                }
                 let set = dr_bench::extract_gold::GoldSet::from_yaml_file(&gold)
                     .map_err(|e| anyhow::anyhow!(e))
                     .context("loading the gold set")?;
@@ -1553,7 +1806,13 @@ async fn execute_with(
                 // Absent is not fatal: every reading already cached is
                 // served from disk, so a re-score after a change to the
                 // scorer costs nothing and needs no credential.
-                if let Some(tool) = cli.reader.provider.cli_binary() {
+                if cli.reader.provider == dr_sources::reader::Provider::Local {
+                    eprintln!(
+                        "reading with {} on this computer; the model and llama.cpp are \
+                         downloaded on first use",
+                        cli.reader
+                    );
+                } else if let Some(tool) = cli.reader.provider.cli_binary() {
                     eprintln!(
                         "reading with the `{tool}` command-line tool, signed in to your account"
                     );
@@ -1592,7 +1851,7 @@ async fn execute_with(
                             fetcher,
                             &model_fetcher,
                             &cli.reader,
-                            api_key.as_deref(),
+                            reader_tool.clone(),
                             row,
                             as_of,
                         )
@@ -1838,14 +2097,20 @@ async fn execute_with(
                     None
                 } else {
                     let k = api_key.clone();
-                    if k.is_none() {
+                    let var = cli.reader.provider.env_var();
+                    if k.is_none() && !var.is_empty() {
                         eprintln!(
-                            "ANTHROPIC_API_KEY is not set: cached readings only. \
+                            "{var} is not set: cached readings only. \
                              An uncached candidate will report as unread."
                         );
                     }
                     k
                 };
+                let probe_tool = signed_in_tool(
+                    cli.reader_tool.as_ref(),
+                    cli.no_installed_tools,
+                    cli.reader.provider,
+                );
                 let model_fetcher = Fetcher::with_timeout(
                     Cache::new(&cli.cache),
                     dr_sources::http::RetryPolicy::default(),
@@ -1933,6 +2198,7 @@ async fn execute_with(
                                 reader: &cli.reader,
                                 model_fetcher: &model_fetcher,
                                 api_key: api_key.as_deref(),
+                                tool: probe_tool.clone(),
                             },
                             dry_run,
                             &doc,
@@ -2000,6 +2266,7 @@ async fn execute_with(
                                     reader: &cli.reader,
                                     model_fetcher: &model_fetcher,
                                     api_key: api_key.as_deref(),
+                                    tool: probe_tool.clone(),
                                 },
                                 dry_run,
                                 &doc,
@@ -2150,6 +2417,8 @@ struct ProbeReader<'a> {
     reader: &'a dr_sources::reader::ReaderModel,
     model_fetcher: &'a Fetcher,
     api_key: Option<&'a str>,
+    /// The signed-in tool or local engine, for a reader that runs one.
+    tool: Option<PathBuf>,
 }
 
 async fn probe_read(
@@ -2171,12 +2440,13 @@ async fn probe_read(
         chemical,
         gene,
     };
-    match dr_sources::reader::extract(
+    match dr_sources::reader::extract_with_tool(
         model.model_fetcher,
         model.reader,
         model.api_key,
         &request,
         None,
+        model.tool.clone(),
     )
     .await
     {
@@ -3404,7 +3674,7 @@ fn write_target_compound_table(
         writeln!(
             out,
             "  [Engine L] extraction funnel: vocabulary {} | {} compound(s), {} unresolved \
-             | {} paper(s) read | {} statement(s) about a pair | {} read by the model \
+             | {} paper(s) read | {} piece(s) naming a pair | {} read by the model \
              | {} verified | {} unread",
             f.vocabulary,
             f.compounds_considered,
@@ -3433,7 +3703,7 @@ fn write_target_compound_table(
             writeln!(
                 out,
                 "               free copies: {} paper(s) without PubTator full text \
-                 -> {} read, {} statement(s) about a pair [{}]",
+                 -> {} read, {} piece(s) naming a pair [{}]",
                 fc.papers_without_full_text,
                 fc.read(),
                 fc.statements_about_pair,
@@ -4284,7 +4554,7 @@ fn render_outcome_csv(
 ) -> Result<()> {
     writeln!(
         out,
-        "outcome_list,gap,compound,compound_accession,approved_drug,regulatory_status,target_symbol,target_accession,source_engine,fold_change,baseline_level,resulting_level,reference_level,units,levels_source,levels_context,reach,evidence_class,source_tier,source,measurand,condition,tissue,dose_basis,safety,cautions,reason,missing"
+        "outcome_list,gap,compound,compound_accession,approved_drug,regulatory_status,target_symbol,target_accession,source_engine,fold_change,baseline_level,resulting_level,reference_level,units,levels_source,levels_context,reach,evidence_class,source_tier,source,measurand,condition,tissue,dose_basis,exposure,safety,cautions,reason,missing"
     )?;
     let num = |v: Option<f64>| v.map(|x| format!("{x:.4}")).unwrap_or_default();
     for r in records {
@@ -4326,6 +4596,7 @@ fn render_outcome_csv(
             l.condition.clone().unwrap_or_default(),
             l.tissue.label().to_string(),
             l.dose_basis.label().to_string(),
+            l.exposure.describe(),
             l.safety.label(),
             l.cautions().join(" | "),
             o.reason.clone(),
@@ -4615,15 +4886,15 @@ fn render_literature(
         LiteratureEvidence::Failed { why } => {
             return writeln!(
                 out,
-                "\n--- LITERATURE SURVEY ---\n  NOT MADE, which says nothing about the literature: {why}"
+                "\n--- THE LITERATURE ---\n  The gene's own papers were NOT LISTED OR READ, which says nothing about the literature: {why}"
             );
         }
         LiteratureEvidence::Ran(r) => r,
     };
-    writeln!(
-        out,
-        "\n--- LITERATURE SURVEY (disease-model route, D-084) ---"
-    )?;
+    writeln!(out, "\n--- THE LITERATURE (D-092) ---")?;
+    for index in &r.indexes {
+        writeln!(out, "  index  {index}")?;
+    }
     writeln!(
         out,
         "  {} papers match; {} listed, {} fetched, {} read by a model. Searched {}. Survey {:?}.",
@@ -4633,6 +4904,30 @@ fn render_literature(
         r.papers_read,
         r.searched_on,
         r.survey
+    )?;
+    if r.pair_papers > 0 {
+        writeln!(
+            out,
+            "  {} more paper(s) are listed because a search for a compound and a target \
+             returned them.",
+            r.pair_papers
+        )?;
+    }
+    writeln!(
+        out,
+        "\n  AMOUNTS READ ({}): a compound changing one of the run's genes by a stated amount.",
+        r.amounts.len()
+    )?;
+    if !r.amounts.is_empty() {
+        writeln!(out, "  {}", dr_core::disease_model::WHAT_AN_AMOUNT_IS)?;
+    }
+    for a in &r.amounts {
+        writeln!(out, "  * {}", a.describe())?;
+    }
+    writeln!(
+        out,
+        "\n  DISEASE-MODEL ROUTE (D-084): drugs the papers report improving a model of the \
+         disease."
     )?;
     writeln!(out, "  replication rule  {}", r.replication.describe())?;
     writeln!(out, "  {WHAT_A_RESULT_IS}")?;
@@ -4823,13 +5118,10 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
         },
     );
     use dr_run::library::Role;
-    spec.structures = cli.structures.clone();
-    let default_gene_info = Path::new(DEFAULT_GENE_INFO_GZ_PATH);
-    let gene_info = cli.l1000_gene_info.clone().or_else(|| {
-        default_gene_info
-            .is_file()
-            .then(|| default_gene_info.into())
-    });
+    let gene_info = cli.l1000_gene_info.clone();
+    // EMA's report is downloaded only for the commands that ask it.
+    spec.fetch_ema =
+        !cli.no_ema && matches!(cli.command, Command::Layer3 { .. } | Command::Bench { .. });
     for (role, path) in [
         (Role::ParalogScreen, cli.redundancy.clone()),
         (Role::NonUsApprovals, cli.ema.clone()),
@@ -4859,42 +5151,45 @@ fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
             spec.put(source);
         }
     }
-    spec.transfer_threshold = cli.transfer_threshold.map(|t| t.get());
+    if cli.no_transfer_threshold {
+        spec.transfer_threshold = None;
+    } else if let Some(t) = cli.transfer_threshold {
+        spec.transfer_threshold = Some(t.get());
+    }
+    spec.built_in_paralog_screen = !cli.no_redundancy;
     spec.extract = cli.extract;
     spec.reader = cli.extract.then(|| cli.reader.clone());
     spec.reader_trust = cli.reader_trust.clone();
-    spec.extract_max_statements = Some(cli.extract_max_statements);
+    spec.extract_max_statements = Some(cli.literature_max_pieces);
     let surveys = matches!(
         cli.command,
         Command::Layer3 {
             what: Layer3Cmd::Run { .. }
         }
     );
-    if cli.with_survey && !surveys {
-        // Only `layer3 run` surveys; a flag that silently did nothing would
-        // read as a survey that found nothing (`D-028`).
-        eprintln!(
-            "note: --survey takes effect only with `layer3 run`; this command makes no survey"
-        );
-    } else if !cli.with_survey && cli.survey_min_papers.is_some() {
-        eprintln!("note: the --survey-* options take effect only with --survey");
+    if !cli.with_survey && cli.literature_min_papers.is_some() {
+        eprintln!("note: the --literature-* options take effect only where the literature is read");
     }
     if cli.with_survey && surveys {
-        // A survey reads every paper it fetches, and reads through a
-        // signed-in tool.
-        if cli.reader.provider.cli_binary().is_none() {
-            anyhow::bail!(
-                "--survey has a model read every paper it fetches, through a signed-in tool, \
-                 and --reader {} is not one; pass --reader claude-code:<model>",
-                cli.reader
-            );
+        // The gene's own papers are read whole, through a signed-in tool.
+        let tool = |p| signed_in_tool(cli.reader_tool.as_ref(), cli.no_installed_tools, p);
+        let installed = |p| tool(p).is_some();
+        match signed_in_reader(&cli.reader, installed) {
+            Ok(reader) => {
+                let mut survey = dr_run::SurveySpec::new(&cli.literature_dir);
+                survey.fetch_top = cli.literature_fetch;
+                survey.reader_tool = tool(reader.provider);
+                survey.reader = Some(reader);
+                survey.min_papers = cli.literature_min_papers;
+                if !cli.literature_indexes.is_empty() {
+                    survey.indexes = cli.literature_indexes.clone();
+                }
+                spec.survey = Some(survey);
+            }
+            Err(why) => {
+                eprintln!("literature: the gene's own papers are not listed or read -- {why}")
+            }
         }
-        let mut survey = dr_run::SurveySpec::new(&cli.survey_dir);
-        survey.fetch_top = cli.survey_fetch;
-        survey.reader = Some(cli.reader.clone());
-        survey.reader_tool = dr_sources::reader::cli::find(cli.reader.provider);
-        survey.min_papers = cli.survey_min_papers;
-        spec.survey = Some(survey);
     }
     Ok(spec)
 }

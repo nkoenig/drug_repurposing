@@ -15,7 +15,8 @@
 
 use crate::candidate::{SlotFailure, SlotState};
 use crate::compound::CompoundRef;
-use crate::evidence::{ContextMatch, LevelUnits, Levels, Measurand, MeasuredEffect};
+use crate::evidence::{ContextMatch, Direction, LevelUnits, Levels, Measurand, MeasuredEffect};
+use crate::exposure::{BLOOD_LEVEL_ONLY, Exposure};
 use crate::gene::GeneRef;
 use crate::provenance::EvidenceTier;
 use crate::transfer::TissueBasis;
@@ -74,8 +75,8 @@ impl OutcomeList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GapType {
-    /// The compound acts, and whether an approved dose delivers that effect
-    /// in the tissue is unknown or short.
+    /// The compound acts, and whether a dose on its label reaches the tested
+    /// concentration in blood is unknown or short.
     Exposure,
     /// No evidence in the tissue the disease affects.
     Context,
@@ -119,13 +120,16 @@ impl EvidenceClass {
 
 /// The dose an effect was observed at, against what a patient receives.
 ///
-/// Nothing produces [`Self::ApprovedHuman`] yet (`OQ-43`): it needs a source
-/// linking an approved dose to a concentration in the tissue, and this
-/// repository holds none. Until one exists no record can be reachable.
+/// [`Self::ApprovedHuman`] is produced only by [`sort`], from an
+/// [`Exposure`] whose label peak blood level is at or above the tested
+/// concentration (`D-087`). It is a statement about blood, and every record
+/// carrying it says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DoseBasis {
-    /// Shown to be reached in the tissue at an approved human dose.
+    /// A dose stated on the drug's own label reaches the tested
+    /// concentration in blood. Nothing checks that the dose is a
+    /// recommended one: that rests on the reader (`D-087`).
     ApprovedHuman,
     /// The experiment states its dose, and nothing links that dose to what
     /// a patient receives.
@@ -137,7 +141,9 @@ pub enum DoseBasis {
 impl DoseBasis {
     pub const fn label(&self) -> &'static str {
         match self {
-            Self::ApprovedHuman => "approved human dose",
+            Self::ApprovedHuman => {
+                "a dose on the drug's own label reaches the tested concentration in blood; tissue level not shown"
+            }
             Self::Screening => "experimental dose, not shown to be an approved human dose",
             Self::Unspecified => "dose basis unspecified",
         }
@@ -151,10 +157,12 @@ pub const SAFETY_PASS_SCOPE: &str = "A passed safety check means only that the p
      quality-of-life indication; that judgement is the clinician's.";
 
 /// What the lists cover, printed with them: the records that are not sorted.
-pub const NOT_SORTED_HERE: &str = "Every record this run built is in exactly one list. Not sorted here: a pathway comparator \
-     for a compound already listed on a measured amount, a screen row that moves the target \
-     the wrong way, knowledge-graph predictions past the audited top few, and the \
-     disease-model route, which reports its own lists.";
+pub const NOT_SORTED_HERE: &str = "Every record this run built is in exactly one list. Not sorted here, among others: a pathway \
+     comparator for a compound already emitted on a measured amount, a signature that ranks the \
+     target the wrong way or names no compound, a screen row that measured no change, an amount \
+     read from a paper that moves the target the wrong way (its record says no amount), \
+     knowledge-graph predictions past the audited top few, and the disease-model route, which \
+     reports its own lists.";
 
 /// What the safety check said, as a label. It does not choose the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -257,6 +265,14 @@ pub struct OutcomeLabels {
     /// when it is not the name asked for (`D-078`).
     #[serde(default)]
     pub identity_from_label_of: Option<String>,
+    /// What is known about a label dose's blood level against the tested
+    /// concentration (`D-087`).
+    #[serde(default)]
+    pub exposure: Exposure,
+    /// Direct measurements of this compound on this target that moved it
+    /// against the route, each sorted as its own rejected record.
+    #[serde(default)]
+    pub opposing_measurements: usize,
 }
 
 /// A source tier in words.
@@ -292,6 +308,15 @@ impl OutcomeLabels {
         if self.evidence_tier == Some(EvidenceTier::Inferred) {
             out.push("AMOUNT INFERRED, not stated by a source".into());
         }
+        if self.dose_basis == DoseBasis::ApprovedHuman {
+            out.push(BLOOD_LEVEL_ONLY.to_uppercase());
+        }
+        if self.opposing_measurements > 0 {
+            out.push(format!(
+                "{} DIRECT MEASUREMENT(S) OF THIS COMPOUND MOVED THE TARGET THE OPPOSITE WAY; see the rejected list",
+                self.opposing_measurements
+            ));
+        }
         out
     }
 
@@ -321,6 +346,9 @@ impl OutcomeLabels {
         });
         out.push(self.tissue.label().to_string());
         out.push(self.dose_basis.label().to_string());
+        if self.exposure != Exposure::NotAssessed {
+            out.push(self.exposure.describe());
+        }
         if let Some(c) = self.levels_context {
             out.push(format!("levels context {c}"));
         }
@@ -391,9 +419,13 @@ pub struct OutcomeFacts<'a> {
 
 /// What the caller knows about a record and the builder cannot. Every field
 /// is required: a default would decide it (`D-028`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutcomeContext {
+    /// What the experiment says of its own dose. [`sort`] never takes
+    /// [`DoseBasis::ApprovedHuman`] from here: only `exposure` earns it.
     pub dose_basis: DoseBasis,
+    /// The label's peak blood level against the tested concentration.
+    pub exposure: Exposure,
     pub tissue_source: TissueSource,
     pub proposal: Proposal,
 }
@@ -415,6 +447,9 @@ pub enum Proposal {
     PathwayNode { node: String },
     /// A knowledge-graph prediction for the disease. It names no target.
     DiseasePrediction,
+    /// A measurement kept because it may move the target against the route,
+    /// which needs the target moved in `route`'s direction.
+    MeasuredAgainstRoute { route: Direction },
 }
 
 /// Sort one record into its list.
@@ -439,6 +474,22 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
         Levels::Known { context_match, .. } => Some(*context_match),
         Levels::NotAvailable => None,
     });
+    // A peak from another product's label says nothing of this compound
+    // (`D-078`). Approval is not asked here: it is a label on the row and
+    // chooses no list (`D-086`).
+    // A compound no label matched has no label of its own either.
+    let label_is_this_drugs = f
+        .compound
+        .label_name()
+        .is_some_and(|l| l.eq_ignore_ascii_case(f.compound.name()));
+    let dose_basis = match (
+        f.context.exposure.reaches() && label_is_this_drugs,
+        f.context.dose_basis,
+    ) {
+        (true, _) => DoseBasis::ApprovedHuman,
+        (false, DoseBasis::ApprovedHuman) => DoseBasis::Screening,
+        (false, stated) => stated,
+    };
     let labels = OutcomeLabels {
         regulatory_status: f.compound.status().summary(),
         approved_drug: f.compound.is_emittable(),
@@ -451,7 +502,9 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
             EvidenceClass::None
         },
         tissue,
-        dose_basis: f.context.dose_basis,
+        dose_basis,
+        exposure: f.context.exposure.clone(),
+        opposing_measurements: 0,
         measurand: f.effect.map(|e| e.measurand().clone()),
         levels_context: context_match,
         evidence_tier: f.effect.map(MeasuredEffect::tier),
@@ -524,6 +577,27 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
         );
     }
     match &f.context.proposal {
+        // Checked here and not taken from the caller: the record is rejected
+        // only when the amount in hand does oppose the route.
+        // A measurement that could not have counted for the compound does
+        // not count against it: the measurand must be one Slot 2 accepts.
+        Proposal::MeasuredAgainstRoute { route }
+            if f.effect
+                .is_some_and(|e| e.direction() != *route && e.can_fill_slot2()) =>
+        {
+            let place = match tissue {
+                TissueLabel::Matched => "in the disease's tissue",
+                _ => "in a system that is not shown to be the disease's tissue",
+            };
+            return done(
+                OutcomeList::Rejected,
+                None,
+                format!(
+                    "a direct measurement {place} moved the target the opposite way to what the disease needs"
+                ),
+                None,
+            );
+        }
         Proposal::DiseasePrediction => {
             return unresolved(
                 GapType::NoData,
@@ -596,11 +670,29 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
             );
         }
     }
-    if f.context.dose_basis != DoseBasis::ApprovedHuman {
+    if let Exposure::Compared { tested, peak, .. } = &f.context.exposure
+        && dose_basis != DoseBasis::ApprovedHuman
+    {
         return unresolved(
             GapType::Exposure,
-            "the amount is measured in the right tissue; whether an approved dose delivers it there is not established",
-            "whether an approved human dose reaches the tested concentration in the tissue",
+            &format!(
+                "the amount is measured in the right tissue at {tested}; the label's peak blood level after {} is {}, which {}",
+                peak.dose,
+                peak.level,
+                if f.context.exposure.reaches() {
+                    "was not read off a label of this compound's own name"
+                } else {
+                    "is below it"
+                }
+            ),
+            "the effect measured at a concentration a dose on the drug's own label reaches, or a dose that reaches the tested one",
+        );
+    }
+    if dose_basis != DoseBasis::ApprovedHuman {
+        return unresolved(
+            GapType::Exposure,
+            "the amount is measured in the right tissue; whether a dose on the drug's label reaches the tested concentration in blood is not established",
+            "a peak blood level from the drug's own label, at or above the concentration tested",
         );
     }
     match (effect.levels(), context_match) {
@@ -622,7 +714,7 @@ pub fn sort(f: &OutcomeFacts<'_>) -> Outcome {
         _ => done(
             OutcomeList::Reachable,
             None,
-            "moves the target in the right tissue at an approved dose; the reach score says how far"
+            "moves the target in the right tissue at a concentration a dose on the drug's label reaches in blood; the reach score says how far"
                 .into(),
             None,
         ),
@@ -736,6 +828,7 @@ mod tests {
                 accession: CompoundAccession::unii("63CZ7GJN5I").unwrap(),
             },
         )
+        .resolved_as("ALLOPURINOL")
     }
 
     fn gene() -> GeneRef {
@@ -754,6 +847,22 @@ mod tests {
             Provenance::computed("test", "0", 0),
         )
         .expect("a valid effect")
+    }
+
+    /// A label peak of 20 uM against 10 uM tested.
+    fn reaching() -> Exposure {
+        use crate::exposure::{Concentration, ConcentrationUnit, PlasmaPeak};
+        Exposure::compare(
+            Concentration::parse("10 uM").unwrap(),
+            PlasmaPeak {
+                level: Concentration::new(20.0, ConcentrationUnit::Micromolar).unwrap(),
+                dose: "300 mg".into(),
+                quote: "peak plasma levels of 20 uM".into(),
+                label: "TEST LABEL".into(),
+                read_by: "test".into(),
+            },
+            None,
+        )
     }
 
     fn levels(baseline: f64, reference: f64) -> Levels {
@@ -786,6 +895,11 @@ mod tests {
             safety_state: SlotState::Filled,
             context: OutcomeContext {
                 dose_basis: dose,
+                exposure: if dose == DoseBasis::ApprovedHuman {
+                    reaching()
+                } else {
+                    Exposure::NotAssessed
+                },
                 tissue_source: TissueSource::EffectsOwnSystem,
                 proposal: Proposal::OnTarget,
             },
@@ -890,6 +1004,96 @@ mod tests {
         // The measurement it contradicts is still shown.
         assert_eq!(o.labels.evidence_class, EvidenceClass::Measured);
         assert!((o.amounts.unwrap().fold_change - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_measurement_against_the_route_is_rejected_and_one_with_it_is_not() {
+        let d = drug();
+        let lowers = effect(-1.0, levels(5.0, 10.0));
+        let mut f = facts(&d, Some(&lowers), SlotState::Filled, DoseBasis::Screening);
+        f.context.proposal = Proposal::MeasuredAgainstRoute {
+            route: Direction::Up,
+        };
+        let o = sort(&f);
+        assert_eq!((o.list, o.gap), (OutcomeList::Rejected, None));
+        assert!(o.reason.contains("opposite way"));
+        assert!((o.amounts.unwrap().fold_change - 0.5).abs() < 1e-9);
+
+        // Approval chooses no list: an unapproved compound with a reaching
+        // blood level is sorted as an approved one is, and says what it is.
+        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE").resolved_as("BRD-EXAMPLE");
+        let e = effect(1.0, levels(5.0, 10.0));
+        let mut f = facts(
+            &not_a_drug,
+            Some(&e),
+            SlotState::Filled,
+            DoseBasis::Screening,
+        );
+        f.context.exposure = reaching();
+        let o = sort(&f);
+        assert_eq!(o.list, OutcomeList::Reachable);
+        assert!(
+            o.labels
+                .cautions()
+                .iter()
+                .any(|c| c.contains("NOT AN APPROVED DRUG"))
+        );
+
+        // The rule checks the amount: one that moves with the route is
+        // sorted as any other record.
+        let raises = effect(1.0, levels(5.0, 10.0));
+        let mut f = facts(&d, Some(&raises), SlotState::Filled, DoseBasis::Screening);
+        f.context.proposal = Proposal::MeasuredAgainstRoute {
+            route: Direction::Up,
+        };
+        assert_eq!(sort(&f).list, OutcomeList::Unresolved);
+    }
+
+    #[test]
+    fn only_a_blood_level_at_or_above_the_tested_one_earns_an_approved_dose_basis() {
+        use crate::exposure::{Concentration, ConcentrationUnit, PlasmaPeak};
+        let d = drug();
+        let e = effect(1.0, levels(5.0, 10.0));
+        // Asserting it without a comparison earns nothing.
+        let mut f = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+        f.context.exposure = Exposure::NotAssessed;
+        let o = sort(&f);
+        assert_eq!(o.gap, Some(GapType::Exposure));
+        assert_eq!(o.labels.dose_basis, DoseBasis::Screening);
+
+        // A comparison that reaches does, with the blood-only caution.
+        let mut f = facts(&d, Some(&e), SlotState::Filled, DoseBasis::Screening);
+        f.context.exposure = reaching();
+        let o = sort(&f);
+        assert_eq!(o.list, OutcomeList::Reachable);
+        assert_eq!(o.labels.dose_basis, DoseBasis::ApprovedHuman);
+        assert!(
+            o.labels
+                .cautions()
+                .iter()
+                .any(|c| c.contains("BLOOD LEVEL ONLY"))
+        );
+        assert!(o.labels.all().iter().any(|l| l.contains("at or above")));
+
+        // A peak below the tested concentration stays an exposure gap and
+        // says both figures.
+        f.context.exposure = Exposure::compare(
+            Concentration::parse("10 uM").unwrap(),
+            PlasmaPeak {
+                level: Concentration::new(2.0, ConcentrationUnit::Micromolar).unwrap(),
+                dose: "300 mg".into(),
+                quote: "q".into(),
+                label: "TEST LABEL".into(),
+                read_by: "test".into(),
+            },
+            None,
+        );
+        let o = sort(&f);
+        assert_eq!(
+            (o.list, o.gap),
+            (OutcomeList::Unresolved, Some(GapType::Exposure))
+        );
+        assert!(o.reason.contains("below"));
     }
 
     #[test]
@@ -1064,7 +1268,7 @@ mod tests {
     #[test]
     fn approval_and_safety_label_a_record_and_never_move_it() {
         let approved = drug();
-        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE");
+        let not_a_drug = CompoundRef::unresolved("BRD-EXAMPLE").resolved_as("BRD-EXAMPLE");
         let e = effect(1.0, levels(5.0, 10.0));
         let base = sort(&facts(
             &approved,
@@ -1072,7 +1276,11 @@ mod tests {
             SlotState::Filled,
             DoseBasis::ApprovedHuman,
         ));
-        assert!(base.labels.cautions().is_empty());
+        // A reachable record's one caution is that its dose basis is blood.
+        assert_eq!(
+            base.labels.cautions(),
+            vec![BLOOD_LEVEL_ONLY.to_uppercase()]
+        );
 
         let mut f = facts(
             &not_a_drug,

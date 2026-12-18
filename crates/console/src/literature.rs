@@ -29,7 +29,7 @@ const PREVIEW_ROWS: usize = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
-    /// Europe PMC's order.
+    /// The order the indexes returned them in.
     Relevance,
     Newest,
     MostCited,
@@ -46,7 +46,7 @@ impl Sort {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Relevance => "Europe PMC's order",
+            Self::Relevance => "the indexes' order",
             Self::Newest => "Newest first",
             Self::MostCited => "Most cited first",
             Self::MostFindings => "Most findings first",
@@ -83,6 +83,8 @@ pub struct OpenPaper {
     /// Tables sorted by a column: piece, then `(column, largest first)`.
     pub sorted: BTreeMap<usize, (usize, bool)>,
     pub problem: Option<String>,
+    /// What became of the last agree or disagree recorded on this page.
+    pub review: Option<(Tone, String)>,
 }
 
 impl OpenPaper {
@@ -98,6 +100,7 @@ impl OpenPaper {
             toggled: Vec::new(),
             sorted: BTreeMap::new(),
             problem: None,
+            review: None,
         }
     }
 
@@ -107,6 +110,9 @@ impl OpenPaper {
 }
 
 pub struct LiteratureScreen {
+    /// The publication indexes a search asks. Every one, unless a test
+    /// narrows it to what its cache holds.
+    pub indexes: Vec<dr_survey::Index>,
     pub gene: String,
     pub disease: String,
     pub anywhere: bool,
@@ -130,6 +136,7 @@ pub struct LiteratureScreen {
 impl Default for LiteratureScreen {
     fn default() -> Self {
         Self {
+            indexes: dr_survey::Index::ALL.to_vec(),
             gene: String::new(),
             disease: String::new(),
             anywhere: false,
@@ -231,7 +238,7 @@ impl LiteratureScreen {
         }
     }
 
-    /// Search Europe PMC for the gene typed in.
+    /// Ask the publication indexes for the gene typed in.
     pub fn search(&mut self, ws: &Workspace, ctx: &egui::Context) {
         let gene = self.gene.trim().to_string();
         if gene.is_empty() {
@@ -245,6 +252,7 @@ impl LiteratureScreen {
             Scope::TitleOrAbstract
         };
         let (cache, st) = (ws.cache_dir(), store(ws));
+        let indexes = self.indexes.clone();
         self.status = None;
         self.searching = Some(Task::spawn(ctx, move || async move {
             let f = fetcher(cache)?;
@@ -252,7 +260,7 @@ impl LiteratureScreen {
                 .await
                 .map_err(|e| e.to_string())?;
             let earlier = st.load(&topic.slug()).map_err(|e| e.to_string())?;
-            let survey = search::search(&f, &topic, SEARCH_LIMIT, earlier.as_ref())
+            let survey = search::search(&f, &topic, SEARCH_LIMIT, earlier.as_ref(), &indexes)
                 .await
                 .map_err(|e| e.to_string())?;
             st.save(&survey).map_err(|e| e.to_string())?;
@@ -292,6 +300,7 @@ impl LiteratureScreen {
                     package: Package::Failed { why },
                     pieces: Vec::new(),
                     files_not_read: Vec::new(),
+                    text_from: None,
                 },
             }
         }));
@@ -322,11 +331,12 @@ impl LiteratureScreen {
             return;
         };
         let (cache, topic, reader) = (ws.cache_dir(), survey.topic.clone(), reader.clone());
+        let genes = survey.genes.clone();
         let tool = self.tool.clone();
         let task = Task::spawn(ctx, move || async move {
             let mut page = page;
             let result = match fetcher(cache) {
-                Ok(f) => read::read_piece(&f, &reader, tool, &topic, &mut page, index)
+                Ok(f) => read::read_piece(&f, &reader, tool, &topic, &genes, &mut page, index)
                     .await
                     .map_err(|e| e.to_string()),
                 Err(e) => Err(e),
@@ -519,14 +529,14 @@ impl LiteratureScreen {
                          as many papers, most mentioning it in passing",
                     );
                 if widgets::primary(ui, self.searching.is_none(), "Search")
-                    .on_hover_text("List every matching paper at Europe PMC. Asks no model")
+                    .on_hover_text("List every matching paper from six publication indexes. Asks no model")
                     .clicked()
                 {
                     search = true;
                 }
                 if self.searching.is_some() {
                     ui.spinner();
-                    ui.label(muted("Searching Europe PMC; a long list takes a minute or two…"));
+                    ui.label(muted("Asking the publication indexes; a long list takes a minute or two…"));
                 }
             });
             if !self.slugs.is_empty() {
@@ -971,6 +981,7 @@ impl LiteratureScreen {
             toggled,
             sorted,
             row,
+            review,
             ..
         } = open;
         ScrollArea::vertical()
@@ -989,6 +1000,20 @@ impl LiteratureScreen {
                 }
                 Some(page) => {
                     findings_summary(ui, page);
+                    if let Some(record) = amounts_summary(ui, page) {
+                        *review = Some(match crate::reviews::append_review(ws, &record) {
+                            Ok(()) => (
+                                Tone::Good,
+                                format!("Review recorded to {}.", ws.reviews_path().display()),
+                            ),
+                            Err(e) => (Tone::Bad, format!("The review was not recorded: {e}")),
+                        });
+                    }
+                    if let Some((tone, words)) = review.as_ref() {
+                        callout(ui, *tone, |ui| {
+                            ui.label(words.as_str());
+                        });
+                    }
                     for (i, piece) in page.pieces.iter().enumerate() {
                         ui.add_space(space::S2);
                         let unread = piece.reading.is_none() && read::refusal(piece).is_none();
@@ -1083,6 +1108,67 @@ fn findings_summary(ui: &mut Ui, page: &PaperPage) {
                 ui.end_row();
             }
         });
+}
+
+/// Every amount on the page: a compound changing a gene's product by a
+/// stated number (`D-092`). Returns a person's verdict on one, to record.
+fn amounts_summary(ui: &mut Ui, page: &PaperPage) -> Option<crate::reviews::ReviewRecord> {
+    use crate::reviews::Verdict;
+    let amounts: Vec<_> = page.amounts().collect();
+    if amounts.is_empty() {
+        return None;
+    }
+    let mut record = None;
+    ui.add_space(space::S3);
+    section(ui, "Amounts read");
+    ui.label(muted(format!(
+        "{} amount(s) by which a compound changed one of the run's genes. Each is a model's \
+         reading, kept only where its quote is in the piece. Your agree or disagree is a record \
+         for the team: it fills no slot and changes no run.",
+        amounts.len()
+    )));
+    egui::Grid::new(("literature-amounts", &page.key))
+        .striped(true)
+        .num_columns(6)
+        .max_col_width(260.0)
+        .show(ui, |ui| {
+            for h in [
+                "Compound",
+                "Gene",
+                "Amount",
+                "Tested in",
+                "From",
+                "Your verdict",
+            ] {
+                ui.label(RichText::new(h).strong());
+            }
+            ui.end_row();
+            for (piece, a) in amounts {
+                ui.add(egui::Label::new(a.agent.as_str()).wrap());
+                ui.label(a.gene.as_str());
+                ui.add(egui::Label::new(a.describe()).wrap())
+                    .on_hover_text(a.quote.as_str());
+                ui.add(egui::Label::new(a.system.as_str()).wrap());
+                ui.add(egui::Label::new(piece.label.as_str()).wrap());
+                ui.horizontal(|ui| {
+                    let reader = piece.reading.as_ref().map_or("", |r| r.reader.as_str());
+                    for (label, verdict) in
+                        [("Agree", Verdict::Agree), ("Disagree", Verdict::Disagree)]
+                    {
+                        if widgets::ghost(ui, page.pmid.is_some(), label)
+                            .on_hover_text("Record whether you read the paper the same way")
+                            .clicked()
+                            && let Some(pmid) = page.pmid
+                        {
+                            record =
+                                Some(crate::reviews::of_amount(pmid, piece, a, reader, verdict));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    record
 }
 
 /// How one page's pieces are being looked at.

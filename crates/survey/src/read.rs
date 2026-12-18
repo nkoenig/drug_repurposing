@@ -8,15 +8,23 @@
 //! checked ([`crate::Located`]). A finding read off an image with nothing
 //! quoted cannot be checked, and is kept and labelled so.
 //!
-//! Nothing here is cached under the provenance cache: a reading is stored on
-//! the paper's page with the reader and the time, and reading again replaces
-//! it.
+//! The same reading answers a second question (`D-092`): by how much a
+//! compound changed the product of one of the genes the run is asking about.
+//! Those are [`crate::Amount`]s, kept only where their quote is in the text
+//! or legend shown, and `dr_layer2::extract::verify` decides what an amount
+//! may become.
+//!
+//! The model's answer is cached under the whole question, so one piece asked
+//! about twice in a day is read once. The checked reading is also stored on
+//! the paper's page with the reader and the time.
 
 use crate::{
-    CompoundColumn, Content, Effect, Finding, Located, PaperPage, Piece, PieceKind, Reading, Topic,
+    Amount, CompoundColumn, Content, Effect, Finding, Located, PaperPage, Piece, PieceKind,
+    Reading, Topic,
 };
 use chrono::Utc;
 use dr_sources::anthropic::ModelError;
+use dr_sources::anthropic::{MagnitudeKind, ProposedDirection, ProposedMeasurand};
 use dr_sources::http::Fetcher;
 use dr_sources::pmc_oa;
 use dr_sources::reader::ReaderModel;
@@ -24,6 +32,9 @@ use dr_sources::reader::cli::{self, QuestionImage, ToolQuestion};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
+
+/// What a cached answer is filed under, after the provider's name.
+pub const PURPOSE: &str = "literature-reading";
 
 /// Table rows shown to the model.
 pub const SHOWN_ROWS: usize = 40;
@@ -52,7 +63,31 @@ For a table also give compound_column, the exact name of the column that names t
 
 describes: one sentence on what the piece shows.
 
-An empty findings list is a correct and common answer. Do not infer a result the piece does not show."#;
+An empty findings list is a correct and common answer. Do not infer a result the piece does not show.
+
+Separately, list in amounts every place where the piece states, as this article's own measured result, by how much a compound changed the product of one of the genes listed under "Genes whose amounts are wanted". An amount may also be a finding; list it in both. When no genes are listed, or the piece is a table's rows, amounts is empty. Seven rules decide almost every case.
+
+1. Name the roles before you read the number. The agent is what was administered or applied; the measured entity is what was read out. "AngII increased muscle triglyceride by 78%" has a gene's product as the agent and no gene product measured.
+2. The number must belong to this agent. Text often applies two agents, or reports a magnitude for one and its reversal by another.
+3. A magnitude is not always an effect size. A residual level ("restored to 83% of control") says where something ended, not how far it moved. A dose, a concentration, an n, a p-value, a dispersion statistic, a time and a percentage of subjects are not effect sizes.
+4. The measured entity must be the gene's own product: its transcript, its protein, a reporter driven by its promoter, or its catalytic activity. A muscle mass, a current amplitude, a cell count, a tumour volume and a metabolite level are not, however tightly the article links them.
+5. The agent must be a compound. A vehicle or scrambled-siRNA control, a knockout or knockdown, a receptor-class stimulation, a diet and a disease model are not compounds.
+6. State the measurand from what the text says was measured, never from a nearby word. When the text does not say, answer unspecified.
+7. system is where the measurement was made: the cell line, primary cell, tissue or organism. condition is which experiment produced this number: dose or concentration, duration, and the molecular form or panel where the text distinguishes them. Leave condition "" when none is stated. When the text does not say where the measurement was made, do not list the amount.
+
+For each amount give:
+- agent: the compound, as the piece writes it.
+- agent_is_a_compound: false when rule 5 says it is not.
+- gene: the listed gene whose product was measured, written exactly as the list writes it. A paper may call it by its full name or an older symbol.
+- measured_entity: what was read out, as the piece writes it.
+- measured_entity_is_the_gene_product: false when rule 4 says it is not.
+- magnitude: the number alone, as printed. magnitude_kind: fold, percent_change, residual_level or not_a_magnitude_of_change.
+- direction: increase, decrease, no_change or not_stated.
+- measurand: transcript, protein, transcript_and_protein, promoter_reporter, activity, not_a_gene_product or unspecified.
+- system and condition, by rule 7.
+- quote: one span copied character for character from the text or legend shown, long enough to hold the agent, the measured entity and the number. Do not paraphrase, correct typography or join text across an ellipsis.
+
+One sentence can state several amounts: two doses, or transcript and protein. List each. An empty amounts list is the right answer for most pieces."#;
 
 /// The tissue terms the model may answer with.
 pub fn tissue_terms() -> Vec<&'static str> {
@@ -76,7 +111,7 @@ pub fn schema() -> serde_json::Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["describes", "compound_column", "result_columns", "findings"],
+        "required": ["describes", "compound_column", "result_columns", "findings", "amounts"],
         "properties": {
             "describes": { "type": "string" },
             "compound_column": { "type": "string" },
@@ -103,9 +138,71 @@ pub fn schema() -> serde_json::Value {
                         "where": { "type": "string" }
                     }
                 }
+            },
+            "amounts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["agent", "agent_is_a_compound", "gene", "measured_entity",
+                                 "measured_entity_is_the_gene_product", "magnitude",
+                                 "magnitude_kind", "direction", "measurand", "system",
+                                 "condition", "quote"],
+                    "properties": {
+                        "agent": { "type": "string" },
+                        "agent_is_a_compound": { "type": "boolean" },
+                        "gene": { "type": "string" },
+                        "measured_entity": { "type": "string" },
+                        "measured_entity_is_the_gene_product": { "type": "boolean" },
+                        "magnitude": { "type": ["number", "null"] },
+                        "magnitude_kind": { "type": "string",
+                            "enum": ["fold", "percent_change", "residual_level",
+                                     "not_a_magnitude_of_change", "none"] },
+                        "direction": { "type": "string",
+                            "enum": ["increase", "decrease", "no_change", "not_stated"] },
+                        "measurand": { "type": "string",
+                            "enum": ["transcript", "protein", "transcript_and_protein",
+                                     "promoter_reporter", "activity", "not_a_gene_product",
+                                     "unspecified"] },
+                        "system": { "type": "string" },
+                        "condition": { "type": "string" },
+                        "quote": { "type": "string" }
+                    }
+                }
             }
         }
     })
+}
+
+/// What decides this reader's answers apart from the piece: the model, the
+/// instructions and the answer's shape. A trust score taken under one
+/// fingerprint says nothing about another (`D-081`).
+pub fn fingerprint(reader: &ReaderModel) -> String {
+    // A model on this computer also has weights, an engine build, a window
+    // and a thinking cap, and a score under one set says nothing of another.
+    let settings = reader
+        .local_settings()
+        .map_or(String::new(), |s| format!("\n{s}"));
+    dr_sources::figures::sha256_hex(
+        format!("{reader}\n{}\n{}{settings}", system(), schema()).as_bytes(),
+    )
+}
+
+/// An amount as the model returns it, before any check.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RawAmount {
+    pub agent: String,
+    pub agent_is_a_compound: bool,
+    pub gene: String,
+    pub measured_entity: String,
+    pub measured_entity_is_the_gene_product: bool,
+    pub magnitude: Option<serde_json::Number>,
+    pub magnitude_kind: MagnitudeKind,
+    pub direction: ProposedDirection,
+    pub measurand: ProposedMeasurand,
+    pub system: String,
+    pub condition: String,
+    pub quote: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,15 +229,27 @@ pub struct RawReading {
     pub compound_column: String,
     pub result_columns: Vec<String>,
     pub findings: Vec<RawFinding>,
+    #[serde(default)]
+    pub amounts: Vec<RawAmount>,
 }
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The text a quote may come from: a text piece's text, or the legend or
+/// caption of a figure or table.
+pub fn quotable(piece: &Piece) -> &str {
+    match &piece.content {
+        Content::Text { text } => text,
+        _ => &piece.caption,
+    }
+}
+
 /// What the model is shown for `piece`, as text. The image, if any, travels
-/// beside it.
-pub fn message(topic: &Topic, page: &PaperPage, piece: &Piece) -> String {
+/// beside it. `genes` are the genes whose amounts are wanted; with none, no
+/// amount is asked for.
+pub fn message(topic: &Topic, genes: &[String], page: &PaperPage, piece: &Piece) -> String {
     let mut out = format!("Gene: {}", topic.gene);
     let others: Vec<&str> = topic.names.iter().skip(1).map(String::as_str).collect();
     if !others.is_empty() {
@@ -148,6 +257,12 @@ pub fn message(topic: &Topic, page: &PaperPage, piece: &Piece) -> String {
     }
     if let Some(d) = &topic.disease {
         out.push_str(&format!("\nDisease: {d}"));
+    }
+    if !genes.is_empty() {
+        out.push_str(&format!(
+            "\nGenes whose amounts are wanted: {}",
+            genes.join(", ")
+        ));
     }
     out.push_str(&format!("\nArticle: {}", page.title));
     out.push_str(&format!(
@@ -184,9 +299,72 @@ pub fn message(topic: &Topic, page: &PaperPage, piece: &Piece) -> String {
     out
 }
 
-/// Keep what `raw` says only where `piece` bears it out.
-pub fn check(raw: RawReading, piece: &Piece, reader: &ReaderModel) -> Reading {
+/// Keep an amount only when it names one of the genes asked about and its
+/// quote and its agent are in the text or legend shown.
+fn check_amounts(
+    raw: Vec<RawAmount>,
+    piece: &Piece,
+    genes: &[String],
+    dropped: &mut Vec<String>,
+) -> Vec<Amount> {
+    let shown = squash(quotable(piece));
+    let mut kept = Vec::new();
+    for a in raw {
+        let (agent, quote) = (squash(&a.agent), squash(&a.quote));
+        let gene = genes
+            .iter()
+            .find(|g| g.trim().eq_ignore_ascii_case(a.gene.trim()));
+        let refused = if matches!(piece.content, Content::Grid { .. }) {
+            Some("an amount is not read from a table's rows".to_string())
+        } else if agent.is_empty() {
+            Some("an amount naming no agent".to_string())
+        } else if gene.is_none() {
+            Some(format!(
+                "its gene {:?} is not one that was asked about",
+                a.gene
+            ))
+        } else if quote.len() < SHORTEST_QUOTE || !shown.contains(&quote) {
+            Some(format!("its quote {quote:?} is not in the text shown"))
+        } else if !shown.to_lowercase().contains(&agent.to_lowercase()) {
+            Some("the text shown does not name its agent".to_string())
+        } else {
+            None
+        };
+        match (refused, gene) {
+            (None, Some(gene)) => kept.push(Amount {
+                agent,
+                agent_is_a_compound: a.agent_is_a_compound,
+                gene: gene.clone(),
+                measured_entity: squash(&a.measured_entity),
+                measured_entity_is_the_gene_product: a.measured_entity_is_the_gene_product,
+                magnitude: a.magnitude,
+                magnitude_kind: a.magnitude_kind,
+                direction: a.direction,
+                measurand: a.measurand,
+                system: squash(&a.system),
+                condition: squash(&a.condition),
+                quote,
+            }),
+            (why, _) => dropped.push(format!(
+                "amount for {}: {}",
+                if agent.is_empty() { "?" } else { &agent },
+                why.unwrap_or_default()
+            )),
+        }
+    }
+    kept
+}
+
+/// Keep what `raw` says only where `piece` bears it out. `genes` are the
+/// genes whose amounts were asked for.
+pub fn check(
+    mut raw: RawReading,
+    piece: &Piece,
+    genes: &[String],
+    reader: &ReaderModel,
+) -> Reading {
     let mut dropped = Vec::new();
+    let amounts = check_amounts(std::mem::take(&mut raw.amounts), piece, genes, &mut dropped);
     let mut findings = Vec::new();
     let caption = squash(&piece.caption);
     // The result columns the table really has, by position.
@@ -318,6 +496,7 @@ pub fn check(raw: RawReading, piece: &Piece, reader: &ReaderModel) -> Reading {
         compound_column,
         result_columns: result_columns.into_iter().map(|(_, name)| name).collect(),
         findings,
+        amounts,
         dropped,
     }
 }
@@ -331,17 +510,22 @@ pub fn refusal(piece: &Piece) -> Option<String> {
     }
 }
 
-/// Ask `reader`'s signed-in tool to read piece `index` of `page`, check the
-/// answer and store it on the piece. `bin` is the tool, or `None` when it is
-/// not installed.
-pub async fn read_piece(
+/// Ask `reader`'s signed-in tool to read piece `index` of `page` and check
+/// the answer. `bin` is the tool, or `None` when it is not installed; an
+/// answer already cached today is served without it. `genes` are the genes
+/// whose amounts are wanted. With `as_of`, only an answer cached on that
+/// date is used and the tool is not run.
+#[allow(clippy::too_many_arguments)]
+pub async fn ask(
     fetcher: &Fetcher,
     reader: &ReaderModel,
     bin: Option<PathBuf>,
     topic: &Topic,
-    page: &mut PaperPage,
+    genes: &[String],
+    page: &PaperPage,
     index: usize,
-) -> Result<(), ModelError> {
+    as_of: Option<chrono::NaiveDate>,
+) -> Result<Reading, ModelError> {
     let unavailable = |why: String| ModelError::ToolUnavailable {
         provider: reader.provider.label().to_string(),
         why,
@@ -365,9 +549,10 @@ pub async fn read_piece(
         }
         _ => None,
     };
-    let shown = message(topic, page, piece);
+    let shown = message(topic, genes, page, piece);
     let instructions = system();
-    let answer = cli::ask_with(
+    let (answer, _) = cli::ask_cached_as_of(
+        fetcher,
         reader,
         &ToolQuestion {
             system: &instructions,
@@ -377,13 +562,33 @@ pub async fn read_piece(
                 .as_ref()
                 .map(|(mime, bytes)| QuestionImage { mime, bytes }),
         },
+        PURPOSE,
         bin,
+        as_of,
+        &|answer| shaped(answer).map(|_| ()),
     )
     .await?;
-    let raw: RawReading = serde_json::from_value(answer).map_err(|e| ModelError::Unparseable {
-        reason: format!("the reading does not have the expected fields: {e}"),
-    })?;
-    let reading = check(raw, piece, reader);
+    let raw = shaped(&answer).map_err(|reason| ModelError::Unparseable { reason })?;
+    Ok(check(raw, piece, genes, reader))
+}
+
+/// The answer as a reading, or why it is not one.
+fn shaped(answer: &serde_json::Value) -> Result<RawReading, String> {
+    RawReading::deserialize(answer)
+        .map_err(|e| format!("the reading does not have the expected fields: {e}"))
+}
+
+/// [`ask`], with the checked reading stored on the piece.
+pub async fn read_piece(
+    fetcher: &Fetcher,
+    reader: &ReaderModel,
+    bin: Option<PathBuf>,
+    topic: &Topic,
+    genes: &[String],
+    page: &mut PaperPage,
+    index: usize,
+) -> Result<(), ModelError> {
+    let reading = ask(fetcher, reader, bin, topic, genes, page, index, None).await?;
     page.pieces[index].reading = Some(reading);
     Ok(())
 }

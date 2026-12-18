@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 /// What a run reports while it goes.
 pub enum RunEvent {
-    /// What loading the inputs said (a missing Foldseek, a screen's size).
+    /// What loading the inputs said (a screen's size, where a file came from).
     Notes(Vec<String>),
     /// The store row this run is being recorded under.
     Recording(i64),
@@ -213,7 +213,7 @@ async fn work(
     store: &std::path::Path,
     send: &(dyn Fn(RunEvent) + Sync),
 ) {
-    let resolved = match Resolved::load(spec) {
+    let resolved = match Resolved::load_fetching(spec, fetcher).await {
         Ok(r) => r,
         Err(e) => return send(RunEvent::Failed(format!("loading the run's inputs: {e:#}"))),
     };
@@ -258,6 +258,9 @@ async fn work(
         }
         (_, n) => n.unwrap_or(0),
     };
+    // The tool the wizard found through the console's accounts, never one
+    // looked up again here: a test's stand-in decides what can run.
+    let reader_tool = spec.survey.as_ref().and_then(|s| s.reader_tool.clone());
     let route = match &reader {
         Some(reader) => ExtractionRoute::On {
             model: &model_fetcher,
@@ -268,10 +271,22 @@ async fn work(
             max_statements_per_paper: max_statements,
             free_copies: &dr_sources::free_copy::FreeCopyRoute::Off,
             figures: &dr_layer2::figure::FigureRoute::Off,
+            tool: reader_tool.as_deref(),
+            asking: None,
         },
         None => ExtractionRoute::Off,
     };
-    let result = dr_run::run_case(fetcher, spec, &resolved, case, &route, &mut on_stage).await;
+    // The console does not look up label blood levels yet (`D-087`).
+    let result = dr_run::run_case(
+        fetcher,
+        spec,
+        &resolved,
+        case,
+        &route,
+        &dr_layer3::exposure::ExposureRoute::Off,
+        &mut on_stage,
+    )
+    .await;
     match result {
         Ok(run) => {
             let recorded = async {

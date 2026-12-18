@@ -71,9 +71,29 @@ impl Offline {
     }
 
     pub async fn run_into(&self, args: &[&str], out: &mut dyn Write) -> Result<()> {
-        let mut argv = vec!["dr", "--cache", self.root.to_str().unwrap()];
+        // What is on by default would read papers and run this machine's
+        // real signed-in tool; a test turns reading back on with
+        // `--literature`.
+        let mut argv = vec![
+            "dr",
+            "--cache",
+            self.root.to_str().unwrap(),
+            "--no-exposure",
+            "--no-literature",
+            "--no-ema",
+            "--no-redundancy",
+            "--no-transfer-threshold",
+        ];
+        // These tests were written for the API reader the gold set was
+        // first scored with; one about another reader names it.
+        if !args.contains(&"--reader") {
+            argv.extend_from_slice(&["--reader", "anthropic:claude-opus-5-5"]);
+        }
         argv.extend_from_slice(args);
-        let cli = Cli::try_parse_from(argv).unwrap();
+        let mut cli = Cli::try_parse_from(argv).unwrap();
+        // Whatever this machine has installed, a test runs only the tool it
+        // names with `--reader-tool`.
+        cli.no_installed_tools = true;
         let result = execute_with(cli, &self.fetcher, None, out).await;
         self.assert_offline();
         result
@@ -103,8 +123,10 @@ impl Offline {
             .iter()
             .map(|f| format!("{:?} {}", f.source, f.url))
             .collect();
+        // A stand-in tool a test ran by name is not the network.
         assert_eq!(
-            t.live_fetches, 0,
+            t.live_fetches - self.fetcher.tool_runs(),
+            0,
             "the test reached for the network; seed these: {urls:#?}"
         );
     }

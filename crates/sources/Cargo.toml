@@ -22,5 +22,6 @@ urlencoding.workspace = true
 calamine = { version = "0.40.0", default-features = false }
 getrandom = "0.4.3"
 roxmltree = "0.21"
+tar = "0.4.47"
 
 [dev-dependencies]

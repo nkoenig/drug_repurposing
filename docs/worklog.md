@@ -6,7 +6,83 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-11 (latest) — The four outcome lists, first step (`D-086`)
+## 2026-12-17 (latest) — The local model is the default reader and its score ships (`D-094`)
+
+**Done.** `--reader` defaults to `local:qwen3.8-27b`; `ReadingTrust::shipped` gives it the gold-set score kept in `crates/layer2/trust/`; the console defaults to it and to reading. `dr extract probe` takes `--reader-tool`. A test that ran `extract probe` with the default reader started the real model once and left it running; it was stopped, and the probe now runs no engine a test did not name.
+
+**Verified.** Clippy clean. 1,312 tests pass after the review fixes, coverage gate passes. `dr layer3 run cases/adss1.yaml` with no reader flag, once, on this machine (RTX 5090): exit 0 in 32 min 34 s; 76 papers listed, 22 fetched, 22 read by `local:qwen3.8-27b` under the shipped score; 5 amounts read; 14 of the 22 papers had figure pieces the model could not be shown; 0 reachable; no model process left running afterwards.
+
+**Reviewed and fixed.** An adversarial review found the shipped score's fingerprint did not cover the model's settings, another engine named with `--reader-tool` read under the shipped score and shared its cache, the default printed "papers read by" on computers with no engine, a slow computer waited ten minutes on every piece, the label lookup ignored `--reader-tool`, and the console's scoring passed the local model no engine. All fixed; the list and what was left is in `D-094`. The shipped score was re-written from the same cached readings.
+
+**Not verified.** See `D-094`.
+
+## 2026-12-17 — An open model on this computer reads the literature (`D-093`)
+
+**Done.** `dr_sources::local_model`: Qwen3.8-27B (4-bit) run by a pinned llama.cpp the program downloads, checks, starts and stops. `Provider::Local`, `--reader local:qwen3.8-27b`. Console: offered under Models with no sign-in.
+
+**Verified.** Clippy clean. 1,305 tests pass, coverage gate passes. Gold set through the program itself, one run: 91.7% over 12 proposals, 0 false positives, 40 of 40 attempted; row 24 needs a person. The server was gone and the graphics card free after the command ended. Trials before building: Gemma 4 31B 75.0% with 1 false positive; Qwen with thinking capped at 512, 1 false positive; thinking off, 88.9%.
+
+**Not verified.** See `D-093`. The trust file is in session scratch and is not installed anywhere.
+
+## 2026-12-17 — Paper reading and the survey are one step, over six indexes (`D-092`)
+
+**Done.** One reader (`dr_survey::read`) answers both questions from one reading of a piece; Engine L and the survey both use it. One switch, `--no-literature`. Paper lists come from Europe PMC, PubMed, PMC, PubTator, Crossref and DOAJ (`dr_sources::paper_lists`). `dr extract score` scores the merged reader. The console has one "Read the literature" card and no Papers screen; `crates/console/src/papers.rs` is no longer part of the program and its file is still on disk.
+
+**Verified.** Clippy clean under `-D warnings`. Tests: see the count in `CLAUDE.md`. Live once: `dr literature search CDKL5 --disease "CDKL5 deficiency disorder" --limit 60` returned one merged list with PMID, DOI-only and preprint rows.
+
+Gold set, one run: `claude-code:claude-opus-5-5` 92.3% over 13 proposals, 0 false positives, 40 of 40 attempted; row 24 needs a person (gold 2.0x, read 1.7x). Coverage 95.00%, at the gate with no margin.
+
+**Not verified.** No case has been run live with the step on. Benchmark, console launched, Windows. Before the tests were given a stand-in tool, two test runs asked this machine's real Claude Code a few questions.
+
+## 2026-12-17 — `--structures` is removed; structures are always compared (`D-091`)
+
+**Done.** The option is gone from `dr` and the console. A run stages models in a scratch folder it removes.
+
+**Verified.** Clippy clean; the whole suite passes. Live: a default `layer1 run` on CDKL5 scores 26 structure pairs; `--structures` is rejected as unknown.
+
+**Not verified.** Benchmark under the new default, cold-cache duration, console launched, coverage.
+
+## 2026-12-17 — Structure comparison is built in (`D-090`)
+
+**Done.** `crates/sources/src/tm_align.rs`: TM-align in Rust. Layer 1's dimension 2 calls it; the Foldseek binary is no longer needed and is kept as a cross-check. The console no longer blocks protein structures on a missing Foldseek.
+
+**Verified.** Clippy clean; the whole suite passes (count in `CLAUDE.md`). Against Foldseek on real AlphaFold models: 153 of 156 domain pairs within 0.001 (largest 0.0012). The CDKL5 Layer 1 run reproduces 0.980 / 0.960 / 0.959 for CDKL1 / CDKL3 / CDKL2.
+
+**Not verified.** Whole-protein pairs agree less well (table in `D-090`). No benchmark re-run, console not launched, coverage not re-measured.
+
+## 2026-12-17 — EMA's report is downloaded and two L1000 files are built in (`D-089`)
+
+**Done.** `dr_sources::ema::download`, `CellLineRegister::built_in`, `L1000Index::built_in`, `Resolved::load_fetching`; the console's Evidence step lists the three under "Built in" and asks nothing about them.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live once: `dr layer3 direction` downloaded EMA's report (2,329 human products, 1,575 authorised, generated 2026-12-17) and read both built-in files (98 cell lines, 70 tumour).
+
+**Not verified.** No full run; the console was not launched; GEO's redistribution terms.
+
+---
+
+## 2026-12-16 — Four routes are on by default (`D-088`)
+
+**Done.** `dr` reads papers, looks for free copies, surveys the literature in `layer3 run` and looks up label blood levels unless told not to; `--no-extract`, `--no-free-copies`, `--no-survey` and `--no-exposure` turn each off. The survey and the label lookup fall back from an API reader to the same model's signed-in tool, and go without when none is installed. The command-line tests pass all four `--no-` switches so they never run the machine's real tool.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`).
+
+**Not verified.** No default run was made: its duration, its number of model calls and its output are unmeasured.
+
+---
+
+## 2026-12-12 — A label's peak blood level makes a record reachable; wrong-direction screen rows are rejected (`D-087`, `D-086`, closing `OQ-43`)
+
+**Done.** The human ruled that a blood level at or above the tested concentration is enough. `dr_core::exposure` compares two concentrations; `dr_sources::label_peak` has a signed-in model propose the label's peak and checks it against the label's text; `dr_layer3::exposure` looks one up per compound with a screen measurement at one stated concentration; `sort` is the only code that produces `DoseBasis::ApprovedHuman`. It is on by default since 2026-12-16 (the human's ruling); `--no-exposure` turns it off, and a machine with no signed-in tool looks nothing up and says so. Separately, Engine S keeps a screen row that measured the target moving against the route, and Layer 3 sorts it as `rejected`.
+
+**Reviewed adversarially and corrected the same day.** Two independent reviews found: `check` accepted the metabolite's level, the dose's own number, a percentage, the top of a range and a unit found only inside a word; a protein's weight with a thousands separator or in kilodaltons read as a small molecule's; a peak read off another product's label; two mass figures reported as needing a weight; the CSV without the exposure; an opposing row rejected on a measurand that could not have counted for it, and invisible from the same compound's other records; coverage figures from an unrecorded pass that did not match what the code does; and stale text. All are fixed, each with a test, and the figures now come from `bench/extract/label_peak_coverage.py`.
+
+**Reviewed a second time on 2026-12-16 and corrected.** `check` took any fragment the reader quoted, so a quote cut to one figure or cut inside a number passed, as did a dose that was any text in the quote, an AUC, a trough, a length, a bound, a spread and a sentence about a metabolite alone; equal levels in two units read as below in about a fifth of cases; the weight reader could take one of two weights; and a compound no label matched could be reachable by the rule alone. `check` now takes one whole sentence that says peak or maximum and names the drug, the comparison allows for rounding, the weight reader reads the clause after its phrase, and `sort` requires a matched label. Each has a test. Rerun live on 2026-12-16 with the stricter check, a fresh reading: allopurinol → CDKL2 is still reachable on the same sentence, 1 reachable and 36 unresolved of 37.
+
+**Verified.** Clippy clean under `-D warnings`; the whole suite passes (count in `CLAUDE.md`). Live, CDKL5 anchor, default arm, same binary and cache date with the lookup on and off: allopurinol → CDKL2 reachable (label 3 mcg/mL after 300 mg = 22.0 uM against 10 uM tested); 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without; emitted and withheld sections byte-identical.
+
+**Not done, not verified.** One label has been read and the reader's accuracy is unmeasured. Whether the label's dose is a recommended adult oral dose is not checked. ADSS1 not rerun: its metformin amount states no concentration. No shipped measurement opposes its route, so no live run has a rejected row. An opposing screen row is not counted in `D-062`'s majority rule, and an opposing amount read from a paper is still not sorted as rejected. `gather`'s path to a kept peak has no offline test. The console does not offer the lookup. The 16-entry set was not run.
+
+## 2026-12-11 — The four outcome lists, first step (`D-086`)
 
 **Done.** `dr_core::outcome` sorts every record a run builds into reachable, delivery gap, unresolved or rejected, names what would move it, and carries its labels; `OutcomeLabels::all` is the one writer both renderers print whole. `CandidateBuilder::outcome` is the one producer and takes an `OutcomeContext` for what only the caller knows. `Layer3Report.outcomes` carries the result with a link from each record to its four-slot detail. `dr layer3 run` prints the lists first and `--format csv` writes one row per record; the console's Summary and Candidates tabs draw them, and the earlier view for a run recorded before. Reach is a score on the record (the human's decision, closing `OQ-42` the day it opened), so `delivery_gap` has no producer. `OQ-43` is open.
 

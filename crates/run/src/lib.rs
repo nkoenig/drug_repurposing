@@ -71,6 +71,9 @@ pub async fn run_case(
     resolved: &Resolved,
     case: &CaseInput,
     route: &ExtractionRoute<'_>,
+    // The caller's, like `route`: reading a label's peak blood level asks a
+    // signed-in model (`D-087`).
+    exposure: &dr_layer3::exposure::ExposureRoute<'_>,
     on_stage: &mut (dyn FnMut(RunStage) + Send),
 ) -> Result<CaseRun, Layer3Error> {
     let config = layer2_config(spec);
@@ -84,6 +87,7 @@ pub async fn run_case(
         &resolved.ema_lookup(),
         resolved.cell_lines(),
         &resolved.transfer,
+        exposure,
         on_stage,
     )
     .await?;
@@ -97,12 +101,17 @@ pub async fn run_case(
                     &spec.workspace,
                     replication,
                     case,
+                    &layer2,
                     &layer3,
                     &SurveyReader {
                         model,
                         tool: survey.reader_tool.clone(),
                     },
                     &resolved.ema_lookup(),
+                    match route {
+                        ExtractionRoute::On { free_copies, .. } => free_copies,
+                        ExtractionRoute::Off => &dr_sources::free_copy::FreeCopyRoute::Off,
+                    },
                 )
                 .await
             }

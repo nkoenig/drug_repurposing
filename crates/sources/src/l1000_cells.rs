@@ -41,6 +41,11 @@ pub enum SampleType {
     NotListed,
 }
 
+const BUILT_IN: &[u8] = include_bytes!("../builtin/GSE92742_Broad_LINCS_cell_info.txt.gz");
+
+/// What a built-in register reports as where it came from.
+pub const BUILT_IN_NAME: &str = "the program's own copy of GEO GSE92742 cell_info";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellLineRegister {
     path: PathBuf,
@@ -71,6 +76,17 @@ impl CellLineRegister {
                 .map_err(|e| io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?
         };
         Self::from_tsv(&path, &text)
+    }
+
+    /// GEO's `GSE92742_Broad_LINCS_cell_info.txt.gz` as fetched on
+    /// 2026-11-06, carried in the program. `D-063`'s weights were measured
+    /// on this file's tumour lines.
+    pub fn built_in() -> Self {
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(BUILT_IN)
+            .read_to_string(&mut text)
+            .expect("the built-in cell register decompresses");
+        Self::from_tsv(Path::new(BUILT_IN_NAME), &text).expect("the built-in cell register parses")
     }
 
     fn from_tsv(path: &Path, text: &str) -> Result<Self, CellInfoError> {

@@ -391,7 +391,7 @@ pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
         provenance: hom_prov.clone(),
     };
 
-    // 2. Structural similarity (Foldseek TM-align over AlphaFold models).
+    // 2. Structural similarity (TM-align over AlphaFold models).
     let structural_similarity = match &input.structure {
         StructuralEvidence::Measured {
             tm_score,
@@ -402,24 +402,22 @@ pub fn score_paralog(input: &ParalogScoringInput<'_>) -> ParalogDimensions {
             summary: summary.clone(),
             provenance: provenance.clone(),
         },
-        // Scored, at the floor: both structures existed and Foldseek found no
+        // Scored, at the floor: both structures existed and the comparison found no
         // shared fold. That is a measurement, not a gap.
         StructuralEvidence::NoAlignment => DimensionStatus::Scored {
             score: Confidence::new(0.0).expect("in range"),
-            summary: "Foldseek found no structural alignment between the two AlphaFold models"
+            summary: "TM-align found no structural alignment between the two AlphaFold models"
                 .into(),
             provenance: Provenance::inferred(
                 vec![],
-                "Foldseek TM-align returned no alignment for this pair",
+                "TM-align returned no alignment for this pair",
             ),
         },
         StructuralEvidence::NoStructure { reason } => DimensionStatus::Unscored {
             reason: format!("no AlphaFold model to compare: {reason}"),
         },
         StructuralEvidence::NotRun => DimensionStatus::Unscored {
-            reason: "Foldseek not run against AlphaFold structures (binary absent or \
-                     --structures not supplied)"
-                .into(),
+            reason: "protein structures were not compared on this run".into(),
         },
     };
 

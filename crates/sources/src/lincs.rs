@@ -73,6 +73,9 @@ pub struct L1000Index {
     by_symbol: HashMap<String, u32>,
 }
 
+const BUILT_IN_GENE_INFO: &[u8] =
+    include_bytes!("../builtin/GSE92742_Broad_LINCS_gene_info.txt.gz");
+
 impl L1000Index {
     /// Load and decompress `GSE92742_Broad_LINCS_gene_info.txt.gz` from disk.
     pub fn from_gzip_path(path: impl AsRef<Path>) -> Result<Self, LincsError> {
@@ -90,6 +93,15 @@ impl L1000Index {
                 source,
             })?;
         Self::from_tsv_str(&tsv)
+    }
+
+    /// GEO's `GSE92742_Broad_LINCS_gene_info.txt.gz`, carried in the program.
+    pub fn built_in() -> Self {
+        let mut tsv = String::new();
+        GzDecoder::new(BUILT_IN_GENE_INFO)
+            .read_to_string(&mut tsv)
+            .expect("the built-in gene index decompresses");
+        Self::from_tsv_str(&tsv).expect("the built-in gene index parses")
     }
 
     /// Parse the tab-separated `gene_info` table (`pr_gene_id`, `pr_gene_symbol`,

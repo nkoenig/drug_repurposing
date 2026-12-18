@@ -536,6 +536,8 @@ pub enum TextOrigin {
     /// (`D-058`). Names the copy, because a preprint or an accepted
     /// manuscript is not the published paper.
     FreeCopy(crate::free_copy::FreeCopyCitation),
+    /// The article's own text from PMC's open-access store (`D-092`).
+    PmcOpenAccess,
 }
 
 impl TextOrigin {
@@ -543,7 +545,7 @@ impl TextOrigin {
     pub fn free_copy(&self) -> Option<&crate::free_copy::FreeCopyCitation> {
         match self {
             Self::FreeCopy(c) => Some(c),
-            Self::PubTator => None,
+            Self::PubTator | Self::PmcOpenAccess => None,
         }
     }
 }

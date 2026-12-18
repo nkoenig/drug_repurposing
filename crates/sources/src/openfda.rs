@@ -113,6 +113,15 @@ pub struct OpenFdaLabel {
     /// **Never scanned for a causal hazard.** See the module doc.
     #[serde(default)]
     pub indications_and_usage: Vec<String>,
+    /// Section 12.3. Present on 658 of 1,371 distinct cached labels on
+    /// 2026-12-12; older labels put the same text in the next field.
+    #[serde(default)]
+    pub pharmacokinetics: Vec<String>,
+    #[serde(default)]
+    pub clinical_pharmacology: Vec<String>,
+    /// Section 11, where a label states its ingredient's molecular weight.
+    #[serde(default)]
+    pub description: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

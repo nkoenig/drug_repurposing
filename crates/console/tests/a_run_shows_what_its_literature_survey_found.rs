@@ -146,17 +146,20 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     settle(&mut h);
     assert_eq!(h.state().wizard.step, Step::Review);
     let e = &h.state().wizard.evidence;
-    assert_eq!(e.survey, Choice::Use);
+    assert_eq!(e.reading, Choice::Use);
     assert_eq!((e.survey_fetch, e.survey_min_papers), (7, 2));
     assert!(has(
         &h,
-        "fetch and read 7 paper(s) with claude-code:example-model; replication rule 2 paper(s)"
+        "claude-code:example-model reads 7 paper(s) on the gene whole"
     ));
+    assert!(has(&h, "Disease-model route: replication rule 2 paper(s)"));
     assert!(!has(&h, "EQUIVALENT COMMAND"));
 }
 
+/// `D-092`: one choice turns on finding the papers and reading them, and it
+/// is never assumed.
 #[test]
-fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
+fn the_wizard_asks_once_whether_to_read_the_literature_and_assumes_nothing() {
     let (dir, Runs { curated, .. }) = seeded();
     let mut h = harness(app(Some(dir.path())));
     settle(&mut h);
@@ -164,28 +167,26 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
     settle(&mut h);
     h.get_by_label("Run again with these inputs").click();
     settle(&mut h);
-    // A run recorded without a survey repeats without one.
-    assert_eq!(h.state().wizard.evidence.survey, Choice::Skip);
-    assert!(has(&h, "Literature survey"));
+    // A run recorded without the literature repeats without it.
+    assert_eq!(h.state().wizard.evidence.reading, Choice::Skip);
+    assert!(has(&h, "Read the literature"));
     h.get_by_label("Back").click();
     settle(&mut h);
     assert_eq!(h.state().wizard.step, Step::Evidence);
-    assert!(has(&h, "Survey the literature on the case's gene"));
+    assert!(has(&h, "Find the papers and have a model read them"));
     assert!(has(&h, "the run reports the paralog route only"));
+    // One card, not two.
+    assert!(!has(&h, "Literature survey") && !has(&h, "Paper reading by a model"));
 
-    h.state_mut().wizard.evidence.survey = Choice::Unset;
+    h.state_mut().wizard.evidence.reading = Choice::Unset;
     settle(&mut h);
-
-    h.state_mut().wizard.evidence.survey = Choice::Use;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
-    assert!(has(&h, "Papers fetched"));
-    // Every fetched paper is read: there is no second count to set.
-    assert!(!has(&h, "Papers read by the model"));
-    assert!(has(&h, "Model that reads them"));
-    assert!(!has(&h, "precision bar") && !has(&h, "over at least"));
+    assert!(has(&h, "Papers on the gene, read whole"));
+    assert!(has(&h, "Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ"));
     assert!(has(
         &h,
-        "how often it reads a paper correctly has not been measured"
+        "the model's accuracy on that route has not been measured"
     ));
 
     let ws = dr_console::workspace::Workspace::new(dir.path());
@@ -196,7 +197,7 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
     let blocks = |h: &H<'_>| {
         let e = &h.state().wizard.evidence;
         let mut probe = dr_console::wizard::EvidenceStep {
-            survey: e.survey,
+            reading: e.reading,
             survey_fetch: e.survey_fetch,
             survey_min_papers: e.survey_min_papers,
             reader: e.reader.clone(),
@@ -204,7 +205,6 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
             ..Default::default()
         };
         for row in [
-            &mut probe.structures,
             &mut probe.redundancy,
             &mut probe.ema,
             &mut probe.cells,
@@ -212,24 +212,22 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
         ] {
             row.choice = Choice::Skip;
         }
-        probe.reading = Choice::Skip;
-        probe.blocks(&ws, true)
+        probe.blocks(&ws)
     };
-    h.state_mut().wizard.evidence.survey = Choice::Unset;
+    h.state_mut().wizard.evidence.reading = Choice::Unset;
     assert!(
         blocks(&h)
             .unwrap()
-            .contains("Choose whether the run surveys the literature")
+            .contains("Choose whether the run reads the literature")
     );
-    h.state_mut().wizard.evidence.survey = Choice::Use;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
 
-    // Every fetched paper is read, so a survey needs a chosen, signed-in
-    // model whatever else is set.
+    // Reading needs a chosen, signed-in model whatever else is set.
     h.state_mut().wizard.evidence.reader = None;
-    assert!(blocks(&h).unwrap().contains("choose the model that reads"));
+    assert!(blocks(&h).unwrap().contains("Choose the model that reads"));
     h.state_mut().wizard.evidence.reader = Some(reader.clone());
     h.state_mut().wizard.evidence.reader_signed_in = false;
-    assert!(blocks(&h).unwrap().contains("sign in to"));
+    assert!(blocks(&h).unwrap().contains("Sign in to"));
     h.state_mut().wizard.evidence.reader_signed_in = true;
     assert_eq!(blocks(&h), None);
 
@@ -238,11 +236,17 @@ fn the_wizard_asks_for_the_survey_and_its_rules_and_assumes_neither() {
         e.survey_min_papers = 2;
         e.reader_tool = Some("/somewhere/claude".into());
     }
-    let s = h.state().wizard.evidence.spec(&ws).survey.unwrap();
+    // One choice sets both halves of the run's spec.
+    let spec = h.state().wizard.evidence.spec(&ws);
+    assert!(spec.extract);
+    let s = spec.survey.unwrap();
     assert_eq!(s.min_papers, Some(2));
     assert_eq!(s.reader, Some(reader));
     assert_eq!(s.reader_tool, Some("/somewhere/claude".into()));
     assert!(s.policy().is_ok(), "the run can load what the wizard wrote");
+    h.state_mut().wizard.evidence.reading = Choice::Skip;
+    let spec = h.state().wizard.evidence.spec(&ws);
+    assert!(!spec.extract && spec.survey.is_none());
     settle(&mut h);
 }
 

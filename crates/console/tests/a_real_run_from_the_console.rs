@@ -34,9 +34,7 @@ fn a_curated_cdkl5_run_emits_allopurinol_is_recorded_and_reads_back() {
         dr_run::library::Role::ParalogScreen,
         "data/benchmark/flister2024/h1299_paralog_gi.tsv",
     );
-    if dr_sources::foldseek::is_available() {
-        spec.structures = Some(".dr-console/structures".into());
-    }
+    spec.structures = Some(".dr-console/structures".into());
     let case_file = PathBuf::from("cases/cdkl5_n1.yaml");
     let case = dr_layer1::CaseInput::from_yaml_file(ws.root.join(&case_file)).unwrap();
 
@@ -137,9 +135,7 @@ fn a_blind_test_abstains_with_a_proposed_screen_and_compares_cleanly_with_the_cu
         dr_run::library::Role::ParalogScreen,
         "data/benchmark/flister2024/h1299_paralog_gi.tsv",
     );
-    if dr_sources::foldseek::is_available() {
-        spec.structures = Some(".dr-console/structures".into());
-    }
+    spec.structures = Some(".dr-console/structures".into());
     let case_file = PathBuf::from("cases/cdkl5_n1.yaml");
     let case = dr_layer1::CaseInput::from_yaml_file(ws.root.join(&case_file)).unwrap();
     let started = Instant::now();

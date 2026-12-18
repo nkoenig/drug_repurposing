@@ -1022,6 +1022,199 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 ---
 
+## D-089 — EMA's report is downloaded, and the two L1000 reference files are carried in the program
+
+**Date:** 2026-12-17. **Decided by:** the human, to reduce the choices a run asks for.
+
+**Decision.**
+
+- A run given no non-US approvals file downloads EMA's medicines report (`dr_sources::ema::download`), keeps it in the cache with its SHA-256 under `(source, url, date)`, and says on stderr and in the run's notes that it did. A failed download is said and leaves the register not loaded; it never fails the run. `--no-ema` turns it off; `--ema <file>` still names a copy. `layer3` and `bench` commands download; no other command does.
+- GEO's `GSE92742_Broad_LINCS_cell_info.txt.gz` (fetched 2026-11-06) and `GSE92742_Broad_LINCS_gene_info.txt.gz` are in `crates/sources/builtin/` and compiled into the program. A run given neither file reads them (`InputSpec::built_in_l1000`). A recorded run from before this reads back with both flags off, as it ran.
+- The console's Evidence step no longer asks about the three. It lists them under "Built in", and a file of the same role in the data library can be chosen in its place. The transfer threshold is always shown.
+
+- The AbbVie 36K paralog screen (Flister 2024, Table S2, NCI-H1299, 35,108 pairs, as extracted 2026-10-22) is in `crates/sources/builtin/` and compiled in; the human said on 2026-12-17 that it may ship with releases. `--no-redundancy` turns it off and `--redundancy <file>` names another (`InputSpec::built_in_paralog_screen`).
+- **The transfer threshold defaults to 0.05** (`dr_core::transfer::DEFAULT_TRANSFER_THRESHOLD`; the human's choice on my recommendation, 2026-12-17, superseding `D-058`'s "no default"). Of `D-063`'s weights it admits brain 0.053 and skeletal muscle 0.089, where a second tumour line agrees, and not the single-line 0.020 and 0.035. `--no-transfer-threshold` sets none. A recorded run with no threshold reads back with none.
+
+**What changes in a run.** Dimension 7 is scored by default for every pair the screen covers, so composites differ from every figure measured without `--redundancy`. A tumour-line hit two lines agree on can now fill Slot 3, labelled as transferred with its weight. The cell-line register is now always loaded, so tumour-line L1000 hits are weighed and, with no threshold set, listed as screen leads where they were not evaluated before. The command line no longer looks for the gene index under `tahoe_check/`; the built-in copy is the same file. A drug approved only through EMA is labelled so without `--ema`.
+
+**Not checked.** GEO's terms for redistributing the two files. No anchor or benchmark run was re-measured.
+
+**Reverses if:** GEO's terms forbid carrying the files, or EMA moves the report.
+
+---
+
+## D-090 — Structure comparison is compiled into the program; Foldseek is the cross-check
+
+**Date:** 2026-12-17. **Decided by:** the human ("Let's build foldseek into our application"), reversing this project's rule that Foldseek is an external binary that is never reimplemented. BLASTP is unchanged.
+
+**Decision.** Dimension 2 is computed by `dr_sources::tm_align`, a Rust implementation of TM-align (Zhang & Skolnick, NAR 2005, fast mode), and no longer needs `foldseek` on `PATH`. It was written from the published method and the reference program's constants, **not from Foldseek's source**, which is GPL-3. `foldseek::tm_score` still runs the binary and is kept only as the cross-check. (`D-091` then made it always on.)
+
+**Two things were fitted to Foldseek's output**, by comparing numbers on real structures: its scores are reported on a distance scale 0.8 wider than the reference program's, and `alntmscore` is divided by the shorter chain's aligned span counted as last position minus first. The second is one short of the true span, so a perfect match reads slightly above 1; dimension 2 already clamps to 1.
+
+**Measured, 2026-12-17, Foldseek 463739e, AlphaFold models in `data/benchmark/`.**
+
+| Pairs | Agreement with Foldseek's `alntmscore` |
+|---|---|
+| 156 kinase-domain pairs (6 queries x 26 targets; what dimension 2 uses when both proteins have an annotated domain) | 153 within 0.001, all within 0.002, largest 0.0012 |
+| 26 whole-protein pairs, CDKL5 against its family | 16 within 0.001, 23 within 0.005, two outliers of 0.041 and 0.229 |
+| 40 whole-protein pairs of unrelated proteins | 18 of 37 within 0.005, median 0.006, largest 0.160; Foldseek reported no alignment for the other 3, where this gives 0.17, 0.24 and 0.33 |
+
+`dr layer1 run cases/cdkl5_n1.yaml --structures` with the built-in comparison gives CDKL1 0.980, CDKL3 0.960, CDKL2 0.959, the figures `D-027` recorded from Foldseek.
+
+**Why whole-protein pairs differ.** On the family pairs the scores normalised by each chain's length agree to within 0.006; what moves is the span the score is divided by, which one stray aligned residue at an end changes. That is `D-027`'s weakness of the whole-protein figure, not a different fold comparison. For unrelated proteins the alignments themselves differ, all at scores under 0.5 ("no shared fold").
+
+**What changes in a run.** A domain-restricted dimension 2 is the same to three decimals in all but about 2% of pairs. A whole-protein one (a protein with no annotated kinase domain) can differ in the second decimal. A pair Foldseek would have dropped as "no alignment" (scored 0.0) is now scored at its low TM-score. Summaries read `TM-align ...` and provenance names `AlphaFold+TM-align`. Composites that include a whole-protein dimension 2 are not comparable with ones computed through Foldseek.
+
+**Not verified.** No full benchmark re-run. Only kinase-family and 41 other AlphaFold models were compared; experimental structures, multi-chain files and non-kinase domain carves were not. The console was not launched. Coverage was not re-measured.
+
+**Reproduce.** `DR_TM_STRUCTURES=<folder of *-dom.pdb> cargo test --release -p dr-sources --lib domain_pairs -- --ignored` fails if any pair differs from Foldseek by more than 0.002. `cargo run --release -p dr-sources --example tm_compare <a.pdb> <b.pdb>` prints one pair.
+
+## D-091 — Protein structures are always compared; `--structures` is removed
+
+**Date:** 2026-12-17. **Decided by:** the human ("Remove the `--structures` option - it is always on").
+
+**Decision.** `dr` has no `--structures` option and the console's Evidence step no longer asks. Every new run compares structures (`InputSpec::structure_comparison`, `true` from `InputSpec::new`), staging AlphaFold models in a scratch folder (`dr-structures-*` under the system temp folder) that is removed when the run ends; the models themselves stay in the cache. There is no switch to turn it off.
+
+**Recorded runs.** A run recorded before this reads back as it ran: `structure_comparison` false, and compared only if it named a folder (`InputSpec::compares_structures`). The console's comparison check uses that. Repeating an old run from the console makes a new run, which compares.
+
+**What changes.** Dimension 2 is scored on every run for every pair with two AlphaFold models, so no composite matches a figure measured without it, and such a figure can no longer be reproduced from the command line. A first run on a cold cache downloads two models per paralog. Verified live: `dr layer1 run cases/cdkl5_n1.yaml` with no flag scores 26 pairs (CDKL1 0.980, CDKL3 0.960, CDKL2 0.959) and leaves no scratch folder behind.
+
+**Not verified.** Benchmark figures under the new default, a cold-cache run's duration, the console launched, Windows.
+
+## D-094 — The open model on this computer is the default reader, and its score ships in the program
+
+**Date:** 2026-12-17. **Decided by:** the human ("make sure that ai powered lit finding and review and paper reading is on by default using the open source model"). This reverses `D-093`'s "the default reader is unchanged".
+
+**Decision.**
+
+- **`--reader` defaults to `local:qwen3.8-27b`** (`ReaderModel::default_reader`). Reading the literature was already on by default (`D-092`), so a run with no reader flag now lists papers from six indexes and has Qwen read them on this computer. The label blood-level lookup (`D-087`) reads with it too.
+- **The gold-set score ships in the program** (`crates/layer2/trust/local__qwen3.8-27b.json`, `ReadingTrust::shipped`): with no `--reader-trust`, a reader whose fingerprint matches a shipped score reads under it, and the run prints that it did. Without this the default run would read every paper and fill no Slot 2. The score is the one `D-093` measured, tied to the fingerprint, so a change of prompt, schema, weights, engine build or thinking cap makes it stale; a stale shipped score is not used, and a test fails until the gold set is scored again. No other reader gets it.
+- **Console.** With no model chosen the console reads with this one, and the Evidence step's "Read the literature" starts at **use** instead of asking. This reverses `D-080`'s "every optional input is an explicit choice" for this one input.
+- **`dr extract probe` honours `--reader-tool`** and, with the default reader, reads with the local model. `--figures` is Claude-only and now needs `--reader anthropic:<model>` named.
+
+**Fixed under review, same day.**
+
+- **The score did not cover the settings it claimed to.** A score is checked against `dr_survey::read::fingerprint`, which hashed the reader's name, the prompt and the schema and nothing else, so a changed thinking cap (512 gave a false positive, `D-093`), weights file or engine build kept the shipped score. `ReaderModel::local_settings` is now in it. The shipped file was written again by re-scoring the same 40 cached readings (`--as-of 2026-12-18`): same 12 proposals, 11 agreed, 0 false positives, new fingerprint.
+- **The score is for the program's own llama.cpp build.** With the local model and `--reader-tool <another server>`, the shipped score is not used, `--reader-trust` is refused, `--write-trust` writes nothing, and readings are cached apart from the pinned build's. So on Windows and macOS, where a named server is the only route, the local model's amounts fill nothing.
+- **Where the program has no engine** (not Linux x86-64, none put there by hand) the local model counts as not installed: the command line says so before the run instead of printing "papers read by", and the console chooses no model by default and says why this one cannot run.
+- **A slow computer no longer waits out every piece.** After a model that did not load, or two answers in a row past the time limit, the run stops asking and each remaining piece is reported unread with that reason.
+- **The label blood-level lookup ignored `--reader-tool`**; it now uses the same tool as the papers.
+- **The console's "Score on the gold set" passed no engine for the local model**, so every row came back not attempted.
+- A download that sends nothing for two minutes is given up on and resumed by the next run; the engine is unpacked beside its place and moved in whole.
+
+**Not fixed.** A run killed with SIGTERM leaves the server running until it has idled for ten minutes. The unpacked engine is not hashed again after the archive is. Two runs downloading at once write the same partial file. No check for a graphics card or free disk space before the download. The label lookup has read **one** label with this model: on the CDKL5 anchor (`--no-literature`, 2026-12-18 UTC) it read allopurinol's peak and the record sorted as reachable, as it did with Claude Code on 2026-12-12. One label is not a measurement of the reader.
+
+**What this costs.** A first default run downloads 16.6 GB. A machine without a graphics card of about 24 GB is very slow or cannot load the model, and the run then reports its pieces as unread. Figure images are not read. The shipped score is one run of 12 proposals. A score a person did not take on their own machine now gates Slot 2 for them: the weights and engine are pinned by SHA-256, the graphics card and driver are not.
+
+**Not verified.** Anything on another machine. The first-use download from the real hosts. The console launched.
+
+## D-093 — An open model that runs on this computer reads the literature: Qwen3.8-27B through llama.cpp
+
+**Date:** 2026-12-17. **Decided by:** the human ("find an open source model … that we can build into this app", then "Try Qwen first", "TRye Gemma first", "Build Qwen into the app").
+
+**Measured first, on the 40-row gold set, one run each, thinking capped at 2,048 tokens unless said, 4-bit weights, text only.**
+
+| Reader | Attempted | Proposed | Agreed | False positives | Precision |
+|---|---|---|---|---|---|
+| Qwen3.8-27B | 40 | 12 | 11 | 0 | 91.7% |
+| Qwen3.8-27B, thinking capped at 512 | 40 | 12 | 11 | 1 (row 9, 360-fold) | 91.7% |
+| Qwen3.8-27B, thinking off | 40 | 9 | 8 | 0 | 88.9% |
+| Gemma 4 31B (Google's QAT 4-bit) | 40 | 12 | 9 (+1 alternate) | 1 (row 10, 3.22-fold) | 75.0% |
+| Claude Opus 5.5 through Claude Code (`D-092`) | 40 | 13 | 12 | 0 | 92.3% |
+
+Row 24 (gold 2.0x) is read as 1.7x by all three models. With thinking uncapped Qwen wrote over 9,000 tokens on the first row and never answered. With a 16,384-token window row 15's answer was cut off; 32,768 holds it.
+
+**Decision.**
+
+- **`local` is a reader provider** (`Provider::Local`, `--reader local:qwen3.8-27b`). `dr_sources::local_model::QWEN_27B` holds the model: Apache-2.0, unsloth's `UD-Q4_K_M` GGUF at a pinned revision, 16.6 GB, SHA-256 in the source. Its settings (weights hash, engine build, window 32,768, thinking cap 2,048, temperature 0, seed 0) are in the request the fingerprint is made from, so changing any is a new reader with no score.
+- **llama.cpp is downloaded and run, not linked in.** On first use the program downloads llama.cpp's own release `b13418` (Linux x86-64, Vulkan; SHA-256 in the source) and the weights into the models folder (`DR_MODELS_DIR`, else `~/.cache/dr-models`), checks both, starts `llama-server` on a local port, asks it over HTTP with the schema as a grammar, and stops it when the command or the console exits. Linking it in needs a C++ and GPU toolchain at build time that neither this machine nor CI has. A run that is killed leaves a server that frees the graphics card after ten idle minutes.
+- **`--reader-tool` names another `llama-server`**, which is the only route on Windows and macOS: the program downloads an engine for Linux x86-64 only.
+- **The default reader is unchanged.** A default that downloads 16.6 GB and needs a 24 GB graphics card is the human's to choose.
+- **Gemma 4 31B is not built in:** it proposed an amount on a row the hand-read marks wrong.
+- **Console.** Models offers the model with no sign-in; the wizard treats it as ready.
+
+**Scored through the program itself, 2026-12-17 (cache date 2026-12-18 UTC), one run:** 40 attempted, 12 proposed, 11 agreed, 1 disagreed (row 24), 0 false positives, measurand 100%, **91.7%**. It clears `ReadingTrust`'s bar. About 80 s per piece, 56 minutes for the 40 rows, on an RTX 5090.
+
+**Not built.** Showing the local model a figure's image: a figure piece is reported as not read. Reading several pieces at once. A CUDA build.
+
+**Not verified.** A second run. A case run with this reader. The first-use download from the real hosts by the program (the files were already in place; the download code is tested against local servers). Any other graphics card, a machine without one, Windows, macOS. The label blood-level lookup and the table-mapping proposal with this reader. The console launched.
+
+## D-092 — Paper reading and the literature survey are one step, "read the literature", over six indexes
+
+**Date:** 2026-12-17. **Decided by:** the human ("Let's merge these two into 'Read the literature'. It should also get papers from more than just Europe PMC … Do the full merge").
+
+**What was merged.** Two routes each found papers, fetched them and put them to a model: Engine L's sentence reader (`D-045`, `D-048`), which asked by how much a compound changed a target gene, and the survey (`D-083`, `D-084`), which asked which compounds improved a model of the disease. They had two switches, two prompts, two caches and two screens.
+
+**Decision.**
+
+- **One switch.** `--no-literature` turns the whole step off and `--literature` turns it back on. `--extract`, `--no-extract`, `--survey`, `--no-survey`, `--free-copies` and `--no-free-copies` are removed and rejected. `--extract-max-statements` is `--literature-max-pieces`; `--survey-dir`, `--survey-fetch` and `--survey-min-papers` are `--literature-dir`, `--literature-fetch` and `--literature-min-papers`. `dr literature` lost its own `--dir`.
+- **One reader.** `dr_survey::read` holds the one prompt and schema. A piece of a paper (abstract, results text, table, figure with legend, supplementary sheet) is read once and the answer carries both `findings` (the disease-model route) and `amounts` (a compound changing the product of one of the run's target genes). Engine L selects the pieces that name its compound and gene and reads them with that reader; the survey reads the gene's own papers whole. Both ask the same question of the same piece, so the second asker is served from the cache.
+- **The two result lists stay apart.** An amount becomes a Slot 2 reading only through `dr_layer2::extract::verify`, as before. A finding goes to the disease-model route, as before. Nothing converts one into the other (invariant 1).
+- **Six indexes.** A paper list is the union of Europe PMC, PubMed, PMC, PubTator, Crossref and DOAJ, each paper once however many list it (`dr_survey::Index`, `--literature-index` to narrow). All six need no key. OpenAlex, Semantic Scholar and CORE need a key or an account and are not wired.
+- **Reading is through a signed-in tool only.** Claude Code or the Codex CLI; `--reader-tool <PATH>` names it. An API-key reader is run as the same model through its tool, so `ANTHROPIC_API_KEY` no longer buys a run's reading or a gold-set score. `dr extract probe` and `dr extract figures` still read over the API with the old sentence and figure prompts; they fill nothing in a run.
+- **Console.** The Evidence step has one card, "Read the literature". The Papers screen is removed; a paper's page on the Literature screen shows its amounts, with the agree/disagree record that screen kept.
+
+**What this costs.** A trust score belongs to one prompt and schema. The 81.8% (API) and 91.7% (Claude Code) figures were measured on the sentence prompt, so they do not transfer: `reading_fingerprint` differs, a trust file written before this is refused with "score the gold set again", and until a reader is scored again on the 40-row gold set its amounts fill no Slot 2. **Measured 2026-12-17, one run: `claude-code:claude-opus-5-5` through the merged reader, 40 of 40 rows attempted, 13 proposed, 12 agreed, 1 disagreed (row 24: gold 2.0x, read 1.7x, needs a person), 0 false positives, measurand right on every checkable row, precision 92.3%. That clears the bar.** The trust file is not installed anywhere; it was written to session scratch. `dr extract score` now scores the merged reader: the row's piece is the readable piece of the PubTator text that holds the row's quote, and a row whose quote sits in a section no run reads is answered "no effect size" without a call.
+
+**Other changes of behaviour.** A paper with only an abstract now counts as read in the funnel. An answer without the expected fields is an error and is not cached. A tool run is counted apart from a live fetch (`Fetcher::tool_runs`).
+
+**Not verified.** Any reader but that one. A live case run with the step on. How many calls a default run makes. PMC's and DOAJ's listings beyond one live search for CDKL5. The benchmark. The console launched. Windows.
+
+## D-088 — Paper reading, free copies, the survey and the label lookup are on by default
+
+**Date:** 2026-12-16. **Decided by:** the human.
+
+(`D-092` then made the first three one step with one switch, `--no-literature`.)
+
+**Decision.** `dr` runs with extraction, free copies, the literature survey and the label blood-level lookup on. Each has a switch that turns it off: `--no-extract`, `--no-free-copies`, `--no-survey`, `--no-exposure`. The earlier flags are still accepted, and one given after its `--no-` form turns the route back on.
+
+**What follows from it.**
+
+- Every figure recorded before this date was measured with all four off. A run that is to be compared with one passes all four `--no-` switches.
+- The survey and the label lookup read through a signed-in tool: `--reader`'s, or the same model through Claude Code or the Codex CLI when `--reader` is reached by API key. Where none is installed the run says so on stderr and goes on without that route.
+- Extraction still reads with `--reader` as given. The default is `anthropic:claude-opus-5-5`, which needs `ANTHROPIC_API_KEY`; without the key only cached readings are served and every other sentence is reported as unread.
+- A reading fills Slot 2 only with `--reader-trust` (`D-081`), and the disease-model route lists a drug only with `--survey-min-papers` (`D-084`). Neither has a default, so with neither given the two routes report what they read and change no list.
+- `bench run --live` reads papers and labels for every entry. It makes no survey.
+- The Evidence Console is unchanged: each of its inputs is still an explicit choice, and it makes no label lookup.
+- Free copies are looked for only where papers are read.
+
+**Not measured.** How long a default run takes and how many model calls it makes. No default run has been made.
+
+**Reverses if:** the human says so.
+
+---
+
+## D-087 — A label's peak blood level at or above the tested concentration makes a record reachable, labelled as blood
+
+**Date:** 2026-12-12. **Closes `OQ-43`.** Decided by the human.
+
+**Decision.** Asked whether a blood level at or above the tested concentration is enough to call a drug reachable, or only a tissue level is, the human answered: "Yes, that's reachable". So `DoseBasis::ApprovedHuman` means *a dose stated on the drug's own label gives a peak blood level at or above the concentration the experiment tested*, and every record carrying it prints `BLOOD_LEVEL_ONLY`: nothing shows the drug reaches that concentration in the tissue, and the peak was read by a model whose readings are not scored.
+
+**Why blood and not tissue.** Counted by `bench/extract/label_peak_coverage.py` over the cache on 2026-12-12 (regular expressions, so a rough estimate that can err either way, not a measurement of what the reader and its checks would keep; the pool is approved labels although approval is not required): of 903 single-ingredient approved labels, covering 368 distinct named substances, 848 have pharmacokinetics text, 180 (20%) have a sentence naming a peak beside a concentration figure, 131 (15%) of those are usable as they stand because a mass figure also needs the label to state exactly one molecular weight, and 121 (13%) mention cerebrospinal fluid, brain or muscle at all, whether or not they state a level there. These count labels, not drugs (`D-019`). Requiring a tissue level would leave nearly every record unresolved for want of a figure few labels print. Under `D-086` a weaker basis is a label on the row, not a reason to hold the row back.
+
+**How it is built.**
+
+- `dr_core::exposure`: a `Concentration` is one positive number and one unit from a closed list; `Concentration::parse` reads a dose only when it is exactly that, so `10 uM, 24 h` or a range is no concentration. `Exposure` is five states (`NotAssessed`, `NoTestedConcentration`, `NoPeakRead`, `NoMolecularWeight`, `Compared`), because "the run did not ask", "the label states no peak" and "the peak is below the tested concentration" are different claims and only the last is about the drug (`D-023`). Two molar figures or two mass figures compare directly; one of each needs a molecular weight. `reaches()` is true only for a comparison whose peak is at or above the tested figure.
+- `dr_core::outcome::sort` is the only code that produces `ApprovedHuman` (no type prevents a deserialised or hand-built label from carrying it), and only when the comparison reaches and a label matched the compound under its own name (`D-078`); a compound no label matched has none. **Approval is not asked**, and the human confirmed it on 2026-12-12 when asked whether only approved drugs may be reachable: "All drugs (not only approved drugs) are reachable". Under `D-086` approval is a label on the row and chooses no list, so a compound that is not an approved drug can be reachable on its label's figure and says `NOT AN APPROVED DRUG` beside it. A caller that asserts it otherwise gets `Screening`. A peak below the tested concentration stays `unresolved` (exposure) and the reason prints both figures. "At or above" allows for rounding: one level written in two units (1.1 mcg/mL and 1100 ng/mL) reaches.
+- `dr_sources::label_peak`: a signed-in model is shown the label's pharmacokinetics text (section 12.3, or clinical pharmacology on a label with no 12.3) and proposes a sentence, a number, a unit and a dose. `check` keeps the proposal only when all of these hold: the quote is one whole sentence of that text, verbatim, starting and ending where a sentence does (so a fragment cut to drop a figure, or two sentences run together, is refused); it says peak or maximum, names the drug, and does not say metabolite; the number and unit stand together in it as one figure, exactly once (so the dose's number, a number inside another, a unit that only occurs inside a word, a length such as `200 nm` and a unit carried on into an AUC such as `ng/mL·h` are refused); the figure is not one end of a range, a bound (`less than`, `≤`) or a spread (`±`); when the sentence states more than one level, the figure is followed by `of <the label's drug name>` and the name is not the first part of another compound's (`glucuronide`); and the dose is an amount (`300 mg`, `5 mg/kg`) standing whole in that sentence. A sentence is found by its full stops, so a label that runs a heading into its text, or abbreviates with a full stop, is refused and not misread. The model compares nothing (invariant 5). A combination label is refused. The answer is cached under the whole question and the date (invariant 4).
+- The molecular weight for a mass-to-molar conversion is read from the label's own description section by a fixed phrase, with no model, and only when the label states exactly one. A label stating a salt's and a base's gives none, and so does a figure with a thousands separator, in kilodaltons or given as a range, which would otherwise read a protein's `149,000` as 149.
+- `dr_layer3::exposure`: `ExposureRoute` is `Off` or `On { reader }`. `gather` fetches a label and asks the model once per compound that has a direct screen measurement at one stated concentration, and whose label is its own; every other case is a stated reason and no question. `LabelPeaks` is `NotAsked` or `Asked`, a required argument of `verify_case` (`D-028`).
+- The lookup is **on by default** on `dr` (the human's ruling, 2026-12-16); `--no-exposure` turns it off. It reads through `--reader` when that names a signed-in tool (Claude Code or the Codex CLI), and otherwise through the same model on its company's tool, so the default reader `anthropic:claude-opus-5-5` reads as `claude-code:claude-opus-5-5`. Where the tool is not installed, or the reader is Gemini, which has none, the run goes on, looks nothing up and says why on stderr; every record then reads "label blood level not looked up in this run". It does not check that the tool is signed in: if it is not, every label's reason reads "the reader could not be asked". `layer3 run` and `bench run --live` read it (the benchmark's scores do not, since they read the emitted list). The console passes `Off`.
+
+**Measured** (2026-12-12 UTC, CDKL5 anchor, default arm, lookup on with `--reader claude-code:claude-opus-5-5`, against a run of the same binary with it off on the same cache date). One label was read. Allopurinol's states "maximum plasma levels of about 3 mcg/mL of allopurinol tablets" after 300 mg; at the 136.1 g/mol that label states, that is 22.0 uM against the 10 uM the screen tested, so allopurinol → CDKL2 is **reachable**, reach 1.12, printed as not context-matched because its levels are GTEx cortex and its effect is in NGN2 neurons. The lists are 1 reachable and 36 unresolved of 37 with the flag, 0 and 37 without, and the emitted and withheld sections of the two reports are byte-identical. **This is one run and it is not a replay**: the reading is a model's answer keyed to the day, and which of openFDA's allopurinol labels comes back decides whether a weight is stated. It holds only in the default arm, since `--no-curated` withholds the screen row.
+
+**What it does not establish.**
+
+- **Tissue.** A blood level says nothing about brain or muscle. For a brain case that is the whole question, and the caution says so on the row.
+- **That the dose is a recommended one, by a route the patient would take, in adults.** The checks tie the number to its unit, one whole sentence, a dose in that sentence and the drug's name. They cannot tell an overdose study, a child's level or an intravenous peak from an ordinary oral one. The prompt asks for the right one and nothing verifies it.
+- **The reader's accuracy.** No gold set of label peaks exists, and one label has been read.
+- **Free against total drug, and peak against sustained level.** A label's peak is total drug at one moment; a culture dish holds a concentration for hours.
+- **Which molecule the weight is of.** A salt's label states the salt's weight while its peak is usually reported as the base. Metformin hydrochloride's label states 165.63 against 129.16 for the base, which understates a molar peak by about 22%; when the tested concentration is the one stated by mass, the same error overstates. The row prints the weight and its source.
+- **Coverage.** Only a direct screen row carries both a measured amount and one stated concentration. A literature reading's condition is free text and is not parsed, so the ADSS1 anchor's metformin record cannot be compared and stays unresolved on exposure. An L1000 signature states a concentration and no amount.
+- **A cached answer is keyed to today**, so a run on a later date asks again and could read a different sentence (`D-048`).
+- **A level of another compound in a sentence that also names the drug**, when the sentence states one level and does not say "metabolite". And the weight reader takes the first number its phrase introduces, so an unusual phrasing can still be misread.
+- `read_peak` is tested against a stand-in tool and `check` against each wrong reading above and those a second review found (2026-12-16); `gather` is tested offline for a label with no pharmacokinetics section and for an unresolved compound; its path to a kept peak is exercised only by the live run.
+
 ## D-086 — Every record is sorted into one of four outcome lists, and nothing is withheld
 
 **2026-12-11 · Status: first step built (`dr_core::outcome`, `CandidateBuilder::outcome`, `Layer3Report.outcomes`, the lists in `dr layer3 run` and in the console's Summary and Candidates tabs). The console's history, comparison and export, the benchmark and the store still read the emitted and withheld lists. Supersedes in part invariants 1 and 7.**
@@ -1038,18 +1231,18 @@ The human's decisions, 2026-12-11, after comparing this pipeline with the paralo
 
 | Fact, in the order checked | List | Gap |
 |---|---|---|
-| More publications report the opposite direction (`D-062`) | rejected | none |
+| More publications report the opposite direction (`D-062`), or a direct screen row measured the target moving against the route on a measurand Slot 2 accepts | rejected | none |
 | A knowledge-graph prediction for the disease, or a pathway comparator with no measured amount | unresolved, saying which | no data |
 | Nothing justifies acting on the target | unresolved | no data |
 | No measured or predicted amount, or an amount that does not measure the gene's product | unresolved | no data |
 | An amount, and tissue evidence that is absent, a refused tumour-line transfer, or **from a different experiment than the amount** | unresolved | context |
-| An amount in the tissue, and the dose is not shown to be an approved human dose | unresolved | exposure |
+| An amount in the tissue, and no peak blood level from the drug's own label at or above the tested concentration (`D-087`) | unresolved | exposure |
 | All of the above, and no levels, levels from a system known not to correspond, or a reference level of zero | unresolved | no data |
 | All of the above, with levels | reachable, with a **reach score**: the resulting level as a fraction of the disease gene's reference level | none |
 
 Every unresolved record names what would move it. Approval and the safety check are `OutcomeLabels`, and `OutcomeLabels::all` is the one writer both renderers print in full on every row: identity, safety, evidence class, the source's tier and citation, the measurand, the experimental condition, tissue, dose basis and the levels' context match. `cautions()` are printed apart from that line. The four-slot report is still computed and still carried; it no longer decides what a reader sees.
 
-**What "nothing is withheld" covers, and what it does not.** Every record `verify_case` builds is sorted, a second record for a pair already listed included. Four things never become a record and so are not sorted, and both renderers say so (`NOT_SORTED_HERE`): a pathway comparator for a compound already listed on a measured amount; a screen row that moves the target the wrong way, which Layer 2 discards and which would be the strongest `rejected` evidence there is; knowledge-graph predictions past the audited top few; and the disease-model route (`D-084`), which keeps its own lists. Closing those is work, not a decision.
+**What "nothing is withheld" covers, and what it does not.** Every record `verify_case` builds is sorted, a second record for a pair already listed included. These, at least, never become a record and so are not sorted, and both renderers say so (`NOT_SORTED_HERE`): a pathway comparator for a compound already emitted on a measured amount; a signature that ranks the target the wrong way without measuring an amount, or names no compound or no direction; a second tissue-route hit for a compound and cell line already listed; a screen row that measured no change, which states no direction and cannot be a `MeasuredEffect`; an amount read from a paper or a figure that moves the target against the route (`Slot2Refusal::DirectionOpposesTheRoute`), whose hit is sorted as having no amount instead of as `rejected`; knowledge-graph predictions past the audited top few; and the disease-model route (`D-084`), which keeps its own lists. **A screen row that measured the target moving against the route is sorted since 2026-12-12**: Engine S keeps it in `TargetSignatureReport::opposing_measurements`, apart from `hits`, and Layer 3 sorts it as `rejected` under `Proposal::MeasuredAgainstRoute`, a rule `sort` checks against the amount and applies only to a measurand Slot 2 accepts; the reason says whether the measurement was in the disease's tissue. It has no four-slot record. It does not count as an opposing unit in `D-062`'s majority rule, which is the human's to change; instead every other record for the same compound and target carries a caution naming how many such measurements exist. No row in `crates/layer2/measurements/project.yaml` opposes its route, so both anchors' `rejected` lists stay empty until a supplied table carries one. Closing those is work, not a decision.
 
 **What a label does not say.** A record is `measured` whenever an amount is in hand, whatever its tier; the tier and the citation are separate labels, and an inferred amount is a caution. `EvidenceCeiling` (`D-044`) is not on the record, because the gene's class is not known where a record is sorted. An article's dose is free text and is not read, so every Engine L record is `dose basis unspecified`; `experimental dose` means only that the source stated one. A reach score is never printed without whether its levels were read in the effect's own system (`D-044`: the CDKL5 anchor's are not). A green "safety check passed" is printed with what a pass covers (`SAFETY_PASS_SCOPE`, `D-075`'s rule carried to the lists). An identity read off another product's label is a caution (`D-078`).
 
@@ -1059,7 +1252,7 @@ Every unresolved record names what would move it. Approval and the safety check 
 
 **What does not change.** Nothing is invented (the citation rule), a tier is never promoted (invariant 2), identities are accessions (3, 6, 7's identity half), every query is cached (4), and deterministic code sorts (5): a model that predicts an amount supplies evidence labelled as predicted and never a list or a rank.
 
-**Two states nothing produces yet, and what that means.** `DoseBasis::ApprovedHuman` needs a source linking an approved dose to a concentration in the tissue, and this repository holds none (`OQ-43`). So **no record can be reachable today**, the anchors included: the CDKL5 anchor's effect is a screening concentration in a neuron model. `EvidenceClass::Predicted` waits on decision 4.
+**Two states nothing produced when this was written.** `DoseBasis::ApprovedHuman` had no source (`OQ-43`), so no record could be reachable. **`D-087` supplies one on 2026-12-12**: a label's peak blood level, under `--exposure`. `EvidenceClass::Predicted` waits on decision 4.
 
 **Reach is a score, not a bar** (the human's decision, 2026-12-11, closing `OQ-42`). The first version put a record in `reachable` at parity with the reference level and in `delivery_gap` below it. That check is gone: reach is a number on the record, `reachable` is read highest reach first, and nothing compares it to a threshold. `delivery_gap` therefore has no producer until the ceiling of achievable effects is measured, since "needs more than any approved drug delivers" is the only gap left that is not a score.
 
@@ -3976,7 +4169,7 @@ The generated set is where it bites. Run on the same warm cache as `D-032`'s pos
 
 - **An agent's review of data the software has not seen (OQ-39).** Opened 2026-11-22 by `D-082`. A person can map their own table today. Not built: a model that reads the table's profile and sample rows, proposes the `Mapping` with the column or attached text each choice rests on, and drafts a proposal for a new role when none fits. Decided already: it sees the profile and about 20 rows, or names and types only for a file that may hold patient information; it runs through the signed-in tool the reader uses; it never writes a value, and a person approves. Undecided: how its proposal is scored before it is trusted, since there is no gold set of tables. **Partly closed 2026-11-23:** the mapping proposal is built (`dr_run::review`, `dr data propose`, the Data screen), with a deterministic check in place of a score. Still open: a proposal for a new role, and any measurement of how often a proposal is right.
 - **~~The bar between reachable and a delivery gap (OQ-42).~~ Closed 2026-12-11 by the human, the day `D-086` opened it:** there is no bar. Reach is a numeric score, the resulting level as a fraction of the reference level, and `delivery_gap` waits on the measured ceiling.
-- **A source for approved-dose exposure (OQ-43).** Opened 2026-12-11 by `D-086`. `DoseBasis::ApprovedHuman` has no producer: nothing this repository holds links an approved dose to a concentration in the target tissue, so every measured effect is `screening` or `unspecified` and no record can be reachable. Candidates are label pharmacokinetics (Cmax, and for brain a measured brain-to-plasma ratio), which openFDA carries as prose and not as fields.
+- **~~A source for approved-dose exposure (OQ-43).~~ Closed 2026-12-12 by `D-087`: the label's peak blood level, by the human's ruling that blood is enough.** Opened 2026-12-11 by `D-086`, when `DoseBasis::ApprovedHuman` had no producer and no record could be reachable. The coverage figures are in `D-087`.
 - **The replication rule for the disease-model route (OQ-41).** Opened 2026-12-09 by `D-084`. It has no default and the route emits nothing until it is set: how many independent papers must report an improvement. The team's decision. Opened with a second half, the precision a reader must score on the survey gold set; that half was removed by the human's decision on 2026-12-10 (`D-084`, amended).
 - **Whether a survey reading is right (OQ-40).** Opened 2026-12-09 by `D-083`. A survey keeps a model's finding when its quote, cell or column is in the piece shown. Nothing measures how often a kept finding is a true reading of the paper, and a finding read from a figure image alone is checked against nothing. Needs a hand-read set of pieces (text, table, figure) before any reading is used as evidence. **Narrowed by `D-084`:** the scorer and the gold file exist (`dr literature score`, `bench/extract/survey_gold.yaml`); the file is empty, and what is open is a person reading pieces into it.
 - **Tissue relevance (OQ-1). Fully resolved 2026-10-22 in `D-024`** — Tahoe expresses all four genes of interest and is usable as a prior; the limit on paralog screens is the fitness readout, not expression. Earlier partial resolution in `D-017`: cancer-line L1000 hits (`tissue_matched == false`) are strictly withheld at Slot 3 (`TissueContext`) and routed to `withheld_candidates` + `proposed_screens`. The Tahoe-100M benchmark in `tahoe_check/` remains scripted for when HuggingFace egress is desired.

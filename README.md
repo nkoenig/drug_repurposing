@@ -60,18 +60,17 @@ A run works without any of these. Each one switches on something that otherwise 
 
 | What | Switches on | Notes |
 |---|---|---|
-| Claude Code, signed in | reading papers with a model: the literature survey, and the console's **Papers** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
-| `foldseek` on `PATH` | structural similarity, one of the seven paralog-scoring dimensions, under `--structures` | <https://github.com/steineggerlab/foldseek> |
+| Claude Code, signed in | reading the literature with a model, on the command line and in the console's **Literature** and **Models** screens | the console's **Models** screen signs in with your own account. The Codex CLI also works |
+| A graphics card with about 24 GB of memory | reading the literature, which is on by default and by default uses `local:qwen3.8-27b`, an open model run on this computer | no account or key. The first use downloads 16.6 GB of model and llama.cpp into `~/.cache/dr-models` (`DR_MODELS_DIR` moves it). Linux only unless you install llama.cpp and pass `--reader-tool <llama-server>`. No figure images yet |
 | `pdftotext` and `pdftoppm` at `/usr/bin` | reading PDF copies of papers and their figures | `poppler-utils` on Debian and Ubuntu |
-| `ANTHROPIC_API_KEY` in the environment | `--extract` over the API, and `dr extract score` without `--dry-run` | read from the environment and nowhere else. Every call costs money |
-| `DR_UNPAYWALL_EMAIL` in the environment | the Unpaywall half of `--free-copies` | the contact address Unpaywall requires, sent to Unpaywall only |
+| `ANTHROPIC_API_KEY` in the environment | `dr extract probe` and `dr extract figures` without `--dry-run` | read from the environment and nowhere else. Every call costs money. A run's papers are not read with it |
+| `DR_UNPAYWALL_EMAIL` in the environment | free copies of papers from Unpaywall, when the literature is read | the contact address Unpaywall requires, sent to Unpaywall only |
 
 Data files live under `data/`, which is never committed. In the console, add them on the **Data** screen from wherever they are. On the command line, pass them by flag:
 
 | File | Flag | What it adds | How to get it |
 |---|---|---|---|
 | `data/benchmark/flister2024/h1299_paralog_gi.tsv` | `--redundancy` | paralog dimension 7, functional redundancy, from a double-knockout screen | the supplement named in `bench/extract/paralog_redundancy_flister2024.py`, then run that script |
-| any writable folder, e.g. `data/structures` | `--structures` | paralog dimension 2, structural similarity: AlphaFold models are downloaded here and compared with Foldseek | created on first use, about 70 MB for the benchmark |
 | `data/ema/ema_medicines.xlsx` | `--ema` | approval outside the US. Without it a drug with no US label stays unresolved, which is not evidence it is unapproved everywhere | EMA's centralised medicines report, `medicines-output-medicines-report_en.xlsx` |
 | `data/benchmark/matrix_baseline.csv` | `bench run --matrix-baseline` | the MATRIX baseline arm of the benchmark | `bench/README.md`, "Refreshing the data" |
 
@@ -83,7 +82,7 @@ Start **Evidence Console** from the applications or Start menu, or run `dr-conso
 
 Then:
 
-1. **+ New run** opens a six-step wizard: workspace, case, evidence, review, run, results. Pick `cases/cdkl5_n1.yaml` to start. Every optional input is an explicit choice, and the **Review** step shows what the run will use.
+1. **+ New run** opens a six-step wizard: workspace, case, evidence, review, run, results. Pick `cases/cdkl5_n1.yaml` to start. Every optional input is an explicit choice, except that reading the literature starts switched on with the model that runs on this computer, and the **Review** step shows what the run will use.
 2. The first run of a case queries the live sources and takes several minutes. A repeat on the same day replays the cache and takes seconds.
 3. **Results** shows the verdict and why, every drug considered with the evidence it has and lacks, the literature survey if the run made one, the paralog ranking, and the lab experiment that would change the answer.
 4. Every run is kept in the run history. Open one to inspect it, compare it with another, run it again, or export its candidates to CSV.
@@ -98,13 +97,12 @@ Run `dr` from the repository root: the case files and the default cache, `./.dr-
 dr layer3 run cases/cdkl5_n1.yaml
 ```
 
-It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which takes about 7 minutes on an empty cache. It first prints every drug record sorted into four lists: **reachable**, **delivery gap**, **unresolved** and **rejected**. Each row says what is missing and carries its labels, including whether the compound is an approved drug and what the safety check said; nothing is dropped for either. No record can be reachable yet, because nothing links an approved dose to the amount reaching the tissue. Below that it prints the four-slot detail: **emitted candidates** have all four pieces of evidence and **withheld candidates** show which are missing.
+It queries the live sources (HGNC, Ensembl, GTEx, Open Targets, PubTator 3, UniProt, SigCom LINCS, OpenFDA), which takes about 7 minutes on an empty cache. It first prints every drug record sorted into four lists: **reachable**, **delivery gap**, **unresolved** and **rejected**. Each row says what is missing and carries its labels, including whether the compound is an approved drug and what the safety check said; nothing is dropped for either. A record is reachable only on a blood level: by default the run has a signed-in Claude Code (or the Codex CLI, by `--reader`) read the peak blood level off a drug's own FDA label and compares it with the concentration a screen tested (`--no-exposure` turns this off, and a machine with no such tool looks nothing up and says so); such a record says "blood level only", because nothing shows the drug reaches that level in the affected tissue. Below that it prints the four-slot detail: **emitted candidates** have all four pieces of evidence and **withheld candidates** show which are missing.
 
-A result you intend to quote needs the data files, because without `--structures` and `--redundancy` two paralog dimensions go unscored and every composite score is a wider interval than it needs to be:
+A result you intend to quote needs the data files, because they change what is scored and resolved. Protein structures are always compared and need no file:
 
 ```
-dr --structures data/structures \
-   --redundancy data/benchmark/flister2024/h1299_paralog_gi.tsv \
+dr --redundancy data/benchmark/flister2024/h1299_paralog_gi.tsv \
    --ema data/ema/ema_medicines.xlsx \
    layer3 run cases/cdkl5_n1.yaml
 ```
@@ -118,7 +116,7 @@ dr literature search CDKL5 --disease "CDKL5 deficiency disorder"          # list
 dr --store ./evidence.sqlite store runs                                    # runs recorded with --store
 ```
 
-Flags placed before the subcommand (`--structures`, `--redundancy`, `--ema`, `--no-curated`, `--cache`, `--format` and others) work with every subcommand. `--format json` or `--format csv` gives machine-readable output. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
+Flags placed before the subcommand (`--redundancy`, `--ema`, `--no-curated`, `--cache`, `--format` and others) work with every subcommand. `--format json` or `--format csv` gives machine-readable output. A new case is a YAML file shaped like `cases/adss1.yaml`. `dr <command> --help` describes every option.
 
 **The cache.** Every external response is saved under `<source>/<date>/<hash>.json` in the cache folder, keyed by source, query and date. A re-run on the same day replays it; a run on a later day fetches again, because the source may have changed. Two runs are comparable only on the same cache date.
 

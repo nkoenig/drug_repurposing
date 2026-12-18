@@ -611,7 +611,7 @@ pub async fn run_live(
 }
 
 /// Compute dimension 2 for one pair: fetch both AlphaFold models, write them
-/// where Foldseek can read them, and shell out.
+/// where the comparison can read them, and run the built-in TM-align.
 ///
 /// Every failure is its own [`StructuralEvidence`] state rather than a silent
 /// `None`. `ARCHITECTURE.md` §3.1b exists because v0.1 reported dimensions it
@@ -623,15 +623,12 @@ async fn structural_evidence(
     disease_uniprot: Option<&str>,
     paralog_uniprot: Option<&str>,
 ) -> StructuralEvidence {
-    if !dr_sources::foldseek::is_available() {
-        return StructuralEvidence::NotRun;
-    }
     compare_structures(
         fetcher,
         work_dir,
         disease_uniprot,
         paralog_uniprot,
-        &dr_sources::foldseek::tm_score,
+        &dr_sources::foldseek::built_in_tm_score,
     )
     .await
 }
@@ -640,10 +637,10 @@ async fn structural_evidence(
 type TmScore<'a> =
     dyn Fn(&Path, &Path, &Path) -> Result<f64, dr_sources::foldseek::FoldseekError> + Sync + 'a;
 
-/// Dimension 2 once Foldseek is known to be on PATH: stage both models, carve
+/// Dimension 2: stage both models, carve
 /// the shared domain, and map every outcome of `tm_score` to its own state.
 ///
-/// `tm_score` is [`dr_sources::foldseek::tm_score`] in the pipeline. It is a
+/// `tm_score` is [`dr_sources::foldseek::built_in_tm_score`] in the pipeline. It is a
 /// parameter so the staging, carving and outcome mapping are testable without
 /// the binary.
 async fn compare_structures(
@@ -746,7 +743,7 @@ async fn compare_structures(
         Err(foldseek::FoldseekError::NoAlignment { .. }) => StructuralEvidence::NoAlignment,
         Err(foldseek::FoldseekError::NotInstalled) => StructuralEvidence::NotRun,
         Err(e) => StructuralEvidence::NoStructure {
-            reason: format!("foldseek failed: {e}"),
+            reason: format!("structure comparison failed: {e}"),
         },
     }
 }
@@ -1868,7 +1865,10 @@ mod tests {
         .await
         {
             StructuralEvidence::NoStructure { reason } => {
-                assert!(reason.starts_with("foldseek failed"), "{reason}")
+                assert!(
+                    reason.starts_with("structure comparison failed"),
+                    "{reason}"
+                )
             }
             other => panic!("expected NoStructure, got {other:?}"),
         }
@@ -1879,7 +1879,7 @@ mod tests {
         let (_tmp, fetcher, work) = structure_scratch("missing");
         let never =
             |_: &Path, _: &Path, _: &Path| -> Result<f64, dr_sources::foldseek::FoldseekError> {
-                panic!("Foldseek must not run without two models")
+                panic!("no comparison may run without two models")
             };
         match compare_structures(&fetcher, &work, None, Some("Q92772"), &never).await {
             StructuralEvidence::NoStructure { reason } => assert!(reason.contains("UniProt")),

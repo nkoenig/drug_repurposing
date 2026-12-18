@@ -353,10 +353,8 @@ fn the_wizard_marks_a_moved_file_and_keeps_a_repeated_runs_own_sources() {
     h.get_by_label("Leave out").click();
     settle(&mut h);
     assert!(h.state().wizard.evidence.measurements.is_empty());
-    // With nothing in the library for a role, the step says where to add it.
-    h.state_mut().wizard.evidence.ema.choice = Choice::Use;
-    settle(&mut h);
-    assert!(has(&h, "Nothing in your data library for this yet"));
+    // The paralog screen is built in and asks for nothing.
+    assert!(has(&h, "AbbVie 36K, Flister 2024"));
 }
 
 #[test]
@@ -515,6 +513,8 @@ fn a_model_is_shown_only_what_the_person_previewed_and_its_proposal_fills_the_fo
     settle(&mut h);
 
     // With no signed-in model chosen, nothing can be asked.
+    h.state_mut().config.reader = None;
+    settle(&mut h);
     assert!(has(&h, "Ask a model to propose this"));
     assert!(has(&h, "choose a model under Models that signs in"));
     h.state_mut().config.reader = Some(ReaderModel::new(Provider::Anthropic, "claude-opus-5-5"));

@@ -262,7 +262,7 @@ pub fn to_document(
 
 /// Whether a gene name is a symbol, matched in its own case: no space, and a
 /// capital or a digit in it (`UTRN`, `REST`, `DRP1`, `c-Myc`).
-fn is_symbol(name: &str) -> bool {
+pub fn is_symbol(name: &str) -> bool {
     !name.contains(char::is_whitespace)
         && name.chars().any(|c| c.is_uppercase() || c.is_ascii_digit())
 }

@@ -21,6 +21,70 @@ pub fn search_page(cache: &Cache, query: &str, cursor: &str, body: &str) -> Resu
     cache.put(&key, body).map(|_| ())
 }
 
+/// `body` as today's answer from `index` to `url`.
+pub fn index_answer(
+    cache: &Cache,
+    index: crate::Index,
+    url: &str,
+    body: &str,
+) -> Result<(), CacheError> {
+    let key = CacheKey::today(crate::search::source_of(index), url);
+    cache.put(&key, body).map(|_| ())
+}
+
+/// `answer` as `reader`'s answer today to piece `index` of `page`, asked as
+/// [`crate::read::ask`] asks it. A figure's image is read from the cache.
+pub fn reading(
+    fetcher: &dr_sources::Fetcher,
+    reader: &dr_sources::reader::ReaderModel,
+    topic: &crate::Topic,
+    genes: &[String],
+    page: &crate::PaperPage,
+    index: usize,
+    answer: &serde_json::Value,
+) -> Result<(), dr_sources::anthropic::ModelError> {
+    let today = chrono::Utc::now().date_naive();
+    reading_on(fetcher, reader, topic, genes, page, index, answer, today)
+}
+
+/// [`reading`], as the answer given on `date`.
+#[allow(clippy::too_many_arguments)]
+pub fn reading_on(
+    fetcher: &dr_sources::Fetcher,
+    reader: &dr_sources::reader::ReaderModel,
+    topic: &crate::Topic,
+    genes: &[String],
+    page: &crate::PaperPage,
+    index: usize,
+    answer: &serde_json::Value,
+    date: chrono::NaiveDate,
+) -> Result<(), dr_sources::anthropic::ModelError> {
+    let piece = &page.pieces[index];
+    let image = match &piece.content {
+        crate::Content::Image { url, mime, .. } => {
+            pmc_oa::file_as_of(fetcher, url, page.fetched_on).map(|f| (mime.clone(), f.bytes))
+        }
+        _ => None,
+    };
+    let shown = crate::read::message(topic, genes, page, piece);
+    let instructions = crate::read::system();
+    dr_sources::reader::cli::store_answer(
+        fetcher,
+        reader,
+        &dr_sources::reader::cli::ToolQuestion {
+            system: &instructions,
+            schema: crate::read::schema(),
+            user: &shown,
+            image: image
+                .as_ref()
+                .map(|(mime, bytes)| dr_sources::reader::cli::QuestionImage { mime, bytes }),
+        },
+        crate::read::PURPOSE,
+        answer,
+        date,
+    )
+}
+
 /// The store's listing for `pmcid`, verbatim.
 pub fn listing(cache: &Cache, pmcid: &str, body: &str) -> Result<(), CacheError> {
     let key = CacheKey::today(pmc_oa::source(), pmc_oa::urls::listing(pmcid));
@@ -274,6 +338,9 @@ pub mod example {
                 compound: "Examplamine".into(),
                 papers: vec!["PMID:101".into()],
             }],
+            indexes: Vec::new(),
+            pair_papers: 0,
+            amounts: Vec::new(),
         }
     }
 

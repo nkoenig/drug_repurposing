@@ -71,7 +71,10 @@ fn a_reader_that_proposes_nothing_is_measured_and_does_not_clear_the_bar() {
         )
         .unwrap();
     assert_eq!((s.gold_rows, s.attempted, s.proposed), (40, 40, 0));
-    assert_eq!(s.fingerprint, reader.fingerprint());
+    assert_eq!(
+        s.fingerprint,
+        dr_layer2::extract::reading_fingerprint(&reader).1
+    );
     assert_eq!(
         s.precision_article_true(),
         None,

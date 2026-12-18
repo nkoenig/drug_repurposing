@@ -33,6 +33,7 @@ fn ran(vocab_names: usize) -> ExtractionFunnel {
         reader: None,
         reader_trust: None,
         readings_not_admitted: 0,
+        papers: Vec::new(),
     }
 }
 
@@ -90,7 +91,7 @@ fn the_stage_that_emptied_is_the_stage_the_report_names() {
     f.statements_about_a_pair = 0;
     let why = f.why_no_reading().unwrap();
     assert!(
-        why.contains("none carried a magnitude-bearing sentence"),
+        why.contains("none has a piece naming both a compound and the target"),
         "{why}"
     );
 
@@ -100,13 +101,13 @@ fn the_stage_that_emptied_is_the_stage_the_report_names() {
     f.sentences_attempted = 0;
     f.sentences_unread = 6;
     let why = f.why_no_reading().unwrap();
-    assert!(why.contains("credential"), "{why}");
+    assert!(why.contains("signed-in tool"), "{why}");
 
     // Everything read and refused: the only one that is about the papers.
     let mut f = ran(5);
     f.readings_verified = 0;
     let why = f.why_no_reading().unwrap();
-    assert!(why.contains("every one was refused"), "{why}");
+    assert!(why.contains("no amount in them passed the checks"), "{why}");
 }
 
 /// A thin vocabulary makes a zero a claim about our words.

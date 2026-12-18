@@ -181,6 +181,7 @@ fn layer2() -> Layer2Report {
                 l1000_matched_symbol: None,
                 l1000_queried: false,
                 hits: vec![],
+                opposing_measurements: Vec::new(),
                 proposed_screen: None,
             },
             slot2_effects: vec![],
@@ -240,6 +241,7 @@ fn each_engine_audit_is_withheld_for_its_own_reason() {
         &safety,
         &identities,
         &dr_core::transfer::TransferPolicy::NotSet,
+        &dr_layer3::exposure::LabelPeaks::NotAsked,
     );
 
     // Layer 1 abstained: no targets ranked, one examined by the Layer 2 report.
@@ -319,6 +321,7 @@ fn a_literature_hit_outnumbered_by_opposing_relations_fails_slot_two_and_says_so
         &safety,
         &identities,
         &dr_core::transfer::TransferPolicy::NotSet,
+        &dr_layer3::exposure::LabelPeaks::NotAsked,
     );
     assert!(l3.emitted_candidates.is_empty());
     let lit = l3

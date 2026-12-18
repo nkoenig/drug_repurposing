@@ -1,0 +1,132 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "facets": {},
+  "total-results": 492325,
+  "items": [
+   {
+    "DOI": "10.31525/cmr-294b05d",
+    "title": [
+     "Orphan designation: Ganaxolone, Treatment of CDKL5 deficiency disorder"
+    ],
+    "author": [
+     {
+      "name": "Case Medical Research",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "role": "author",
+        "vocabulary": "crossref"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Case Medical Research"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2020,
+       2,
+       13
+      ]
+     ]
+    },
+    "type": "journal-article",
+    "is-referenced-by-count": 0
+   },
+   {
+    "DOI": "10.1038/s41598-022-13364-1",
+    "title": [
+     "Cdkl5 mutant zebrafish shows skeletal and neuronal alterations mimicking human CDKL5 deficiency disorder"
+    ],
+    "author": [
+     {
+      "given": "Tatiana",
+      "family": "Varela",
+      "sequence": "first",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Débora",
+      "family": "Varela",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Gil",
+      "family": "Martins",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "Natércia",
+      "family": "Conceição",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     },
+     {
+      "given": "M. Leonor",
+      "family": "Cancela",
+      "sequence": "additional",
+      "affiliation": [],
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Scientific Reports"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2022,
+       6,
+       4
+      ]
+     ]
+    },
+    "type": "journal-article",
+    "abstract": "<jats:title>Abstract</jats:title><jats:p>CDKL5 deficiency disorder (CDD) is a rare neurodevelopmental condition characterized primarily by seizures and impairment of cognitive and motor skills. Additional phenotypes include microcephaly, dysmorphic facial features, and scoliosis. Mutations in cyclin-dependent kinase-like 5 (<jats:italic>CDKL5</jats:italic>) gene, encoding a kinase essential for normal brain development and function, are responsible for CDD. Zebrafish is an accepted biomedical model for the study of several genetic diseases and has many advantages over other models. Therefore, this work aimed to characterize the phenotypic, behavioral, and molecular consequences of the Cdkl5 protein disruption in a <jats:italic>cdkl5</jats:italic> mutant zebrafish line (sa21938). <jats:italic>cdkl5</jats:italic><jats:sup><jats:italic>sa21938</jats:italic></jats:sup> mutants displayed a reduced head size, suggesting microcephaly, a feature frequently observed in CDD individuals. Double staining revealed shorter craniofacial cartilage structures and decrease bone mineralization in <jats:italic>cdkl5</jats:italic> homozygous zebrafish indicating an abnormal craniofacial cartilage development and impaired skeletal development. Motor behavior analysis showed that <jats:italic>cdkl5</jats:italic><jats:sup><jats:italic>sa21938</jats:italic></jats:sup> embryos had less frequency of double coiling suggesting impaired glutamatergic neurotransmission. Locomotor behavior analysis revealed that homozygous embryos swim shorter distances, indicative of impaired motor activity which is one of the main traits of CCD. Although no apparent spontaneous seizures were observed in these models, upon treatment with pentylenetetrazole, seizure behavior and an increase in the distance travelled were observed. Quantitative PCR showed that neuronal markers, including glutamatergic genes were dysregulated in <jats:italic>cdkl5</jats:italic><jats:sup><jats:italic>sa21938</jats:italic></jats:sup> mutant embryos. In conclusion, homozygous <jats:italic>cdkl5</jats:italic><jats:sup><jats:italic>sa21938</jats:italic></jats:sup> zebrafish mimic several characteristics of CDD, thus validating them as a suitable animal model to better understand the physiopathology of this disorder.</jats:p>",
+    "is-referenced-by-count": 19
+   }
+  ],
+  "items-per-page": 2,
+  "query": {
+   "start-index": 0,
+   "search-terms": null
+  }
+ }
+}

@@ -117,6 +117,15 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    /// The name of the paper list this run made, when it read the
+    /// literature and its report is loaded.
+    pub fn survey(&self) -> Option<&str> {
+        match &self.view.as_ref()?.as_ref().ok()?.report.literature {
+            dr_core::disease_model::LiteratureEvidence::Ran(lit) => Some(lit.survey.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn open(run: RunSummary, store: &Path) -> Self {
         let mut me = Self {
             run,
@@ -593,7 +602,7 @@ fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
     if counts[0] == 0 {
         ui.add_space(space::S2);
         widgets::callout(ui, Tone::Neutral, |ui| {
-            ui.label("A record is reachable only when its effect is shown at a dose a patient receives. No source this tool reads links an approved dose to the amount reaching the tissue, so today every measured effect stops at unresolved.");
+            ui.label("A record is reachable only when the drug's label states a peak blood level at or above the concentration the experiment tested. The console does not look that up yet; `dr layer3 run` does, and a run recorded with it shows what it found.");
         });
     }
     true
@@ -1311,6 +1320,15 @@ pub fn literature(ui: &mut Ui, r: &Layer3Report) -> Option<String> {
             lit.papers_read,
             lit.searched_on
         ));
+        for index in &lit.indexes {
+            ui.label(muted(index.as_str()));
+        }
+        if lit.pair_papers > 0 {
+            ui.label(format!(
+                "{} more paper(s) are listed because a search for a compound and a target returned them.",
+                lit.pair_papers
+            ));
+        }
         kv(ui, "Replication rule", lit.replication.describe());
         ui.label(muted(WHAT_A_RESULT_IS));
         if lit.papers_read == 0 {
@@ -1608,10 +1626,6 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                 ui.label(format!("Recorded, but this build cannot read them: {e}"));
             }
             Inputs::Recorded(s) => {
-                let show = |p: &Option<std::path::PathBuf>| match p {
-                    Some(p) => mono(p.display().to_string()),
-                    None => muted("not used"),
-                };
                 kv(
                     ui,
                     "Workspace",
@@ -1621,7 +1635,15 @@ fn inputs_tab(ui: &mut Ui, run: &RunSummary) {
                         s.workspace.display().to_string()
                     }),
                 );
-                kv(ui, "Structures", show(&s.structures));
+                kv(
+                    ui,
+                    "Structures",
+                    if s.compares_structures() {
+                        mono("compared")
+                    } else {
+                        muted("not compared")
+                    },
+                );
                 for role in dr_run::library::Role::ALL {
                     let mut given = s.sources_in(role).peekable();
                     if given.peek().is_none() {

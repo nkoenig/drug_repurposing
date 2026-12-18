@@ -6,6 +6,9 @@ use super::harness::*;
 use dr_sources::reader::{Provider, ReaderModel};
 use dr_survey::seed;
 
+/// The scratch cache holds Europe PMC's answer and no other index's.
+const EPMC: [dr_survey::Index; 1] = [dr_survey::Index::EuropePmc];
+
 struct Lit {
     off: Offline,
     dir: String,
@@ -20,7 +23,14 @@ impl Lit {
     }
 
     fn args<'a>(&'a self, rest: &[&'a str]) -> Vec<&'a str> {
-        let mut v = vec!["literature", "--dir", self.dir.as_str()];
+        // The scratch cache holds Europe PMC's answer and no other index's.
+        let mut v = vec![
+            "--literature-dir",
+            self.dir.as_str(),
+            "--literature-index",
+            "europe-pmc",
+            "literature",
+        ];
         v.extend_from_slice(rest);
         v
     }
@@ -55,7 +65,11 @@ async fn a_search_is_saved_and_listed_as_an_overview_in_every_format() {
         .ok(&["search", "GENE1", "--disease", "GENE1 deficiency"])
         .await;
     assert!(out.contains("LITERATURE SURVEY: GENE1"), "{out}");
-    assert!(out.contains("papers       2 listed of 2 matching"), "{out}");
+    assert!(
+        out.contains("index        Europe PMC: 2 matching, 2 returned"),
+        "{out}"
+    );
+    assert!(out.contains("papers       2 listed"), "{out}");
     assert!(out.contains("PMID:101") && out.contains("An example screen in GENE1 neurons"));
     assert!(out.contains("fetched      0; read by a model 0"), "{out}");
 
@@ -119,7 +133,11 @@ async fn a_search_without_hgnc_takes_the_names_it_is_given() {
             "1",
         ])
         .await;
-    assert!(out.contains("papers       1 listed of 2 matching"), "{out}");
+    assert!(
+        out.contains("index        Europe PMC: 2 matching, 1 returned"),
+        "{out}"
+    );
+    assert!(out.contains("papers       1 listed"), "{out}");
 }
 
 #[tokio::test]
@@ -224,9 +242,20 @@ async fn a_reading_is_kept_shown_and_counted_and_a_failed_one_says_so() {
         let (dir, fetcher, reader) = (PathBuf::from(&l.dir), &l.off.fetcher, reader.clone());
         async move {
             let mut out = Vec::new();
-            literature::run(cmd, dir, fetcher, &reader, tool, format, &mut out)
-                .await
-                .unwrap();
+            literature::run(
+                cmd,
+                dir,
+                fetcher,
+                literature::Reader {
+                    model: &reader,
+                    tool,
+                },
+                &EPMC,
+                format,
+                &mut out,
+            )
+            .await
+            .unwrap();
             String::from_utf8(out).unwrap()
         }
     };
@@ -320,8 +349,19 @@ async fn a_reader_is_scored_only_against_pieces_a_person_read_and_only_when_it_r
         let (dir, fetcher, reader) = (PathBuf::from(&l.dir), &l.off.fetcher, reader.clone());
         async move {
             let mut out = Vec::new();
-            let r =
-                literature::run(cmd, dir, fetcher, &reader, tool, Format::Table, &mut out).await;
+            let r = literature::run(
+                cmd,
+                dir,
+                fetcher,
+                literature::Reader {
+                    model: &reader,
+                    tool,
+                },
+                &EPMC,
+                Format::Table,
+                &mut out,
+            )
+            .await;
             (
                 String::from_utf8(out).unwrap(),
                 r.map_err(|e| format!("{e:#}")),

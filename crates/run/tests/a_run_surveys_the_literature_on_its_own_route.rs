@@ -12,6 +12,7 @@ use dr_layer3::Layer3Report;
 use dr_run::{SurveyReader, SurveySpec, survey::survey_case};
 use dr_sources::cache::{Cache, CacheKey};
 use dr_sources::ema::EmaLookup;
+use dr_sources::free_copy::FreeCopyRoute;
 use dr_sources::http::{Fetcher, RetryPolicy};
 use dr_sources::openfda;
 use dr_sources::pubtator::{self, EntityId};
@@ -39,6 +40,18 @@ fn case(tissues: &[&str]) -> CaseInput {
         current_medications_rxnorm: vec![],
         age_at_onset: None,
         prior_treatments: vec![],
+    }
+}
+
+/// A Layer 2 that retrieved no paper for any compound and target.
+fn layer2(case: &CaseInput) -> dr_layer2::Layer2Report {
+    dr_layer2::Layer2Report {
+        case_id: case.case_id.clone(),
+        disease_name: case.disease_name.clone(),
+        disease_gene: known::cdkl5().unwrap(),
+        target_reports: vec![],
+        pathway_report: None,
+        kg_prior_report: None,
     }
 }
 
@@ -152,7 +165,10 @@ fn tool(dir: &Path, effect: &str, tissue: &str) -> PathBuf {
 }
 
 fn spec() -> SurveySpec {
-    SurveySpec::new("literature")
+    let mut s = SurveySpec::new("literature");
+    // The scratch cache holds Europe PMC's answer and no other index's.
+    s.indexes = vec![dr_survey::Index::EuropePmc];
+    s
 }
 
 async fn run(
@@ -175,9 +191,11 @@ async fn run(
         dir,
         replication,
         &case,
+        &layer2(&case),
         &layer3(&case),
         &reader,
         &EmaLookup::NotConfigured,
+        &FreeCopyRoute::Off,
     )
     .await;
     match got {
@@ -328,6 +346,155 @@ async fn a_result_in_another_tissue_or_a_worsening_is_not_emitted() {
     );
 }
 
+/// `D-092`: the papers Layer 2 fetched for a compound and a target join the
+/// gene's own list, only their pieces naming the pair are read, and every
+/// amount a reading holds is reported with the paper and piece it is from.
+#[tokio::test]
+async fn papers_for_a_compound_and_target_join_the_list_and_amounts_are_reported() {
+    use dr_layer2::literature::{ExtractionFunnel, PairPaperRead};
+    use std::os::unix::fs::PermissionsExt;
+    const UTROPHIN: &str =
+        include_str!("../../layer2/tests/fixtures/utrn/biocjson_22028826_trimmed.json");
+    let dir = tempfile::tempdir().unwrap();
+    let fetcher = seeded(dir.path());
+    let cache = Cache::new(dir.path().join("cache"));
+    let export = |pmid: u32| {
+        CacheKey::today(
+            DbSource::PubTator,
+            pubtator::urls::export_biocjson(&[dr_core::Pmid::new(pmid).unwrap()], true),
+        )
+    };
+    // One pair paper PubTator holds the text of, and one it holds nothing of.
+    cache.put(&export(22028826), UTROPHIN).unwrap();
+    cache.put(&export(303), r#"{"PubTator3":[]}"#).unwrap();
+
+    let pair = |pmid: u32, pmcid: Option<&str>, pieces: &[&str]| PairPaperRead {
+        pmid,
+        title: format!("Paper {pmid}"),
+        doi: None,
+        pmcid: pmcid.map(str::to_string),
+        compound: "Allopurinol".into(),
+        pieces: pieces.iter().map(|p| p.to_string()).collect(),
+    };
+    let mut funnel = ExtractionFunnel::not_run();
+    funnel.papers = vec![
+        // Already one of the gene's own papers: one row, not two.
+        pair(101, Some("PMC1"), &[dr_survey::fetch::RESULTS_LABEL]),
+        pair(22028826, None, &[dr_survey::fetch::RESULTS_LABEL]),
+        pair(303, None, &[dr_survey::fetch::ABSTRACT_LABEL]),
+        // No piece names the pair: listed, and not fetched for it.
+        pair(404, None, &[]),
+    ];
+    let target = known::cdkl2().unwrap();
+    let case = case(&["Brain_Cortex"]);
+    let mut l2 = layer2(&case);
+    l2.target_reports = vec![dr_layer2::combine_target_engines(
+        target.clone(),
+        (dr_core::GeneClass::KinaseOrPhosphatase, None),
+        dr_core::Direction::Up,
+        None,
+        vec![],
+        funnel,
+        dr_layer2::signature::TargetSignatureReport {
+            target,
+            direction: dr_core::Direction::Up,
+            l1000_tier: dr_core::provenance::L1000Tier::Bing,
+            l1000_matched_symbol: None,
+            l1000_queried: false,
+            hits: vec![],
+            opposing_measurements: vec![],
+            proposed_screen: None,
+        },
+        Default::default(),
+    )];
+
+    // One answer to every piece: an amount for the run's target, quoted from
+    // the example paper's results text.
+    let answer = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+    "structured_output": {
+        "describes": "An example result.", "compound_column": "", "result_columns": [],
+        "findings": [],
+        "amounts": [{
+            "agent": "Allopurinol", "agent_is_a_compound": true, "gene": "CDKL2",
+            "measured_entity": "CDKL2 mRNA", "measured_entity_is_the_gene_product": true,
+            "magnitude": 64, "magnitude_kind": "residual_level", "direction": "increase",
+            "measurand": "transcript", "system": "GENE1-deficient neurons", "condition": "",
+            "quote": "Allopurinol restored network activity to 64% of control"
+        }]
+    }})
+    .to_string();
+    let tool = dir.path().join("claude");
+    std::fs::write(
+        &tool,
+        format!("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let model = ReaderModel::new(Provider::ClaudeCode, "example-model");
+    let got = survey_case(
+        &fetcher,
+        &spec(),
+        dir.path(),
+        Replication::NotSet,
+        &case,
+        &l2,
+        &layer3(&case),
+        &SurveyReader {
+            model: &model,
+            tool: Some(tool),
+        },
+        &EmaLookup::NotConfigured,
+        &FreeCopyRoute::Off,
+    )
+    .await;
+    let LiteratureEvidence::Ran(r) = got else {
+        panic!("the literature was not read: {got:?}")
+    };
+
+    // Two from the gene's search, three more for the pair.
+    assert_eq!((r.papers_listed, r.pair_papers), (5, 3));
+    // The gene's paper, and the two pair papers with a piece naming the pair.
+    assert_eq!(r.papers_fetched, 3);
+    assert!(
+        r.not_fully_read
+            .iter()
+            .any(|p| p.paper == "PMID:303" && p.why.contains("nothing fetched")),
+        "{:?}",
+        r.not_fully_read
+    );
+    // The amount is kept where the piece holds its quote, and nowhere else.
+    assert!(!r.amounts.is_empty());
+    for a in &r.amounts {
+        assert_eq!(
+            (a.paper.as_str(), a.compound.as_str(), a.gene.as_str()),
+            ("PMID:101", "Allopurinol", "CDKL2")
+        );
+        assert_eq!(
+            a.amount,
+            "64% of control (a level, not a change) increase, mRNA"
+        );
+        assert_eq!(a.system, "GENE1-deficient neurons");
+    }
+    // An amount is not a disease-model finding: that route lists nothing.
+    assert!(r.emitted.is_empty() && r.leads.is_empty());
+
+    // The pair paper's page holds a reading of the piece naming the pair only.
+    let store = dr_survey::store::SurveyStore::new(dir.path().join("literature"));
+    let survey = store.load("gene1").unwrap().unwrap();
+    assert_eq!(survey.genes.last().map(String::as_str), Some("CDKL2"));
+    let row = survey.row("PMID:22028826").unwrap();
+    assert_eq!(row.wanted_for.len(), 1);
+    let page = store.load_page("gene1", row).unwrap().unwrap();
+    let read: Vec<&str> = page
+        .pieces
+        .iter()
+        .filter(|p| p.reading.is_some())
+        .map(|p| p.label.as_str())
+        .collect();
+    assert_eq!(read, [dr_survey::fetch::RESULTS_LABEL]);
+    assert!(page.amounts().next().is_none(), "its text lacks the quote");
+}
+
 #[tokio::test]
 async fn a_survey_that_cannot_be_made_says_so_and_says_nothing_about_the_papers() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,12 +508,14 @@ async fn a_survey_that_cannot_be_made_says_so_and_says_nothing_about_the_papers(
         dir.path(),
         Replication::NotSet,
         &case,
+        &layer2(&case),
         &layer3(&case),
         &SurveyReader {
             model: &ReaderModel::new(Provider::ClaudeCode, "example-model"),
             tool: None,
         },
         &EmaLookup::NotConfigured,
+        &FreeCopyRoute::Off,
     )
     .await;
     assert!(matches!(got, LiteratureEvidence::Failed { .. }), "{got:?}");
@@ -367,12 +536,16 @@ fn the_equivalent_command_carries_the_survey_and_its_rule() {
     use dr_run::{EvidenceArm, InputSpec};
     let mut spec = InputSpec::new(PathBuf::new(), ".dr-cache", EvidenceArm::AllHeld);
     let plain = spec.equivalent_command(Path::new("c.yaml"), None);
-    assert!(!plain.contains("--survey"), "{plain}");
+    // A run that read no papers and listed none says so with the one switch.
+    assert!(plain.contains("--no-literature"), "{plain}");
 
     spec.survey = Some(SurveySpec::new(".dr-console/literature"));
+    spec.survey.as_mut().unwrap().indexes = vec![dr_survey::Index::EuropePmc];
     let c = spec.equivalent_command(Path::new("c.yaml"), None);
     assert!(
-        c.contains("--survey --survey-dir .dr-console/literature layer3 run"),
+        c.contains(
+            "--literature-dir .dr-console/literature --literature-index europe-pmc layer3 run"
+        ) && !c.contains("--no-literature"),
         "{c}"
     );
 
@@ -383,8 +556,8 @@ fn the_equivalent_command_carries_the_survey_and_its_rule() {
     let c = spec.equivalent_command(Path::new("c.yaml"), None);
     assert!(
         c.contains(
-            "--survey-fetch 5 --reader claude-code:example-model \
-             --survey-min-papers 2 layer3 run"
+            "--literature-fetch 5 --reader claude-code:example-model \
+             --literature-index europe-pmc --literature-min-papers 2 layer3 run"
         ),
         "{c}"
     );

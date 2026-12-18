@@ -122,6 +122,57 @@ pub struct EmaRegister {
     generated_on: Option<String>,
 }
 
+/// Where EMA publishes the report, regenerated daily.
+pub const REPORT_URL: &str =
+    "https://www.ema.europa.eu/en/documents/report/medicines-output-medicines-report_en.xlsx";
+
+/// The report is under 1 MB; anything far larger is not it.
+const MAX_REPORT_BYTES: usize = 20 * 1024 * 1024;
+
+pub fn download_source() -> dr_core::provenance::DbSource {
+    dr_core::provenance::DbSource::Other("ema-medicines-report".into())
+}
+
+/// The report as downloaded for a run.
+#[derive(Debug, Clone)]
+pub struct Downloaded {
+    pub register: EmaRegister,
+    pub sha256: String,
+    pub fetched_on: chrono::NaiveDate,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error(transparent)]
+    Fetch(#[from] crate::http::FetchError),
+    #[error(transparent)]
+    Read(#[from] EmaError),
+}
+
+/// Today's report: from the cache when it was already downloaded today, and
+/// from EMA otherwise. Kept with its SHA-256 under `(source, url, date)`
+/// (invariant 4), and only once it has been read as the report.
+pub async fn download(fetcher: &crate::http::Fetcher) -> Result<Downloaded, DownloadError> {
+    let key = crate::cache::CacheKey::today(download_source(), REPORT_URL);
+    if let Some(kept) = crate::pmc_oa::file_in_cache(fetcher, &key) {
+        return Ok(Downloaded {
+            register: EmaRegister::from_xlsx_bytes(kept.bytes, REPORT_URL)?,
+            sha256: kept.sha256,
+            fetched_on: kept.fetched_on,
+        });
+    }
+    let (bytes, _) = fetcher
+        .get_bytes(&download_source(), REPORT_URL, "*/*", MAX_REPORT_BYTES)
+        .await?;
+    let register = EmaRegister::from_xlsx_bytes(bytes.clone(), REPORT_URL)?;
+    fetcher.store(&key, &crate::pmc_oa::cached_file_body(&bytes))?;
+    Ok(Downloaded {
+        register,
+        sha256: crate::figures::sha256_hex(&bytes),
+        fetched_on: key.date,
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EmaError {
     #[error("reading {path}: {source}")]
@@ -163,10 +214,26 @@ impl EmaRegister {
     /// Load `medicines-output-medicines-report_en.xlsx`.
     pub fn from_xlsx(path: &Path) -> Result<Self, EmaError> {
         let p = path.display().to_string();
-        let mut wb: Xlsx<_> = open_workbook(path).map_err(|source| EmaError::Open {
+        let wb: Xlsx<_> = open_workbook(path).map_err(|source| EmaError::Open {
             path: p.clone(),
             source,
         })?;
+        Self::from_workbook(wb, p)
+    }
+
+    /// Load the report from its bytes; `from` names where they came from.
+    pub fn from_xlsx_bytes(bytes: Vec<u8>, from: &str) -> Result<Self, EmaError> {
+        let wb = Xlsx::new(std::io::Cursor::new(bytes)).map_err(|source| EmaError::Open {
+            path: from.to_string(),
+            source,
+        })?;
+        Self::from_workbook(wb, from.to_string())
+    }
+
+    fn from_workbook<R: std::io::Read + std::io::Seek>(
+        mut wb: Xlsx<R>,
+        p: String,
+    ) -> Result<Self, EmaError> {
         let name = wb
             .sheet_names()
             .first()
@@ -479,5 +546,33 @@ mod tests {
         .to_string();
         assert!(gone.contains("EMEA/H/C/000003"), "{gone}");
         assert!(gone.contains("\"Withdrawn\", not Authorised"), "{gone}");
+    }
+
+    /// A report already downloaded today is read from the cache, with the
+    /// hash it was kept with, and nothing is asked of EMA.
+    #[tokio::test]
+    async fn todays_report_is_read_from_the_cache_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let fetcher = crate::http::Fetcher::with_retry_policy(
+            crate::cache::Cache::new(dir.path()),
+            crate::http::RetryPolicy::none(),
+        )
+        .unwrap();
+        let bytes = std::fs::read(fixture("ema_fixture.xlsx")).unwrap();
+        fetcher
+            .store(
+                &crate::cache::CacheKey::today(download_source(), REPORT_URL),
+                &crate::pmc_oa::cached_file_body(&bytes),
+            )
+            .unwrap();
+        let d = download(&fetcher).await.unwrap();
+        assert_eq!(d.sha256, crate::figures::sha256_hex(&bytes));
+        assert_eq!(
+            d.register.len(),
+            EmaRegister::from_xlsx(&fixture("ema_fixture.xlsx"))
+                .unwrap()
+                .len()
+        );
+        assert_eq!(fetcher.traffic().live_fetches, 0);
     }
 }

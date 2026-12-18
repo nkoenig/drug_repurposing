@@ -601,17 +601,24 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     )
     .unwrap();
     let surveys = env.path("literature");
+    let tool = env.write("claude", "");
     let mut surveyed = Vec::new();
     env.run_into(
         &[
-            "--survey",
+            "--literature",
             "--reader",
             "claude-code:example-model",
-            "--survey-dir",
+            // A stand-in for the signed-in tool, so this does not depend on
+            // one being installed. No paper is listed, so it is never run.
+            "--reader-tool",
+            tool.to_str().unwrap(),
+            "--literature-dir",
             surveys.to_str().unwrap(),
-            "--survey-fetch",
+            "--literature-index",
+            "europe-pmc",
+            "--literature-fetch",
             "3",
-            "--survey-min-papers",
+            "--literature-min-papers",
             "2",
             "layer3",
             "run",
@@ -633,17 +640,27 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     assert!(surveys.join("cdkl2").exists(), "the survey is kept");
 
     // A survey reads every paper it fetches through a signed-in tool, so a
-    // reader that is not one is refused before anything is fetched.
-    let refused = env
-        .run_into(
-            &["--survey", "layer3", "run", yaml_path.to_str().unwrap()],
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap_err();
+    // reader with none makes no survey and the run goes on.
+    let mut unsurveyed = Vec::new();
+    env.run_into(
+        &[
+            "--literature",
+            "--reader",
+            "google:example-model",
+            "layer3",
+            "run",
+            yaml_path.to_str().unwrap(),
+            "--sigcom-limit",
+            "0",
+        ],
+        &mut unsurveyed,
+    )
+    .await
+    .unwrap();
     assert!(
-        format!("{refused:#}").contains("read every paper it fetches"),
-        "{refused:#}"
+        !String::from_utf8(unsurveyed)
+            .unwrap()
+            .contains("replication rule")
     );
 
     assert_eq!(Direction::from(CliDirection::Up), Direction::Up);
@@ -748,6 +765,7 @@ fn adss1_layer2_report() -> Layer2Report {
                 tissue_replication: dr_layer2::replication::TissueReplication::NotApplicable,
                 transfer: dr_layer2::transfer::TransferEvidence::NotApplicable,
             }],
+            opposing_measurements: Vec::new(),
             proposed_screen: Some(ProposedScreen::new(
                 g_adss2.clone(),
                 Direction::Up,
@@ -935,7 +953,8 @@ fn adss1_layer3_report() -> Layer3Report {
             application_number: "NDA208026".into(),
             accession: dr_core::compound::CompoundAccession::unii("786Z46389E").unwrap(),
         },
-    );
+    )
+    .resolved_as("METFORMIN");
     let cand = CandidateBuilder::new(metformin, adss2.clone())
         .target_justification(s1)
         .compound_to_target(eff)
@@ -1093,6 +1112,7 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let unknown = dr_core::compound::CompoundRef::unresolved("BRD-EXAMPLE");
     let context = |proposal| OutcomeContext {
         dose_basis: DoseBasis::Unspecified,
+        exposure: dr_core::exposure::Exposure::NotAssessed,
         tissue_source: TissueSource::EffectsOwnSystem,
         proposal,
     };
@@ -1129,6 +1149,36 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
                 context: context(Proposal::DiseasePrediction),
             }),
         },
+        // The same measurement with a label peak above the tested figure.
+        OutcomeRecord {
+            compound: vc.candidate.compound().clone(),
+            target: vc.candidate.target().clone(),
+            source_engine: "Engine S (test)".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: sort(&OutcomeFacts {
+                compound: vc.candidate.compound(),
+                target_justified: true,
+                effect_state: SlotState::Filled,
+                effect: Some(vc.candidate.compound_to_target()),
+                tissue_state: SlotState::Filled,
+                tissue_basis: None,
+                safety_state: SlotState::Filled,
+                context: OutcomeContext {
+                    exposure: dr_core::exposure::Exposure::compare(
+                        dr_core::exposure::Concentration::parse("10 uM").unwrap(),
+                        dr_core::exposure::PlasmaPeak {
+                            level: dr_core::exposure::Concentration::parse("20 uM").unwrap(),
+                            dose: "500 mg".into(),
+                            quote: "peak plasma levels of 20 uM after 500 mg".into(),
+                            label: "TEST LABEL".into(),
+                            read_by: "test reader, unscored".into(),
+                        },
+                        None,
+                    ),
+                    ..context(Proposal::OnTarget)
+                },
+            }),
+        },
     ];
     report.outcomes = OutcomeLists::Sorted { records };
 
@@ -1140,7 +1190,11 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let table = render(Format::Table);
     for want in [
         "reachable        0",
-        "unresolved       2",
+        "unresolved       3",
+        "!! BLOOD LEVEL ONLY",
+        "a dose on the drug's own label reaches the tested concentration in blood",
+        "label peak blood level 20 uM after 500 mg = 20.000 uM, at or above the 10 uM tested",
+        "read by test reader, unscored",
         "Not sorted here",
         "A passed safety check means only",
         "[gap: exposure]",
@@ -1164,9 +1218,12 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     let header = lines.next().unwrap();
     assert!(header.starts_with("outcome_list,gap,compound,"));
     let columns = header.split(',').count();
-    assert_eq!(columns, 28);
+    assert_eq!(columns, 29);
+    assert!(header.contains(",dose_basis,exposure,safety,"));
     let rows: Vec<&str> = lines.collect();
-    assert_eq!(rows.len(), 2, "one row per record");
+    assert_eq!(rows.len(), 3, "one row per record");
+    assert!(rows[2].contains("label peak blood level 20 uM after 500 mg"));
+    assert!(rows[2].contains("BLOOD LEVEL ONLY"));
     assert!(rows[0].starts_with("unresolved,exposure,Metformin,"));
     assert!(rows[1].contains("NOT AN APPROVED DRUG"));
     harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Csv, w));
@@ -1182,14 +1239,16 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
         String::from_utf8(buf).unwrap()
     };
     // A run that made no survey prints nothing about one.
-    assert!(!table(&report).contains("LITERATURE SURVEY"));
+    assert!(!table(&report).contains("THE LITERATURE"));
 
     report.literature = LiteratureEvidence::Failed {
         why: "the search could not be reached".into(),
     };
     let text = table(&report);
     assert!(
-        text.contains("NOT MADE, which says nothing about the literature: the search could"),
+        text.contains(
+            "NOT LISTED OR READ, which says nothing about the literature: the search could"
+        ),
         "{text}"
     );
 
@@ -1279,4 +1338,60 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
         "{text}"
     );
     assert!(!text.contains(dr_core::disease_model::WHAT_THE_SAFETY_CHECK_COVERS));
+}
+
+/// The label lookup is on unless turned off, through the reader's own
+/// signed-in tool, and a run that cannot look anything up says why.
+#[test]
+fn the_label_lookup_is_on_by_default_and_says_why_when_it_cannot_run() {
+    use dr_sources::reader::{Provider, ReaderModel};
+    let default = Cli::parse_from(["dr", "layer3", "run", "case.yaml"]);
+    assert!(!default.no_exposure);
+    // Reading the literature is one switch, on unless turned off (`D-092`).
+    assert!(!default.no_literature);
+    let off = Cli::parse_from(["dr", "--no-literature", "layer3", "run", "c"]);
+    assert!(off.no_literature);
+    // Turned off and then named again, it is back on.
+    let back_on = Cli::parse_from([
+        "dr",
+        "--no-literature",
+        "--literature",
+        "layer3",
+        "run",
+        "c",
+    ]);
+    assert!(!back_on.no_literature);
+    for retired in ["--extract", "--no-extract", "--survey", "--no-free-copies"] {
+        assert!(Cli::try_parse_from(["dr", retired, "layer3", "run", "c"]).is_err());
+    }
+    assert_eq!(
+        exposure_reader(false, &default.reader, |_| true),
+        Ok(ReaderModel::default_reader())
+    );
+    let codex = ReaderModel::new(Provider::OpenAi, "example-model");
+    assert_eq!(
+        exposure_reader(false, &codex, |_| true).unwrap().provider,
+        Provider::Codex
+    );
+    let named = ReaderModel::new(Provider::ClaudeCode, "example-model");
+    assert_eq!(exposure_reader(false, &named, |_| true), Ok(named.clone()));
+
+    let off = Cli::parse_from(["dr", "--no-exposure", "layer3", "run", "case.yaml"]);
+    assert!(off.no_exposure);
+    assert!(
+        exposure_reader(true, &named, |_| true)
+            .unwrap_err()
+            .contains("--no-exposure")
+    );
+    assert!(
+        exposure_reader(false, &named, |_| false)
+            .unwrap_err()
+            .contains("not installed")
+    );
+    let gemini = ReaderModel::new(Provider::Google, "example-model");
+    assert!(
+        exposure_reader(false, &gemini, |_| true)
+            .unwrap_err()
+            .contains("no signed-in tool")
+    );
 }

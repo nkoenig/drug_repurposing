@@ -335,6 +335,8 @@ struct Traffic {
     live_fetches: AtomicU64,
     failures: AtomicU64,
     absent: AtomicU64,
+    /// Live fetches that were runs of a command-line tool.
+    tool_runs: AtomicU64,
     /// What failed, not just how often (`OQ-22`). A count cannot be chased:
     /// `D-052`'s counter reported `10 failed` on the generated set and no
     /// command could say which source or which query, which is the
@@ -1008,6 +1010,13 @@ impl Fetcher {
     /// replay (`D-032`).
     pub fn count_tool_run(&self) {
         self.traffic.live_fetches.fetch_add(1, Ordering::Relaxed);
+        self.traffic.tool_runs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many of the live fetches were runs of a command-line tool and
+    /// not requests to a host.
+    pub fn tool_runs(&self) -> u64 {
+        self.traffic.tool_runs.load(Ordering::Relaxed)
     }
 
     /// A command-line tool run that produced no usable reading, counted and

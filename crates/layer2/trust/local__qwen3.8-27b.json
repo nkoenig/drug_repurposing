@@ -1,0 +1,17 @@
+{
+  "reader": {
+    "provider": "local",
+    "model": "qwen3.8-27b"
+  },
+  "fingerprint": "7758b7ea5aa2ff94f9a61d36830b72f014d36e245ce6180fdc7f7b187b3d0294",
+  "gold_sha256": "7bcf02e6e6cd87c235cb3fd6ff0f880e9e0f48b04f9ea477ec41a48a0b292bf7",
+  "gold_rows": 40,
+  "attempted": 40,
+  "proposed": 12,
+  "agreed": 11,
+  "agreed_on_alternate": 0,
+  "false_positives": 0,
+  "wrong_measurand": 0,
+  "scored_on": "2026-12-18",
+  "readings_from": "2026-12-18"
+}

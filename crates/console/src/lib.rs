@@ -14,7 +14,7 @@ pub mod icon;
 pub mod inspect;
 pub mod literature;
 pub mod models;
-pub mod papers;
+pub mod reviews;
 pub mod runner;
 pub mod score;
 pub mod theme;

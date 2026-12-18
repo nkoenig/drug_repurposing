@@ -100,11 +100,11 @@ impl Help {
                 ],
             },
             Self::Structures => Topic {
-                title: "Protein structures (Foldseek)",
-                about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. It needs the Foldseek program and downloads AlphaFold models into the folder you name.",
+                title: "Protein structures",
+                about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. The comparison is built in and every run makes it, downloading AlphaFold models as it needs them.",
                 choose: &[
-                    "Use it when Foldseek is installed; it is unavailable on this machine otherwise.",
-                    "Without it, dimension 2 is unscored and every composite score is 0.10 of the scale wider, which makes rankings harder to decide.",
+                    "There is nothing to choose: every run compares structures.",
+                    "A run recorded before this was built in may show structures as not compared; its composites are 0.10 of the scale wider.",
                     "It filters out paralogs that do not share the fold; it rarely separates paralogs within one family.",
                 ],
             },
@@ -188,12 +188,12 @@ impl Help {
                 ],
             },
             Self::PaperReading => Topic {
-                title: "Read papers with a model?",
-                about: "With paper reading on, the chosen model reads each sentence that states a size of effect for a candidate drug and gene. Every answer is checked against the article. A checked reading fills Slot 2, the drug's measured effect on the gene, only when the model has been scored on the gold set and cleared the bar.",
+                title: "Read the literature?",
+                about: "With this on, the run lists the papers on the case's gene from six publication indexes, adds the papers that link each candidate drug to its target, fetches them, and has the chosen model read them. Every answer is checked against the paper's own words. An amount by which a drug changed a target gene fills Slot 2 only when the model has been scored on the gold set and cleared the bar. A drug a paper says improved a model of the disease is reported on a second route, apart.",
                 choose: &[
-                    "Use it when you want the literature read for effect sizes; it is off in every published figure.",
-                    "It needs the model's tool signed in under Models, and each sentence is one call on that account.",
-                    "Sentences per paper caps the calls: one paper can hold dozens of candidate sentences.",
+                    "Use it when you want the papers found and read; it was off in every published figure.",
+                    "It needs the model's tool signed in under Models, and each piece of a paper read is one call on that account.",
+                    "The two counts cap the calls: how many of the gene's papers are read whole, and how many pieces of one paper are read for one drug and target.",
                 ],
             },
             Self::ReaderModel => Topic {
@@ -202,7 +202,7 @@ impl Help {
                 choose: &[
                     "Type the model's full name, such as claude-opus-5-5, not an alias such as opus. An alias can come to mean another model, and the score would not follow it.",
                     "A larger model reads more carefully and uses more of the account per call.",
-                    "A model fills nothing until it has been scored.",
+                    "A model fills nothing until it has been scored. The model on this computer comes with the score it earned on this project's gold set, and needs no account.",
                 ],
             },
             Self::GoldSetScore => Topic {
@@ -210,7 +210,7 @@ impl Help {
                 about: "The gold set is 40 sentences that a person read by hand and labelled right or wrong. Scoring puts each one to the model and compares the answers. The score decides whether the model's readings may fill Slot 2.",
                 choose: &[
                     "The bar: an answer on every row of the project's own gold set, at least 10 proposals, none on a row a person judged unusable, none with the right number on the wrong measurand, and at least 60% of proposals a true reading of the article.",
-                    "Scoring is up to 40 calls on the signed-in account. Rows this model has already read are served from the cache.",
+                    "Scoring is up to 40 calls on the signed-in account, or about an hour on this computer for the model that runs here. Rows this model has already read are served from the cache.",
                     "Score again after changing the model or the prompt; an old score does not carry over.",
                 ],
             },
@@ -224,10 +224,10 @@ impl Help {
             },
             Self::ReviewVerdict => Topic {
                 title: "Agree or disagree with the reading",
-                about: "Records whether you, having read the sentence, agree with what the model and the check returned: the drug, the gene product measured, the size and direction of the change, and the experiment it came from. A review is kept for the team in the workspace; it fills no slot and changes no run.",
+                about: "Records whether you, having read the paper, agree with an amount the model read and the check kept: the drug, the gene product measured, the size and direction of the change, and where it was tested. A review is kept for the team in the workspace; it fills no slot and changes no run.",
                 choose: &[
-                    "Agree when every field is right for this sentence.",
-                    "Disagree when any field is wrong, or when the model found no effect and there is one. Say which field in the note.",
+                    "Agree when every field is right for the piece it was read from.",
+                    "Disagree when any field is wrong.",
                 ],
             },
         }
