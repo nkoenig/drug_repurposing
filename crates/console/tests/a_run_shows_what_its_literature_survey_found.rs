@@ -99,10 +99,8 @@ fn the_literature_tab_keeps_the_route_apart_and_says_what_each_lead_is_short_of(
     assert!(!has(&h, "The safety check asks one thing"));
 
     open(&mut h, ran, Tab::Literature);
-    assert!(has(
-        &h,
-        "2 papers match; 2 listed, 1 fetched, 1 read by a model"
-    ));
+    assert!(has(&h, "2 listed, 1 fetched, 1 read by a model"));
+    assert!(has(&h, "Europe PMC reports 2 matching record(s)"));
     assert!(has(&h, "at least 1 independent paper(s)"));
     assert!(has(
         &h,

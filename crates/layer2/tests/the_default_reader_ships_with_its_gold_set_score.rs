@@ -12,7 +12,7 @@ use dr_sources::reader::{Provider, ReaderModel};
 fn the_shipped_score_is_the_default_readers_and_clears_the_bar() {
     let reader = ReaderModel::default_reader();
     assert_eq!(reader.to_string(), "local:qwen3.8-27b");
-    let ReadingTrust::Measured(score) = ReadingTrust::shipped(&reader) else {
+    let ReadingTrust::Measured(score) = ReadingTrust::shipped_through(&reader, true) else {
         panic!(
             "the shipped score no longer matches {reader}: run `dr --reader {reader} extract \
              score --write-trust crates/layer2/trust/local__qwen3.8-27b.json`"
@@ -27,6 +27,18 @@ fn the_shipped_score_is_the_default_readers_and_clears_the_bar() {
     assert_eq!(score.shortfall(), None, "it clears the bar");
 }
 
+/// The score was taken on the llama.cpp build the program downloads, so the
+/// server at that path must still be that build. Without this the score is
+/// pinned to a file name.
+#[test]
+fn another_engine_at_the_programs_own_path_does_not_borrow_the_score() {
+    let reader = ReaderModel::default_reader();
+    assert_eq!(
+        ReadingTrust::shipped_through(&reader, false),
+        ReadingTrust::Unmeasured
+    );
+}
+
 #[test]
 fn no_other_reader_borrows_the_shipped_score() {
     for other in [
@@ -35,7 +47,7 @@ fn no_other_reader_borrows_the_shipped_score() {
         ReaderModel::scored_default(),
     ] {
         assert_eq!(
-            ReadingTrust::shipped(&other),
+            ReadingTrust::shipped_through(&other, true),
             ReadingTrust::Unmeasured,
             "{other}"
         );

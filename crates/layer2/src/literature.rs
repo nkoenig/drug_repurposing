@@ -528,6 +528,7 @@ async fn read_retrieved_papers(
         )
         .await;
         funnel.papers_read += readings.full_text_read;
+        funnel.papers_whose_full_text_failed += readings.full_text_unavailable;
         funnel
             .papers
             .extend(readings.papers.iter().map(|(p, pieces)| PairPaperRead {
@@ -646,6 +647,10 @@ pub struct ExtractionFunnel {
     pub compounds_unresolved: usize,
     /// Papers whose full text was fetched and parsed.
     pub papers_read: usize,
+    /// Of `papers_read`, how many were read from their abstract alone
+    /// because PMC could not be reached or read. A zero from these is a
+    /// claim about the store, not about the paper (`D-023`).
+    pub papers_whose_full_text_failed: usize,
     /// Magnitude-bearing sentences that were about one of these pairs.
     pub statements_about_a_pair: usize,
     /// Sentences actually put to the model.
@@ -706,6 +711,7 @@ impl ExtractionFunnel {
             compounds_considered: 0,
             compounds_unresolved: 0,
             papers_read: 0,
+            papers_whose_full_text_failed: 0,
             statements_about_a_pair: 0,
             sentences_attempted: 0,
             readings_verified: 0,
@@ -765,12 +771,21 @@ impl ExtractionFunnel {
                 self.compounds_considered
             )
         } else if self.papers_read == 0 {
-            "no paper's full text could be fetched and parsed".into()
+            "no paper had a piece to read: none was fetched and parsed".into()
         } else if self.statements_about_a_pair == 0 {
             format!(
                 "{} paper(s) were read and none has a piece naming both a compound and the \
-                 target",
-                self.papers_read
+                 target{}",
+                self.papers_read,
+                // Without this the sentence reads as a claim about the
+                // literature when it is one about reaching PMC.
+                match self.papers_whose_full_text_failed {
+                    0 => String::new(),
+                    n => format!(
+                        "; {n} of them from the abstract alone, because their PMC copy could \
+                         not be read"
+                    ),
+                }
             )
         } else if self.sentences_unread > 0 && self.sentences_attempted == 0 {
             format!(

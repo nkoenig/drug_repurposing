@@ -67,6 +67,35 @@ fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
     );
 }
 
+/// A recorded run is reproduced from the command the console prints, so
+/// every default that can be off has to be emitted when it was off. A run
+/// recorded before `D-089`/`D-091` had none of them.
+#[test]
+fn the_command_for_a_run_recorded_before_these_defaults_does_not_turn_them_on() {
+    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    s.built_in_paralog_screen = false;
+    s.built_in_l1000 = false;
+    s.fetch_ema = false;
+    s.transfer_threshold = None;
+    s.structure_comparison = false;
+    let c = s.equivalent_command(Path::new("cases/x.yaml"), None);
+    assert!(c.contains("--no-transfer-threshold"), "{c}");
+    assert!(c.contains("--no-redundancy"), "{c}");
+    assert!(c.contains("--no-ema"), "{c}");
+    // There is no switch for this one, so the command says so rather than
+    // printing a line that scores a dimension the run did not.
+    assert!(c.contains("compared no structures"), "{c}");
+
+    // A run that did have them says none of that. `new` leaves EMA to the
+    // caller, so only the two it does default are checked here.
+    let mut now = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    now.fetch_ema = true;
+    let c = now.equivalent_command(Path::new("cases/x.yaml"), None);
+    for off in ["--no-redundancy", "--no-ema", "compared no structures"] {
+        assert!(!c.contains(off), "{off} in {c}");
+    }
+}
+
 #[test]
 fn a_missing_input_file_fails_loading_and_names_the_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -110,14 +139,26 @@ fn the_default_reader_needs_no_trust_file_and_no_other_reader_borrows_its_score(
     s.extract = true;
     s.reader = Some(ReaderModel::default_reader());
     let r = Resolved::load(&s).unwrap();
-    assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
-    assert!(
-        r.notes
-            .iter()
-            .any(|n| n.contains("the program's own score for local:qwen3.8-27b")),
-        "{:?}",
-        r.notes
-    );
+    // The score is for the llama.cpp build the program downloads, so whether
+    // it applies depends on that engine being installed here. Both answers
+    // have to say which they are.
+    if dr_sources::local_model::engine_is_the_pinned_build() {
+        assert!(r.reading_trust.admits(), "{}", r.reading_trust.label());
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("the program's own score for local:qwen3.8-27b")),
+            "{:?}",
+            r.notes
+        );
+    } else {
+        assert_eq!(r.reading_trust, ReadingTrust::Unmeasured);
+        assert!(
+            r.notes.iter().any(|n| n.contains("is not that build")),
+            "{:?}",
+            r.notes
+        );
+    }
 
     s.reader = Some(ReaderModel::new(Provider::ClaudeCode, "claude-opus-5-5"));
     let r = Resolved::load(&s).unwrap();

@@ -1930,11 +1930,6 @@ impl Wizard {
                     EvidenceArm::BlindTest => "blind test: hand-entered measurements hidden",
                 },
             );
-            let used = |p: &Option<PathBuf>| {
-                p.as_ref()
-                    .map(|p| mono(p.display().to_string()))
-                    .unwrap_or_else(|| muted("not used"))
-            };
             kv(
                 ui,
                 "Protein structures",
@@ -1946,7 +1941,13 @@ impl Wizard {
             );
             {
                 use dr_run::library::Role;
-                let of = |role| used(&spec.path_of(role).map(Path::to_path_buf));
+                // A role with no file named may still be filled, by the
+                // program's own copy or by a download (`D-089`). Saying "not
+                // used" for those is the one thing this step must not do.
+                let of = |role| match spec.path_of(role) {
+                    Some(p) => mono(p.display().to_string()),
+                    None => muted(spec.instead_of_a_file(role).unwrap_or("not used")),
+                };
                 kv(ui, "Paralog screen", of(Role::ParalogScreen));
                 kv(ui, "EMA register", of(Role::NonUsApprovals));
                 kv(ui, "L1000 cell lines", of(Role::CellLineRegister));

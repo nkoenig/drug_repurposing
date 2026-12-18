@@ -379,6 +379,7 @@ fn a_survey_and_its_pages_are_kept_on_disk_and_read_back() {
         query: topic().query(),
         searched_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
         hit_count: 1,
+        dropped_by_the_limit: 0,
         papers: vec![
             serde_json::from_value(serde_json::json!({
                 "key": "PMID:101", "pmid": 101, "pmcid": "PMC1", "doi": null, "title": "T",

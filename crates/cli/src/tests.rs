@@ -632,7 +632,7 @@ async fn execute_runs_pubtator_and_layer1_commands_against_cache() {
     .unwrap();
     let surveyed = String::from_utf8(surveyed).unwrap();
     assert!(
-        surveyed.contains("0 papers match; 0 listed, 0 fetched, 0 read by a model"),
+        surveyed.contains("0 listed, 0 fetched, 0 read by a model"),
         "{surveyed}"
     );
     assert!(surveyed.contains("replication rule  at least 2 independent paper(s)"));
@@ -1257,7 +1257,13 @@ fn a_run_that_surveyed_reports_the_disease_model_route_apart_from_the_paralog_ro
     harness::assert_write_errors_propagate(|w| render_layer3(&report, Format::Table, w));
     let text = table(&report);
     assert!(
-        text.contains("2 papers match; 2 listed, 1 fetched, 1 read by a model"),
+        text.contains("2 listed, 1 fetched, 1 read by a model"),
+        "{text}"
+    );
+    // Europe PMC's total is the only one of the six, so it is printed under
+    // its own name and never as the whole search's.
+    assert!(
+        text.contains("Europe PMC reports 2 matching record(s)"),
         "{text}"
     );
     assert!(!text.contains("reader trust"), "{text}");

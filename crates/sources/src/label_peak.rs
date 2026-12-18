@@ -28,7 +28,7 @@ pub const SYSTEM_PROMPT: &str = "You read the pharmacokinetics text of one FDA d
      after a stated dose within the label's recommended dosing. Do not report a metabolite's \
      level, a level in children or in organ impairment, a trough or average level, an AUC, or a \
      level after an overdose. If the text states several, report the one for the highest \
-     recommended dose. Copy the sentence exactly as written. Give the number and the unit \
+     recommended dose. Copy the sentence exactly as written, its final full stop included. Give the number and the unit \
      exactly as the sentence writes them, and the dose exactly as the text writes it. If the \
      text states no such level, or only a range, answer found=false.";
 
@@ -117,6 +117,16 @@ fn unit_continues(after: &str) -> bool {
         })
     };
     if a.to_lowercase().starts_with("per ") {
+        return true;
+    }
+    // A time abbreviation after a space: `45 ng/mL hr` is an AUC. Only the
+    // abbreviations, because a spelled-out `3 mcg/mL hours after dosing` is
+    // prose about when the level was reached, not part of the unit.
+    if after.starts_with(char::is_whitespace)
+        && a.split_whitespace().next().is_some_and(|w| {
+            ["h", "h.", "hr", "hr.", "hrs", "min", "mins"].contains(&w.to_lowercase().as_str())
+        })
+    {
         return true;
     }
     let mut chars = a.chars();
@@ -261,40 +271,116 @@ fn is_not_a_single_level(before: &str, after: &str) -> bool {
     ends_a_range || starts_a_range || a_bound
 }
 
-/// Every place `quote` stands in `hay` as whole sentences: it starts at the
-/// text's start or after a sentence's end, and ends at the text's end or at
-/// a full stop that ends a sentence.
-fn stands_as_whole_sentences(hay: &str, quote: &str) -> bool {
-    hay.match_indices(quote).any(|(at, _)| {
-        let before = &hay[..at];
-        let after = &hay[at + quote.len()..];
-        let starts = before.is_empty()
-            || before
-                .strip_suffix(' ')
-                .is_some_and(|b| b.ends_with(['.', '?', '!', ':']));
-        let ends = after.is_empty()
-            || (quote.ends_with('.') && after.starts_with(' '))
-            || after == "."
-            || after.starts_with(". ");
-        starts && ends
-    })
+/// The sentences of `text`. One ends at a full stop, question mark,
+/// exclamation mark or colon that is followed by a space or by the text's
+/// end, and carries that mark.
+///
+/// A full stop used as an abbreviation (`vs. `) therefore ends a sentence
+/// here too, so such a label is **refused** by [`is_one_sentence_of`] rather
+/// than read across the break (`D-087`): reading across it is how a quote cut
+/// at `vs` drops the second level in `30 mcg/mL vs. 3 mcg/mL` and turns a
+/// refusal into an acceptance.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (k, c) in text.char_indices() {
+        if !matches!(c, '.' | '?' | '!' | ':') {
+            continue;
+        }
+        let end = k + c.len_utf8();
+        let next = text[end..].chars().next();
+        if next.is_none_or(char::is_whitespace) {
+            out.push(text[start..end].trim());
+            start = end;
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..].trim());
+    }
+    out.retain(|s| !s.is_empty());
+    out
 }
 
-/// Whether `quote` runs over a sentence's end: a full stop, a space and a
-/// capital letter inside it.
-fn spans_sentences(quote: &str) -> bool {
-    quote.match_indices(". ").any(|(at, _)| {
-        quote[at + 2..]
-            .chars()
-            .next()
-            .is_some_and(char::is_uppercase)
-    })
+/// Whether `quote` is exactly one sentence of `hay`, its end mark included.
+///
+/// Both halves of "one whole sentence" are this one comparison, because the
+/// two checks this replaced disagreed: a quote running over a sentence's end
+/// was caught only where the next sentence began with a capital letter, so
+/// `... after 5 g.` run on from a dose sentence was kept and printed that
+/// dose against this sentence's level.
+fn is_one_sentence_of(hay: &str, quote: &str) -> bool {
+    let q = quote.trim();
+    sentences(hay).into_iter().any(|s| s == q)
+}
+
+/// The units an amount of drug is written in.
+const DOSE_UNITS: [&str; 7] = ["mg", "g", "mcg", "ug", "\u{b5}g", "\u{3bc}g", "ng"];
+
+/// Whether `unit`, as written after a number, is an amount of drug: a mass,
+/// on its own or per kilogram or square metre.
+fn is_a_dose_unit(unit: &str) -> bool {
+    let unit = unit.trim_start().to_lowercase();
+    let base = ["/kg", "/m2", "/m\u{b2}"]
+        .iter()
+        .find_map(|per| unit.strip_suffix(per))
+        .unwrap_or(&unit);
+    DOSE_UNITS.contains(&base)
+}
+
+/// How many amounts of drug `sentence` states.
+///
+/// A sentence stating two is refused, because nothing here can say which of
+/// them produced the level: `doses of 100 mg and 300 mg ... peak plasma
+/// concentrations of 1.1 and 3.3 mcg/mL` would otherwise print 3.3 mcg/mL
+/// against 100 mg, and the dose is the whole of what the record shows a
+/// person about where the level came from.
+fn doses_stated(sentence: &str) -> usize {
+    let chars: Vec<(usize, char)> = sentence.char_indices().collect();
+    let at = |k: usize| chars.get(k).map(|(_, c)| *c);
+    let byte = |k: usize| chars.get(k).map_or(sentence.len(), |(b, _)| *b);
+    let mut found = 0;
+    let mut k = 0;
+    while k < chars.len() {
+        if !chars[k].1.is_ascii_digit() {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while at(k).is_some_and(|c| c.is_ascii_digit())
+            || (matches!(at(k), Some('.' | ',')) && at(k + 1).is_some_and(|c| c.is_ascii_digit()))
+        {
+            k += 1;
+        }
+        let number_end = k;
+        let mut u = k;
+        if at(u) == Some(' ') {
+            u += 1;
+        }
+        let unit_start = u;
+        while at(u)
+            .is_some_and(|c| c.is_alphabetic() || c == '/' || c.is_ascii_digit() || c == '\u{b2}')
+        {
+            u += 1;
+        }
+        let number = &sentence[byte(start)..byte(number_end)];
+        let written = &sentence[byte(unit_start)..byte(u)];
+        let before = &sentence[..byte(start)];
+        let continues_a_number = before.ends_with(['.', ','])
+            || before
+                .strip_suffix(' ')
+                .is_some_and(|b| b.ends_with(|c: char| c.is_ascii_digit()));
+        if is_a_dose_unit(written) && is_one_number(number) && !continues_a_number {
+            found += 1;
+            k = u;
+        }
+    }
+    found
 }
 
 /// Whether `dose` is written as an amount (`300 mg`, `5 mg/kg`) and stands
 /// in `quote` whole, not inside a longer number or unit.
 fn dose_stands_whole(quote: &str, dose: &str) -> bool {
-    const UNITS: [&str; 7] = ["mg", "g", "mcg", "ug", "\u{b5}g", "\u{3bc}g", "ng"];
+    const UNITS: [&str; 7] = DOSE_UNITS;
     let split = dose
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
         .unwrap_or(dose.len());
@@ -366,7 +452,7 @@ pub fn check(
     if quote.is_empty() || !hay.contains(&quote) {
         return Err("the reader's quote is not in the label verbatim".into());
     }
-    if !stands_as_whole_sentences(&hay, &quote) || spans_sentences(&quote) {
+    if !is_one_sentence_of(&hay, &quote) {
         return Err("the reader's quote is not one whole sentence of the label".into());
     }
     let lower = quote.to_lowercase();
@@ -426,6 +512,13 @@ pub fn check(
     if !dose_stands_whole(&quote, &dose) {
         return Err("the dose the reader gave is not an amount in the quoted sentence".into());
     }
+    if doses_stated(&quote) > 1 {
+        return Err(
+            "the quoted sentence states more than one dose, so it does not say which produced \
+             this level"
+                .into(),
+        );
+    }
     let level = Concentration::new(number, unit)
         .ok_or_else(|| format!("`{value}` is not a positive concentration"))?;
     Ok(PlasmaPeak {
@@ -438,8 +531,9 @@ pub fn check(
 }
 
 /// The molecular weight a label's description states, in g/mol, when it
-/// states exactly one. A label stating two (a salt and its base, say) gives
-/// `None`: nothing here can say which one the peak level is of. So does a
+/// states exactly one. A label stating two gives `None`, whether the two
+/// stand in one clause (a salt and its base, say) or under two mentions of
+/// the phrase: nothing here can say which one the peak level is of. So does a
 /// figure with a thousands separator, in kilodaltons, or given as a range:
 /// those are proteins and polymers, and reading `149,000` as 149 would
 /// inflate a molar level a thousandfold.
@@ -462,6 +556,26 @@ pub fn stated_molecular_weight(label: &OpenFdaLabel) -> Option<f64> {
             })
             .map_or(rest.len(), |(k, _)| k);
         let clause = &rest[..end];
+        // Two weights in one clause: a salt's and its base's, an anhydrate's
+        // and a monohydrate's, or one in brackets after the other. Which the
+        // peak level is of is not stated, and taking the smaller overstates a
+        // molar level by the difference (129.16 against 165.63 is 28%), so the
+        // whole label gives none. The loop below reads the clause's *first*
+        // weight, which is why the count cannot be left to it.
+        let plainly_a_number = |t: &str| {
+            let t = t.trim_end_matches('.');
+            !t.is_empty()
+                && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && t.parse::<f64>().is_ok_and(|n| n >= 10.0)
+        };
+        if clause
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
+            .filter(|t| plainly_a_number(t))
+            .count()
+            > 1
+        {
+            return None;
+        }
         let mut weight: Option<(f64, &str)> = None;
         let mut prev = "";
         let mut offset = 0;
@@ -749,6 +863,53 @@ mod tests {
         check(&p, text, "DRUGOL", "DRUGOL", "test")
     }
 
+    /// Each of these was kept by an earlier version of the checks and each
+    /// puts a wrong figure or a wrong dose on a `reachable` record.
+    #[test]
+    fn a_second_sentence_an_auc_two_doses_and_two_weights_are_refused() {
+        // A second sentence beginning with a figure, run on from the first.
+        let two = "Drugol is well absorbed. The recommended dose of drugol is 10 mg daily. \
+                   90 mcg/mL is the maximum plasma level after 5 g.";
+        let run_on = "The recommended dose of drugol is 10 mg daily. 90 mcg/mL is the maximum \
+                      plasma level after 5 g.";
+        let why = quoted(two, run_on, "90", "mcg/mL", "10 mg").unwrap_err();
+        assert!(why.contains("one whole sentence"), "{why}");
+
+        // An AUC whose time unit follows a space.
+        let auc = "After 10 mg of drugol, the maximum exposure was 45 ng/mL hr in adults.";
+        let why = quoted(auc, auc, "45", "ng/mL", "10 mg").unwrap_err();
+        assert!(why.contains("exactly once"), "{why}");
+        // The same sentence without the time unit is a level.
+        let level = "After 10 mg of drugol, the maximum level was 45 ng/mL in adults.";
+        assert!(quoted(level, level, "45", "ng/mL", "10 mg").is_ok());
+        // A time spelled out is prose about when the level was reached.
+        let when = "After 10 mg of drugol, the maximum level was 45 ng/mL hours after dosing.";
+        assert!(quoted(when, when, "45", "ng/mL", "10 mg").is_ok());
+
+        // Two doses in one sentence: which produced the level is not stated.
+        let both = "Following single oral doses of 100 mg and 300 mg of drugol, mean peak \
+                    plasma concentrations of 3.3 mcg/mL were achieved.";
+        for dose in ["100 mg", "300 mg"] {
+            let why = quoted(both, both, "3.3", "mcg/mL", dose).unwrap_err();
+            assert!(why.contains("more than one dose"), "{why}");
+        }
+
+        // Two weights in one clause, in each of the three ways a label writes
+        // them. Taking the smaller overstates a molar level by 28%.
+        for description in [
+            "The free base has a molecular weight of 129.16 and the hydrochloride salt 165.63.",
+            "Molecular weight: 165.63 (salt), 129.16 (base).",
+            "The molecular weight of the anhydrous free base is 129.16 while that of the \
+             monohydrate is 147.17.",
+        ] {
+            let label = OpenFdaLabel {
+                description: vec![description.into()],
+                ..OpenFdaLabel::default()
+            };
+            assert_eq!(stated_molecular_weight(&label), None, "{description}");
+        }
+    }
+
     #[test]
     fn a_range_a_percentage_and_a_figure_from_another_dose_are_refused() {
         let range = "After 10 mg of drugol, Cmax ranged from 3 to 30 \u{3bc}g/mL.";
@@ -818,8 +979,11 @@ mod tests {
                 .value,
             13.0
         );
-        // The same sentence without its full stop is still that sentence.
-        assert!(quoted(text, whole.trim_end_matches('.'), "13", "mcg/mL", "300 mg").is_ok());
+        // The sentence without its full stop is a fragment. Requiring the
+        // mark is what refuses a quote cut at an abbreviation's full stop,
+        // which is how dropping a second figure turns a refusal into an
+        // acceptance.
+        assert!(quoted(text, whole.trim_end_matches('.'), "13", "mcg/mL", "300 mg").is_err());
         for (fragment, value, dose) in [
             // Cut to drop the first figure, so the metabolite stands alone.
             ("6.5 mcg/mL of oxidrugol are produced.", "6.5", "oxidrugol"),

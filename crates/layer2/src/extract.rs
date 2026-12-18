@@ -492,7 +492,27 @@ impl ReadingTrust {
     /// score when it ships one taken under exactly this reader's request,
     /// and `Unmeasured` otherwise. A shipped score that has gone stale is
     /// never used.
+    ///
+    /// For the model that runs on this computer the score is also for the
+    /// llama.cpp build the program pins, so the server at that path must
+    /// still be that build. Checking only the request would pin the score to
+    /// a file name: another build put or linked there would read under it,
+    /// on any computer, with no flag given.
     pub fn shipped(reader: &ReaderModel) -> Self {
+        Self::shipped_through(
+            reader,
+            reader.provider != dr_sources::reader::Provider::Local
+                || dr_sources::local_model::engine_is_the_pinned_build(),
+        )
+    }
+
+    /// [`Self::shipped`], with whether the engine behind the reader is the
+    /// build the program pinned given rather than looked up, so a test does
+    /// not need that engine installed.
+    pub fn shipped_through(reader: &ReaderModel, the_pinned_engine: bool) -> Self {
+        if !the_pinned_engine {
+            return Self::Unmeasured;
+        }
         SHIPPED_SCORES
             .iter()
             .filter_map(|text| serde_json::from_str::<ReadingTrustScore>(text).ok())
@@ -564,6 +584,11 @@ pub struct PairReadings {
     pub readings: Vec<VerifiedReading>,
     /// Papers whose full text was fetched and parsed.
     pub full_text_read: usize,
+    /// Papers whose PMC copy could not be read -- the store was unreachable
+    /// or unreadable. Counted apart from `full_text_read` because such a
+    /// paper still has its abstract, so it was read and is **not** evidence
+    /// that PMC holds nothing (`D-023`).
+    pub full_text_unavailable: usize,
     /// Magnitude-bearing sentences that were about this pair.
     pub statements_about_pair: usize,
     /// Sentences put to the model.
@@ -914,8 +939,20 @@ const EXCERPT_CHARS: usize = 240;
 /// PMC's open-access copy, else PubTator's text, else a free copy when
 /// `free_copies` is on). A piece is put to the model only when its text or
 /// legend names the compound and the gene, each by a name on record for it
-/// and as a whole word: the compound by the names PubTator resolved it under
-/// (invariant 7), the gene by its HGNC vocabulary (`D-049`). The model reads
+/// and as a whole word: the compound by the names PubTator resolved it under,
+/// the gene by its HGNC vocabulary (`D-049`).
+///
+/// **The compound is matched on those two names and no longer on its MeSH
+/// grounding.** Selection used `CandidateStatement::is_about`, which required
+/// the tagger to have grounded both mentions in one sentence; since `D-092`
+/// the text read is PMC's XML, which carries no annotations, so there is
+/// nothing to ground against. Two consequences to carry: a paper that writes
+/// a synonym the tagger would have grounded to the same MeSH id is **not**
+/// selected, so a zero here is partly a claim about our two spellings; and
+/// this is name matching of the kind invariant 7 bans for *identity*, kept
+/// only because selecting a piece to read is not asserting what the compound
+/// is -- the `CompoundRef` a reading becomes still resolves through an
+/// accession. The model reads
 /// the whole piece once and answers for every gene of the run
 /// (`dr_survey::read`), and every amount it gives for this pair goes through
 /// [`verify`].
@@ -1002,6 +1039,9 @@ pub async fn read_pair(
         // piece like any other.
         if page.pieces.is_empty() {
             continue;
+        }
+        if matches!(page.package, dr_survey::Package::Failed { .. }) {
+            out.full_text_unavailable += 1;
         }
         out.full_text_read += 1;
         let from_free_copy = matches!(page.text_from, Some(dr_survey::TextFrom::FreeCopy(_)));

@@ -319,6 +319,30 @@ impl InputSpec {
     }
 
     /// The path of the one source in `role`, if the run has one.
+    /// What fills `role` when the run names no file for it: the program's
+    /// own copy, a download, or nothing.
+    ///
+    /// Every reader of "which optional inputs did this run have" must ask
+    /// this as well as [`Self::path_of`], or it reports "not used" for a file
+    /// the run did use -- `D-089` made three of these inputs default without
+    /// a path, and the console's Review step, its Inputs tab and the run
+    /// comparison each read the path alone.
+    pub fn instead_of_a_file(&self, role: Role) -> Option<&'static str> {
+        match role {
+            Role::ParalogScreen if self.built_in_paralog_screen => Some("the program's own copy"),
+            Role::CellLineRegister | Role::L1000GeneIndex if self.built_in_l1000 => {
+                Some("the program's own copy")
+            }
+            Role::NonUsApprovals if self.fetch_ema => Some("downloaded for this run"),
+            _ => None,
+        }
+    }
+
+    /// Whether `role` is filled at all, by a named file or otherwise.
+    pub fn fills(&self, role: Role) -> bool {
+        self.sources_in(role).next().is_some() || self.instead_of_a_file(role).is_some()
+    }
+
     pub fn path_of(&self, role: Role) -> Option<&Path> {
         self.sources_in(role).next().map(|s| s.path.as_path())
     }
@@ -430,8 +454,27 @@ impl InputSpec {
         for id in entries {
             args.push(format!("--source {id}"));
         }
-        if let Some(t) = self.transfer_threshold {
-            args.push(format!("--transfer-threshold {t}"));
+        // Every default that can be turned off must be emitted when it is
+        // off, or the printed command runs a different pipeline from the one
+        // it claims to repeat: a run recorded before `D-091` compared no
+        // structures and scored dimension 7 from no screen, and a threshold
+        // of none is the difference between a tumour-line hit filling Slot 3
+        // and being reported as a lead (`D-067`).
+        match self.transfer_threshold {
+            Some(t) => args.push(format!("--transfer-threshold {t}")),
+            None => args.push("--no-transfer-threshold".into()),
+        }
+        if !self.built_in_paralog_screen && self.path_of(Role::ParalogScreen).is_none() {
+            args.push("--no-redundancy".into());
+        }
+        if !self.fetch_ema && self.path_of(Role::NonUsApprovals).is_none() {
+            args.push("--no-ema".into());
+        }
+        if !self.compares_structures() {
+            // There is no such switch since `D-091`: structure comparison is
+            // always on, so a run recorded without it cannot be repeated from
+            // the command line at all, and saying so is the only honest line.
+            args.push("# this run compared no structures; no option turns that off".into());
         }
         if self.evidence == EvidenceArm::BlindTest {
             args.push("--no-curated".into());
@@ -714,6 +757,17 @@ impl Resolved {
                     notes.push(format!(
                         "reader trust: the program's own score for {reader} -- {}",
                         shipped.label()
+                    ));
+                } else if reader.provider == dr_sources::reader::Provider::Local
+                    && !dr_sources::local_model::engine_is_the_pinned_build()
+                {
+                    // Why the score was dropped, rather than a silent
+                    // `Unmeasured` that reads as "no score exists" (`D-023`).
+                    notes.push(format!(
+                        "reader trust: none. The program's score for {reader} is for the \
+                         llama.cpp build it downloads ({}), and the server at that path is \
+                         not that build, so its amounts fill nothing.",
+                        dr_sources::local_model::ENGINE.build
                     ));
                 }
                 shipped

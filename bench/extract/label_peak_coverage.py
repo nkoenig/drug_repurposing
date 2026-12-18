@@ -47,7 +47,12 @@ NOT_ONE_SMALL_MOLECULE = re.compile(r",\d|\s*k|\s*(?:to|[-\u2010-\u2014\u2212])\
 
 
 def one_weight(record):
-    """Approximates `stated_molecular_weight`: exactly one, not a protein's."""
+    """Approximates `stated_molecular_weight`: exactly one, not a protein's.
+
+    Like it, this refuses a clause holding two plainly-written weights -- a
+    salt's and its base's, say. Without that the probe reports a weight the
+    program refuses, and the coverage figure reads high.
+    """
     text = " ".join(" ".join(record.get("description", [])).split()).lower()
     found = []
     for phrase in re.finditer("molecular weight", text):
@@ -55,6 +60,10 @@ def one_weight(record):
         match = WEIGHT.search(clause)
         if not match:
             continue
+        if len([t for t in re.split(r"[\s(),]+", clause)
+                if re.fullmatch(r"\d+(\.\d+)?\.?", t or "")
+                and float(t.rstrip(".")) >= 10]) > 1:
+            return False
         if NOT_ONE_SMALL_MOLECULE.match(clause[match.end():]):
             return False
         value = float(match.group(1))

@@ -88,6 +88,10 @@ pub struct EngineSpec {
     /// The folder the archive unpacks to, and the server in it.
     pub folder: &'static str,
     pub server: &'static str,
+    /// The unpacked server's own hash. The archive's hash is checked once,
+    /// at download; this one is what says the file still sitting at
+    /// [`engine_path`] is that build and not another put there since.
+    pub server_sha256: &'static str,
 }
 
 /// llama.cpp's own release for Linux on x86-64, Vulkan build.
@@ -98,12 +102,34 @@ pub const ENGINE: EngineSpec = EngineSpec {
     bytes: 29_248_369,
     folder: "llama-b13418",
     server: "llama-server",
+    server_sha256: "2aa3c9c98a35a2242c5e37f1617d906aca7d5c7464bf428903d856abb5f7c595",
 };
 
 /// Whether [`ENGINE`] runs on this computer. Elsewhere the person installs
 /// llama.cpp and names its server with `--reader-tool`.
 pub const fn engine_is_built_for_this_computer() -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64"))
+}
+
+/// Whether the server at [`engine_path`] is the build the program pinned,
+/// by its own hash.
+///
+/// The gold-set score is for that build, so this is what the shipped score
+/// rests on: without it the score is pinned to a *file name*, and any
+/// llama.cpp built with another backend, or for another architecture, put or
+/// linked at that path reads under 91.7% with no flag given. It is answered
+/// once per process, since hashing the file on every question would cost
+/// more than it tells.
+///
+/// It does not hash the `libggml-*` libraries the server loads beside it, so
+/// a swapped compute backend is still unseen.
+pub fn engine_is_the_pinned_build() -> bool {
+    static CHECKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CHECKED.get_or_init(|| {
+        engine_path().is_some_and(|p| {
+            sha256_of(&p).is_ok_and(|hex| hex.eq_ignore_ascii_case(ENGINE.server_sha256))
+        })
+    })
 }
 
 /// How long one answer may take. The longest gold row took 215 s.
@@ -291,6 +317,17 @@ fn give_up(engine: &Path, weights: &Path, why: String) {
     list.push((engine.to_path_buf(), weights.to_path_buf(), why));
 }
 
+/// Ask again on a later run of this process.
+///
+/// `dr` is one run per process, so there giving up lasts exactly as long as
+/// the run it is about. The console is one process over many runs, and
+/// without this a single slow load — a cold 16.6 GB read, or a graphics card
+/// busy for a moment — would make every later run in that session report its
+/// pieces unread, citing a run that has ended, until the app was restarted.
+pub fn ask_again() {
+    GIVEN_UP.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// Why one question got no answer.
 enum ChatError {
     TimedOut,
@@ -311,10 +348,25 @@ impl ChatError {
 /// Make sure the server at `engine` is there, downloading the program's own
 /// copy if that is the one named.
 async fn ensure_engine(install: &Install, engine: &Path) -> Result<(), ModelError> {
+    let ours = engine_in(&install.dir, &install.engine);
     if engine.is_file() {
+        // Our own path holding something that is not our own build: the
+        // score the reader would read under was taken on ours.
+        if engine == ours
+            && !sha256_of(engine)
+                .map_err(|e| unavailable(format!("reading {}: {e}", engine.display())))?
+                .eq_ignore_ascii_case(install.engine.server_sha256)
+        {
+            return Err(unavailable(format!(
+                "the llama.cpp server at {} is not the build the program pinned ({}); move it \
+                 aside, or name your own with --reader-tool",
+                engine.display(),
+                install.engine.build
+            )));
+        }
         return Ok(());
     }
-    if engine != engine_in(&install.dir, &install.engine) {
+    if engine != ours {
         return Err(unavailable(format!(
             "there is no llama.cpp server at {}",
             engine.display()
