@@ -11,7 +11,7 @@ use dr_bench::metrics::{
     AbstentionStage, DrugCounts, EntryStatus, PairOutcome, RunOutcome, SlotTally,
 };
 use dr_bench::{Baselines, BenchmarkReport, EntryRun};
-use dr_core::evidence::{CuratedEvidence, Direction};
+use dr_core::evidence::Direction;
 use dr_core::provenance::DbSource;
 use dr_layer1::{
     BiologicalSex, CaseInput, CompositeScore, DimensionStatus, Layer1Report, Layer1Verdict,
@@ -65,14 +65,6 @@ struct Cli {
     /// commands download today's copy and keep it in the cache.
     #[arg(long, global = true)]
     no_ema: bool,
-
-    /// Withhold this project's hand-curated anchor measurements: the Rarebase
-    /// allopurinol -> CDKL2 screen entry and the two curated ADSS2 papers
-    /// (`D-044`). Both anchors' Slot 2 is otherwise supplied by the binary, so
-    /// a run that finds them has not demonstrated that the method can. Expect
-    /// a withheld run to find less; what it misses is the measurement.
-    #[arg(long, global = true)]
-    no_curated: bool,
 
     /// Rank the seven paralog dimensions under the weight vector in this JSON
     /// file instead of the designed one (`D-072`).
@@ -182,8 +174,12 @@ struct Cli {
     l1000_gene_info: Option<PathBuf>,
 
     /// A file of direct compound-on-gene measurements a run may fill Slot 2
-    /// from, in the screen-library YAML layout. Repeatable. These are read
-    /// in addition to the project's own, which `--no-curated` withholds.
+    /// from, in the screen-library YAML layout. Repeatable.
+    ///
+    /// This and `--source` with a compound-measurements entry are the only
+    /// ways a run gets a direct screen measurement: it never holds this
+    /// project's own (`D-099`), so a measurement is used only where someone
+    /// named the file it is in.
     #[arg(long, global = true)]
     screens: Vec<PathBuf>,
 
@@ -368,19 +364,11 @@ fn free_copy_route(on: bool) -> dr_sources::free_copy::FreeCopyRoute {
     }
     let reader = FreeCopyReader::from_env();
     eprintln!(
-        "free copies: Europe PMC{}; pdftotext {}",
+        "free copies: Europe PMC{}; PDF text read in this program (`D-098`)",
         if reader.unpaywall.is_configured() {
             " and Unpaywall"
         } else {
             " only -- Unpaywall NOT asked (DR_UNPAYWALL_EMAIL unset or not an address)"
-        },
-        if reader.pdf.is_available() {
-            format!("at {}", reader.pdf.binary.display())
-        } else {
-            format!(
-                "MISSING at {} -- every PDF copy will report as unreadable",
-                reader.pdf.binary.display()
-            )
         }
     );
     FreeCopyRoute::On(reader)
@@ -593,9 +581,9 @@ enum ExtractCmd {
     ///
     /// Opened for the anchors (`D-046`). Nothing in this repo has ever checked
     /// whether a paper reports allopurinol changing CDKL2 by some amount; both
-    /// anchors' Slot 2 comes from a hand-entered screen or paper that
-    /// `--no-curated` withholds, and if no such paper exists the blinded arm
-    /// cannot exceed 0% recall however good extraction gets.
+    /// anchors' Slot 2 came from a hand-entered screen or paper that no run
+    /// reads any more (`D-099`), and if no such paper exists no run can exceed
+    /// 0% recall however good extraction gets.
     ///
     /// `--dry-run` stops before the model and needs no credential.
     Probe {
@@ -1164,7 +1152,7 @@ async fn execute_with(
     // The scale every composite in this run is a share of. Resolved once and
     // passed down with the other Layer 1 inputs, so one run cannot report
     // figures from two vectors (`D-072`), and announced on stderr for the same
-    // reason `--ema` and `--no-curated` are: a figure whose scale is not
+    // reason `--ema` is: a figure whose scale is not
     // stated cannot be reproduced.
     let weights = resolved.weights.clone();
     if !weights.is_designed() {
@@ -1194,18 +1182,23 @@ async fn execute_with(
         eprintln!("{}", cell_lines.provenance());
         eprintln!("{}", transfer.provenance());
     }
-    // Resolved once, next to the other two global inputs and for the same
-    // reason: a run mode that reaches some commands and not others reports
-    // different answers for the same case without saying so (`D-028`).
-    let curated = resolved.curated;
-    if cli.no_curated {
+    // Said on every run that scores a case, not only when a switch asked for
+    // it: there is no switch (`D-099`), and a reader who is not told cannot
+    // tell this run from one of the runs that did hold those measurements
+    // (`D-023`). Gated like the three lines above, and for the same reason a
+    // store query skips the register provenance: those commands score nothing,
+    // so the note would describe a run that did not happen.
+    if matches!(
+        cli.command,
+        Command::Layer2 { .. } | Command::Layer3 { .. } | Command::Bench { .. }
+    ) {
         eprintln!(
-            "note: {} -- hand-entered anchor measurements are not available to this run",
-            CuratedEvidence::Withheld
+            "note: hand-entered measurements withheld -- no run reads this project's own \
+             screen entry or paper readings, so Slot 2 must come from retrieval"
         );
     }
 
-    // Built once, next to `curated`, and passed down every path for `D-028`'s
+    // Built once and passed down every path for `D-028`'s
     // reason. `Off` costs nothing and is what the benchmarks measured.
     let model_fetcher = Fetcher::with_timeout(
         Cache::new(&cli.cache),
@@ -1369,7 +1362,6 @@ async fn execute_with(
                 let config = Layer2Config {
                     max_targets,
                     sigcom_limit,
-                    curated,
                     ..Layer2Config::default()
                 };
                 let (_l1, l2) = dr_layer2::run_live_case(
@@ -1405,7 +1397,6 @@ async fn execute_with(
                     l1000_index,
                     screens,
                     sigcom_limit,
-                    curated,
                     // This arm has no Layer 1 report to take a class from and
                     // no HGNC lookup in hand, so the ceiling reports
                     // `undetermined` rather than guessing one.
@@ -5112,15 +5103,7 @@ fn describe_abstention(stage: &AbstentionStage) -> String {
 /// (`D-080`). `workspace` is empty, so every path stays relative to the
 /// current directory exactly as it always has.
 fn input_spec(cli: &Cli) -> Result<dr_run::InputSpec> {
-    let mut spec = dr_run::InputSpec::new(
-        PathBuf::new(),
-        cli.cache.clone(),
-        if cli.no_curated {
-            dr_run::EvidenceArm::BlindTest
-        } else {
-            dr_run::EvidenceArm::AllHeld
-        },
-    );
+    let mut spec = dr_run::InputSpec::new(PathBuf::new(), cli.cache.clone());
     use dr_run::library::Role;
     let gene_info = cli.l1000_gene_info.clone();
     // EMA's report is downloaded only for the commands that ask it.
@@ -5684,11 +5667,11 @@ fn measure_rank_support(
     let set = LabeledSet::from_yaml_file(labeled_set)
         .with_context(|| format!("loading labeled set {}", labeled_set.display()))?;
     let reports = load_layer1_reports(layer1)?;
-    // Not this process's `--no-curated`, and not `Blinded`. A Layer 1 report
-    // cannot say which arm produced it, because the flag never reaches Layer 1
-    // (`D-072`): no file under `crates/layer1/src` mentions `CuratedEvidence`,
-    // and the seven dimensions score the same either way. Asserting an arm
-    // here would be stating a property nothing measured.
+    // Not `Blinded`, even though this process is. A Layer 1 report cannot say
+    // which arm produced it, because the withholding never reached Layer 1
+    // (`D-072`): no file under `crates/layer1/src` ever consulted it, and the
+    // seven dimensions score the same either way. Asserting an arm here would
+    // be stating a property nothing measured.
     let arm = dr_rank::Arm::NotRecorded;
     Ok(dr_bench::rank_support::measure(
         &set,
@@ -6006,13 +5989,13 @@ fn run_data(
                 return Ok(());
             }
             let shipped = dr_run::library::shipped_project_measurements();
-            writeln!(out, "shipped   {}  [used unless withheld]", shipped.name)?;
+            writeln!(out, "shipped   {}  [read by no run]", shipped.name)?;
             writeln!(
                 out,
-                "    {} | sha256 {} | withheld by {}",
+                "    {} | sha256 {} | read by {}",
                 shipped.summary,
                 shipped.sha256.short(),
-                shipped.withheld_by
+                shipped.read_by
             )?;
             if lib.entries.is_empty() {
                 writeln!(

@@ -144,17 +144,23 @@ fn the_history_shows_each_run_with_the_verdict_that_matters_most() {
     assert_eq!(v(runs.stopped), history::Verdict::Unfinished);
     assert!(has(&h, "UNFINISHED"));
     assert!(has(&h, "SHORT OF DATA"));
-    assert!(has(&h, "BLIND TEST"));
-    h.state_mut().filter = "blind".into();
+    assert!(has(&h, "HAND-ENTERED ANSWERS HELD"));
+    // The filter reads the arm too, and the arm worth finding is the one a
+    // run can no longer have (`D-099`).
+    h.state_mut().filter = "hand-entered".into();
     settle(&mut h);
     let shown: Vec<_> = h
         .state()
         .history
         .iter()
-        .filter(|r| r.matches("blind"))
+        .filter(|r| r.matches("hand-entered"))
         .map(|r| r.row.run_id)
         .collect();
-    assert_eq!(shown, vec![runs.blind]);
+    assert!(shown.contains(&runs.curated), "{shown:?}");
+    assert!(
+        !shown.contains(&runs.blind) && !shown.contains(&runs.bench),
+        "a run that held nothing by hand is not found by that filter: {shown:?}"
+    );
     h.state_mut().filter = "nothing-matches-this".into();
     settle(&mut h);
     assert!(has(&h, "No run matches that filter"));
@@ -233,6 +239,14 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
     assert!(!has(&h, "EQUIVALENT COMMAND"));
     assert!(has(&h, "the designed vector"));
     assert!(has(&h, "UTC, which is what the cache keys on"));
+    // The console says what the command line says on stderr: no run holds this
+    // project's own measurements (`D-099`, `D-080`). Said here even though the
+    // run being repeated did hold them, because what matters is what *this*
+    // run will do.
+    assert!(
+        has(&h, "hand-entered measurements are never"),
+        "the review step says the measurements are not used"
+    );
 
     // Back through the steps the stepper allows.
     h.get_by_label("Back").click();
@@ -265,7 +279,7 @@ fn the_wizard_reviews_runs_and_shows_results_and_a_failed_run_says_why() {
 
     // A run whose inputs cannot load fails, and the run step says why.
     let ws = dr_console::workspace::Workspace::new(dir.path());
-    let mut bad = dr_run::InputSpec::new(dir.path(), ".dr-cache", dr_run::EvidenceArm::AllHeld);
+    let mut bad = dr_run::InputSpec::new(dir.path(), ".dr-cache");
     bad.set(dr_run::library::Role::Weights, "missing-weights.json");
     let handle = dr_console::runner::RunHandle::start(
         bad,

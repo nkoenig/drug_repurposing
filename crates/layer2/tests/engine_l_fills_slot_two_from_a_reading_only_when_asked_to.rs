@@ -11,7 +11,7 @@
 //! measurement still wins where both exist, and the route is off unless a
 //! caller asks — which is what keeps every existing benchmark figure valid.
 
-use dr_core::evidence::{CuratedEvidence, Direction, ExperimentalCondition, Measurand};
+use dr_core::evidence::{Direction, ExperimentalCondition, Measurand};
 use dr_core::gene::known;
 use dr_core::ids::Pmid;
 use dr_layer2::extract::VerifiedReading;
@@ -73,7 +73,6 @@ fn an_extracted_reading_fills_slot_two_for_a_paper_with_no_curated_entry() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[(
             "Metformin".into(),
             reading(40000001, 1.8, Measurand::Protein),
@@ -106,35 +105,33 @@ fn with_no_readings_slot_two_is_unfilled_exactly_as_before() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[],
     );
     let h = out.iter().find(|h| h.compound == "Metformin").unwrap();
     assert!(h.measured_effect.is_none());
 }
 
-/// A hand-read measurement outranks an extracted one for the same paper.
+/// The reading verified against the article is the only thing that fills.
 ///
-/// A human read that paper; the model read a passage of it. Where both speak
-/// to the same pair the curated branch wins, which is why `--no-curated` is
-/// still the arm that tests the method (`D-044`).
+/// A hand-entered reading used to outrank it for the same paper. Since `D-099`
+/// no run reads those, so what the model read and `verify` checked is what
+/// Slot 2 gets, on the paper where the two used to disagree.
 #[test]
-fn a_curated_measurement_outranks_an_extracted_one() {
+fn only_the_verified_reading_fills_slot_two_for_a_paper_that_was_also_read_by_hand() {
     let adss2 = known::adss2().unwrap();
     let out = evaluate_literature_relations(
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(36058289)])],
-        CuratedEvidence::Admitted,
         &[(
             "Metformin".into(),
             reading(36058289, 9.9, Measurand::Protein),
         )],
     );
     let eff = out[0].measured_effect.as_ref().unwrap();
-    // The curated log2 is 0.85; the extracted fixture's is log2(9.9).
-    assert!((eff.log2_fold_change() - 0.85).abs() < 1e-9);
-    assert_eq!(eff.measurand(), &Measurand::TranscriptAndProtein);
+    // The hand-entered log2 was 0.85; this is the extracted fixture's log2(9.9).
+    assert!((eff.log2_fold_change() - 9.9_f64.log2()).abs() < 1e-9);
+    assert_eq!(eff.measurand(), &Measurand::Protein);
 }
 
 /// Several readings of one pair are normal and they are not interchangeable.
@@ -150,7 +147,6 @@ fn the_strongest_measurand_wins_among_several_readings_of_one_pair() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[
             // Deliberately ordered weakest-first: a fill that took the first
             // match would report the transcript reading.
@@ -181,7 +177,6 @@ fn a_promoter_reporter_reading_alone_leaves_slot_two_unfilled() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[(
             "Metformin".into(),
             reading(40000001, 3.5, Measurand::PromoterReporter),
@@ -198,7 +193,6 @@ fn a_reading_about_another_compound_does_not_fill_this_one() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), relation(), vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[(
             "Imeglimin".into(),
             reading(40000001, 1.8, Measurand::Protein),
@@ -248,7 +242,6 @@ fn a_relation_retrieved_under_a_renamed_symbol_still_finds_its_compound() {
         &adss2,
         Direction::Up,
         vec![("ADSS".into(), gene_first, vec![hit(40000001)])],
-        CuratedEvidence::Admitted,
         &[(
             "Metformin".into(),
             reading(40000001, 1.8, Measurand::Protein),

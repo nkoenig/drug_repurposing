@@ -97,15 +97,16 @@ impl ConsoleApp {
         persist: bool,
         accounts: crate::accounts::Accounts,
     ) -> Self {
-        // With no model chosen, the one that runs on this computer reads,
-        // where the program can get its engine. Elsewhere none is chosen
-        // and the Evidence step asks for one.
+        // The console reads with the model that runs on this computer
+        // (`D-094`), and that is not a choice: a reader saved under Models
+        // before this was the default must not come back as the one that
+        // reads. `config.reader` is still the model the Data screen's
+        // mapping proposals and gold-set scoring use.
         let mut config = config;
-        if config.reader.is_none() && crate::accounts::local_model_can_run() {
+        if config.reader.is_none() {
             config.reader = Some(dr_sources::reader::ReaderModel::default_reader());
         }
-        let mut wizard = Wizard::new(config.workspace.clone());
-        wizard.evidence.reader = config.reader.clone();
+        let wizard = Wizard::new(config.workspace.clone());
         // A test keeps its library in memory; `set_library` gives it a file.
         let (library, library_error) = match persist
             .then(dr_run::registry::DataLibrary::default_path)
@@ -626,9 +627,11 @@ impl ConsoleApp {
         }
     }
 
-    /// Make `reader` the model that reads papers, here and in the wizard.
+    /// Make `reader` the model the Models and Data screens use.
+    ///
+    /// Not the one that reads papers in a run: that is the model which runs
+    /// on this computer, always (`D-094`).
     pub fn choose_reader(&mut self, reader: dr_sources::reader::ReaderModel) {
-        self.wizard.evidence.reader = Some(reader.clone());
         self.config.reader = Some(reader);
         self.save_config();
     }
@@ -874,7 +877,7 @@ fn history_row(ui: &mut Ui, run: &RunSummary, selected: bool) -> egui::Response 
                     badge(
                         ui,
                         run.arm_label(),
-                        if run.is_blind_test() {
+                        if run.held_its_own_answer() {
                             Tone::Warn
                         } else {
                             Tone::Neutral

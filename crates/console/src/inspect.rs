@@ -216,7 +216,7 @@ impl Inspector {
             badge(
                 ui,
                 self.run.arm_label(),
-                if self.run.is_blind_test() {
+                if self.run.held_its_own_answer() {
                     Tone::Warn
                 } else {
                     Tone::Neutral

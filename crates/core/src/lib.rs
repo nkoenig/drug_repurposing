@@ -43,8 +43,8 @@ pub use compound::{
     ApprovalPathway, CompoundAccession, CompoundRef, NonUsJurisdiction, RegulatoryStatus,
 };
 pub use evidence::{
-    ClaimType, Confidence, ContextMatch, CuratedEvidence, Direction, Evidence,
-    ExperimentalCondition, LevelUnits, Levels, Measurand, MeasuredEffect,
+    ClaimType, Confidence, ContextMatch, Direction, Evidence, ExperimentalCondition, LevelUnits,
+    Levels, Measurand, MeasuredEffect,
 };
 pub use gene::GeneRef;
 pub use gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};

@@ -194,6 +194,71 @@ pub fn danger(ui: &mut Ui, enabled: bool, text: &str) -> Response {
     ui.add_enabled(enabled, button(text, p.danger_soft, p.danger, Stroke::NONE))
 }
 
+/// A two-state switch, with both states named either side of it.
+///
+/// `name` is what the control is called, and it does not change with the
+/// state: it is the tooltip on every part of it, what a screen reader
+/// announces, and what a test asks for. Write it as the question the switch
+/// answers, not as a heading.
+/// Both option texts are drawn, the chosen one in full strength and the
+/// other muted, because the switch alone would make the reader guess which
+/// end means what -- the same reason a badge always carries its word.
+///
+/// Returns the switch's own response, which `.changed()` answers for a click
+/// on the switch **or** on either word.
+pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str, off_text: &str, on_text: &str) -> Response {
+    let p = Palette::current(ui.ctx());
+    let mut clicked = false;
+    let mut switch = None;
+    ui.horizontal(|ui| {
+        let word = |ui: &mut Ui, text: &str, active: bool| {
+            let t = if active {
+                RichText::new(text).family(theme::sans_medium())
+            } else {
+                muted(text)
+            };
+            ui.add(egui::Label::new(t).sense(egui::Sense::click()))
+                .on_hover_text(name)
+                .clicked()
+        };
+        clicked |= word(ui, off_text, !*on);
+
+        let (rect, mut response) =
+            ui.allocate_exact_size(Vec2::new(40.0, 22.0), egui::Sense::click());
+        clicked |= response.clicked();
+        if clicked {
+            *on = !*on;
+            response.mark_changed();
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, name)
+        });
+        if ui.is_rect_visible(rect) {
+            let how_far = ui.ctx().animate_bool_responsive(response.id, *on);
+            let track = if *on { p.accent_bg } else { p.surface3 };
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(radius::FULL),
+                track,
+                Stroke::new(1.0, p.border_strong),
+                egui::StrokeKind::Inside,
+            );
+            let r = rect.height() / 2.0 - 3.0;
+            let x = egui::lerp((rect.left() + r + 3.0)..=(rect.right() - r - 3.0), how_far);
+            let knob = if *on { p.on_accent } else { p.fg_muted };
+            ui.painter()
+                .circle(egui::pos2(x, rect.center().y), r, knob, Stroke::NONE);
+        }
+        clicked |= word(ui, on_text, *on);
+        if clicked && !response.changed() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        switch = Some(response);
+    });
+    switch.expect("the switch is always allocated")
+}
+
 /// One slot of the four-slot contract, as a numbered chip.
 ///
 /// Three states and three looks, because a check that ran and failed is not a

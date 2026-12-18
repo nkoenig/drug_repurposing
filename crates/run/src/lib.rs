@@ -30,8 +30,8 @@ pub mod table;
 
 pub use gene::{ResolvedGene, resolve_gene};
 pub use inputs::{
-    DEFAULT_EXTRACT_MAX_STATEMENTS, DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm,
-    InputSpec, Resolved, SurveySpec,
+    DEFAULT_EXTRACT_MAX_STATEMENTS, DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, InputSpec, Resolved,
+    SurveySpec,
 };
 pub use record::Recording;
 pub use survey::SurveyReader;
@@ -55,7 +55,6 @@ pub fn layer2_config(spec: &InputSpec) -> Layer2Config {
     Layer2Config {
         max_targets: spec.max_targets,
         sigcom_limit: spec.sigcom_limit,
-        curated: spec.evidence.curated(),
         ..Layer2Config::default()
     }
 }

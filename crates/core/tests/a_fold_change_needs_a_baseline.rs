@@ -20,8 +20,8 @@
 use dr_core::candidate::{CandidateBuilder, RiskTier, SafetyVerdict};
 use dr_core::compound::{ApprovalPathway, CompoundAccession, CompoundRef, RegulatoryStatus};
 use dr_core::evidence::{
-    ClaimType, Confidence, ContextMatch, CuratedEvidence, Evidence, ExperimentalCondition,
-    LevelUnits, Levels, Measurand, MeasuredEffect,
+    ClaimType, Confidence, ContextMatch, Evidence, ExperimentalCondition, LevelUnits, Levels,
+    Measurand, MeasuredEffect,
 };
 use dr_core::gene::known;
 use dr_core::gene_class::{EvidenceCeiling, GeneClass, TranscriptReach};
@@ -329,16 +329,4 @@ fn levels_that_are_not_numbers_refuse_construction() {
     .unwrap();
     assert_eq!(e.reference_ratio(), None);
     assert!(e.resulting_level().is_some());
-}
-
-#[test]
-fn a_blinded_run_is_a_different_claim_from_a_normal_one() {
-    // `CuratedEvidence` exists so that "the pipeline found allopurinol" and
-    // "the pipeline was handed allopurinol and reported it" cannot be written
-    // the same way. The default is `Admitted`, because withholding is the
-    // deliberate act.
-    assert_eq!(CuratedEvidence::default(), CuratedEvidence::Admitted);
-    assert!(CuratedEvidence::Admitted.admits_curated());
-    assert!(!CuratedEvidence::Withheld.admits_curated());
-    assert!(CuratedEvidence::Withheld.to_string().contains("blinded"));
 }

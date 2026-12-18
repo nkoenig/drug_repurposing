@@ -162,10 +162,11 @@ pub enum StoreError {
 /// have.
 ///
 /// [`dr_rank::Arm::NotRecorded`] is honest about a Layer 1 ranking, which the
-/// flag never reaches. It is not honest about a Layer 3 run: `--no-curated`
-/// reaches Layer 2 and Layer 3, so the arm is always known there, and writing
+/// withholding never reached. It is not honest about a Layer 3 run: the arm is
+/// always known there -- `Blinded` on every run since `D-099` -- and writing
 /// "not recorded" would turn a fact the process holds into a gap in the
-/// record.
+/// record. `Curated` is still accepted, because a store holds the runs it was
+/// written with.
 fn arm_column(arm: dr_rank::Arm) -> Result<&'static str> {
     match arm {
         dr_rank::Arm::Curated => Ok("curated"),

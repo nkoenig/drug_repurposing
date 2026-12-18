@@ -15,7 +15,7 @@ use crate::workspace::{CaseFile, Workspace, WorkspaceCheck};
 use dr_core::tissue::{Classified, classify};
 use dr_layer1::{BiologicalSex, CaseInput, MolecularConsequence, Zygosity};
 use dr_layer3::RunStage;
-use dr_run::{EvidenceArm, InputSpec, ResolvedGene};
+use dr_run::{InputSpec, ResolvedGene};
 use dr_sources::Fetcher;
 use dr_sources::cache::Cache;
 use dr_sources::reader::ReaderModel;
@@ -373,7 +373,6 @@ impl LibraryChoice {
 }
 
 pub struct EvidenceStep {
-    pub arm: EvidenceArm,
     /// What the data library offers. Set by the app.
     pub library: Vec<LibraryChoice>,
     pub redundancy: InputRow,
@@ -392,10 +391,14 @@ pub struct EvidenceStep {
     /// fetches them and has a model read them. Unset until chosen, like
     /// every optional input.
     pub reading: Choice,
-    /// The model that reads: the one chosen under Models, or a recorded
-    /// run's when it is repeated.
+    /// The model that reads. **Not a choice**: the console reads with the
+    /// model that runs on this computer (`D-094`), so this is always
+    /// [`ReaderModel::default_reader`], including on a repeated run that was
+    /// read by another model. The command line is where another reader is
+    /// named.
     pub reader: Option<ReaderModel>,
-    /// Whether that reader's provider is signed in. Set by the app.
+    /// Whether that model can read here: for the built-in one, whether the
+    /// program has an engine for this computer. Set by the app.
     pub reader_signed_in: bool,
     /// The trust score a repeated run read under, as recorded with it.
     pub repeated_trust: Option<dr_layer2::extract::ReadingTrustScore>,
@@ -412,9 +415,6 @@ pub struct EvidenceStep {
 impl Default for EvidenceStep {
     fn default() -> Self {
         Self {
-            // The ordinary run holds every measurement the project has. The
-            // blind test is offered as a test, named for what it checks.
-            arm: EvidenceArm::AllHeld,
             library: Vec::new(),
             redundancy: InputRow::skipped(),
             // Built in: the run downloads EMA's report and reads the
@@ -431,9 +431,9 @@ impl Default for EvidenceStep {
             },
             max_targets: dr_run::DEFAULT_MAX_TARGETS,
             sigcom_limit: dr_run::DEFAULT_SIGCOM_LIMIT,
-            // Read by default (`D-094`); the app sets the reader.
+            // Read by default, by the model that runs here (`D-094`).
             reading: Choice::Use,
-            reader: None,
+            reader: Some(ReaderModel::default_reader()),
             reader_signed_in: false,
             repeated_trust: None,
             reading_max: dr_run::DEFAULT_EXTRACT_MAX_STATEMENTS,
@@ -463,7 +463,6 @@ impl EvidenceStep {
             InputRow::chosen(pick(spec.path_of(role)), spec.path_of(role), fallback)
         };
         Self {
-            arm: spec.evidence,
             library: Vec::new(),
             redundancy: row(Role::ParalogScreen, ""),
             ema: row(Role::NonUsApprovals, ""),
@@ -487,9 +486,9 @@ impl EvidenceStep {
             } else {
                 Choice::Skip
             },
-            reader: spec
-                .reader()
-                .or_else(|| spec.survey.as_ref().and_then(|s| s.reader.clone())),
+            // Repeating a run makes a new run, and a new run reads with the
+            // model that runs here, whatever the recorded one used.
+            reader: Some(ReaderModel::default_reader()),
             reader_signed_in: false,
             repeated_trust: spec.reader_trust_score.clone(),
             reading_max: spec
@@ -553,23 +552,13 @@ impl EvidenceStep {
                 );
             }
             (Choice::Use, None) => {
-                return Some("Choose the model that reads papers under Models first.".into());
+                return Some("The model that reads papers is not available here.".into());
             }
             (Choice::Use, Some(r)) => {
-                if r.provider.cli_binary().is_none() {
-                    return Some(format!(
-                        "{r} reads with an API key, which only the command line uses. Choose Claude Code or Codex under Models."
-                    ));
-                }
-                if !self.reader_signed_in && r.provider == dr_sources::reader::Provider::Local {
-                    return Some(format!(
-                        "{r} cannot run here: {NO_LOCAL_ENGINE} Choose another model under Models."
-                    ));
-                }
                 if !self.reader_signed_in {
                     return Some(format!(
-                        "Sign in to {} under Models first.",
-                        r.provider.label()
+                        "{r} cannot run here: {NO_LOCAL_ENGINE} Turn reading off, or run from the \
+                         command line with --reader-tool naming your own llama.cpp server."
                     ));
                 }
                 if let Err(e) = ws.reading_trust(r) {
@@ -600,7 +589,7 @@ impl EvidenceStep {
     }
 
     pub fn spec(&self, ws: &Workspace) -> InputSpec {
-        let mut s = InputSpec::new(ws.root.clone(), ".dr-cache", self.arm);
+        let mut s = InputSpec::new(ws.root.clone(), ".dr-cache");
         use dr_run::library::Role;
         for (role, row) in [
             (Role::ParalogScreen, &self.redundancy),
@@ -906,7 +895,10 @@ impl Wizard {
                         self.case_step(ui);
                         None
                     }
-                    Step::Evidence => self.evidence_step(ui).then_some(WizardAction::OpenModels),
+                    Step::Evidence => {
+                        self.evidence_step(ui);
+                        None
+                    }
                     Step::Review => {
                         self.review_step(ui);
                         None
@@ -1161,8 +1153,8 @@ impl Wizard {
     // -------------------------------------------------------------- steps
 
     fn workspace_step(&mut self, ui: &mut Ui) {
-        widgets::headline(ui, "Where is the data?");
-        ui.label(muted("The folder that holds the cache, the cases and the data files. The console resolves every path from here, never from the folder it was started in."));
+        widgets::headline(ui, "Which project folder?");
+        ui.label(muted("The folder that holds the cache, the evidence store and the cases. The console resolves every path from here, never from the folder it was started in."));
         ui.add_space(space::S3);
         ui.horizontal(|ui| {
             ui.add(
@@ -1221,27 +1213,6 @@ impl Wizard {
             }
             ui.label(muted("Network paths, and OneDrive, Dropbox, Google Drive or iCloud folders, are detected by path and folder name. A network share or sync client mounted as a drive letter (Google Drive's G:, for one) is not."));
         });
-        if check.exists {
-            ui.add_space(space::S3);
-            card(ui, |ui| {
-                section(ui, "What this machine can do");
-                for c in &check.capabilities {
-                    ui.horizontal_wrapped(|ui| {
-                        badge(
-                            ui,
-                            if c.available {
-                                "available"
-                            } else {
-                                "not available"
-                            },
-                            if c.available { Tone::Good } else { Tone::Warn },
-                        );
-                        ui.label(RichText::new(c.name).family(crate::theme::sans_medium()));
-                        ui.label(muted(c.detail.clone()));
-                    });
-                }
-            });
-        }
     }
 
     fn case_step(&mut self, ui: &mut Ui) {
@@ -1592,175 +1563,81 @@ impl Wizard {
         });
     }
 
-    /// Draws the step; returns whether the Models screen was asked for.
-    fn evidence_step(&mut self, ui: &mut Ui) -> bool {
+    /// Draws the step.
+    fn evidence_step(&mut self, ui: &mut Ui) {
         widgets::headline(ui, "What evidence goes in?");
         ui.add_space(space::S2);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                section(ui, "Hand-entered measurements");
-                crate::help::button(ui, crate::help::Help::EvidenceArm);
-            });
-            ui.radio_value(
-                &mut self.evidence.arm,
-                EvidenceArm::AllHeld,
-                "Use all evidence we hold",
-            )
-            .on_hover_text("Include the project's hand-entered measurements");
-            ui.label(muted("Includes the measurements entered from this project's own documents, each cited to the document and figure it came from."));
-            ui.radio_value(
-                &mut self.evidence.arm,
-                EvidenceArm::BlindTest,
-                "Blind test: hide them",
-            )
-            .on_hover_text("Hide them, to see what the pipeline finds on its own");
-            ui.label(muted("Checks what the pipeline finds without them, which is the situation for a new case that has no such measurement."));
-        });
-        ui.add_space(space::S3);
         let root = self
             .workspace
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_default();
-        let library = self.evidence.library.clone();
-        let offered = |role: Option<dr_run::library::Role>| -> Vec<&LibraryChoice> {
-            library
-                .iter()
-                .filter(|c| Some(c.source.role) == role)
-                .collect()
-        };
-        card(ui, |ui| {
-            section(ui, "Built in");
-            built_in_row(
-                ui,
-                "Paralog screen",
-                "the program's own copy (AbbVie 36K, Flister 2024)",
-                Some(crate::help::Help::ParalogScreen),
-                &mut self.evidence.redundancy,
-                &offered(Some(dr_run::library::Role::ParalogScreen)),
-            );
-            built_in_row(
-                ui,
-                "EU approvals",
-                "EMA's report, downloaded each day it is used",
-                Some(crate::help::Help::EmaRegister),
-                &mut self.evidence.ema,
-                &offered(Some(dr_run::library::Role::NonUsApprovals)),
-            );
-            built_in_row(
-                ui,
-                "L1000 cell lines",
-                "the program's own copy (GEO GSE92742)",
-                None,
-                &mut self.evidence.cells,
-                &offered(Some(dr_run::library::Role::CellLineRegister)),
-            );
-            built_in_row(
-                ui,
-                "L1000 gene index",
-                "the program's own copy (GEO GSE92742)",
-                Some(crate::help::Help::L1000GeneIndex),
-                &mut self.evidence.genes,
-                &offered(Some(dr_run::library::Role::L1000GeneIndex)),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Transfer threshold");
-                ui.add(
-                    TextEdit::singleline(&mut self.evidence.threshold)
-                        .hint_text("not set")
-                        .desired_width(80.0),
-                )
-                .on_hover_text("The smallest carry-over that lets a cancer-line result count");
-                crate::help::button(ui, crate::help::Help::TumourLineTransfer);
-                ui.label(muted("between 0 and 1; 0.05 counts a cancer-line result only when two lines agree; empty leaves transfer unset"));
-            });
-        });
-        ui.add_space(space::S3);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                section(ui, "Your own compound measurements");
-                crate::help::button(ui, crate::help::Help::OwnMeasurements);
-            });
-            ui.label(muted("Measurements you added under Data. Each ticked source can fill Slot 2 for the compounds and genes it measured, cited to the name you gave it. They are read whether or not the project's own measurements are hidden."));
-            let offered = offered(Some(dr_run::library::Role::CompoundMeasurements));
-            if offered.is_empty() && self.evidence.measurements.is_empty() {
-                ui.label(muted("None in your data library."));
-            }
-            for choice in offered {
-                let at = self
-                    .evidence
-                    .measurements
-                    .iter()
-                    .position(|m| m.sha256 == choice.source.sha256);
-                let mut on = at.is_some();
+        // The files every run reads are no longer a card (`D-097`): all four
+        // are built in or downloaded, so the card asked four questions whose
+        // answer is always the same one. A repeated run that named a file of
+        // its own still uses it, and the Review step names it.
+        //
+        // One row survives, and only when a run being repeated named a file
+        // for one of those roles: that file can be missing, which blocks the
+        // step, and taking the card away took away the only way to say "use
+        // the built-in copy instead". It is a way out of a dead end, not an
+        // input, so it is shown only in the dead end.
+        for (name, row) in [
+            ("Paralog screen", &mut self.evidence.redundancy),
+            ("EU approvals", &mut self.evidence.ema),
+            ("L1000 cell lines", &mut self.evidence.cells),
+            ("L1000 gene index", &mut self.evidence.genes),
+        ] {
+            let Some(named) = row.value() else { continue };
+            let named = if named.is_absolute() {
+                named
+            } else {
+                root.join(named)
+            };
+            card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .checkbox(&mut on, &choice.name)
-                        .on_hover_text("Give this source to the run")
-                        .changed()
-                    {
-                        match at {
-                            Some(i) => {
-                                self.evidence.measurements.remove(i);
-                            }
-                            None => self.evidence.measurements.push(choice.source.clone()),
-                        }
+                    kv(ui, name, mono(named.display().to_string()));
+                    if !named.is_file() {
+                        badge(ui, "file not found", Tone::Bad);
                     }
-                    ui.label(muted(choice.summary.clone()));
-                    if choice.on_trial {
-                        badge(ui, "on trial", Tone::Warn);
-                    }
-                    if !choice.ready {
-                        badge(ui, "file moved or changed", Tone::Warn);
-                    }
-                });
-            }
-            // A repeated run's sources that the library does not hold.
-            let known: Vec<_> = library.iter().map(|c| c.source.sha256.clone()).collect();
-            let mut drop = None;
-            for (i, m) in self.evidence.measurements.iter().enumerate() {
-                if known.contains(&m.sha256) {
-                    continue;
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(mono(m.path.display().to_string()));
-                    ui.label(muted(
-                        "from the run being repeated; not in your data library",
-                    ));
-                    if widgets::ghost(ui, true, "Leave out")
-                        .on_hover_text("Do not give this file to the run")
+                    ui.label(muted("named by the run being repeated"));
+                    if widgets::ghost(ui, true, "Use the built-in copy")
+                        .on_hover_text("Read the program's own copy instead of this file")
                         .clicked()
                     {
-                        drop = Some(i);
+                        row.choice = Choice::Skip;
+                        row.path.clear();
                     }
                 });
-            }
-            if let Some(i) = drop {
-                self.evidence.measurements.remove(i);
-            }
-        });
-        ui.add_space(space::S3);
+            });
+            ui.add_space(space::S3);
+        }
+        // The measurement sources a run is given are not shown here
+        // (`D-097`): with an empty data library the card said only "none in
+        // your data library", and nothing in it could be acted on from this
+        // step. They are added under Data and given to a run with `--source`
+        // on the command line; a repeated run keeps the ones it was given,
+        // and the Review step lists them, so none of them is silent.
         card(ui, |ui| {
             section(ui, "Scoring");
             ui.horizontal(|ui| {
-                ui.radio_value(
-                    &mut self.evidence.weights.choice,
-                    Choice::Skip,
+                let mut fitted = self.evidence.weights.choice == Choice::Use;
+                if widgets::toggle(
+                    ui,
+                    &mut fitted,
+                    "Whether paralogs are scored with a fitted weight file",
                     "Designed weights",
-                )
-                .on_hover_text("Score paralogs with the hand-set weights");
-                ui.radio_value(
-                    &mut self.evidence.weights.choice,
-                    Choice::Use,
                     "Weight file",
                 )
-                .on_hover_text("Score paralogs with a fitted weight file");
+                .changed()
+                {
+                    self.evidence.weights.choice = if fitted { Choice::Use } else { Choice::Skip };
+                }
                 crate::help::button(ui, crate::help::Help::Weights);
             });
             if self.evidence.weights.choice == Choice::Use {
                 path_field(ui, &mut self.evidence.weights.path, false, &root);
             }
-            ui.label(muted("The designed vector is hand-set and has no recorded derivation (OQ-33). There is no slider: adjusting weights until a chosen drug wins is barred."));
             ui.horizontal(|ui| {
                 ui.label("Targets examined");
                 ui.add(egui::DragValue::new(&mut self.evidence.max_targets).range(1..=10))
@@ -1770,15 +1647,27 @@ impl Wizard {
                     .on_hover_text("How many L1000 signature hits to take per gene");
                 crate::help::button(ui, crate::help::Help::SearchBreadth);
             });
+            ui.horizontal(|ui| {
+                ui.label("Transfer threshold");
+                ui.add(
+                    TextEdit::singleline(&mut self.evidence.threshold)
+                        .hint_text("not set")
+                        .desired_width(80.0),
+                )
+                .on_hover_text("The smallest carry-over that lets a cancer-line result count");
+                crate::help::button(ui, crate::help::Help::TumourLineTransfer);
+            });
         });
         ui.add_space(space::S3);
         self.literature_card(ui)
     }
 
-    /// Whether the run reads the literature (`D-092`), and how. Returns
-    /// whether Models was asked for.
-    fn literature_card(&mut self, ui: &mut Ui) -> bool {
-        let mut open = false;
+    /// Whether the run reads the literature (`D-092`), and how.
+    ///
+    /// There is no model to choose here: the console reads with the model
+    /// that runs on this computer (`D-094`). Naming another reader is the
+    /// command line's, where its gold-set score has to be named too.
+    fn literature_card(&mut self, ui: &mut Ui) {
         let ws = self.workspace.clone();
         let e = &mut self.evidence;
         card(ui, |ui| {
@@ -1786,18 +1675,9 @@ impl Wizard {
                 section(ui, "Read the literature");
                 crate::help::button(ui, crate::help::Help::PaperReading);
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Find the papers and have a model read them")
-                        .family(crate::theme::sans_medium()),
-                );
-                match e.reading {
-                    Choice::Unset => badge(ui, "choose", Tone::Warn),
-                    Choice::Use => badge(ui, "use", Tone::Good),
-                    Choice::Skip => badge(ui, "don't use", Tone::Neutral),
-                };
-            });
-            ui.label(muted("The run lists the papers on the case's gene from six publication indexes (Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ), adds the papers that link each candidate drug to its target, fetches them, and has the chosen model read them. From one reading it takes two things: by how much a drug changed a target gene, which can fill Slot 2, and which drugs a paper says improved a model of the disease, which is a second route reported apart."));
+            // What the run does and what it takes from a reading are in this
+            // card's "?" (`Help::PaperReading`) and no longer on the step: the
+            // card asked one question and answered it with a paragraph.
             ui.horizontal(|ui| {
                 if ui
                     .radio(e.reading == Choice::Use, "Use")
@@ -1816,51 +1696,26 @@ impl Wizard {
             });
             match e.reading {
                 Choice::Use => {
-                    ui.horizontal(|ui| {
-                        kv(
-                            ui,
-                            "Model",
-                            match &e.reader {
-                                Some(r) => mono(r.to_string()),
-                                None => muted("none chosen"),
-                            },
-                        );
-                        if widgets::ghost(ui, true, "Models…")
-                            .on_hover_text("Sign in and choose the model that reads")
-                            .clicked()
-                        {
-                            open = true;
-                        }
-                        crate::help::button(ui, crate::help::Help::ReaderModel);
-                    });
+                    // The model is not named and not chosen: the console
+                    // reads with the one that runs on this computer
+                    // (`D-096`). No account, and no paper leaves it.
+                    //
+                    // Nor is its gold-set score printed. For this model that
+                    // score ships with the program and never changes, so the
+                    // row only raised a question; what a reader has to know
+                    // is the case where it does not hold, and that is said
+                    // in words below. `D-023`: the two causes stay apart.
                     if let Some(r) = &e.reader {
-                        kv(
-                            ui,
-                            "Signed in",
-                            if r.provider == dr_sources::reader::Provider::Local {
-                                if e.reader_signed_in {
-                                    RichText::new("not needed: it runs on this computer")
-                                } else {
-                                    muted(format!("not needed, but {NO_LOCAL_ENGINE}"))
-                                }
-                            } else if e.reader_signed_in {
-                                RichText::new("yes")
-                            } else {
-                                muted(format!(
-                                    "no: sign in to {} under Models",
-                                    r.provider.label()
-                                ))
-                            },
-                        );
-                        if let Some(ws) = &ws {
-                            kv(
-                                ui,
-                                "Gold-set score",
-                                match ws.reading_trust(r) {
-                                    Ok(t) => RichText::new(t.label()),
-                                    Err(err) => muted(err),
-                                },
-                            );
+                        if !e.reader_signed_in {
+                            ui.label(RichText::new(format!(
+                                "Papers cannot be read on this computer: {NO_LOCAL_ENGINE}"
+                            )));
+                        } else if let Some(ws) = &ws
+                            && !ws.reading_trust(r).is_ok_and(|t| t.admits())
+                        {
+                            ui.label(RichText::new(
+                                "Amounts read from papers will not be used as evidence: this computer is not running the reading model the program measured.",
+                            ));
                         }
                     }
                     ui.horizontal(|ui| {
@@ -1884,12 +1739,6 @@ impl Wizard {
                                 "The disease-model route's replication rule. 0 is not set, and then that route lists no result",
                             );
                     });
-                    ui.label(muted("An amount fills Slot 2 only when this model has been scored on the gold set and cleared the bar. A drug is a result on the disease-model route once that many papers report an improvement and its other three slots are filled; the model's accuracy on that route has not been measured."));
-                    ui.label(muted(match &e.reader {
-                        Some(r) if r.provider == dr_sources::reader::Provider::Local => "Each piece is read on this computer, about a minute each. Readings already made today are not asked again.".into(),
-                        Some(r) => format!("Each piece read is one model call on your {} account. Readings already made today are not asked again.", r.provider.label()),
-                        None => "Each piece read is one model call on the signed-in account.".into(),
-                    }));
                 }
                 Choice::Skip => {
                     ui.label(muted("If not used: no paper is listed or read, Slot 2 comes only from the hand-entered measurements and direct screens, and the run reports the paralog route only."));
@@ -1897,7 +1746,6 @@ impl Wizard {
                 Choice::Unset => {}
             }
         });
-        open
     }
 
     fn review_step(&mut self, ui: &mut Ui) {
@@ -1920,14 +1768,6 @@ impl Wizard {
                 match self.case.resolved_gene() {
                     Some(g) => mono(format!("{} · {}", g.approved_symbol, g.gene.accession())),
                     None => muted("not resolved yet"),
-                },
-            );
-            kv(
-                ui,
-                "Evidence",
-                match spec.evidence {
-                    EvidenceArm::AllHeld => "all evidence we hold",
-                    EvidenceArm::BlindTest => "blind test: hand-entered measurements hidden",
                 },
             );
             kv(
@@ -1966,7 +1806,15 @@ impl Wizard {
                     ui,
                     "Your measurements",
                     if own.is_empty() {
-                        muted("none")
+                        // What the command line says on stderr for every run
+                        // that scores a case (`D-099`). Two entry points that
+                        // describe the same run differently is what `D-080`
+                        // exists to prevent, and a reader who is not told
+                        // cannot tell this run from one that held them.
+                        muted(
+                            "none; this project's own hand-entered measurements are never \
+                             used, so an amount must come from a paper that was read",
+                        )
                     } else {
                         mono(own.join("\n"))
                     },
@@ -2157,56 +2005,6 @@ impl Wizard {
 
 /// An input the run has without being asked. A file of the same kind in the
 /// data library, or one a repeated run named, can stand in for it.
-fn built_in_row(
-    ui: &mut Ui,
-    name: &str,
-    built_in: &str,
-    help: Option<crate::help::Help>,
-    row: &mut InputRow,
-    library: &[&LibraryChoice],
-) {
-    ui.horizontal(|ui| {
-        kv(
-            ui,
-            name,
-            match row.value() {
-                Some(p) => mono(p.display().to_string()),
-                None => RichText::new(built_in),
-            },
-        );
-        if let Some(help) = help {
-            crate::help::button(ui, help);
-        }
-    });
-    if library.is_empty() && row.choice != Choice::Use {
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .radio(row.choice != Choice::Use, "Built in")
-            .on_hover_text("Use what the program has")
-            .clicked()
-        {
-            row.choice = Choice::Skip;
-            row.path.clear();
-        }
-        for choice in library {
-            let path = choice.source.path.display().to_string();
-            if ui
-                .radio(row.choice == Choice::Use && row.path == path, &choice.name)
-                .on_hover_text("Use this file from your data library instead")
-                .clicked()
-            {
-                row.choice = Choice::Use;
-                row.path = path;
-            }
-            if !choice.ready {
-                badge(ui, "file moved or changed", Tone::Warn);
-            }
-        }
-    });
-}
-
 fn path_field(ui: &mut Ui, path: &mut String, folder: bool, root: &Path) {
     ui.horizontal(|ui| {
         ui.add(

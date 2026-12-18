@@ -123,7 +123,7 @@ fn claude_code() -> ReaderModel {
 }
 
 #[test]
-fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
+fn signing_in_runs_the_tools_login_and_the_chosen_model_is_the_one_scoring_uses() {
     let (dir, _runs) = seeded();
     let tools = FakeTools {
         installed: vec![Provider::ClaudeCode],
@@ -153,8 +153,13 @@ fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
     h.state_mut().choose_reader(reader.clone());
     settle(&mut h);
     assert_eq!(h.state().config.reader, Some(reader.clone()));
-    assert_eq!(h.state().wizard.evidence.reader, Some(reader.clone()));
-    assert!(h.state().wizard.evidence.reader_signed_in);
+    // Choosing a model here is for scoring and for the Data screen's mapping
+    // proposals. A run still reads with the model on this computer (`D-094`),
+    // so the wizard's reader does not follow this choice.
+    assert_eq!(
+        h.state().wizard.evidence.reader,
+        Some(ReaderModel::default_reader())
+    );
     assert!(has(&h, "unmeasured: the gold set has not been scored"));
     // The gold set ships in the program, so any project folder can score.
     assert!(has(&h, "Scoring reads 40 gold rows"));
@@ -162,7 +167,12 @@ fn signing_in_runs_the_tools_login_and_the_chosen_model_reaches_the_wizard() {
     h.get_by_label("Sign claude out on this computer").click();
     settle(&mut h);
     assert!(!h.state().accounts.is_signed_in(Provider::ClaudeCode));
-    assert!(!h.state().wizard.evidence.reader_signed_in);
+    // Signing out does not stop a run reading: the reader is the model on
+    // this computer, which has no account.
+    assert_eq!(
+        h.state().wizard.evidence.reader,
+        Some(ReaderModel::default_reader())
+    );
 }
 
 #[test]
@@ -200,22 +210,41 @@ fn a_login_still_in_the_browser_shows_its_output_and_can_be_cancelled() {
     assert!(has(&h, "Sign-out failed: not signed in"));
 }
 
+/// The console reads with the model that runs on this computer and offers no
+/// choice of another (`D-094`), so a reader saved under Models — including one
+/// saved before that was the default — must not become the one that reads.
 #[test]
-fn an_api_reader_cannot_read_in_the_console() {
+fn the_console_reads_with_the_model_on_this_computer_whatever_is_chosen() {
     let (dir, _runs) = seeded();
     let ws = Workspace::new(dir.path());
+    let local = ReaderModel::default_reader();
+
+    // A fresh step, and a step built from a run that was read by another
+    // model, both read with the local one.
+    assert_eq!(
+        dr_console::wizard::EvidenceStep::default().reader,
+        Some(local.clone())
+    );
+
+    // An app started with Claude Code saved as the chosen model.
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(claude_code()),
+    ));
+    settle(&mut h);
+    assert_eq!(h.state().config.reader, Some(claude_code()));
+    assert_eq!(h.state().wizard.evidence.reader, Some(local.clone()));
+
+    // And what the run is given names the local model.
     let mut e = dr_console::wizard::EvidenceStep::default();
     for row in [&mut e.redundancy, &mut e.ema, &mut e.cells, &mut e.genes] {
         row.choice = Choice::Skip;
     }
     e.reading = Choice::Use;
-    e.reader = Some(ReaderModel::scored_default());
     e.reader_signed_in = true;
-    assert!(
-        e.blocks(&ws)
-            .unwrap()
-            .contains("reads with an API key, which only the command line uses")
-    );
+    assert_eq!(e.blocks(&ws), None);
+    assert_eq!(e.spec(&ws).reader(), Some(local));
 }
 
 /// Scoring a reader from the console makes the command line's measurement,
@@ -328,18 +357,26 @@ fn the_evidence_step_shows_the_reader_its_score_and_its_account() {
     assert!(has(&h, "If not used: no paper is listed or read"));
     h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
-    assert!(has(&h, "claude-code:claude-haiku-5-5"));
+    // No model is named here and none can be chosen: the step says what is
+    // read and how much, never by what (`D-096`).
+    assert!(!has(&h, "local:qwen3.8-27b"));
+    assert!(!has(&h, "claude-code:claude-haiku-5-5"));
+    assert!(h.query_by_label("Models…").is_none());
     assert!(has(&h, "Pieces per paper, for a drug and a target"));
     assert!(has(&h, "Papers on the gene, read whole"));
     assert!(has(&h, "Papers that must report an improvement"));
-    assert!(has(
-        &h,
-        "one model call on your Claude (Claude Code) account"
-    ));
-    assert!(has(&h, "unmeasured: the gold set has not been scored"));
-    h.get_by_label("Models…").click();
-    settle(&mut h);
-    assert!(matches!(h.state().view, View::Models));
+    // Where the reading happens is in the card's "?", not on the step.
+    assert!(!has(&h, "Each piece is read on this computer"));
+    assert!(
+        dr_console::help::Help::PaperReading
+            .topic()
+            .choose
+            .iter()
+            .any(|c| c.contains("model on this computer does the reading"))
+    );
+    // The gold-set score is not a row: for this model it ships and never
+    // changes, so only the case where it does not hold is said, in words.
+    assert!(!has(&h, "Gold-set score"));
 }
 
 /// A repeated run shows its reader on the review step, and its recorded
@@ -461,22 +498,43 @@ fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
     settle(&mut h);
     let helps = h.query_all_by_label("?").count();
     assert!(
-        helps >= 10,
-        "arm, two inputs, two built in, threshold, own measurements, weights, breadth, reading and model: {helps}"
+        helps >= 4,
+        "threshold, weights, breadth and reading: {helps}"
     );
 
-    h.get_by_label("Use all evidence we hold").hover();
-    settle(&mut h);
-    assert!(has(&h, "Include the project's hand-entered measurements"));
+    // There is no choice about the hand-entered measurements: no run reads
+    // them (`D-099`), so the step does not offer one.
+    assert!(!has(&h, "Use all evidence we hold"));
+    assert!(!has(&h, "Blind test"));
+
+    // What a control means is in its "?" and not beside it (`D-097`), so
+    // these sentences must be in the topic rather than merely off the step.
+    assert!(!has(
+        &h,
+        "adjusting weights until a chosen drug wins is barred"
+    ));
+    assert!(!has(&h, "0.05 counts a cancer-line result"));
+    let weights = dr_console::help::Help::Weights.topic();
+    assert!(weights.about.contains("no recorded derivation (OQ-33)"));
+    assert!(
+        weights
+            .choose
+            .iter()
+            .any(|c| c.contains("adjusting weights until a chosen drug wins is barred"))
+    );
+    assert!(
+        dr_console::help::Help::TumourLineTransfer
+            .topic()
+            .choose
+            .iter()
+            .any(
+                |c| c.contains("between 0 and 1") && c.contains("0.05 counts a cancer-line result")
+            )
+    );
 
     h.query_all_by_label("?").next().unwrap().click();
     settle(&mut h);
-    assert!(has(&h, "Use all evidence, or run a blind test?"));
     assert!(has(&h, "How to choose"));
-    assert!(has(
-        &h,
-        "Run a blind test to check what the pipeline would find"
-    ));
     h.get_by_label("Close").click();
     settle(&mut h);
     assert!(!has(&h, "How to choose"));
@@ -487,8 +545,8 @@ fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
 #[test]
 fn runs_read_by_different_readers_do_not_compare_clean() {
     use dr_console::compare::input_differences;
-    use dr_run::{EvidenceArm, InputSpec};
-    let mut a = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    use dr_run::InputSpec;
+    let mut a = InputSpec::new("/w", ".dr-cache");
     a.extract = true;
     a.reader = Some(ReaderModel::new(Provider::ClaudeCode, "claude-opus-5-5"));
     let mut b = a.clone();
@@ -535,9 +593,16 @@ fn the_model_on_this_computer_is_offered_with_no_account_and_chosen_in_one_click
     h.state_mut().wizard.step = Step::Evidence;
     h.state_mut().wizard.evidence.reading = Choice::Use;
     settle(&mut h);
-    assert!(has(&h, "local:qwen3.8-27b"));
-    assert!(has(&h, "not needed: it runs on this computer"));
-    assert!(has(&h, "Each piece is read on this computer"));
+    assert!(!has(&h, "local:qwen3.8-27b"), "the model is not named here");
+    // Where the reading happens is in the card's "?", not on the step.
+    assert!(!has(&h, "Each piece is read on this computer"));
+    assert!(
+        dr_console::help::Help::PaperReading
+            .topic()
+            .choose
+            .iter()
+            .any(|c| c.contains("model on this computer does the reading"))
+    );
 
     // The note says where the model is, or that it will be downloaded.
     let spec = &dr_sources::local_model::QWEN_27B;

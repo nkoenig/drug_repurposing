@@ -75,14 +75,6 @@ impl Location {
     }
 }
 
-/// One thing a run can or cannot do on this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Capability {
-    pub name: &'static str,
-    pub available: bool,
-    pub detail: String,
-}
-
 /// What wizard step 1 found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceCheck {
@@ -91,7 +83,6 @@ pub struct WorkspaceCheck {
     pub cache_dates: usize,
     pub cache_responses: usize,
     pub store_exists: bool,
-    pub capabilities: Vec<Capability>,
 }
 
 impl WorkspaceCheck {
@@ -223,30 +214,12 @@ impl Workspace {
         } else {
             (0, 0)
         };
-        let pdftotext = dr_sources::pdftotext::PdfToText::default();
-        let capabilities = vec![
-            Capability {
-                name: "Protein structure comparison",
-                available: true,
-                detail: "built in; dimension 2 can be computed".into(),
-            },
-            Capability {
-                name: "pdftotext",
-                available: pdftotext.is_available(),
-                detail: if pdftotext.is_available() {
-                    format!("at {}", pdftotext.binary.display())
-                } else {
-                    "not found; reading free PDF copies is unavailable (command line only)".into()
-                },
-            },
-        ];
         WorkspaceCheck {
             exists,
             location: Location::of(&self.root),
             cache_dates,
             cache_responses,
             store_exists: self.store_path().is_file(),
-            capabilities,
         }
     }
 }

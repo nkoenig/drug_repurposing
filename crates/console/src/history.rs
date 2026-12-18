@@ -92,8 +92,12 @@ impl RunSummary {
         arm_label(&self.row.arm)
     }
 
-    pub fn is_blind_test(&self) -> bool {
-        self.row.arm == "blinded"
+    /// Whether this run held this project's hand-entered measurements.
+    ///
+    /// Only a run recorded before `D-099` can: no run holds them now, so this
+    /// is the state worth flagging, and it is the one that used to be normal.
+    pub fn held_its_own_answer(&self) -> bool {
+        self.row.arm == "curated"
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -157,8 +161,8 @@ impl RunSummary {
 
 pub fn arm_label(arm: &str) -> &'static str {
     match arm {
-        "curated" => "all evidence",
-        "blinded" => "blind test",
+        "curated" => "HAND-ENTERED ANSWERS HELD",
+        "blinded" => "retrieval only",
         _ => "arm not recorded",
     }
 }

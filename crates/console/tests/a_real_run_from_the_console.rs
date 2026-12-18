@@ -14,7 +14,7 @@ use dr_console::history;
 use dr_console::inspect::Inspector;
 use dr_console::runner::{Outcome, RunHandle};
 use dr_console::workspace::Workspace;
-use dr_run::{EvidenceArm, InputSpec};
+use dr_run::InputSpec;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ fn a_curated_cdkl5_run_emits_allopurinol_is_recorded_and_reads_back() {
         panic!("set DR_CONSOLE_LIVE_WORKSPACE");
     };
     let ws = Workspace::new(PathBuf::from(root));
-    let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache");
     spec.set(
         dr_run::library::Role::NonUsApprovals,
         "data/ema/ema_medicines.xlsx",
@@ -126,7 +126,7 @@ fn a_blind_test_abstains_with_a_proposed_screen_and_compares_cleanly_with_the_cu
         panic!("set DR_CONSOLE_LIVE_WORKSPACE");
     };
     let ws = Workspace::new(PathBuf::from(root));
-    let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache", EvidenceArm::BlindTest);
+    let mut spec = InputSpec::new(ws.root.clone(), ".dr-cache");
     spec.set(
         dr_run::library::Role::NonUsApprovals,
         "data/ema/ema_medicines.xlsx",

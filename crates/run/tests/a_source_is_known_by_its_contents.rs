@@ -2,7 +2,7 @@
 //! what it is called, and a run records the hash of what it read.
 
 use dr_run::library::{ContentHash, Format, InspectError, Role, SourceRef, inspect};
-use dr_run::{EvidenceArm, InputSpec, Resolved};
+use dr_run::{InputSpec, Resolved};
 use std::path::{Path, PathBuf};
 
 fn fixture(name: &str) -> PathBuf {
@@ -104,7 +104,7 @@ fn a_run_records_each_sources_hash_and_refuses_a_file_that_changed() {
     let dir = tempfile::tempdir().unwrap();
     let cells = dir.path().join("cells.txt");
     std::fs::write(&cells, CELL_INFO).unwrap();
-    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache");
     spec.set(Role::CellLineRegister, "cells.txt");
     assert_eq!(spec.sources[0].sha256, None, "not hashed until loaded");
 
@@ -144,7 +144,7 @@ fn a_file_given_in_the_wrong_role_is_refused_and_one_role_takes_one_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("genes.txt"), GENE_INFO).unwrap();
     std::fs::write(dir.path().join("cells.txt"), CELL_INFO).unwrap();
-    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache");
     spec.set(Role::CellLineRegister, "genes.txt");
     let e = format!("{:#}", Resolved::load(&spec).err().unwrap());
     assert!(
@@ -193,8 +193,10 @@ fn a_run_recorded_with_named_paths_reads_back_as_sources_with_no_hash() {
 }
 
 #[test]
-fn compound_measurements_from_a_file_join_the_projects_own_or_stand_alone() {
+fn compound_measurements_come_only_from_the_files_the_run_was_given() {
     let dir = tempfile::tempdir().unwrap();
+    // The shipped record is a fixture here and nothing else: no run reads it
+    // (`D-099`), so the only screens a run holds are the ones it was given.
     let own = dr_layer2::signature::ScreenLibrary::builtin();
     let mut theirs = own.clone();
     theirs.entries[0].compound = "Example compound".into();
@@ -203,15 +205,17 @@ fn compound_measurements_from_a_file_join_the_projects_own_or_stand_alone() {
         serde_yml::to_string(&theirs).unwrap(),
     )
     .unwrap();
-    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache");
     spec.set(Role::CompoundMeasurements, "a.yaml");
     spec.set(Role::CompoundMeasurements, "a.yaml");
     assert_eq!(spec.sources.len(), 2, "this role takes several");
     let r = Resolved::load(&spec).unwrap();
-    assert_eq!(r.screens.entries.len(), own.entries.len() + 2);
+    assert_eq!(
+        r.screens.entries.len(),
+        2,
+        "two files given, and none of the project's own"
+    );
 
-    // The blind test withholds the project's own and keeps what was given.
-    spec.evidence = EvidenceArm::BlindTest;
     spec.sources.truncate(1);
     let r = Resolved::load(&spec).unwrap();
     assert_eq!(r.screens.entries.len(), 1);

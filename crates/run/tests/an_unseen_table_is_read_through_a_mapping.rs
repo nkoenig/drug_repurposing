@@ -10,7 +10,7 @@ use dr_run::table::{
     ColumnKind, EffectUnit, GeneNaming, Mapping, MappingError, Proposer, TableKind, apply, profile,
     read_table,
 };
-use dr_run::{EvidenceArm, InputSpec, Resolved};
+use dr_run::{InputSpec, Resolved};
 use std::path::Path;
 
 /// Example rows, not measurements: the numbers are made up for the test.
@@ -153,7 +153,7 @@ fn a_mapping_cannot_name_a_missing_column_omit_what_it_must_state_or_read_nothin
 fn a_run_reads_a_mapped_table_and_records_the_mapping_with_it() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "s.csv", SCREEN);
-    let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::BlindTest);
+    let mut spec = InputSpec::new(dir.path(), ".dr-cache");
     spec.put(SourceRef::mapped("s.csv", mapping()));
     let r = Resolved::load(&spec).unwrap();
     assert_eq!(r.screens.entries.len(), 2);
@@ -180,7 +180,7 @@ fn a_run_reads_a_mapped_table_and_records_the_mapping_with_it() {
         (false, "Example screen, unpublished"),
     ] {
         source.on_trial = on_trial;
-        let mut spec = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::BlindTest);
+        let mut spec = InputSpec::new(dir.path(), ".dr-cache");
         spec.put(source.clone());
         let r = Resolved::load(&spec).unwrap();
         for e in &r.screens.entries {
@@ -256,7 +256,7 @@ fn the_library_keeps_what_was_added_and_notices_a_moved_or_edited_file() {
         lib.get(&cells_id).unwrap().status(),
         Status::Changed { .. }
     ));
-    let mut spec = InputSpec::new(d, ".dr-cache", EvidenceArm::AllHeld);
+    let mut spec = InputSpec::new(d, ".dr-cache");
     spec.put(lib.get(&cells_id).unwrap().source_ref().unwrap());
     assert!(Resolved::load(&spec).is_err());
 

@@ -36,7 +36,7 @@ impl Recording {
                 dr_version: crate::VERSION.to_string(),
                 cache_dir: spec.cache.display().to_string(),
                 cache_date: now.date_naive(),
-                arm: spec.evidence.arm(),
+                arm: dr_rank::Arm::Blinded,
                 weights: weights.clone(),
                 inputs: Some(spec.to_json()),
             })

@@ -4,7 +4,6 @@ use crate::library::{Loaded, Role, SourceRef, load_source};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use dr_core::disease_model::Replication;
-use dr_core::evidence::CuratedEvidence;
 use dr_core::transfer::{TransferPolicy, TransferThreshold};
 use dr_layer1::Layer1Inputs;
 use dr_layer2::Layer2Inputs;
@@ -27,45 +26,6 @@ pub const DEFAULT_SIGCOM_LIMIT: usize = 3;
 /// `--extract-max-statements`'s default.
 pub const DEFAULT_EXTRACT_MAX_STATEMENTS: usize = 3;
 
-/// Whether a run held this project's hand-entered measurements (`D-044`).
-///
-/// The names say what each arm is for. Holding them is the ordinary run: the
-/// Rarebase screen is a measurement, cited to the document and figure it came
-/// from. Withholding them is a test of what the pipeline finds for a case
-/// that has no such measurement, which is every new case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceArm {
-    /// Every measurement the project holds, including the hand-entered ones.
-    AllHeld,
-    /// The hand-entered measurements withheld (`--no-curated`).
-    BlindTest,
-}
-
-impl EvidenceArm {
-    pub fn curated(self) -> CuratedEvidence {
-        match self {
-            Self::AllHeld => CuratedEvidence::Admitted,
-            Self::BlindTest => CuratedEvidence::Withheld,
-        }
-    }
-
-    /// The same fact in the vocabulary the evidence store records (`D-072`).
-    pub fn arm(self) -> dr_rank::Arm {
-        match self {
-            Self::AllHeld => dr_rank::Arm::Curated,
-            Self::BlindTest => dr_rank::Arm::Blinded,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AllHeld => "all evidence",
-            Self::BlindTest => "blind test",
-        }
-    }
-}
-
 /// Everything a case run is given apart from the case, as data.
 ///
 /// Recorded with every run (store schema 3), so a past run can be repeated
@@ -82,7 +42,6 @@ pub struct InputSpec {
     /// directory, which is what the command line has always used.
     pub workspace: PathBuf,
     pub cache: PathBuf,
-    pub evidence: EvidenceArm,
     /// A folder a run recorded before `D-091` staged AlphaFold models in.
     /// Nothing sets it now; a recorded one is still used when that run is
     /// repeated.
@@ -207,7 +166,6 @@ impl SurveySpec {
 struct InputSpecWire {
     workspace: PathBuf,
     cache: PathBuf,
-    evidence: EvidenceArm,
     structures: Option<PathBuf>,
     #[serde(default)]
     sources: Vec<SourceRef>,
@@ -259,7 +217,6 @@ impl From<InputSpecWire> for InputSpec {
         Self {
             workspace: w.workspace,
             cache: w.cache,
-            evidence: w.evidence,
             structures: w.structures,
             sources,
             transfer_threshold: w.transfer_threshold,
@@ -286,15 +243,10 @@ impl InputSpec {
     }
 
     /// A spec with every optional input unset, for `workspace`.
-    pub fn new(
-        workspace: impl Into<PathBuf>,
-        cache: impl Into<PathBuf>,
-        evidence: EvidenceArm,
-    ) -> Self {
+    pub fn new(workspace: impl Into<PathBuf>, cache: impl Into<PathBuf>) -> Self {
         Self {
             workspace: workspace.into(),
             cache: cache.into(),
-            evidence,
             structures: None,
             sources: Vec::new(),
             transfer_threshold: Some(dr_core::transfer::DEFAULT_TRANSFER_THRESHOLD),
@@ -329,11 +281,15 @@ impl InputSpec {
     /// comparison each read the path alone.
     pub fn instead_of_a_file(&self, role: Role) -> Option<&'static str> {
         match role {
-            Role::ParalogScreen if self.built_in_paralog_screen => Some("the program's own copy"),
-            Role::CellLineRegister | Role::L1000GeneIndex if self.built_in_l1000 => {
-                Some("the program's own copy")
+            // Named, not just "built in": this is the only place a reader
+            // now learns which dataset a run read (`D-097`).
+            Role::ParalogScreen if self.built_in_paralog_screen => {
+                Some("the program's own copy (AbbVie 36K, Flister 2024)")
             }
-            Role::NonUsApprovals if self.fetch_ema => Some("downloaded for this run"),
+            Role::CellLineRegister | Role::L1000GeneIndex if self.built_in_l1000 => {
+                Some("the program's own copy (GEO GSE92742)")
+            }
+            Role::NonUsApprovals if self.fetch_ema => Some("EMA's report, downloaded for this run"),
             _ => None,
         }
     }
@@ -476,9 +432,6 @@ impl InputSpec {
             // the command line at all, and saying so is the only honest line.
             args.push("# this run compared no structures; no option turns that off".into());
         }
-        if self.evidence == EvidenceArm::BlindTest {
-            args.push("--no-curated".into());
-        }
         // Reading the literature is one switch (`D-092`). A run recorded
         // before then could read papers for compounds and targets without
         // listing the gene's own, or the reverse; no command repeats that,
@@ -576,8 +529,6 @@ pub struct Resolved {
     pub sources: Vec<SourceRef>,
     kg_root: PathBuf,
     pub transfer: TransferPolicy,
-    pub curated: CuratedEvidence,
-    pub arm: dr_rank::Arm,
     /// Whether the reader's verified readings may fill Slot 2 (`D-081`).
     pub reading_trust: ReadingTrust,
     /// What loading said, in order, for the caller to show: the command line
@@ -662,7 +613,9 @@ impl Resolved {
         let mut cells = None;
         let mut l1000 = None;
         let mut weights = None;
-        let mut screens = ScreenLibrary::for_run(spec.evidence.curated());
+        // No run reads the hand-entered measurements (`D-099`). Screens come
+        // only from a file a person named.
+        let mut screens = ScreenLibrary::default();
         let mut sources = Vec::new();
         for source in &spec.sources {
             if !source.role.allows_many() && spec.sources_in(source.role).count() > 1 {
@@ -802,8 +755,6 @@ impl Resolved {
             sources,
             kg_root: spec.run_root(),
             transfer,
-            curated: spec.evidence.curated(),
-            arm: spec.evidence.arm(),
             notes,
         })
     }

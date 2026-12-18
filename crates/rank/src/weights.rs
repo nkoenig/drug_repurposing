@@ -86,18 +86,25 @@ pub const MIN_WEIGHT: f64 = 1e-4;
 /// the pipeline is supposed to find, so the arm is part of a fit's identity
 /// rather than a detail of how it was run.
 ///
-/// Three states, and the third is the one that matters today. **`--no-curated`
-/// does not reach Layer 1**: measured 2026-11-16 by `D-072`, no file under
-/// `crates/layer1/src` mentions `CuratedEvidence`, so the seven paralog
-/// dimensions score identically in both arms and a Layer 1 report cannot say
+/// Three states, and since `D-099` only two of them can be produced. No run
+/// holds those measurements any more, so a run records `Blinded`; `Curated`
+/// survives because a store written before then holds runs that did, and a
+/// figure quoted off one of them is a figure off a pipeline that was handed
+/// part of its answer.
+///
+/// The third is the one that matters for a Layer 1 report, and it always did:
+/// the withholding never reached Layer 1. Measured 2026-11-16 by `D-072`, no
+/// file under `crates/layer1/src` consulted it, so the seven paralog
+/// dimensions score identically either way and a Layer 1 report cannot say
 /// which arm produced it. Claiming `Blinded` for one would be asserting a
 /// property nothing measured, which is `D-023`'s rule. `NotRecorded` says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Arm {
-    /// The run held the hand-curated anchor measurements.
+    /// The run held the hand-entered anchor measurements. Recorded before
+    /// `D-099`; no run produces it now.
     Curated,
-    /// `--no-curated`: the measurements were withheld.
+    /// The measurements were withheld. Every run since `D-099`.
     Blinded,
     /// The rankings come from a stage the flag does not reach, so the arm is
     /// not a property of them. Not a refusal: a paralog ranking is the same in

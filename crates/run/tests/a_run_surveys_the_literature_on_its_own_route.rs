@@ -533,8 +533,8 @@ fn a_spec_states_its_replication_rule_and_never_assumes_one() {
 
 #[test]
 fn the_equivalent_command_carries_the_survey_and_its_rule() {
-    use dr_run::{EvidenceArm, InputSpec};
-    let mut spec = InputSpec::new(PathBuf::new(), ".dr-cache", EvidenceArm::AllHeld);
+    use dr_run::InputSpec;
+    let mut spec = InputSpec::new(PathBuf::new(), ".dr-cache");
     let plain = spec.equivalent_command(Path::new("c.yaml"), None);
     // A run that read no papers and listed none says so with the one switch.
     assert!(plain.contains("--no-literature"), "{plain}");

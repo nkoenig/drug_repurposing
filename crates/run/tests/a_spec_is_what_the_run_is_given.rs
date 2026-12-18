@@ -2,24 +2,50 @@
 //! what it says must be what the run used.
 
 use dr_run::library::Role;
-use dr_run::{DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, EvidenceArm, InputSpec, Resolved};
+use dr_run::{DEFAULT_MAX_TARGETS, DEFAULT_SIGCOM_LIMIT, InputSpec, Resolved};
 use std::path::{Path, PathBuf};
 
 #[test]
 fn the_layer2_configuration_is_built_from_the_spec_and_nothing_else() {
-    let mut s = InputSpec::new(PathBuf::new(), "./.dr-cache", EvidenceArm::BlindTest);
+    let mut s = InputSpec::new(PathBuf::new(), "./.dr-cache");
     s.max_targets = 5;
     s.sigcom_limit = 7;
     let c = dr_run::layer2_config(&s);
     assert_eq!((c.max_targets, c.sigcom_limit), (5, 7));
-    assert_eq!(c.curated, dr_core::evidence::CuratedEvidence::Withheld);
-    assert_eq!(EvidenceArm::AllHeld.arm(), dr_rank::Arm::Curated);
-    assert_eq!(EvidenceArm::BlindTest.label(), "blind test");
+}
+
+/// Every run this program records is the blinded arm (`D-099`).
+///
+/// Asserted where the arm is written rather than on an intermediate copy of
+/// it: `Recording::begin` is the one writer, and a second field holding the
+/// same fact is what `D-042` says drifts.
+#[tokio::test]
+async fn a_recorded_run_names_the_blinded_arm() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_path = dir.path().join("evidence.sqlite");
+    let spec = InputSpec::new(dir.path(), ".dr-cache");
+    let rec = dr_run::Recording::begin(
+        Some(&store_path),
+        &spec,
+        "dr layer3 run cases/cdkl5_n1.yaml".into(),
+        &dr_rank::WeightVector::designed(),
+    )
+    .await
+    .unwrap();
+    rec.finish(Default::default()).await.unwrap();
+
+    let store = dr_store::EvidenceStore::open(&store_path).await.unwrap();
+    let runs = store.runs().await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].arm, "blinded",
+        "no run holds this project's hand-entered measurements"
+    );
 }
 
 #[test]
 fn a_spec_round_trips_and_an_older_shape_is_refused_not_guessed() {
-    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new("/w", ".dr-cache");
     s.set(Role::NonUsApprovals, "data/ema/ema_medicines.xlsx");
     s.transfer_threshold = Some(0.6);
     assert_eq!(InputSpec::from_json(&s.to_json()).unwrap(), s);
@@ -27,12 +53,38 @@ fn a_spec_round_trips_and_an_older_shape_is_refused_not_guessed() {
     assert!(InputSpec::from_json(r#"{"workspace":"/w"}"#).is_err());
 }
 
+/// A spec recorded before `D-099` still reads back.
+///
+/// Those runs recorded an `evidence` arm, and the field is gone. The console's
+/// history offers to repeat any recorded run, so a spec that no longer parses
+/// would make every run made before today unrepeatable -- and the failure
+/// would look like a corrupt store rather than a removed field. The arm itself
+/// is deliberately not recovered: there is no arm to put it in.
+#[test]
+fn a_spec_recorded_before_the_arm_was_removed_still_reads() {
+    let before = r#"{
+        "workspace": "/w",
+        "cache": ".dr-cache",
+        "evidence": "all_held",
+        "structures": null,
+        "sources": [],
+        "transfer_threshold": 0.05,
+        "max_targets": 3,
+        "sigcom_limit": 3,
+        "extract": true
+    }"#;
+    let spec = InputSpec::from_json(before).expect("a pre-`D-099` spec still reads");
+    assert_eq!(spec.workspace, Path::new("/w"));
+    assert_eq!(spec.max_targets, 3);
+    assert_eq!(spec.transfer_threshold, Some(0.05));
+}
+
 #[test]
 fn paths_resolve_from_the_workspace_and_an_empty_workspace_is_the_current_folder() {
-    let ws = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    let ws = InputSpec::new("/w", ".dr-cache");
     assert_eq!(ws.cache_dir(), Path::new("/w").join(".dr-cache"));
     assert_eq!(ws.run_root(), PathBuf::from("/w"));
-    let cli = InputSpec::new(PathBuf::new(), "./.dr-cache", EvidenceArm::AllHeld);
+    let cli = InputSpec::new(PathBuf::new(), "./.dr-cache");
     assert_eq!(cli.cache_dir(), PathBuf::from("./.dr-cache"));
     assert_eq!(cli.run_root(), PathBuf::from("."));
     let abs = std::env::temp_dir();
@@ -41,7 +93,7 @@ fn paths_resolve_from_the_workspace_and_an_empty_workspace_is_the_current_folder
 
 #[test]
 fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
-    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::BlindTest);
+    let mut s = InputSpec::new("/w", ".dr-cache");
     s.set(Role::ParalogScreen, "data/my screen.tsv");
     s.transfer_threshold = Some(0.5);
     let c = s.equivalent_command(
@@ -55,7 +107,10 @@ fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
         "a path with a space is quoted: {c}"
     );
     assert!(c.contains("--transfer-threshold 0.5"));
-    assert!(c.contains("--no-curated"));
+    assert!(
+        !c.contains("--no-curated"),
+        "there is no such option: every run is blinded (`D-099`): {c}"
+    );
     assert!(c.contains("--store .dr-console/e.sqlite"));
     assert!(c.ends_with("layer3 run cases/x.yaml"), "{c}");
     s.max_targets = DEFAULT_MAX_TARGETS + 1;
@@ -72,7 +127,7 @@ fn the_equivalent_command_names_every_input_and_only_non_default_limits() {
 /// recorded before `D-089`/`D-091` had none of them.
 #[test]
 fn the_command_for_a_run_recorded_before_these_defaults_does_not_turn_them_on() {
-    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new("/w", ".dr-cache");
     s.built_in_paralog_screen = false;
     s.built_in_l1000 = false;
     s.fetch_ema = false;
@@ -88,7 +143,7 @@ fn the_command_for_a_run_recorded_before_these_defaults_does_not_turn_them_on() 
 
     // A run that did have them says none of that. `new` leaves EMA to the
     // caller, so only the two it does default are checked here.
-    let mut now = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    let mut now = InputSpec::new("/w", ".dr-cache");
     now.fetch_ema = true;
     let c = now.equivalent_command(Path::new("cases/x.yaml"), None);
     for off in ["--no-redundancy", "--no-ema", "compared no structures"] {
@@ -99,7 +154,7 @@ fn the_command_for_a_run_recorded_before_these_defaults_does_not_turn_them_on() 
 #[test]
 fn a_missing_input_file_fails_loading_and_names_the_file() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new(dir.path(), ".dr-cache");
     s.set(Role::NonUsApprovals, "nope.xlsx");
     let e = format!("{:#}", Resolved::load(&s).err().unwrap());
     assert!(
@@ -135,7 +190,7 @@ fn the_default_reader_needs_no_trust_file_and_no_other_reader_borrows_its_score(
     use dr_layer2::extract::ReadingTrust;
     use dr_sources::reader::{Provider, ReaderModel};
     let dir = tempfile::tempdir().unwrap();
-    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new(dir.path(), ".dr-cache");
     s.extract = true;
     s.reader = Some(ReaderModel::default_reader());
     let r = Resolved::load(&s).unwrap();
@@ -198,7 +253,7 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     )
     .unwrap();
 
-    let mut s = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new(dir.path(), ".dr-cache");
     s.extract = true;
     s.reader = Some(reader.clone());
     s.reader_trust = Some("trust.json".into());
@@ -232,7 +287,7 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
     );
 
     // A run recorded before readers could be chosen read with the default.
-    let mut old = InputSpec::new(dir.path(), ".dr-cache", EvidenceArm::AllHeld);
+    let mut old = InputSpec::new(dir.path(), ".dr-cache");
     old.extract = true;
     assert_eq!(old.reader(), Some(ReaderModel::scored_default()));
 }
@@ -242,7 +297,7 @@ fn a_readers_trust_file_is_loaded_for_that_reader_only() {
 /// whose readings were not gated.
 #[test]
 fn a_spec_recorded_before_readers_reads_back_with_what_it_used() {
-    let mut s = InputSpec::new("/w", ".dr-cache", EvidenceArm::AllHeld);
+    let mut s = InputSpec::new("/w", ".dr-cache");
     s.extract = true;
     let mut v: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
     let o = v.as_object_mut().unwrap();

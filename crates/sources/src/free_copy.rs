@@ -988,7 +988,9 @@ mod tests {
     // captured one seeded into the cache under the key the route asks for;
     // where a test needs a copy this machine can download, the captured
     // Unpaywall record's PDF link is pointed at a local server, and the PDF
-    // is converted by `tests/fixtures/bin/fake-pdftotext`.
+    // is a real one built by `test_support::tiny_pdf` and read by this
+    // program's own converter (`D-098`).
+    use crate::pdftotext::tiny_pdf;
     use crate::test_support::{Seeded, fixture, serve};
     use crate::unpaywall::UnpaywallEmail;
 
@@ -1018,11 +1020,7 @@ mod tests {
     fn reader(max_copies_tried: usize) -> FreeCopyReader {
         FreeCopyReader {
             unpaywall: UnpaywallAccess::Configured(UnpaywallEmail::parse("a@b.example").unwrap()),
-            pdf: PdfToText {
-                binary: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/bin/fake-pdftotext"),
-                ..PdfToText::default()
-            },
+            pdf: PdfToText::default(),
             max_copies_tried,
         }
     }
@@ -1108,7 +1106,7 @@ mod tests {
         assert!(on.is_on());
         let r = on.reader().unwrap();
         assert_eq!(r.max_copies_tried, 3);
-        assert_eq!(r.pdf.binary, PdfToText::default().binary);
+        assert_eq!(r.pdf.max_pages, PdfToText::default().max_pages);
     }
 
     #[test]
@@ -1292,7 +1290,7 @@ mod tests {
         let (root, seen) = serve(vec![(
             "200 OK",
             "Content-Type: application/pdf\r\n",
-            "%PDF-1.4\n%doi 10.1371/journal.pone.0026169\n".into(),
+            tiny_pdf(&[&["Results", "10.1371/journal.pone.0026169"]]),
         )])
         .await;
         let url = format!("{root}/plosone/article/file");
@@ -1300,10 +1298,7 @@ mod tests {
         let got = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
         assert_eq!(got.verdict(), FreeCopyVerdict::Read, "{:?}", got.tried);
         assert_eq!(got.tried[0].0.url, url);
-        assert_eq!(
-            got.tried[0].1,
-            Ok("Results\n10.1371/journal.pone.0026169\n".len())
-        );
+        let read_bytes = got.tried[0].1.clone().expect("the copy was read");
         let doc = got.document.unwrap();
         assert_eq!(
             doc.origin.free_copy().unwrap().found_by,
@@ -1323,7 +1318,17 @@ mod tests {
             .unwrap()
             .unwrap();
         let cached: CachedText = serde_json::from_str(&text.body).unwrap();
-        assert_eq!(cached.text, "Results\n10.1371/journal.pone.0026169\n");
+        assert!(cached.text.contains("Results"), "{:?}", cached.text);
+        assert!(
+            cached.text.contains("10.1371/journal.pone.0026169"),
+            "{:?}",
+            cached.text
+        );
+        assert_eq!(
+            read_bytes,
+            cached.text.len(),
+            "the bytes reported read are the text that was cached"
+        );
         assert_eq!(cached.fetched_from, url);
         let again = read(&s.fetcher, &reader(1), pmid(22028826), None).await;
         assert_eq!(again.verdict(), FreeCopyVerdict::Read);
@@ -1367,7 +1372,7 @@ mod tests {
         let (root, _) = serve(vec![(
             "200 OK",
             "",
-            "%PDF-1.4\n%doi 10.1371/journal.pone.0026169\n".into(),
+            tiny_pdf(&[&["Results", "10.1371/journal.pone.0026169"]]),
         )])
         .await;
         let url = format!("{root}/pdf");
@@ -1392,7 +1397,7 @@ mod tests {
         let (root, _) = serve(vec![(
             "200 OK",
             "",
-            "%PDF-1.4\n%doi 10.1371/journal.pone.0026169\n".into(),
+            tiny_pdf(&[&["Results", "10.1371/journal.pone.0026169"]]),
         )])
         .await;
         let s = Seeded::new("doi-hint");

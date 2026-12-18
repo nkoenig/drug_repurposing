@@ -270,10 +270,11 @@ fn a_blank_condition_is_unstated_rather_than_an_empty_description() {
 /// row has always stated its dose and timepoint (`D-057`). `D-044`'s
 /// `EvidenceCeiling` is the precedent: it labels and does not gate.
 ///
-/// This test is also the reminder that the gap is real and worth closing.
+/// Since `D-099` neither row fills anything: no run reads them. The test
+/// stays because the record is still shipped and the gap in it is still real.
 #[test]
-fn the_anchors_do_not_record_their_conditions_and_still_fill_slot_two() {
-    let curated = dr_layer2::literature::curated_literature_measurements();
+fn the_anchors_do_not_record_their_conditions() {
+    let curated = &dr_layer2::project::shipped().papers;
 
     assert_eq!(curated.len(), 2);
     for c in curated {

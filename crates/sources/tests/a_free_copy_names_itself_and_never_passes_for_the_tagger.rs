@@ -24,7 +24,7 @@ use dr_sources::free_copy::{
     self, ChemicalNames, CopyFailure, CopyFormat, CopyIndex, CopyVersion, EuropePmcLookup,
     FreeCopyCitation, FreeCopySearch, FreeCopyVerdict,
 };
-use dr_sources::pdftotext::{PdfError, PdfToText};
+use dr_sources::pdftotext::{PdfError, PdfToText, tiny_pdf};
 use dr_sources::unpaywall::{self, UnpaywallAccess, UnpaywallEmail, UnpaywallLookup};
 use dr_sources::{Cache, CacheKey, Fetcher, hgnc, pubtator};
 use std::path::PathBuf;
@@ -410,34 +410,22 @@ fn every_way_of_having_no_text_is_its_own_state() {
 
 // --- PDF to text --------------------------------------------------------------
 
-/// The real converter. A machine without it fails these tests rather than
-/// passing them unexercised; set `DR_SKIP_PDFTOTEXT=1` to skip them, which
-/// then says so.
-fn converter() -> Option<PdfToText> {
-    let p = PdfToText::default();
-    if p.is_available() {
-        return Some(p);
-    }
-    assert!(
-        std::env::var_os("DR_SKIP_PDFTOTEXT").is_some(),
-        "pdftotext is not at {}: install poppler-utils, or set DR_SKIP_PDFTOTEXT=1 to skip \
-         the tests that run it",
-        p.binary.display()
-    );
-    eprintln!(
-        "SKIPPED: pdftotext is not at {} and DR_SKIP_PDFTOTEXT is set",
-        p.binary.display()
-    );
-    None
+/// The converter, which is this program (`D-098`). There is nothing to
+/// install and nothing to skip: these tests run everywhere the crate builds,
+/// where they used to be skipped on a machine without Poppler.
+fn converter() -> PdfToText {
+    PdfToText::default()
 }
 
 #[tokio::test]
 async fn a_truncated_pdf_is_a_conversion_failure_not_empty_text() {
-    let Some(p) = converter() else { return };
-    let got = p
+    let got = converter()
         .convert(&fixture_bytes("pdf_truncated_22028826.pdf"))
         .await;
-    assert!(matches!(got, Err(PdfError::ToolFailed { .. })), "{got:?}");
+    assert!(
+        matches!(got, Err(PdfError::Unreadable { .. })),
+        "a claim about the file, not about the article: {got:?}"
+    );
 }
 
 #[tokio::test]
@@ -449,20 +437,18 @@ async fn an_html_page_under_a_pdf_link_is_refused_before_conversion() {
 
 #[tokio::test]
 async fn a_pdf_with_a_text_layer_converts() {
-    let Some(p) = converter() else { return };
-    // The smallest well-formed PDF that draws one word.
-    let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>endobj\n4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n5 0 obj<</Length 44>>stream\nBT /F1 12 Tf 72 720 Td (Results) Tj ET\nendstream\nendobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
-    assert_eq!(p.convert(pdf).await.unwrap().trim(), "Results");
+    let pdf = tiny_pdf(&[&["Results"]]).into_bytes();
+    assert_eq!(converter().convert(&pdf).await.unwrap().trim(), "Results");
 }
 
 #[tokio::test]
-async fn the_page_limit_reaches_the_real_converter() {
-    let Some(p) = converter() else { return };
+async fn the_page_limit_reaches_the_converter() {
     // Two pages, each drawing one word; a one-page limit reads the first.
-    let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>endobj\n4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n5 0 obj<</Length 41>>stream\nBT /F1 12 Tf 72 720 Td (First) Tj ET\nendstream\nendobj\n6 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 7 0 R>>endobj\n7 0 obj<</Length 42>>stream\nBT /F1 12 Tf 72 720 Td (Second) Tj ET\nendstream\nendobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
-    let both = p.convert(pdf).await.unwrap();
+    let pdf = tiny_pdf(&[&["First"], &["Second"]]).into_bytes();
+    let p = converter();
+    let both = p.convert(&pdf).await.unwrap();
     assert!(both.contains("First") && both.contains("Second"), "{both}");
-    let first = PdfToText { max_pages: 1, ..p }.convert(pdf).await.unwrap();
+    let first = PdfToText { max_pages: 1, ..p }.convert(&pdf).await.unwrap();
     assert!(
         first.contains("First") && !first.contains("Second"),
         "{first}"

@@ -11,10 +11,7 @@
 
 use crate::extract::{ExtractionRoute, FreeCopyTally, VerifiedReading};
 use crate::figure::{AdmittedFigureReading, FigureRoute, FigureTally};
-use dr_core::evidence::{
-    CuratedEvidence, Direction, EffectError, ExperimentalCondition, Levels, Measurand,
-    MeasuredEffect,
-};
+use dr_core::evidence::{Direction, EffectError, Measurand, MeasuredEffect};
 use dr_core::gene::GeneRef;
 use dr_core::ids::{Accession, Pmid};
 use dr_core::provenance::{DbSource, Provenance};
@@ -61,23 +58,15 @@ pub struct LiteratureCompoundHit {
     /// Which symbol from `target.query_symbols()` matched in PubTator (e.g. `"ADSS"` vs `"ADSS2"`).
     pub matched_gene_symbol: String,
     /// True when at least one cited paper's inline `@GENE_<id>` tag directly matches
-    /// `target.accession()`, or when curated antibody/immunogen verification confirms the isoform.
+    /// `target.accession()`.
     pub isoform_resolved: bool,
     /// Explanation of how the isoform was resolved (or why Layer 3 must verify it).
     pub isoform_note: String,
     /// Cited papers retrieved via PubTator Step 2 (`/search/`).
     pub papers: Vec<CitedLiteraturePaper>,
     /// Slot-2 [`MeasuredEffect`] if an effect size and measurement context are available
-    /// (either extracted from text or from curated primary-literature reading).
+    /// (extracted from text or read from a figure).
     pub measured_effect: Option<MeasuredEffect>,
-}
-
-pub use crate::project::CuratedPaperMeasurement;
-
-/// The paper readings this project entered by hand, from the file that ships
-/// with the program (`crate::project`).
-pub fn curated_literature_measurements() -> &'static [CuratedPaperMeasurement] {
-    &crate::project::shipped().papers
 }
 
 /// Evaluate a set of pre-fetched `(matched_symbol, Relation, Vec<SearchHit>)` tuples
@@ -87,32 +76,28 @@ pub fn curated_literature_measurements() -> &'static [CuratedPaperMeasurement] {
 /// from (`D-048`), paired with the compound name as [`clean_chemical_name`]
 /// writes it. It is empty under [`crate::extract::ExtractionRoute::Off`],
 /// which is what every benchmark figure in this repository was measured under.
-/// A curated measurement still wins where both exist: a human read that paper.
 pub fn evaluate_literature_relations(
     target: &GeneRef,
     desired_direction: Direction,
     relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
-    curated: CuratedEvidence,
     extracted: &[(String, VerifiedReading)],
 ) -> Vec<LiteratureCompoundHit> {
     evaluate_literature_relations_with_figures(
         target,
         desired_direction,
         relations_with_hits,
-        curated,
         extracted,
         &[],
     )
 }
 
 /// [`evaluate_literature_relations`], with figure readings the trust gate
-/// admitted (`D-068`). A figure reading fills Slot 2 only where neither a
-/// curated measurement nor a text-verified reading does: it is the lower tier.
+/// admitted (`D-068`). A figure reading fills Slot 2 only where a
+/// text-verified reading does not: it is the lower tier.
 pub fn evaluate_literature_relations_with_figures(
     target: &GeneRef,
     desired_direction: Direction,
     relations_with_hits: Vec<(String, Relation, Vec<SearchHit>)>,
-    curated: CuratedEvidence,
     extracted: &[(String, VerifiedReading)],
     figures: &[(String, AdmittedFigureReading)],
 ) -> Vec<LiteratureCompoundHit> {
@@ -152,47 +137,10 @@ pub fn evaluate_literature_relations_with_figures(
                 .any(|(_, acc)| acc == target.accession())
         });
 
-        // Check curated full-text measurements (e.g. Cheng 2022 ABclonal A6516 -> ADSS2).
-        // Withheld under a blinded run (`D-044`): these are hand-read, so they
-        // are the answer rather than a retrieval of it. Guarded before the
-        // search rather than filtered inside it, so the suppression is one
-        // readable condition and not a predicate that ignores its argument.
-        let curated_hit = if curated.admits_curated() {
-            papers.iter().find_map(|p| {
-                curated_literature_measurements().iter().find(|c| {
-                    c.pmid == p.pmid.get()
-                        && target.accession() == &Accession::NcbiGene(c.target_ncbi_gene_id)
-                })
-            })
-        } else {
-            None
-        };
-
-        let (isoform_resolved, isoform_note, measured_effect) = if let Some(cur) = curated_hit {
-            let signed_lfc = match desired_direction {
-                Direction::Up => cur.log2_fold_change.abs(),
-                Direction::Down => -cur.log2_fold_change.abs(),
-            };
-            let prov = Provenance::primary(
-                Pmid::new(cur.pmid).expect("valid curated PMID"),
-                Some(cur.locus.clone()),
-            );
-            let mut eff = MeasuredEffect::new(
-                compound.clone(),
-                target.clone(),
-                signed_lfc,
-                cur.measurand.clone(),
-                cur.context.clone(),
-                ExperimentalCondition::stated(cur.condition.clone()),
-                Levels::NotAvailable,
-                prov,
-            )
-            .expect("valid curated MeasuredEffect");
-            if let Some(q) = cur.padj {
-                eff = eff.with_padj(q);
-            }
-            (true, cur.isoform_resolution_note.clone(), Some(eff))
-        } else if let Some(eff) = extracted
+        // There is no hand-entered reading to check (`D-099`): Slot 2 comes
+        // from a reading verified against the article it claims to come from,
+        // or from a figure, or it stays unfilled.
+        let (isoform_resolved, isoform_note, measured_effect) = if let Some(eff) = extracted
             .iter()
             .filter(|(c, _)| c.eq_ignore_ascii_case(&compound))
             .filter_map(|(_, r)| {
@@ -212,8 +160,7 @@ pub fn evaluate_literature_relations_with_figures(
                             .abs()
                             .total_cmp(&b.log2_fold_change().abs())
                     })
-            })
-        {
+            }) {
             let note = format!(
                 "Slot 2 extracted and verified against the article: {} ({})",
                 eff.provenance().citation(),
@@ -306,7 +253,6 @@ pub async fn run_engine_l(
     fetcher: &Fetcher,
     target: &GeneRef,
     desired_direction: Direction,
-    curated: CuratedEvidence,
     route: &ExtractionRoute<'_>,
 ) -> Result<EngineLOutput, LiteratureError> {
     let mut relations_with_hits = Vec::new();
@@ -367,7 +313,6 @@ pub async fn run_engine_l(
             target,
             desired_direction,
             relations_with_hits,
-            curated,
             &extracted,
             &figures,
         ),
@@ -945,15 +890,9 @@ mod tests {
             .unwrap();
         let fetcher = Fetcher::new(cache).unwrap();
 
-        let out = run_engine_l(
-            &fetcher,
-            &cdkl2,
-            Direction::Up,
-            CuratedEvidence::Admitted,
-            &ExtractionRoute::Off,
-        )
-        .await
-        .unwrap();
+        let out = run_engine_l(&fetcher, &cdkl2, Direction::Up, &ExtractionRoute::Off)
+            .await
+            .unwrap();
         let CounterLiterature::Searched {
             supporting,
             opposing,
@@ -967,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_l_recovers_metformin_and_imeglimin_for_adss2_with_slot2_effects() {
+    fn engine_l_recovers_metformin_and_imeglimin_for_adss2_without_slot2_effects() {
         let adss2 = known::adss2().unwrap();
         let rel_metformin = Relation {
             relation: RelationType::PositiveCorrelate,
@@ -1026,21 +965,20 @@ mod tests {
                 ("ADSS2".into(), rel_wrong_dir, vec![]),
                 ("ADSS2".into(), rel_non_chem, vec![]),
             ],
-            CuratedEvidence::Admitted,
             &[],
         );
 
+        // Both compounds are found and neither fills Slot 2 (`D-099`): the
+        // amounts came from hand-entered readings no run reads, and the
+        // isoform note came with them, so the pre-rename `ADSS` tag leaves the
+        // isoform for Layer 3 to resolve.
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].compound, "Metformin");
-        assert!(out[0].isoform_resolved);
-        assert!(out[0].isoform_note.contains("ABclonal A6516"));
-        let eff = out[0].measured_effect.as_ref().unwrap();
-        assert_eq!(eff.direction(), Direction::Up);
-        assert!((eff.log2_fold_change() - 0.85).abs() < 1e-6);
+        assert!(!out[0].isoform_resolved);
+        assert!(out[0].measured_effect.is_none());
 
         assert_eq!(out[1].compound, "imeglimin");
-        assert!(out[1].isoform_resolved);
-        assert!(out[1].measured_effect.is_some());
+        assert!(out[1].measured_effect.is_none());
     }
 
     #[test]
@@ -1067,7 +1005,6 @@ mod tests {
             &adss2,
             Direction::Up,
             vec![("ADSS".into(), rel, vec![hit])],
-            CuratedEvidence::Admitted,
             &[],
         );
         assert_eq!(out.len(), 1);
@@ -1107,7 +1044,7 @@ mod tests {
             direction: Direction::Up,
             measurand: Measurand::Protein,
             system: "C2C12 myotubes".into(),
-            condition: ExperimentalCondition::Unstated,
+            condition: dr_core::evidence::ExperimentalCondition::Unstated,
         };
         let trust = FigureTrust::measured(
             FigureTrustScore {
@@ -1125,20 +1062,13 @@ mod tests {
         let admitted = trust.admit(reading).unwrap();
         let hits = || vec![("ADSS2".to_string(), rel.clone(), vec![search_hit(1, "x")])];
 
-        let without = evaluate_literature_relations(
-            &adss2,
-            Direction::Up,
-            hits(),
-            CuratedEvidence::Withheld,
-            &[],
-        );
+        let without = evaluate_literature_relations(&adss2, Direction::Up, hits(), &[]);
         assert!(without[0].measured_effect.is_none());
 
         let with = evaluate_literature_relations_with_figures(
             &adss2,
             Direction::Up,
             hits(),
-            CuratedEvidence::Withheld,
             &[],
             &[("Fixture Compound".to_string(), admitted)],
         );
@@ -1196,61 +1126,45 @@ mod tests {
                 ("ADSS".into(), metformin_on_adss(), vec![]),
                 ("ADSS".into(), nameless, vec![search_hit(1, "x")]),
             ],
-            CuratedEvidence::Admitted,
             &[],
         );
         assert!(out.is_empty());
     }
 
     #[test]
-    fn a_blinded_run_never_reads_the_curated_table() {
-        // `D-044`: the same paper that fills Slot 2 under `Admitted` fills
-        // nothing under `Withheld`, and the hit is still reported.
+    fn the_paper_that_used_to_fill_slot_two_by_hand_now_fills_nothing() {
+        // `D-099`: Cheng 2022 is the ADSS1 anchor's Slot 2, and it was filled
+        // from a reading typed into the shipped file rather than from the
+        // paper. No run reads that file now, so the hit is still reported and
+        // the slot stays empty, in both directions.
         let adss2 = known::adss2().unwrap();
         let cheng = search_hit(
             36058289,
             "@<m>CHEMICAL_Metformin</m> regulated @<m>GENE_ADSS</m> @GENE_289276 @@@ADSS@@@",
         );
-        let admitted = evaluate_literature_relations(
-            &adss2,
-            Direction::Up,
-            vec![("ADSS".into(), metformin_on_adss(), vec![cheng.clone()])],
-            CuratedEvidence::Admitted,
-            &[],
-        );
-        assert!(admitted[0].measured_effect.is_some());
-
-        let withheld = evaluate_literature_relations(
+        let out = evaluate_literature_relations(
             &adss2,
             Direction::Up,
             vec![("ADSS".into(), metformin_on_adss(), vec![cheng])],
-            CuratedEvidence::Withheld,
             &[],
         );
-        assert_eq!(withheld.len(), 1);
-        assert!(withheld[0].measured_effect.is_none());
+        assert_eq!(out.len(), 1, "the paper is still found");
+        assert!(out[0].measured_effect.is_none());
         // The rat ortholog tag and the pre-rename symbol cannot resolve the
         // isoform without the hand-read antibody note.
-        assert!(!withheld[0].isoform_resolved);
-    }
+        assert!(!out[0].isoform_resolved);
 
-    #[test]
-    fn a_curated_measurement_for_a_downregulation_route_is_signed_down() {
-        let adss2 = known::adss2().unwrap();
         let rel = Relation {
             relation: RelationType::NegativeCorrelate,
             ..metformin_on_adss()
         };
-        let out = evaluate_literature_relations(
+        let down = evaluate_literature_relations(
             &adss2,
             Direction::Down,
             vec![("ADSS".into(), rel, vec![search_hit(36058289, "x")])],
-            CuratedEvidence::Admitted,
             &[],
         );
-        let eff = out[0].measured_effect.as_ref().unwrap();
-        assert_eq!(eff.direction(), Direction::Down);
-        assert!((eff.log2_fold_change() + 0.85).abs() < 1e-9);
+        assert!(down[0].measured_effect.is_none());
     }
 
     #[test]
@@ -1267,7 +1181,6 @@ mod tests {
                     "@<m>CHEMICAL_Metformin</m> raised @<m>GENE_ADSS</m> @GENE_159 @@@ADSS@@@",
                 )],
             )],
-            CuratedEvidence::Admitted,
             &[],
         );
         assert!(out[0].isoform_resolved);
@@ -1312,7 +1225,6 @@ mod tests {
                 metformin_on_adss(),
                 vec![search_hit(30000002, "x")],
             )],
-            CuratedEvidence::Admitted,
             &[
                 ("Metformin".into(), reading(30000002, 1.5)),
                 ("metformin".into(), reading(30000003, 2.0)),
@@ -1504,15 +1416,9 @@ mod tests {
             )
             .unwrap();
 
-        let out = run_engine_l(
-            &fetcher,
-            &adss1,
-            Direction::Up,
-            CuratedEvidence::Admitted,
-            &ExtractionRoute::Off,
-        )
-        .await
-        .unwrap();
+        let out = run_engine_l(&fetcher, &adss1, Direction::Up, &ExtractionRoute::Off)
+            .await
+            .unwrap();
         assert_eq!(out.hits.len(), 1);
         assert_eq!(out.hits[0].compound, "Metformin");
         assert_eq!(fetcher.traffic().live_fetches, 0);

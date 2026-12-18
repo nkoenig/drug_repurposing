@@ -165,14 +165,14 @@ fn layer_one_keeps_no_second_copy_of_the_weights() {
 }
 
 #[test]
-fn the_curated_flag_does_not_reach_layer_one() {
+fn withholding_the_hand_entered_measurements_does_not_reach_layer_one() {
     // Why `dr_rank::Arm::NotRecorded` is the honest arm for a paralog ranking.
-    // `--no-curated` withholds the hand-entered anchor measurements (`D-044`),
-    // which Layer 2 and Layer 3 consume and Layer 1 does not, so the seven
-    // dimensions score identically in both arms and a Layer 1 report cannot
-    // say which arm produced it.
+    // The hand-entered anchor measurements (`D-044`, withheld from every run
+    // since `D-099`) are consumed by Layer 2 and Layer 3 and not by Layer 1,
+    // so the seven dimensions score identically either way and a Layer 1
+    // report cannot say which arm produced it.
     //
-    // If this ever fails, the flag has started reaching Layer 1 and
+    // If this ever fails, the withholding has started reaching Layer 1 and
     // `crates/bench/src/rank_support.rs` must stop claiming the arm is not a
     // property of a ranking.
     for path in layer1_sources() {
