@@ -359,7 +359,20 @@ fn the_evidence_step_shows_the_reader_its_score_and_its_account() {
     settle(&mut h);
     // No model is named here and none can be chosen: the step says what is
     // read and how much, never by what (`D-096`).
-    assert!(!has(&h, "local:qwen3.8-27b"));
+    //
+    // On a computer the program has no engine for, the step *does* name the
+    // reader -- to say it cannot run here -- and that is right, so assert
+    // that instead rather than the Linux shape on every platform. Whether
+    // the model can run is read off the machine every frame
+    // (`app.rs`'s `reader_signed_in`), so a test cannot set it.
+    if dr_console::accounts::local_model_can_run() {
+        assert!(!has(&h, "local:qwen3.8-27b"));
+    } else {
+        assert!(
+            has(&h, "cannot run here"),
+            "a computer with no engine is told why"
+        );
+    }
     assert!(!has(&h, "claude-code:claude-haiku-5-5"));
     assert!(h.query_by_label("Models…").is_none());
     assert!(has(&h, "Pieces per paper, for a drug and a target"));
@@ -573,6 +586,23 @@ fn the_model_on_this_computer_is_offered_with_no_account_and_chosen_in_one_click
     assert!(has(&h, "ON THIS COMPUTER"));
     assert!(has(&h, "no paper leaves the machine"));
     assert!(!h.state().accounts.is_signed_in(Provider::ClaudeCode));
+
+    // Being *offered* with no account is true everywhere, and the three
+    // assertions above are that. Being able to *read* needs the engine, which
+    // the program builds for Linux on x86-64 only, so the rest of this test
+    // is about a computer that has one. On any other, assert the opposite
+    // claim rather than skipping: it reports that it cannot run.
+    if !dr_console::accounts::local_model_can_run() {
+        assert!(!h.state().accounts.is_signed_in(Provider::Local));
+        h.state_mut().view = View::Wizard;
+        h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));
+        h.state_mut().wizard.step = Step::Evidence;
+        h.state_mut().wizard.evidence.reading = Choice::Use;
+        settle(&mut h);
+        assert!(has(&h, "cannot run here"));
+        assert!(has(&h, "Linux on x86-64 only"));
+        return;
+    }
     assert!(h.state().accounts.is_signed_in(Provider::Local));
 
     h.get_by_label("Read with this model").click();

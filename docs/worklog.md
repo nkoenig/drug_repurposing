@@ -6,7 +6,39 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-18 (latest) — A run never holds its own answer (`D-099`)
+## 2026-12-18 (latest) — Three tests asked the machine, not the code
+
+`main` has been red since PR #62 and `v0.3.0` could not be tagged, because
+`release.yml` runs all of CI before it builds anything. Three tests, all
+introduced in #62, were about the computer they ran on rather than about the
+program.
+
+`crates/cli/src/tests/execute.rs` called `ReadingTrust::shipped`, which hashes
+the llama.cpp engine **on this machine**, so the assertion held only where the
+engine had been downloaded and failed on every clean checkout. It now calls
+`shipped_through`, the deterministic entry point whose own doc comment says it
+exists so a test does not need that engine installed.
+
+Two in `crates/console/tests/reading_papers_with_a_chosen_model.rs` asserted
+the Linux shape of the Evidence step on every platform. The program builds its
+engine for Linux on x86-64 only, so on Windows that step correctly names the
+reader to say it *cannot run here* and `is_signed_in(Provider::Local)` is
+correctly false. Both now branch on `accounts::local_model_can_run()` and
+assert the opposite claim where the model cannot run, rather than skipping —
+`reader_signed_in` is recomputed from the machine every frame
+(`crates/console/src/app.rs:258`), so a test cannot set it.
+
+**Verified:** `cargo fmt --all --check` clean, `cargo clippy --workspace
+--all-targets -- -D warnings` clean, `cargo test --workspace` 102 suites with
+no failures, coverage gate exit 0. **Not verified here:** the Windows branch of
+the two console tests — this machine is Linux, so that arm is reasoned from
+`wizard.rs:553-562` and from the fact that `has()` detected the reader's name
+in that very message on Windows. The Windows job on the pull request is the
+check.
+
+---
+
+## 2026-12-18 — A run never holds its own answer (`D-099`)
 
 The human: *"We should always run blind. I don't think it makes sense to use
 the desired result as input into the model."* Then: *"Yes, drop the evidence

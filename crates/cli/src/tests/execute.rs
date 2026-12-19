@@ -612,8 +612,13 @@ async fn a_score_for_the_local_model_is_never_another_engines() {
     ] {
         let cli = Cli::parse_from(&argv);
         // The shipped score is dropped for a named engine, once, and said.
+        //
+        // `shipped_through` and not `shipped`: the latter hashes the engine
+        // on this computer, so the assertion below held only on a machine
+        // that had downloaded it and failed on every clean checkout. That is
+        // what the second argument exists for.
         let reader = dr_sources::reader::ReaderModel::default_reader();
-        let mut trust = dr_layer2::extract::ReadingTrust::shipped(&reader);
+        let mut trust = dr_layer2::extract::ReadingTrust::shipped_through(&reader, true);
         assert!(trust.admits());
         let note = unscored_through(Path::new(engine), &reader, &mut trust).unwrap();
         assert!(note.contains("another build"), "{note}");
