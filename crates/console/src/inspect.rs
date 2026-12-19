@@ -437,34 +437,68 @@ fn case_label(run: &RunSummary, i: usize) -> String {
 /// The verdict in plain words, with the evidence count behind it.
 pub fn summary(ui: &mut Ui, view: &CaseView) {
     let r = &view.report;
-    card(ui, |ui| {
-        section(ui, "Verdict");
-        let sorted = outcome_verdict(ui, view);
-        match &view.abstention {
-            None if sorted => {}
-            None => {
-                title(
-                    ui,
-                    format!(
-                        "{} candidate(s) emitted · {} withheld",
-                        r.emitted_candidates.len(),
-                        r.withheld_candidates.len()
-                    ),
-                );
-                ui.label(muted(
-                    "An emitted candidate has all four slots filled, each with a source, and is an approved drug.",
-                ));
-            }
-            Some(stage) => {
-                if sorted {
-                    ui.add_space(space::S3);
-                    section(ui, "The four-slot check on the same records");
-                }
-                abstention(ui, stage);
+    // The result first, in sentences, before any count. A reader who stops
+    // after the first card has still been told the answer.
+    let plain = r.outcomes.plain();
+    if let Some(p) = &plain {
+        widgets::callout(
+            ui,
+            if p.anything_found {
+                Tone::Good
+            } else {
+                Tone::Neutral
+            },
+            |ui| {
+                title(ui, p.result.clone());
+                ui.add_space(space::S2);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("What next:").strong());
+                    ui.label(p.next.clone());
+                });
+            },
+        );
+        ui.add_space(space::S3);
+    }
+    let sorted = plain.is_some();
+    if sorted {
+        card(ui, |ui| outcome_counts(ui, view));
+        ui.add_space(space::S3);
+        for list in [OutcomeList::Reachable, OutcomeList::DeliveryGap] {
+            for rec in r.outcomes.in_list(list) {
+                card(ui, |ui| outcome_row(ui, r, rec));
+                ui.add_space(space::S2);
             }
         }
-    });
-    ui.add_space(space::S3);
+    }
+    if !sorted || view.abstention.is_some() {
+        card(ui, |ui| {
+            if sorted {
+                ui.horizontal(|ui| {
+                    section(ui, "The four checks behind the groups");
+                    crate::help::button(ui, crate::help::Help::FourSlotCheck);
+                });
+            } else {
+                section(ui, "Verdict");
+            }
+            match &view.abstention {
+                None => {
+                    title(
+                        ui,
+                        format!(
+                            "{} candidate(s) emitted · {} withheld",
+                            r.emitted_candidates.len(),
+                            r.withheld_candidates.len()
+                        ),
+                    );
+                    ui.label(muted(
+                        "An emitted candidate has all four slots filled, each with a source, and is an approved drug.",
+                    ));
+                }
+                Some(stage) => abstention(ui, stage),
+            }
+        });
+        ui.add_space(space::S3);
+    }
     card(ui, |ui| {
         section(ui, "Case");
         kv(ui, "Disease", r.case.disease_name.clone());
@@ -504,76 +538,68 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
             kv(ui, "Hazard keywords", r.hazard_keywords.join(", "));
         }
     });
-    let sorted = r.outcomes.records().is_some();
-    if sorted {
-        for list in [OutcomeList::Reachable, OutcomeList::DeliveryGap] {
-            for rec in r.outcomes.in_list(list) {
-                ui.add_space(space::S2);
-                card(ui, |ui| outcome_row(ui, r, rec));
-            }
-        }
-    } else if !r.emitted_candidates.is_empty() {
-        ui.add_space(space::S3);
+    if !sorted {
         for v in &r.emitted_candidates {
             emitted(ui, v);
             ui.add_space(space::S2);
         }
-    }
-    let nothing_reachable = if sorted {
-        r.outcomes.in_list(OutcomeList::Reachable).is_empty()
-    } else {
-        view.abstention.is_some()
-    };
-    if !r.proposed_screens.is_empty() && nothing_reachable {
-        ui.add_space(space::S3);
-        widgets::callout(ui, Tone::Accent, |ui| {
-            ui.label(format!(
-                "Nothing is reachable yet, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
-                r.proposed_screens.len()
-            ));
-        });
+        if !r.proposed_screens.is_empty() && view.abstention.is_some() {
+            ui.add_space(space::S3);
+            widgets::callout(ui, Tone::Accent, |ui| {
+                ui.label(format!(
+                    "Nothing is reachable yet, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
+                    r.proposed_screens.len()
+                ));
+            });
+        }
     }
 }
 
-/// The verdict as the four outcome lists (`D-086`). Returns false for a
-/// report written before records were sorted, and for a run that reached no
-/// compound, which the abstention stage explains.
-fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
+/// The four groups as counts, each with its own "?" (`D-100`).
+///
+/// Pairings and distinct drugs are both shown, because the count a reader
+/// cares about is drugs and the count the lists are over is pairings, and
+/// quoting one as the other is this project's oldest reporting error.
+fn outcome_counts(ui: &mut Ui, view: &CaseView) {
     let r = &view.report;
     let Some(counts) = r.outcomes.counts() else {
-        return false;
+        return;
     };
     let total: usize = counts.iter().sum();
-    if total == 0 {
-        return false;
-    }
-    title(
-        ui,
-        format!(
-            "{} reachable · {} delivery gap · {} unresolved · {} rejected",
-            counts[0], counts[1], counts[2], counts[3]
-        ),
-    );
-    ui.label(muted(format!(
-        "{total} record(s), each in exactly one list; one drug can have several. Whether a compound is an approved drug and what its safety check said are labels on its row, never a reason to drop it. {}",
-        dr_core::outcome::NOT_SORTED_HERE
-    )));
-    ui.add_space(space::S2);
+    ui.horizontal(|ui| {
+        section(ui, "What the run found");
+        crate::help::button(ui, crate::help::Help::WhatTheRunFound);
+    });
     egui::Grid::new(ui.next_auto_id())
-        .num_columns(3)
-        .spacing([16.0, 4.0])
+        .num_columns(4)
+        .spacing([16.0, 6.0])
         .show(ui, |ui| {
             for (list, n) in OutcomeList::ALL.iter().zip(counts) {
-                badge(ui, list.label(), list_tone(*list));
-                ui.label(mono(n.to_string()));
-                ui.label(muted(format!("Next: {}", list.next_step())));
+                badge(ui, list.plain_label(), list_tone(*list));
+                ui.label(mono(format!("{n} of {total}")));
+                let drugs = distinct_drugs(&r.outcomes.in_list(*list));
+                ui.label(muted(if drugs == 1 {
+                    "1 approved drug".to_string()
+                } else {
+                    format!("{drugs} approved drugs")
+                }));
+                crate::help::button(ui, crate::help::Help::for_list(*list));
                 ui.end_row();
             }
         });
+    ui.add_space(space::S2);
+    ui.label(muted(format!(
+        "A count is of pairings of one compound with one gene, so one drug can appear more than once and in more than one group. {}",
+        dr_core::outcome::NOT_SORTED_HERE
+    )));
+
     let unresolved = r.outcomes.in_list(OutcomeList::Unresolved);
     if !unresolved.is_empty() {
-        ui.add_space(space::S2);
-        section(ui, "What the unresolved records are missing");
+        ui.add_space(space::S3);
+        ui.horizontal(|ui| {
+            section(ui, "What is missing");
+            crate::help::button(ui, crate::help::Help::MissingMeasurement);
+        });
         let mut missing: Vec<(String, usize, usize)> = Vec::new();
         for rec in &unresolved {
             let what = rec
@@ -594,18 +620,39 @@ fn outcome_verdict(ui: &mut Ui, view: &CaseView) -> bool {
         for (what, n, approved) in missing {
             kv(
                 ui,
-                &format!("{n} record(s), {approved} naming an approved drug"),
+                &format!("{n} pairing(s), {approved} naming an approved drug"),
                 capitalised(&what),
             );
         }
     }
+
     if counts[0] == 0 {
         ui.add_space(space::S2);
         widgets::callout(ui, Tone::Neutral, |ui| {
-            ui.label("A record is reachable only when the drug's label states a peak blood level at or above the concentration the experiment tested. The console does not look that up yet; `dr layer3 run` does, and a run recorded with it shows what it found.");
+            ui.label("Nothing can reach the first group from the console: deciding it needs the drug's own label read for the blood level an approved dose produces, and only `dr layer3 run` does that. A run recorded with it shows what it found.");
         });
     }
-    true
+    if !r.proposed_screens.is_empty() && counts[0] == 0 {
+        ui.add_space(space::S2);
+        widgets::callout(ui, Tone::Accent, |ui| {
+            ui.label(format!(
+                "Nothing is worth trying yet, so the result is the experiment that would decide it: {} proposed screen(s), in the Proposed experiment tab.",
+                r.proposed_screens.len()
+            ));
+        });
+    }
+}
+
+/// How many distinct approved drugs a set of records names.
+fn distinct_drugs(records: &[&OutcomeRecord]) -> usize {
+    let mut keys: Vec<String> = records
+        .iter()
+        .filter(|r| r.outcome.labels.approved_drug)
+        .map(|r| r.compound.identity_key())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys.len()
 }
 
 fn list_tone(list: OutcomeList) -> Tone {
@@ -632,7 +679,7 @@ fn outcome_row(ui: &mut Ui, r: &Layer3Report, rec: &OutcomeRecord) {
             ))
             .family(crate::theme::sans_medium()),
         );
-        badge(ui, o.list.label(), list_tone(o.list));
+        badge(ui, o.list.plain_label(), list_tone(o.list));
         if l.approved_drug {
             badge(ui, "approved drug", Tone::Good);
         } else {
@@ -666,6 +713,7 @@ fn outcome_row(ui: &mut Ui, r: &Layer3Report, rec: &OutcomeRecord) {
                 Tone::Warn
             },
         );
+        crate::help::button(ui, crate::help::Help::RecordLabels);
     });
     for caution in l.cautions() {
         ui.horizontal_wrapped(|ui| {
@@ -761,9 +809,12 @@ fn outcome_candidates(
         ui.checkbox(approved_only, "Approved drugs only")
             .on_hover_text("Hide compounds that are not approved drugs");
     });
-    ui.label(muted(
-        "Every record is in one list. Reachable is read highest reach score first; the others, largest change first. Neither order is a ranking of merit: read the labels.",
-    ));
+    ui.horizontal(|ui| {
+        ui.label(muted(
+            "Every pairing of a compound with a gene is in exactly one group. 'Worth trying next' is read highest reach score first; the others, largest change first. Neither order is a ranking of merit: read the labels on each row.",
+        ));
+        crate::help::button(ui, crate::help::Help::RecordLabels);
+    });
     if r.outcomes
         .records()
         .unwrap_or_default()
@@ -786,17 +837,21 @@ fn outcome_candidates(
             })
             .collect();
         ui.add_space(space::S3);
-        section(
-            ui,
-            &format!(
-                "{} · {} record(s), {} naming an approved drug",
-                capitalised(list.label()),
-                all.len(),
-                all.iter()
-                    .filter(|x| x.outcome.labels.approved_drug)
-                    .count()
-            ),
-        );
+        ui.horizontal(|ui| {
+            section(
+                ui,
+                &format!(
+                    "{} · {} pairing(s), {} naming an approved drug",
+                    capitalised(list.plain_label()),
+                    all.len(),
+                    all.iter()
+                        .filter(|x| x.outcome.labels.approved_drug)
+                        .count()
+                ),
+            );
+            crate::help::button(ui, crate::help::Help::for_list(list));
+        });
+        ui.label(muted(list.plain_meaning()));
         ui.label(muted(format!("Next: {}.", list.next_step())));
         for rec in shown {
             ui.add_space(space::S2);

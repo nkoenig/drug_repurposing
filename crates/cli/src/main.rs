@@ -4452,16 +4452,25 @@ fn render_outcome_lists(lists: &dr_core::outcome::OutcomeLists, out: &mut dyn Wr
         )?;
         return Ok(());
     };
+    // The result in sentences before any count (`D-100`): a reader who stops
+    // at the first paragraph has still been told the answer.
+    if let Some(p) = lists.plain() {
+        writeln!(
+            out,
+            "--- THE RESULT ---\n  {}\n\n  What next: {}\n",
+            p.result, p.next
+        )?;
+    }
     writeln!(
         out,
-        "--- OUTCOME LISTS ({} records, each in exactly one list; records, not distinct drugs) ---",
+        "--- OUTCOME LISTS ({} pairings of one compound with one gene, each in exactly one list; pairings, not distinct drugs) ---",
         counts.iter().sum::<usize>()
     )?;
     for (list, n) in OutcomeList::ALL.iter().zip(counts) {
         writeln!(
             out,
-            "  {:<13}{:>5}   next: {}",
-            list.label(),
+            "  {:<36}{:>5}   next: {}",
+            list.plain_label(),
             n,
             list.next_step()
         )?;
@@ -4483,9 +4492,10 @@ fn render_outcome_lists(lists: &dr_core::outcome::OutcomeLists, out: &mut dyn Wr
         let records = lists.in_list(list);
         writeln!(
             out,
-            "\n  {} ({})",
-            list.label().to_uppercase(),
-            records.len()
+            "\n  {} ({})\n    {}",
+            list.plain_label().to_uppercase(),
+            records.len(),
+            list.plain_meaning()
         )?;
         for r in records {
             let o = &r.outcome;

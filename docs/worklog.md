@@ -6,7 +6,45 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-19 (latest) — The literature help explains its own settings
+## 2026-12-19 (latest) — A result says what it found before it counts anything (`D-100`)
+
+The human, reading a real run: *"The results that come out of a run are not
+intuitive at all... Things like '0 reachable, 0 delivery gap, 37 unresolved
+and 0 rejected' are completely unintuitive and meaningless."*
+
+Done: `OutcomeLists::plain` in `dr_core::outcome` states a run's result in one
+or two sentences, naming the drugs when any are worth trying and saying
+plainly that none can be recommended when they are not, plus one line on what
+to do next. It lives beside `sort` rather than in a renderer so `dr` and the
+console say the same thing and so the claim is testable without drawing
+anything. `OutcomeList::plain_label` and `plain_meaning` name the four groups
+in English; `label()` stays the stored word, because renaming that orphans
+every record already written. Eight help topics cover the figures on a result
+screen, and `help::Kind` heads a result's bullets "How to read it" instead of
+"How to choose".
+
+`sort` is untouched, so no record moved between groups and no figure in any
+report changed. Nothing was removed from the screen; the counts, the tally and
+the per-row labels sit below the statement instead of in front of it.
+
+**Verified:** a jargon test asserts no sentence these produce contains "slot",
+"reachable", "unresolved", "delivery gap", "rejected", "provenance",
+"invariant", a layer number or a `D-`/`OQ-` identifier — it passed first run,
+so the wording was already clean rather than cleaned to fit. A console test
+opens all eight topics and asserts each draws its title under "How to read
+it" and never "How to choose", and that each group's "?" is about that group.
+The sorted-run test now asserts the result names the drug. fmt and clippy
+clean, `cargo test --workspace` 102 suites with no failures, coverage gate at
+or above 95%.
+
+**Not verified:** how any of it looks on screen — no screenshot, console not
+launched. And whether a reader finds the new wording clear, which only a
+person reading it can tell; this is a first attempt at the words, not a
+measured one.
+
+---
+
+## 2026-12-19 — The literature help explains its own settings
 
 The human: *"The 'Read the literature' help modal should have a short section
 on each of the parameters."*

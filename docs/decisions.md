@@ -1081,6 +1081,30 @@ The headline metrics do not move because `D-034` had already taken the emissions
 
 **Not verified.** Benchmark figures under the new default, a cold-cache run's duration, the console launched, Windows.
 
+## D-100 — A result states the answer in a sentence before it counts anything
+
+**Date:** 2026-12-19. **Decided by:** the human, having read a real run's output: *"The results that come out of a run are not intuitive at all. There needs to be a concise 1-2 sentence human-readable statement at the top that clearly states the results without any jargon and no ai-isms. Then the data results should be shown with help buttons next to them... Things like '0 reachable, 0 delivery gap, 37 unresolved and 0 rejected' are completely unintuitive and meaningless - a human has no idea what text like this means."*
+
+**What was wrong.** `D-086` replaced the emitted/withheld split with four lists and every renderer led with their counts. Those four words are this project's vocabulary: `reachable` is a claim about blood levels, `delivery gap` is a state nothing produces, `unresolved` is the normal outcome and reads as a failure, and `rejected` is the only one that means what it looks like. A reader was given four numbers over a population (pairings of one compound with one gene) that nobody had told them about, under four words that do not mean in English what they mean here, and then a paragraph of caveats. The information was all present and correct; **what was missing is that nothing said what the run found.** This is `D-050`'s class -- a check that ran whose outcome never reached the reader -- at the last hop, where the reader is a person rather than another function.
+
+**What changed.** Three things, in the order a reader meets them.
+
+1. **`OutcomeLists::plain` states the result in sentences.** It lives in `dr_core::outcome` beside `sort`, not in a renderer, so `dr` and the console say the same thing and so what it claims is tested without drawing anything. It holds no threshold and no ranking of its own: it reads the sorted records and says which case the run is in. For the pasted run it says *"No drug can be recommended for this case. The run examined 37 ways a drug might act on this disease's targets, 13 of them approved drugs, and for every single one the measurement that would settle it has never been published."* and then *"For 28 of the 37, what is missing is the same thing: how much the compound changes the target."* When something is reachable it **names the drugs** -- a count there is as useless as the four counts were -- and bounds the claim in the next sentence, because reaching a blood level is not reaching the tissue. Four states, and each is a different claim: nothing was sorted at all, something is worth trying, everything is unjudgeable, everything was ruled out. `None` for a report written before sorting, which must never be told to a reader as "nothing came through" (`D-023`).
+
+2. **The four lists are named twice.** `OutcomeList::plain_label` and `plain_meaning` are the words a person reads -- "worth trying next", "needs more than a drug can deliver", "cannot be judged yet", "ruled out" -- and `label()` stays the stored word that reports, CSVs and the run store carry. Renaming the stored word would orphan every record already written for no gain; the two are the same four lists said twice, and a human-facing renderer uses the plain one.
+
+3. **Every figure on a result screen has a "?".** Eight new topics: the four groups one each, plus what the groups are over, what is missing, the labels on a row, and the four-slot check. `help::Kind` is new and decides one word: a result's bullets read "How to read it" rather than "How to choose", because a reader of a finished run is not choosing anything and the old heading told them they were.
+
+**What this does not change.** `sort` is untouched, so no record moves between lists and no figure in any report changes. Nothing is dropped from the screen: the counts, the four-slot tally, the per-row labels and every caution are all still there, below the statement rather than in front of it. The count of pairings is now printed next to the count of distinct approved drugs in the same row, which is `D-078`'s correction applied where a person reads it rather than only in the tally.
+
+**Verified.** A jargon test asserts that no sentence `plain` or `plain_meaning` produces contains "slot", "reachable", "unresolved", "delivery gap", "rejected", "provenance", "invariant", a layer number or a decision or open-question identifier. A console test opens all eight new topics and asserts each draws its title under "How to read it" and never under "How to choose", and that each list's "?" is about that list. The existing sorted-run test now asserts the result names the drug (*"1 drug looks worth trying next: Allopurinol"*) rather than counting lists. fmt and clippy clean, 102 suites, coverage gate at or above 95%.
+
+**Not verified.** How any of it looks on screen: no screenshot was taken, and the console was not launched. Whether a reader who has not seen the old output finds the new one clear -- the only test of that is a person reading it, and the wording is a first attempt, not a measured one.
+
+**Reverses if:** a reader finds the plain sentences misleading in a case this has not been run on. The statement is built from the records and asserts nothing they do not, so the risk is emphasis rather than error -- but a sentence that says "no drug can be recommended" about a run that reached no target at all would be wrong, which is why that case has its own wording.
+
+---
+
 ## D-099 — A run never holds its own answer: the hand-entered measurements stop being an input
 
 **Date:** 2026-12-18. **Decided by:** the human: *"We should always run blind. I don't think it makes sense to use the desired result as input into the model."* Then, on being told that the allopurinol row is a real measurement from this project's own screen and that withholding it costs the CDKL5 anchor its emission: *"Yes, drop the evidence toggle and make it only blind."*

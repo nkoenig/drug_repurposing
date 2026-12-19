@@ -11,7 +11,32 @@ Every pull request that changes what a user sees adds a line under
 
 ## [Unreleased]
 
+### Changed
+
+- **A run's result now starts with a sentence saying what it found.** Both
+  `dr layer3 run` and the Evidence Console used to lead with four counts --
+  "0 reachable, 0 delivery gap, 37 unresolved, 0 rejected" -- which say
+  nothing to anyone who has not read this project's own vocabulary. The
+  result is now stated first, in one or two sentences, naming the drugs when
+  there are any and saying plainly that nothing can be recommended when there
+  are not, followed by one line on what to do next.
+- **The four groups are named in words.** "Worth trying next", "needs more
+  than a drug can deliver", "cannot be judged yet" and "ruled out", wherever
+  a person reads them, with a sentence under each saying what being in it
+  claims. The old words are still what a report, a CSV and the run store
+  carry, so nothing already recorded changes.
+- **A count now says how many drugs as well as how many pairings.** A count
+  was always of one compound paired with one gene, so one drug could be
+  counted several times; the number of distinct approved drugs is now printed
+  beside it.
+
 ### Added
+
+- **Every figure on a results screen has a "?" that explains it.** Eight new
+  explanations in the Evidence Console: one per group, plus what the groups
+  are counted over, what the "what is missing" table means, what the labels
+  on a row claim, and what the four-slot check is. A results explanation is
+  headed "How to read it" rather than "How to choose".
 
 - **The Evidence Console's "Read the literature" help explains each of that
   card's settings.** Its "?" now has a section per setting -- papers on the

@@ -719,10 +719,19 @@ fn a_sorted_run_draws_the_four_lists_with_every_label_on_the_row() {
         **i = dr_console::inspect::Inspector::with_view(i.run.clone(), CaseView::new(report, None));
     }
     settle(&mut h);
-    assert!(has(
-        &h,
-        "1 reachable · 0 delivery gap · 1 unresolved · 0 rejected"
-    ));
+    // The result is a sentence naming the drug, before any count (`D-100`).
+    assert!(
+        has(&h, "1 drug looks worth trying next: Allopurinol"),
+        "the result must name the drug, not count lists"
+    );
+    assert!(has(&h, "What next:"));
+    // The counts are still there, in words, and say drugs as well as pairings.
+    assert!(has(&h, "WORTH TRYING NEXT"));
+    assert!(has(&h, "CANNOT BE JUDGED YET"));
+    assert!(has(&h, "1 of 2"));
+    assert!(has(&h, "1 approved drug"));
+    // Every group and every row of labels carries a "?" that explains it.
+    assert!(h.query_all_by_label("?").count() >= 6);
     assert!(has(&h, "Reach 0.40"));
     assert!(has(&h, "NOT a context-matched figure"));
     assert!(has(&h, "How much the compound changes the target"));
@@ -730,7 +739,7 @@ fn a_sorted_run_draws_the_four_lists_with_every_label_on_the_row() {
     tab(&mut h, Tab::Candidates);
     assert!(has(
         &h,
-        "REACHABLE · 1 RECORD(S), 1 NAMING AN APPROVED DRUG"
+        "WORTH TRYING NEXT · 1 PAIRING(S), 1 NAMING AN APPROVED DRUG"
     ));
     // Every label is on the row, for a record with an amount and one without.
     assert!(has(&h, "source tier: primary source"));
@@ -751,6 +760,45 @@ fn a_sorted_run_draws_the_four_lists_with_every_label_on_the_row() {
     assert!(!has(&h, "BRD-EXAMPLE on CDKL2"));
     assert!(has(
         &h,
-        "UNRESOLVED · 1 RECORD(S), 0 NAMING AN APPROVED DRUG"
+        "CANNOT BE JUDGED YET · 1 PAIRING(S), 0 NAMING AN APPROVED DRUG"
     ));
+
+    // Every figure on a result screen has a topic that describes it, and a
+    // result's topic heads its bullets "How to read it": a reader of a
+    // finished run is not choosing anything (`D-100`).
+    use dr_console::help::{Help, Kind};
+    for topic in [
+        Help::WhatTheRunFound,
+        Help::ListReachable,
+        Help::ListDeliveryGap,
+        Help::ListUnresolved,
+        Help::ListRejected,
+        Help::MissingMeasurement,
+        Help::RecordLabels,
+        Help::FourSlotCheck,
+    ] {
+        let t = topic.topic();
+        assert_eq!(t.kind, Kind::Data, "{topic:?}");
+        dr_console::help::open(&h.ctx, topic);
+        settle(&mut h);
+        assert!(has(&h, t.title), "{topic:?} does not draw its title");
+        assert!(
+            has(&h, "How to read it"),
+            "{topic:?} asks a reader to choose"
+        );
+        assert!(
+            !has(&h, "How to choose"),
+            "{topic:?} asks a reader to choose"
+        );
+        h.get_by_label("Close").click();
+        settle(&mut h);
+    }
+    // And every list's "?" is that list's own topic.
+    for list in dr_core::outcome::OutcomeList::ALL {
+        assert_eq!(
+            Help::for_list(list).topic().title.to_lowercase(),
+            list.plain_label(),
+            "a list's help must be about that list"
+        );
+    }
 }
