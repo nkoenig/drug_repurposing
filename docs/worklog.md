@@ -34,11 +34,11 @@ so the wording was already clean rather than cleaned to fit. A console test
 opens all eight topics and asserts each draws its title under "How to read
 it" and never "How to choose", and that each group's "?" is about that group.
 The sorted-run test now asserts the result names the drug. fmt and clippy
-clean, `cargo test --workspace` 102 suites with no failures, coverage gate at
-or above 95%.
+clean, `cargo test --workspace` 102 suites with no failures.
 
-**Not verified:** how any of it looks on screen — no screenshot, console not
-launched. And whether a reader finds the new wording clear, which only a
+**Not verified:** the coverage gate, which is **failing** at 94.91% of lines
+against a bar of 95% and was already failing before this change (see below).
+How any of it looks on screen — no screenshot, console not launched. And whether a reader finds the new wording clear, which only a
 person reading it can tell; this is a first attempt at the words, not a
 measured one.
 
@@ -65,6 +65,15 @@ Found while reading the card: its "if not used" line still said Slot 2 would
 come from "the hand-entered measurements and direct screens". No run has read
 the hand-entered measurements since `D-099`. Corrected to the direct screen
 alone.
+
+**Correction:** this entry and the one above it first said the coverage gate
+passed. It does not and did not: the command being run was
+`cargo llvm-cov ... | tail -3; echo $?`, which reports the exit code of `tail`
+rather than of the gate. Measured properly, line coverage is **94.91%**
+against a bar of 95%. CI reports 94.94% and has failed this job on every
+`main` commit since `D-099`'s pull request; the last green coverage job on
+`main` is `3caa5aa`, so `D-099` took it under and the faulty check is why no
+session noticed.
 
 **Verified:** the new test is two halves, because either alone passes while
 the text drifts. The harness half asserts each setting's name is drawn on the
