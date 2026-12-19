@@ -1741,7 +1741,10 @@ impl Wizard {
                     });
                 }
                 Choice::Skip => {
-                    ui.label(muted("If not used: no paper is listed or read, Slot 2 comes only from the hand-entered measurements and direct screens, and the run reports the paralog route only."));
+                    // No run reads the hand-entered measurements (`D-099`),
+                    // so they are not what is left when reading is off: a
+                    // direct screen is.
+                    ui.label(muted("If not used: no paper is listed or read, Slot 2 comes only from a direct screen measurement, and the run reports the paralog route only."));
                 }
                 Choice::Unset => {}
             }

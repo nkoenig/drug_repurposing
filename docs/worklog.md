@@ -6,7 +6,44 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-18 (latest) — A run never holds its own answer (`D-099`)
+## 2026-12-19 (latest) — The literature help explains its own settings
+
+The human: *"The 'Read the literature' help modal should have a short section
+on each of the parameters."*
+
+Done: `Topic` carries `settings`, a name and an explanation per setting, drawn
+in the modal under "The settings". `Help::PaperReading` fills it for the
+card's three numbers — papers on the gene read whole (1–200, 20 to begin
+with), pieces per paper for a drug and a target (1–10, 3), and papers that
+must report an improvement (0–10, 0 meaning not set). Each says what the
+setting governs, what raising it costs in model calls, and which route it
+feeds; the third says that at 0 the disease-model route reads papers and lists
+nothing, and that the number is the team's call because it is the whole of
+that route's evidence bar. The "two counts cap the work" bullet under *How to
+choose* became the comparability warning instead, since the sections now carry
+the counts.
+
+Found while reading the card: its "if not used" line still said Slot 2 would
+come from "the hand-entered measurements and direct screens". No run has read
+the hand-entered measurements since `D-099`. Corrected to the direct screen
+alone.
+
+**Verified:** the new test is two halves, because either alone passes while
+the text drifts. The harness half asserts each setting's name is drawn on the
+step and its explanation is *not* (it belongs in the modal, `D-097`), then
+opens the modal and asserts each section renders. The source half reads the
+card's own `DragValue` labels out of `literature_card` and asserts the topic
+covers every one — **proved by planting a fourth, undocumented setting, which
+failed naming it**, then restoring the file (`git diff` clean). fmt and clippy
+clean, `cargo test --workspace` 102 suites with no failures, coverage gate
+exit 0.
+
+**Not verified:** how the sections look on screen. This is a layout change in
+a modal and no screenshot was taken.
+
+---
+
+## 2026-12-18 — A run never holds its own answer (`D-099`)
 
 The human: *"We should always run blind. I don't think it makes sense to use
 the desired result as input into the model."* Then: *"Yes, drop the evidence

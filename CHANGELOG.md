@@ -11,6 +11,22 @@ Every pull request that changes what a user sees adds a line under
 
 ## [Unreleased]
 
+### Added
+
+- **The Evidence Console's "Read the literature" help explains each of that
+  card's settings.** Its "?" now has a section per setting -- papers on the
+  gene read whole, pieces per paper for a drug and a target, and papers that
+  must report an improvement -- saying what each one does, what raising it
+  costs and what it is set to begin with. The last of those three has no
+  sensible default and starts at 0, meaning not set, and the help now says so
+  plainly: at 0 the disease-model route reads papers and lists no result.
+
+### Fixed
+
+- **The console no longer says Slot 2 can come from the hand-entered
+  measurements when the literature is not read.** No run has read them since
+  0.3.0; with reading off, Slot 2 comes from a direct screen measurement only.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

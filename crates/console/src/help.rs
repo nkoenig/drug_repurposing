@@ -36,6 +36,11 @@ pub struct Topic {
     pub title: &'static str,
     pub about: &'static str,
     pub choose: &'static [&'static str],
+    /// The settings this decision brings with it, each named exactly as its
+    /// control is labelled on screen so a reader can match the two. Empty for
+    /// a decision that has none; a topic with settings must cover every one
+    /// of them, which a test checks against the labels the step draws.
+    pub settings: &'static [(&'static str, &'static str)],
 }
 
 impl Help {
@@ -65,6 +70,7 @@ impl Help {
             Self::Workspace => Topic {
                 title: "Which folder is the workspace?",
                 about: "The workspace is the folder every path is read from and every run is written to: the response cache (.dr-cache), the data files, the case files, and the console's own folder (.dr-console), which holds the run history and any case you type in.",
+                settings: &[],
                 choose: &[
                     "Choose the repository folder: it holds the cache, data/ and cases/.",
                     "Do not choose a network drive or a folder inside OneDrive, Dropbox, Google Drive or iCloud. The run history is a database file that those can corrupt.",
@@ -74,6 +80,7 @@ impl Help {
             Self::CaseSource => Topic {
                 title: "A saved case or a new one?",
                 about: "A case is the patient's gene, variant and clinical context. A saved case is a case file already in the workspace. A new case is typed in here and saved to the private .dr-console/cases folder, never to the shared cases/ folder.",
+                settings: &[],
                 choose: &[
                     "Choose a saved case to run one of the anchors or a benchmark case, or to repeat a case you typed before.",
                     "Choose a new case for a patient who has no case file yet.",
@@ -83,6 +90,7 @@ impl Help {
             Self::Variant => Topic {
                 title: "The variant's consequence and zygosity",
                 about: "Layer 1 uses the variant's consequence and how many copies are affected to decide whether raising a related gene (a paralog) could make up for the lost function. That route can only help when function is lost, not when a gene is overactive.",
+                settings: &[],
                 choose: &[
                     "Take both from the genetic report; do not infer them from the gene.",
                     "If the report does not say, stop and ask: a wrong consequence sends Layer 1 down the wrong route without any error.",
@@ -91,6 +99,7 @@ impl Help {
             Self::Structures => Topic {
                 title: "Protein structures",
                 about: "Dimension 2 compares the 3D structure of the disease gene's protein with each paralog's, over the domain they share. The comparison is built in and every run makes it, downloading AlphaFold models as it needs them.",
+                settings: &[],
                 choose: &[
                     "There is nothing to choose: every run compares structures.",
                     "A run recorded before this was built in may show structures as not compared; its composites are 0.10 of the scale wider.",
@@ -100,6 +109,7 @@ impl Help {
             Self::ParalogScreen => Topic {
                 title: "The paralog screen",
                 about: "Dimension 7 reads a published double-knockout screen (AbbVie, 36K paralog pairs) for whether one gene buffers the loss of the other. It was run in cancer cell lines, so it measures buffering of cell growth.",
+                settings: &[],
                 choose: &[
                     "Use it whenever you have the file. It is EMA's public medicines report, downloaded as a workbook.",
                     "A buffering hit counts in full. No hit counts as uninformative, not as evidence against, for brain or muscle genes: growth in a cancer line says nothing about neuron function.",
@@ -108,6 +118,7 @@ impl Help {
             Self::EmaRegister => Topic {
                 title: "The EMA register",
                 about: "The European Medicines Agency's list of centrally authorised medicines. Without it, a drug approved in the EU but not by the FDA stays unresolved and can never be suggested.",
+                settings: &[],
                 choose: &[
                     "Use it whenever you have the file. It is EMA's public medicines report, downloaded as a workbook.",
                     "It covers the EU central procedure only: some older drugs and drugs approved elsewhere, such as Japan, are not in it, and their absence proves nothing.",
@@ -116,6 +127,7 @@ impl Help {
             Self::L1000GeneIndex => Topic {
                 title: "The L1000 gene index",
                 about: "L1000 measures 978 genes directly, infers about 9,000 more well, and guesses at the rest. This table from GEO (GSE92742, gene info) says which tier each gene is in. Without it the run cannot tell, so it treats every target as not measured and uses no L1000 signature.",
+                settings: &[],
                 choose: &[
                     "Use it whenever you have the file.",
                     "Without it a run still works; it has less tissue evidence to offer and says so.",
@@ -124,6 +136,7 @@ impl Help {
             Self::OwnMeasurements => Topic {
                 title: "Your own compound measurements",
                 about: "A screen or experiment of yours that measured how much a compound changed a gene. Added under Data, where you say which columns hold the compound, the gene and the fold change, and state what the file does not: what was measured, in which cells, at what dose. The Evidence step no longer offers them (`D-097`); a run is given one with `--source` on the command line, and a repeated run keeps the ones it was given.",
+                settings: &[],
                 choose: &[
                     "A source fills Slot 2 for the compounds and genes it measured, cited to the name you gave it, and a run using one still on trial is marked.",
                     "Run once with it and once without, then compare the two runs, to see exactly what it changed.",
@@ -133,6 +146,7 @@ impl Help {
             Self::DataLibrary => Topic {
                 title: "The data library",
                 about: "The files you have given the app, on this computer, for every project. A file stays where it is. It is recognised by what it contains, so its name and folder do not matter, and it is remembered by a fingerprint of its contents, so the app notices if it is later moved or edited.",
+                settings: &[],
                 choose: &[
                     "Add a file once; every run can then choose it.",
                     "A file the app recognises is ready at once. A table in a layout of its own needs a mapping first.",
@@ -143,6 +157,7 @@ impl Help {
             Self::Mapping => Topic {
                 title: "Mapping a table",
                 about: "A mapping tells the app how to read your table: which column is the compound, which the gene, which the fold change. Whatever the file does not say you state yourself, once, for the whole file, and it is recorded as stated by you. The app then reads every row and lists each one it could not read, with the reason.",
+                settings: &[],
                 choose: &[
                     "The effect column must be a fold change or a log2 fold change. A z-score, a rank, a p-value or an enrichment score is not an effect size; do not map one.",
                     "State what was measured truthfully. If you do not know whether it was RNA or protein, choose not stated: the rows are kept and cannot fill Slot 2.",
@@ -153,6 +168,7 @@ impl Help {
             Self::TumourLineTransfer => Topic {
                 title: "L1000 cell lines and the transfer threshold",
                 about: "Most L1000 drug signatures come from cancer cell lines. The cell-line register says which line is which tissue, so that a cancer-line result can be weighed for how well it carries over to the case's tissue. The threshold is the smallest measured carry-over that lets such a result count as tissue evidence (Slot 3).",
+                settings: &[],
                 choose: &[
                     "Use the register to have cancer-line results weighed and reported.",
                     "Leave the threshold empty to report them as leads only; that is the cautious choice and the default.",
@@ -163,6 +179,7 @@ impl Help {
             Self::Weights => Topic {
                 title: "Which weights score the paralogs?",
                 about: "Layer 1 combines seven dimensions into one composite score with a weight vector. Every composite and every 'decided' ranking is a share of that vector. The designed vector was set by hand and has no recorded derivation (OQ-33); a weight file comes from `dr rank fit` and records the labeled set, the arm and both losses of the fit that produced it.",
+                settings: &[],
                 choose: &[
                     "Use the designed weights unless the team has a fitted file it means to use.",
                     "There is no slider on purpose: adjusting weights until a chosen drug wins is barred, because it fits the scorer to the answer.",
@@ -171,6 +188,7 @@ impl Help {
             Self::SearchBreadth => Topic {
                 title: "Targets examined and signatures per target",
                 about: "Targets examined is how many of Layer 1's top-ranked genes Layer 2 searches for compounds. Signatures per target is how many L1000 signature hits Layer 2 takes for each.",
+                settings: &[],
                 choose: &[
                     "Keep the defaults (2 and 3) unless you have a reason: they are what the benchmark measured.",
                     "Larger numbers find more candidates, take longer and send more requests.",
@@ -180,16 +198,31 @@ impl Help {
             Self::PaperReading => Topic {
                 title: "Read the literature?",
                 about: "With this on, the run lists the papers on the case's gene from six publication indexes (Europe PMC, PubMed, PMC, PubTator, Crossref, DOAJ), adds the papers that link each candidate drug to its target, fetches them, and has a model read them. Every answer is checked against the paper's own words. From one reading it takes two things: by how much a drug changed a target gene, which can fill Slot 2, and which drugs a paper says improved a model of the disease, which is a second route reported apart.",
+                settings: &[
+                    (
+                        "Papers on the gene, read whole",
+                        "How many of the case gene's own papers are fetched and read right through, taken in the order the indexes list them. Every piece of each one -- abstract, results text, each table, each figure -- is a separate call on the model, so this setting decides most of what a run spends on reading. It feeds the disease-model route and does not change how the drug-and-target papers are read. 1 to 200, and 20 to begin with.",
+                    ),
+                    (
+                        "Pieces per paper, for a drug and a target",
+                        "In a paper found because it links a candidate drug to its target, the most pieces naming both of them that are read. This is the setting that governs Slot 2: an amount a drug changed a target gene is read here. Raising it reads further into each such paper and finds amounts stated late in one, at a call per extra piece. 1 to 10, and 3 to begin with.",
+                    ),
+                    (
+                        "Papers that must report an improvement",
+                        "How many separate papers must report a drug improving a model of the disease before that drug is listed on the disease-model route. It has no sensible default and starts at 0, which means not set: at 0 the route reads papers, records what it found and lists no result at all. What this number should be is the team's call, because it is the whole of that route's evidence bar. 0 to 10.",
+                    ),
+                ],
                 choose: &[
                     "Use it when you want the papers found and read; it was off in every published figure.",
                     "The model on this computer does the reading, about a minute a piece. Nothing leaves the machine, and readings already made today are not asked again.",
                     "An amount counts as evidence only because that model was checked against 40 effect statements a person had read by hand; on the disease-model route the model's accuracy has not been measured.",
-                    "The two counts cap the work: how many of the gene's papers are read whole, and how many pieces of one paper are read for one drug and target.",
+                    "Two runs made with different settings cannot be compared on how much was found: the settings cap the reading, so a smaller number finds less without that being a fact about the papers.",
                 ],
             },
             Self::ReaderModel => Topic {
                 title: "Which model reads papers?",
                 about: "The console reads with the model that runs on this computer: Qwen3.8-27B, through a llama.cpp build the program downloads. There is nothing to choose and no account to sign in to, and no paper leaves the machine. It comes with the score it earned on this project's gold set, so its amounts can fill Slot 2.",
+                settings: &[],
                 choose: &[
                     "Nothing to choose here. To read with another model, run from the command line with --reader, and score it there: a gold-set score belongs to one exact model through one tool, so an unscored reader fills nothing.",
                     "The program downloads the engine for Linux on x86-64 only. Elsewhere, install llama.cpp and name its server with --reader-tool on the command line -- a build the program did not download is unscored, so its amounts fill nothing.",
@@ -199,6 +232,7 @@ impl Help {
             Self::GoldSetScore => Topic {
                 title: "Score the model on the gold set",
                 about: "The gold set is 40 sentences that a person read by hand and labelled right or wrong. Scoring puts each one to the model and compares the answers. The score decides whether the model's readings may fill Slot 2.",
+                settings: &[],
                 choose: &[
                     "The bar: an answer on every row of the project's own gold set, at least 10 proposals, none on a row a person judged unusable, none with the right number on the wrong measurand, and at least 60% of proposals a true reading of the article.",
                     "Scoring is up to 40 calls on the signed-in account, or about an hour on this computer for the model that runs here. Rows this model has already read are served from the cache.",
@@ -208,6 +242,7 @@ impl Help {
             Self::SignOut => Topic {
                 title: "Sign the tool out?",
                 about: "Signing out runs the tool's own logout. It signs the tool out on this whole computer, including any terminal sessions that use it, not only in the console.",
+                settings: &[],
                 choose: &[
                     "Sign out to switch accounts or to stop the console reading with this account.",
                     "Leave it signed in otherwise; the console only reads when you ask it to.",
@@ -216,6 +251,7 @@ impl Help {
             Self::ReviewVerdict => Topic {
                 title: "Agree or disagree with the reading",
                 about: "Records whether you, having read the paper, agree with an amount the model read and the check kept: the drug, the gene product measured, the size and direction of the change, and where it was tested. A review is kept for the team in the workspace; it fills no slot and changes no run.",
+                settings: &[],
                 choose: &[
                     "Agree when every field is right for the piece it was read from.",
                     "Disagree when any field is wrong.",
@@ -262,6 +298,15 @@ pub fn show(ctx: &egui::Context) {
         widgets::title(ui, t.title);
         ui.add_space(space::S2);
         ui.label(t.about);
+        if !t.settings.is_empty() {
+            ui.add_space(space::S3);
+            ui.label(RichText::new("The settings").strong());
+            for (name, what) in t.settings {
+                ui.add_space(space::S1);
+                ui.label(RichText::new(*name).strong());
+                ui.label(*what);
+            }
+        }
         ui.add_space(space::S3);
         ui.label(RichText::new("How to choose").strong());
         for line in t.choose {
