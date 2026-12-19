@@ -610,13 +610,20 @@ fn the_model_on_this_computer_is_offered_with_no_account_and_chosen_in_one_click
     let local = ReaderModel::new(Provider::Local, "qwen3.8-27b");
     assert_eq!(h.state().config.reader, Some(local.clone()));
     assert!(h.state().wizard.evidence.reader_signed_in);
-    // It reads under the score the program ships, with none taken here.
-    assert!(
-        Workspace::new(dir.path())
-            .reading_trust(&local)
-            .unwrap()
-            .admits()
+    // It reads under the score the program ships, with none taken here: with
+    // no score file in this workspace, `reading_trust` is the shipped score
+    // and not `Unmeasured` or an error. That is the claim about the console.
+    //
+    // Whether that score *admits* is a claim about this computer, not about
+    // the console: `shipped` hashes the llama.cpp engine here, and
+    // `local_model_can_run` only says the platform could run one, so on a
+    // machine that has not downloaded it the shipped score correctly refuses.
+    // Those are two facts and the assertions stay apart.
+    assert_eq!(
+        Workspace::new(dir.path()).reading_trust(&local),
+        Ok(dr_layer2::extract::ReadingTrust::shipped(&local))
     );
+    assert!(dr_layer2::extract::ReadingTrust::shipped_through(&local, true).admits());
 
     h.state_mut().view = View::Wizard;
     h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));

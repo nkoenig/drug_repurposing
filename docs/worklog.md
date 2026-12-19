@@ -28,6 +28,15 @@ assert the opposite claim where the model cannot run, rather than skipping —
 `reader_signed_in` is recomputed from the machine every frame
 (`crates/console/src/app.rs:258`), so a test cannot set it.
 
+A fourth assertion in the same test had the same cause and only CI found it,
+because the engine *is* downloaded on this machine: it asserted that the
+shipped score **admits**, which is a claim about this computer. The console's
+claim is that with no score file in the workspace `reading_trust` returns the
+shipped score rather than `Unmeasured` or an error, and that is what it now
+asserts; whether such a score admits is asserted through `shipped_through`.
+`local_model_can_run()` says the platform *could* run an engine, not that one
+is here — two facts, kept apart (`D-023`).
+
 **Verified:** `cargo fmt --all --check` clean, `cargo clippy --workspace
 --all-targets -- -D warnings` clean, `cargo test --workspace` 102 suites with
 no failures, coverage gate exit 0. **Not verified here:** the Windows branch of
