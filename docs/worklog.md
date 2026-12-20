@@ -6,7 +6,91 @@ Entries record outcomes and their evidence status, not effort. If something was 
 
 ---
 
-## 2026-12-18 (latest) — A run never holds its own answer (`D-099`)
+## 2026-12-19 (latest) — A result says what it found before it counts anything (`D-100`)
+
+The human, reading a real run: *"The results that come out of a run are not
+intuitive at all... Things like '0 reachable, 0 delivery gap, 37 unresolved
+and 0 rejected' are completely unintuitive and meaningless."*
+
+Done: `OutcomeLists::plain` in `dr_core::outcome` states a run's result in one
+or two sentences, naming the drugs when any are worth trying and saying
+plainly that none can be recommended when they are not, plus one line on what
+to do next. It lives beside `sort` rather than in a renderer so `dr` and the
+console say the same thing and so the claim is testable without drawing
+anything. `OutcomeList::plain_label` and `plain_meaning` name the four groups
+in English; `label()` stays the stored word, because renaming that orphans
+every record already written. Eight help topics cover the figures on a result
+screen, and `help::Kind` heads a result's bullets "How to read it" instead of
+"How to choose".
+
+`sort` is untouched, so no record moved between groups and no figure in any
+report changed. Nothing was removed from the screen; the counts, the tally and
+the per-row labels sit below the statement instead of in front of it.
+
+**Verified:** a jargon test asserts no sentence these produce contains "slot",
+"reachable", "unresolved", "delivery gap", "rejected", "provenance",
+"invariant", a layer number or a `D-`/`OQ-` identifier — it passed first run,
+so the wording was already clean rather than cleaned to fit. A console test
+opens all eight topics and asserts each draws its title under "How to read
+it" and never "How to choose", and that each group's "?" is about that group.
+The sorted-run test now asserts the result names the drug. fmt and clippy
+clean, `cargo test --workspace` 102 suites with no failures.
+
+**Not verified:** the coverage gate, which is **failing** at 94.91% of lines
+against a bar of 95% and was already failing before this change (see below).
+How any of it looks on screen — no screenshot, console not launched. And whether a reader finds the new wording clear, which only a
+person reading it can tell; this is a first attempt at the words, not a
+measured one.
+
+---
+
+## 2026-12-19 — The literature help explains its own settings
+
+The human: *"The 'Read the literature' help modal should have a short section
+on each of the parameters."*
+
+Done: `Topic` carries `settings`, a name and an explanation per setting, drawn
+in the modal under "The settings". `Help::PaperReading` fills it for the
+card's three numbers — papers on the gene read whole (1–200, 20 to begin
+with), pieces per paper for a drug and a target (1–10, 3), and papers that
+must report an improvement (0–10, 0 meaning not set). Each says what the
+setting governs, what raising it costs in model calls, and which route it
+feeds; the third says that at 0 the disease-model route reads papers and lists
+nothing, and that the number is the team's call because it is the whole of
+that route's evidence bar. The "two counts cap the work" bullet under *How to
+choose* became the comparability warning instead, since the sections now carry
+the counts.
+
+Found while reading the card: its "if not used" line still said Slot 2 would
+come from "the hand-entered measurements and direct screens". No run has read
+the hand-entered measurements since `D-099`. Corrected to the direct screen
+alone.
+
+**Correction:** this entry and the one above it first said the coverage gate
+passed. It does not and did not: the command being run was
+`cargo llvm-cov ... | tail -3; echo $?`, which reports the exit code of `tail`
+rather than of the gate. Measured properly, line coverage is **94.91%**
+against a bar of 95%. CI reports 94.94% and has failed this job on every
+`main` commit since `D-099`'s pull request; the last green coverage job on
+`main` is `3caa5aa`, so `D-099` took it under and the faulty check is why no
+session noticed.
+
+**Verified:** the new test is two halves, because either alone passes while
+the text drifts. The harness half asserts each setting's name is drawn on the
+step and its explanation is *not* (it belongs in the modal, `D-097`), then
+opens the modal and asserts each section renders. The source half reads the
+card's own `DragValue` labels out of `literature_card` and asserts the topic
+covers every one — **proved by planting a fourth, undocumented setting, which
+failed naming it**, then restoring the file (`git diff` clean). fmt and clippy
+clean, `cargo test --workspace` 102 suites with no failures, coverage gate
+exit 0.
+
+**Not verified:** how the sections look on screen. This is a layout change in
+a modal and no screenshot was taken.
+
+---
+
+## 2026-12-18 — A run never holds its own answer (`D-099`)
 
 The human: *"We should always run blind. I don't think it makes sense to use
 the desired result as input into the model."* Then: *"Yes, drop the evidence

@@ -1189,8 +1189,16 @@ fn a_sorted_report_prints_every_label_in_the_table_and_the_csv() {
     };
     let table = render(Format::Table);
     for want in [
-        "reachable        0",
-        "unresolved       3",
+        // The result in sentences comes first, before any count (`D-100`),
+        // and the lists are named in words rather than in this program's own.
+        "--- THE RESULT ---",
+        "No drug can be recommended for this case.",
+        "What next:",
+        "worth trying next",
+        "cannot be judged yet",
+        "Nobody has measured the thing that would decide it",
+        "0   next: candidate for further validation",
+        "3   next: get the measurement each record names",
         "!! BLOOD LEVEL ONLY",
         "a dose on the drug's own label reaches the tested concentration in blood",
         "label peak blood level 20 uM after 500 mg = 20.000 uM, at or above the 10 uM tested",

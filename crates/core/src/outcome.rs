@@ -57,6 +57,40 @@ impl OutcomeList {
         }
     }
 
+    /// The list's name for a person, in words that say what it means
+    /// without this program's vocabulary.
+    ///
+    /// [`Self::label`] stays the stored word: it is what a report, a CSV and
+    /// the run store carry, and renaming that would orphan every record
+    /// already written. These two are the same four lists said twice, and a
+    /// human-facing renderer uses this one.
+    pub const fn plain_label(&self) -> &'static str {
+        match self {
+            Self::Reachable => "worth trying next",
+            Self::DeliveryGap => "needs more than a drug can deliver",
+            Self::Unresolved => "cannot be judged yet",
+            Self::Rejected => "ruled out",
+        }
+    }
+
+    /// What being in this list claims, in one sentence and no jargon.
+    pub const fn plain_meaning(&self) -> &'static str {
+        match self {
+            Self::Reachable => {
+                "Somebody measured this drug changing this gene, in the kind of tissue the disease affects, at a strength the drug reaches in the blood at an approved dose. That is the strongest thing this program can say, and it is still a reason to test the drug rather than to give it."
+            }
+            Self::DeliveryGap => {
+                "The gene responds to the drug, but the change needed is bigger than any approved dose of it delivers. Nothing lands here yet: deciding it needs a measured ceiling on how much change a drug can produce, which nobody has published."
+            }
+            Self::Unresolved => {
+                "Nobody has measured the thing that would decide it. The row names the missing measurement. This is not a negative result -- it means the question is open, and almost everything lands here."
+            }
+            Self::Rejected => {
+                "The evidence says this drug moves the gene the wrong way, or does not move it. Further work on this drug for this gene is not worth doing unless new data appears."
+            }
+        }
+    }
+
     /// What a reader does with a record in this list.
     pub const fn next_step(&self) -> &'static str {
         match self {
@@ -811,6 +845,196 @@ impl OutcomeLists {
     }
 }
 
+/// A run's result in words a reader who knows the disease, and not this
+/// program, can act on.
+///
+/// Built from the sorted records by [`OutcomeLists::plain`] so that the
+/// console and `dr` say the same thing, and so that what it claims can be
+/// tested without drawing anything. It states only what the records already
+/// say: no threshold of its own, no ranking, and no drug named that is not
+/// in the list it is named from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plain {
+    /// The result, in one or two sentences. Always a complete statement, so
+    /// a reader who reads nothing else is not misled.
+    pub result: String,
+    /// What to do next, in one sentence.
+    pub next: String,
+    /// Whether anything came through. Decides how the result is drawn, never
+    /// what it says.
+    pub anything_found: bool,
+}
+
+/// How many distinct approved drugs a set of records names, by the one rule
+/// for "the same drug" ([`CompoundRef::identity_key`]).
+///
+/// Public because both renderers need it and a second copy of this rule is
+/// how a count of records gets quoted as a count of drugs (`D-019`).
+pub fn distinct_approved_drugs(records: &[&OutcomeRecord]) -> usize {
+    let mut keys: Vec<String> = records
+        .iter()
+        .filter(|r| r.outcome.labels.approved_drug)
+        .map(|r| r.compound.identity_key())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys.len()
+}
+
+/// `a`, `a and b`, `a, b and c`, and `a, b and 4 others` past three.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
+    }
+}
+
+/// The distinct approved drugs of a list, in the list's own order.
+fn drug_names(records: &[&OutcomeRecord]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for r in records {
+        if !r.outcome.labels.approved_drug {
+            continue;
+        }
+        let key = r.compound.identity_key();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(r.compound.name().to_string());
+    }
+    out
+}
+
+/// One of a number: "1 drug" / "3 drugs".
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("{n} {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+impl OutcomeLists {
+    /// What this run found, in plain words.
+    ///
+    /// `None` for a report written before records were sorted: that is not
+    /// the same claim as a run that found nothing (`D-023`), and a reader
+    /// must not be told "nothing came through" about a report that was never
+    /// asked the question.
+    pub fn plain(&self) -> Option<Plain> {
+        let records = self.records()?;
+        let total = records.len();
+        let reachable = self.in_list(OutcomeList::Reachable);
+        let gap = self.in_list(OutcomeList::DeliveryGap);
+        let unresolved = self.in_list(OutcomeList::Unresolved);
+        let rejected = self.in_list(OutcomeList::Rejected);
+        let drugs = distinct_approved_drugs(&records.iter().collect::<Vec<_>>());
+
+        if total == 0 {
+            return Some(Plain {
+                result: "This run produced nothing to sort: it reached no compound for any target, so there is no result for or against any drug.".into(),
+                next: "The case section says how far the run got before it stopped.".into(),
+                anything_found: false,
+            });
+        }
+
+        // Something came through. Name it, and say what the claim covers.
+        if !reachable.is_empty() {
+            let names = drug_names(&reachable);
+            let n = names.len();
+            let result = if n == 0 {
+                format!(
+                    "{} came through as worth trying next, and not one of them is an approved drug, so none can be given to a patient.",
+                    plural(reachable.len(), "result", "results")
+                )
+            } else {
+                format!(
+                    "{} worth trying next: {}. Each one has been measured changing its target gene in the kind of tissue this disease affects, at a strength an approved dose reaches in the blood.",
+                    plural(n, "drug looks", "drugs look"),
+                    and_list(&names)
+                )
+            };
+            return Some(Plain {
+                result,
+                next: "Read each one's row for what was measured and where. Reaching the blood is not the same as reaching the tissue, which nothing here has shown.".into(),
+                anything_found: true,
+            });
+        }
+
+        if !gap.is_empty() {
+            return Some(Plain {
+                result: format!(
+                    "{} the right way, by less than this disease needs.",
+                    plural(
+                        gap.len(),
+                        "result moves its target",
+                        "results move their targets"
+                    )
+                ),
+                next:
+                    "A higher dose, a different formulation, or another drug on the same pathway."
+                        .into(),
+                anything_found: true,
+            });
+        }
+
+        if !unresolved.is_empty() {
+            // The commonest missing measurement, named rather than counted:
+            // it is the one fact that tells a reader what to do.
+            let mut tally: Vec<(&str, usize)> = Vec::new();
+            for r in &unresolved {
+                let what = r.outcome.missing.as_deref().unwrap_or("not stated");
+                match tally.iter_mut().find(|(m, _)| *m == what) {
+                    Some(row) => row.1 += 1,
+                    None => tally.push((what, 1)),
+                }
+            }
+            tally.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            let (commonest, how_many) = tally[0];
+            // Only the unresolved records are unmeasured. Nothing but
+            // unresolved and rejected can be here, so "the other N" is exact
+            // -- and saying "every one" of the whole run would be false the
+            // moment anything was ruled out.
+            let ruled_out = if rejected.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " The other {} ruled out: something was measured and it points the wrong way.",
+                    plural(rejected.len(), "was", "were")
+                )
+            };
+            let open = unresolved.len();
+            return Some(Plain {
+                result: format!(
+                    "No drug can be recommended for this case. The run examined {} a drug might act on this disease's targets, naming {} between them. For {open} of those ways the measurement that would settle it has never been published.{ruled_out}",
+                    plural(total, "way", "ways"),
+                    plural(drugs, "approved drug", "approved drugs"),
+                ),
+                next: format!(
+                    "For {how_many} of those {open}, what is missing is the same thing: {commonest}. Nothing in the published literature closes that, so the answer is an experiment -- see the proposed experiment."
+                ),
+                anything_found: false,
+            });
+        }
+
+        // Only rejected left.
+        Some(Plain {
+            result: format!(
+                "Every drug this run examined was ruled out. {} the wrong way: the drug does not move its target in the direction this disease needs.",
+                plural(total, "result points", "results point")
+            ),
+            next: "Nothing, for these drugs on these targets, unless new measurements appear."
+                .into(),
+            anything_found: false,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1303,6 +1527,270 @@ mod tests {
 
         f.safety_state = SlotState::Unfilled;
         assert_eq!(sort(&f).labels.safety, SafetyLabel::NotChecked);
+    }
+
+    /// The plain statement says the result, names the drugs it is about, and
+    /// never says "nothing came through" about a report never asked.
+    #[test]
+    fn the_plain_statement_answers_the_question_a_reader_asked() {
+        let d = drug();
+        let rec = |f: OutcomeFacts| OutcomeRecord {
+            compound: d.clone(),
+            target: gene(),
+            source_engine: "test".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: sort(&f),
+        };
+        let e = effect(1.0, levels(5.0, 10.0));
+
+        // A report written before sorting is not a report that found nothing.
+        assert_eq!(OutcomeLists::NotSorted.plain(), None);
+
+        // A run that sorted nothing says so, and says nothing for or against.
+        let empty = OutcomeLists::Sorted { records: vec![] }.plain().unwrap();
+        assert!(!empty.anything_found);
+        assert!(
+            empty.result.contains("no result for or against any drug"),
+            "{}",
+            empty.result
+        );
+
+        // Nothing but unresolved: the result is that nothing can be
+        // recommended, with the commonest missing measurement named.
+        let unresolved = OutcomeLists::Sorted {
+            records: vec![
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+            ],
+        }
+        .plain()
+        .unwrap();
+        assert!(!unresolved.anything_found);
+        assert!(
+            unresolved
+                .result
+                .starts_with("No drug can be recommended for this case."),
+            "{}",
+            unresolved.result
+        );
+        assert!(
+            unresolved.result.contains("2 ways"),
+            "{}",
+            unresolved.result
+        );
+        assert!(
+            unresolved
+                .result
+                .contains("naming 1 approved drug between them"),
+            "a count of drugs is not a count of ways (`D-019`): {}",
+            unresolved.result
+        );
+        assert!(
+            unresolved
+                .result
+                .contains("For 2 of those ways the measurement"),
+            "{}",
+            unresolved.result
+        );
+        assert!(
+            unresolved.next.contains("For 2 of those 2"),
+            "{}",
+            unresolved.next
+        );
+
+        // Something reachable: the drug is named, in a sentence.
+        let found = OutcomeLists::Sorted {
+            records: vec![rec(facts(
+                &d,
+                Some(&e),
+                SlotState::Filled,
+                DoseBasis::ApprovedHuman,
+            ))],
+        }
+        .plain()
+        .unwrap();
+        assert!(found.anything_found);
+        assert!(
+            found
+                .result
+                .starts_with("1 drug looks worth trying next: Allopurinol"),
+            "{}",
+            found.result
+        );
+        // And the claim is bounded: blood is not tissue.
+        assert!(found.next.contains("not the same as reaching the tissue"));
+
+        // Nothing but rejected: a real negative, said as one.
+        let mut against = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+        against.effect_state = SlotState::FilledButFailed {
+            failure: SlotFailure::ContradictedByLiterature,
+        };
+        let ruled = OutcomeLists::Sorted {
+            records: vec![rec(against)],
+        }
+        .plain()
+        .unwrap();
+        assert!(!ruled.anything_found);
+        assert!(
+            ruled
+                .result
+                .starts_with("Every drug this run examined was ruled out."),
+            "{}",
+            ruled.result
+        );
+        assert!(
+            ruled.result.contains("1 result points the wrong way"),
+            "{}",
+            ruled.result
+        );
+
+        // Unresolved and rejected together: the unmeasured claim covers the
+        // open ways only. Saying it of every record would contradict the very
+        // next sentence, which says some were decided.
+        let mut against = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+        against.effect_state = SlotState::FilledButFailed {
+            failure: SlotFailure::ContradictedByLiterature,
+        };
+        let mixed = OutcomeLists::Sorted {
+            records: vec![
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+                rec(against),
+            ],
+        }
+        .plain()
+        .unwrap();
+        assert!(
+            mixed.result.contains("3 ways"),
+            "the run examined all three: {}",
+            mixed.result
+        );
+        assert!(
+            mixed.result.contains(
+                "For 2 of those ways the measurement that would settle it has never been published."
+            ),
+            "only the open ways are unmeasured: {}",
+            mixed.result
+        );
+        assert!(
+            mixed.result.contains("The other 1 was ruled out"),
+            "{}",
+            mixed.result
+        );
+        assert!(
+            mixed.next.contains("For 2 of those 2"),
+            "the next step is over the open ways, not the run: {}",
+            mixed.next
+        );
+    }
+
+    /// No statement a reader sees uses this program's own vocabulary.
+    #[test]
+    fn the_plain_words_are_plain() {
+        let jargon = [
+            "slot",
+            "reachable",
+            "unresolved",
+            "delivery gap",
+            "rejected",
+            "provenance",
+            "invariant",
+            "engine l",
+            "layer 1",
+            "layer 2",
+            "layer 3",
+            "oq-",
+            "d-0",
+        ];
+        let mut texts: Vec<String> = Vec::new();
+        for list in OutcomeList::ALL {
+            texts.push(list.plain_label().to_string());
+            texts.push(list.plain_meaning().to_string());
+        }
+        let d = drug();
+        let e = effect(1.0, levels(5.0, 10.0));
+        let rec = |o: Outcome| OutcomeRecord {
+            compound: d.clone(),
+            target: gene(),
+            source_engine: "test".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: o,
+        };
+        let open = || {
+            sort(&facts(
+                &d,
+                None,
+                SlotState::Unfilled,
+                DoseBasis::Unspecified,
+            ))
+        };
+        let reachable = || {
+            sort(&facts(
+                &d,
+                Some(&e),
+                SlotState::Filled,
+                DoseBasis::ApprovedHuman,
+            ))
+        };
+        let ruled_out = || {
+            let mut f = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+            f.effect_state = SlotState::FilledButFailed {
+                failure: SlotFailure::ContradictedByLiterature,
+            };
+            sort(&f)
+        };
+        // Nothing sorts into the delivery gap (`OQ-42` closed: reach is a
+        // score, not a bar), so the one branch no run can reach is built by
+        // hand rather than left unread.
+        let short_of_the_dose = || {
+            let mut o = reachable();
+            o.list = OutcomeList::DeliveryGap;
+            o
+        };
+        // Every branch of `plain`, not only the two a run usually takes.
+        for lists in [
+            OutcomeLists::Sorted { records: vec![] },
+            OutcomeLists::Sorted {
+                records: vec![rec(open())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(open()), rec(ruled_out())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(reachable())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(ruled_out())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(short_of_the_dose())],
+            },
+        ] {
+            let p = lists.plain().unwrap();
+            texts.push(p.result);
+            texts.push(p.next);
+        }
+        for t in &texts {
+            let lower = t.to_lowercase();
+            for word in jargon {
+                assert!(
+                    !lower.contains(word),
+                    "{word:?} is this program's word, not a reader's: {t:?}"
+                );
+            }
+            // A statement is a sentence, not a label.
+            assert!(!t.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_list_of_names_reads_as_english_however_many_there_are() {
+        let n = |xs: &[&str]| and_list(&xs.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&[]), "");
+        assert_eq!(n(&["a"]), "a");
+        assert_eq!(n(&["a", "b"]), "a and b");
+        assert_eq!(n(&["a", "b", "c"]), "a, b and c");
+        assert_eq!(n(&["a", "b", "c", "d"]), "a, b and 2 others");
     }
 
     #[test]

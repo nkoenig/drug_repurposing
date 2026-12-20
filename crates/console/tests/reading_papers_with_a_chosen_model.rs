@@ -540,6 +540,90 @@ fn decisions_carry_a_tooltip_and_the_harder_ones_an_explainer() {
     assert!(!has(&h, "How to choose"));
 }
 
+/// The "Read the literature" help covers each of that card's settings, and
+/// names each one exactly as the card labels it.
+///
+/// Two halves, because one alone passes while the text drifts. The harness
+/// half checks that every name the topic uses is drawn on the step, so a
+/// renamed control is caught. The source half reads the card's own
+/// `DragValue` labels and checks the topic covers all of them, so a setting
+/// added and left undocumented is caught -- which the harness cannot see,
+/// a missing section looking exactly like a card with fewer settings.
+#[test]
+fn the_literature_help_has_a_section_for_each_of_that_cards_settings() {
+    let topic = dr_console::help::Help::PaperReading.topic();
+    assert!(
+        topic.settings.len() >= 3,
+        "papers read whole, pieces per paper, papers that must agree: {}",
+        topic.settings.len()
+    );
+
+    let (dir, _runs) = seeded();
+    let mut h = harness(app_with(
+        Some(dir.path()),
+        claude_signed_in(),
+        Some(claude_code()),
+    ));
+    settle(&mut h);
+    h.state_mut().wizard.workspace = Some(Workspace::new(dir.path()));
+    h.state_mut().wizard.step = Step::Evidence;
+    h.state_mut().wizard.evidence.reading = Choice::Use;
+    settle(&mut h);
+    // The modal draws a section per setting, under one heading.
+    dr_console::help::open(&h.ctx, dr_console::help::Help::PaperReading);
+    settle(&mut h);
+    assert!(has(&h, "The settings"));
+    for (name, what) in topic.settings {
+        assert!(has(&h, what), "{name}'s section is not drawn: {what}");
+    }
+    h.get_by_label("Close").click();
+    settle(&mut h);
+    assert!(!has(&h, "The settings"));
+
+    for (name, what) in topic.settings {
+        assert!(
+            has(&h, name),
+            "the help names a setting the card does not draw: {name}"
+        );
+        // Each section says what the setting does, not merely that it exists.
+        assert!(what.len() > 120, "{name} is explained too thinly");
+        // The explanation belongs in the modal, never beside the control.
+        assert!(!has(&h, what), "{name}'s section is on the step itself");
+    }
+
+    // Every number the card offers has a section. The card is one function,
+    // so its labels are read from it rather than from the whole file.
+    let src = include_str!("../src/wizard.rs");
+    let card = src
+        .split_once("fn literature_card(")
+        .expect("the card is still its own function")
+        .1
+        .split_once("\n    fn ")
+        .expect("the next function ends it")
+        .0;
+    let mut drawn = Vec::new();
+    for part in card.split("ui.label(\"").skip(1) {
+        let (label, rest) = part.split_once('"').expect("a label is a string");
+        if rest.contains("DragValue")
+            && rest
+                .split_once("ui.label(")
+                .is_none_or(|(before, _)| before.contains("DragValue"))
+        {
+            drawn.push(label);
+        }
+    }
+    assert!(
+        drawn.len() >= 3,
+        "the scan found no settings, so it proves nothing: {drawn:?}"
+    );
+    for label in &drawn {
+        assert!(
+            topic.settings.iter().any(|(name, _)| name == label),
+            "the card draws a setting the help does not cover: {label}"
+        );
+    }
+}
+
 /// Two runs that read papers with different models, caps or trust scores
 /// are not a clean comparison.
 #[test]
