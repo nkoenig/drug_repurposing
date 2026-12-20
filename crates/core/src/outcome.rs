@@ -865,8 +865,12 @@ pub struct Plain {
     pub anything_found: bool,
 }
 
-/// How many distinct drugs, by the one rule for "the same drug".
-fn distinct_drugs(records: &[&OutcomeRecord]) -> usize {
+/// How many distinct approved drugs a set of records names, by the one rule
+/// for "the same drug" ([`CompoundRef::identity_key`]).
+///
+/// Public because both renderers need it and a second copy of this rule is
+/// how a count of records gets quoted as a count of drugs (`D-019`).
+pub fn distinct_approved_drugs(records: &[&OutcomeRecord]) -> usize {
     let mut keys: Vec<String> = records
         .iter()
         .filter(|r| r.outcome.labels.approved_drug)
@@ -929,7 +933,7 @@ impl OutcomeLists {
         let gap = self.in_list(OutcomeList::DeliveryGap);
         let unresolved = self.in_list(OutcomeList::Unresolved);
         let rejected = self.in_list(OutcomeList::Rejected);
-        let drugs = distinct_drugs(&records.iter().collect::<Vec<_>>());
+        let drugs = distinct_approved_drugs(&records.iter().collect::<Vec<_>>());
 
         if total == 0 {
             return Some(Plain {
@@ -965,7 +969,7 @@ impl OutcomeLists {
         if !gap.is_empty() {
             return Some(Plain {
                 result: format!(
-                    "{} the right way, by less than it needs to move.",
+                    "{} the right way, by less than this disease needs.",
                     plural(
                         gap.len(),
                         "result moves its target",
@@ -992,22 +996,27 @@ impl OutcomeLists {
             }
             tally.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
             let (commonest, how_many) = tally[0];
+            // Only the unresolved records are unmeasured. Nothing but
+            // unresolved and rejected can be here, so "the other N" is exact
+            // -- and saying "every one" of the whole run would be false the
+            // moment anything was ruled out.
             let ruled_out = if rejected.is_empty() {
                 String::new()
             } else {
                 format!(
-                    " {} ruled out.",
-                    plural(rejected.len(), "result was", "results were")
+                    " The other {} ruled out: something was measured and it points the wrong way.",
+                    plural(rejected.len(), "was", "were")
                 )
             };
+            let open = unresolved.len();
             return Some(Plain {
                 result: format!(
-                    "No drug can be recommended for this case. The run examined {} a drug might act on this disease's targets, {} of them approved drugs, and for every single one the measurement that would settle it has never been published.{ruled_out}",
+                    "No drug can be recommended for this case. The run examined {} a drug might act on this disease's targets, naming {} between them. For {open} of those ways the measurement that would settle it has never been published.{ruled_out}",
                     plural(total, "way", "ways"),
-                    drugs
+                    plural(drugs, "approved drug", "approved drugs"),
                 ),
                 next: format!(
-                    "For {how_many} of the {total}, what is missing is the same thing: {commonest}. Nothing in the published literature closes that, so the answer is an experiment -- see the proposed experiment."
+                    "For {how_many} of those {open}, what is missing is the same thing: {commonest}. Nothing in the published literature closes that, so the answer is an experiment -- see the proposed experiment."
                 ),
                 anything_found: false,
             });
@@ -1016,8 +1025,8 @@ impl OutcomeLists {
         // Only rejected left.
         Some(Plain {
             result: format!(
-                "Every drug this run examined was ruled out. All {} point the wrong way: the drug does not move its target in the direction this disease needs.",
-                plural(total, "result", "results")
+                "Every drug this run examined was ruled out. {} the wrong way: the drug does not move its target in the direction this disease needs.",
+                plural(total, "result points", "results point")
             ),
             next: "Nothing, for these drugs on these targets, unless new measurements appear."
                 .into(),
@@ -1570,12 +1579,21 @@ mod tests {
             unresolved.result
         );
         assert!(
-            unresolved.result.contains("1 of them approved drugs"),
-            "the drug count is distinct drugs, not records: {}",
+            unresolved
+                .result
+                .contains("naming 1 approved drug between them"),
+            "a count of drugs is not a count of ways (`D-019`): {}",
             unresolved.result
         );
         assert!(
-            unresolved.next.contains("For 2 of the 2"),
+            unresolved
+                .result
+                .contains("For 2 of those ways the measurement"),
+            "{}",
+            unresolved.result
+        );
+        assert!(
+            unresolved.next.contains("For 2 of those 2"),
             "{}",
             unresolved.next
         );
@@ -1620,6 +1638,50 @@ mod tests {
             "{}",
             ruled.result
         );
+        assert!(
+            ruled.result.contains("1 result points the wrong way"),
+            "{}",
+            ruled.result
+        );
+
+        // Unresolved and rejected together: the unmeasured claim covers the
+        // open ways only. Saying it of every record would contradict the very
+        // next sentence, which says some were decided.
+        let mut against = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+        against.effect_state = SlotState::FilledButFailed {
+            failure: SlotFailure::ContradictedByLiterature,
+        };
+        let mixed = OutcomeLists::Sorted {
+            records: vec![
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+                rec(facts(&d, None, SlotState::Unfilled, DoseBasis::Unspecified)),
+                rec(against),
+            ],
+        }
+        .plain()
+        .unwrap();
+        assert!(
+            mixed.result.contains("3 ways"),
+            "the run examined all three: {}",
+            mixed.result
+        );
+        assert!(
+            mixed.result.contains(
+                "For 2 of those ways the measurement that would settle it has never been published."
+            ),
+            "only the open ways are unmeasured: {}",
+            mixed.result
+        );
+        assert!(
+            mixed.result.contains("The other 1 was ruled out"),
+            "{}",
+            mixed.result
+        );
+        assert!(
+            mixed.next.contains("For 2 of those 2"),
+            "the next step is over the open ways, not the run: {}",
+            mixed.next
+        );
     }
 
     /// No statement a reader sees uses this program's own vocabulary.
@@ -1646,21 +1708,62 @@ mod tests {
             texts.push(list.plain_meaning().to_string());
         }
         let d = drug();
+        let e = effect(1.0, levels(5.0, 10.0));
+        let rec = |o: Outcome| OutcomeRecord {
+            compound: d.clone(),
+            target: gene(),
+            source_engine: "test".into(),
+            detail: RecordDetail::NotCarried,
+            outcome: o,
+        };
+        let open = || {
+            sort(&facts(
+                &d,
+                None,
+                SlotState::Unfilled,
+                DoseBasis::Unspecified,
+            ))
+        };
+        let reachable = || {
+            sort(&facts(
+                &d,
+                Some(&e),
+                SlotState::Filled,
+                DoseBasis::ApprovedHuman,
+            ))
+        };
+        let ruled_out = || {
+            let mut f = facts(&d, Some(&e), SlotState::Filled, DoseBasis::ApprovedHuman);
+            f.effect_state = SlotState::FilledButFailed {
+                failure: SlotFailure::ContradictedByLiterature,
+            };
+            sort(&f)
+        };
+        // Nothing sorts into the delivery gap (`OQ-42` closed: reach is a
+        // score, not a bar), so the one branch no run can reach is built by
+        // hand rather than left unread.
+        let short_of_the_dose = || {
+            let mut o = reachable();
+            o.list = OutcomeList::DeliveryGap;
+            o
+        };
+        // Every branch of `plain`, not only the two a run usually takes.
         for lists in [
             OutcomeLists::Sorted { records: vec![] },
             OutcomeLists::Sorted {
-                records: vec![OutcomeRecord {
-                    compound: d.clone(),
-                    target: gene(),
-                    source_engine: "test".into(),
-                    detail: RecordDetail::NotCarried,
-                    outcome: sort(&facts(
-                        &d,
-                        None,
-                        SlotState::Unfilled,
-                        DoseBasis::Unspecified,
-                    )),
-                }],
+                records: vec![rec(open())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(open()), rec(ruled_out())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(reachable())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(ruled_out())],
+            },
+            OutcomeLists::Sorted {
+                records: vec![rec(short_of_the_dose())],
             },
         ] {
             let p = lists.plain().unwrap();

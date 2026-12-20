@@ -602,7 +602,7 @@ fn the_literature_help_has_a_section_for_each_of_that_cards_settings() {
         .expect("the next function ends it")
         .0;
     let mut drawn = Vec::new();
-    for (i, part) in card.split("ui.label(\"").enumerate().skip(1) {
+    for part in card.split("ui.label(\"").skip(1) {
         let (label, rest) = part.split_once('"').expect("a label is a string");
         if rest.contains("DragValue")
             && rest
@@ -611,7 +611,6 @@ fn the_literature_help_has_a_section_for_each_of_that_cards_settings() {
         {
             drawn.push(label);
         }
-        let _ = i;
     }
     assert!(
         drawn.len() >= 3,

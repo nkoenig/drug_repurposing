@@ -460,7 +460,13 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
         ui.add_space(space::S3);
     }
     let sorted = plain.is_some();
-    if sorted {
+    // A run that sorted nothing has four zeroes to show and nothing to say
+    // with them; the sentence above has already said it reached no compound.
+    let anything_to_count = r
+        .outcomes
+        .counts()
+        .is_some_and(|c| c.iter().sum::<usize>() > 0);
+    if anything_to_count {
         card(ui, |ui| outcome_counts(ui, view));
         ui.add_space(space::S3);
         for list in [OutcomeList::Reachable, OutcomeList::DeliveryGap] {
@@ -470,7 +476,7 @@ pub fn summary(ui: &mut Ui, view: &CaseView) {
             }
         }
     }
-    if !sorted || view.abstention.is_some() {
+    if !anything_to_count || view.abstention.is_some() {
         card(ui, |ui| {
             if sorted {
                 ui.horizontal(|ui| {
@@ -577,7 +583,7 @@ fn outcome_counts(ui: &mut Ui, view: &CaseView) {
             for (list, n) in OutcomeList::ALL.iter().zip(counts) {
                 badge(ui, list.plain_label(), list_tone(*list));
                 ui.label(mono(format!("{n} of {total}")));
-                let drugs = distinct_drugs(&r.outcomes.in_list(*list));
+                let drugs = dr_core::outcome::distinct_approved_drugs(&r.outcomes.in_list(*list));
                 ui.label(muted(if drugs == 1 {
                     "1 approved drug".to_string()
                 } else {
@@ -641,18 +647,6 @@ fn outcome_counts(ui: &mut Ui, view: &CaseView) {
             ));
         });
     }
-}
-
-/// How many distinct approved drugs a set of records names.
-fn distinct_drugs(records: &[&OutcomeRecord]) -> usize {
-    let mut keys: Vec<String> = records
-        .iter()
-        .filter(|r| r.outcome.labels.approved_drug)
-        .map(|r| r.compound.identity_key())
-        .collect();
-    keys.sort();
-    keys.dedup();
-    keys.len()
 }
 
 fn list_tone(list: OutcomeList) -> Tone {

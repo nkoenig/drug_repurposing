@@ -166,7 +166,7 @@ impl Help {
                 kind: Kind::Decision,
                 settings: &[],
                 choose: &[
-                    "Use it whenever you have the file. It is EMA's public medicines report, downloaded as a workbook.",
+                    "Use it whenever you have the file. A screen of your own goes here too, in the same layout.",
                     "A buffering hit counts in full. No hit counts as uninformative, not as evidence against, for brain or muscle genes: growth in a cancer line says nothing about neuron function.",
                 ],
             },
